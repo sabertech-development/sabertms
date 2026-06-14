@@ -14601,7 +14601,7 @@ mod tests {
         }
 
         let controls = operations_workflow_initial_states();
-        assert_eq!(controls.len(), 13);
+        assert_eq!(controls.len(), 18);
         assert!(controls.iter().any(|control| control.id == "exceptions"));
         assert!(controls
             .iter()
@@ -15008,5 +15008,1157 @@ mod tests {
         assert!(route_docs.contains("Operations permission regression matrix"));
         assert!(route_docs.contains("docs/operations-permission-regression-matrix.md"));
         assert!(route_docs.contains("GET /api/operations/visibility-contract"));
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct TriSurfaceControlInventoryRow {
+        surface: &'static str,
+        browser_route: &'static str,
+        control_family: &'static str,
+        control_key: &'static str,
+        mapping_kind: &'static str,
+        target: &'static str,
+        permission_state: &'static str,
+        evidence: &'static str,
+    }
+
+    fn tri_surface_control_inventory_rows() -> Vec<TriSurfaceControlInventoryRow> {
+        vec![
+            TriSurfaceControlInventoryRow {
+                surface: "command-center",
+                browser_route: "/operations",
+                control_family: "button",
+                control_key: "primary-search-refresh",
+                mapping_kind: "api-route",
+                target: "GET /api/operations/command-center",
+                permission_state: "enabled with search.read; otherwise auth-disabled",
+                evidence: "command-center-refresh-controls",
+            },
+            TriSurfaceControlInventoryRow {
+                surface: "command-center",
+                browser_route: "/operations",
+                control_family: "link",
+                control_key: "selected-related-records",
+                mapping_kind: "safe-browser-navigation",
+                target: "/loads/:id, /tasks/:id, /documents/:id, /customers/:id",
+                permission_state: "records redacted or disabled when permission-hidden",
+                evidence: "GET /api/operations/command-center/:item_id/related-records",
+            },
+            TriSurfaceControlInventoryRow {
+                surface: "command-center",
+                browser_route: "/operations",
+                control_family: "tab",
+                control_key: "queue-tabs",
+                mapping_kind: "local-only",
+                target: "operations_queue_tabs",
+                permission_state: "tab choices filter visible queue data only",
+                evidence: "queue-tabs",
+            },
+            TriSurfaceControlInventoryRow {
+                surface: "command-center",
+                browser_route: "/operations",
+                control_family: "filter",
+                control_key: "queue-filter-strip",
+                mapping_kind: "api-route",
+                target: "GET /api/operations/command-center?limit=75&sort=priority_desc",
+                permission_state: "permission-scoped server query",
+                evidence: "command_center_url_with_filters",
+            },
+            TriSurfaceControlInventoryRow {
+                surface: "command-center",
+                browser_route: "/operations",
+                control_family: "export-control",
+                control_key: "operations-export-controls",
+                mapping_kind: "api-route",
+                target: "POST /api/operations/exports",
+                permission_state: "disabled without operations.export or scoped export permission",
+                evidence: "operations_export_control_view",
+            },
+            TriSurfaceControlInventoryRow {
+                surface: "command-center",
+                browser_route: "/operations",
+                control_family: "saved-view-control",
+                control_key: "command-center-saved-view-toolbar",
+                mapping_kind: "api-route",
+                target: "GET /api/operations/saved-views; PUT /api/operations/saved-views; DELETE /api/operations/saved-views/:view_id",
+                permission_state: "readable for search.read; mutation buttons disabled without write permission",
+                evidence: "command-center-saved-view-toolbar",
+            },
+            TriSurfaceControlInventoryRow {
+                surface: "command-center",
+                browser_route: "/operations",
+                control_family: "alert-control",
+                control_key: "observability-and-activity-alerts",
+                mapping_kind: "api-route",
+                target: "GET /api/operations/observability; GET /api/operations/activity",
+                permission_state: "visible only to authorized Operations readers",
+                evidence: "GET /api/operations/observability",
+            },
+            TriSurfaceControlInventoryRow {
+                surface: "command-center",
+                browser_route: "/operations",
+                control_family: "inspector-action",
+                control_key: "selected-permitted-actions",
+                mapping_kind: "api-route",
+                target: "GET /api/operations/command-center/:item_id/permitted-actions",
+                permission_state: "actions rendered only when returned as permitted",
+                evidence: "selected_item",
+            },
+            TriSurfaceControlInventoryRow {
+                surface: "command-center",
+                browser_route: "/operations",
+                control_family: "bulk-action",
+                control_key: "bulk-review",
+                mapping_kind: "api-route",
+                target: "POST /api/operations/bulk-review",
+                permission_state: "hidden or disabled without bulk-review permission",
+                evidence: "bulk_review",
+            },
+            TriSurfaceControlInventoryRow {
+                surface: "command-center",
+                browser_route: "/operations",
+                control_family: "refresh-action",
+                control_key: "command-center-refresh",
+                mapping_kind: "api-route",
+                target: "GET /api/operations/command-center",
+                permission_state: "safe reload action for authorized readers",
+                evidence: "Refreshing",
+            },
+            TriSurfaceControlInventoryRow {
+                surface: "search",
+                browser_route: "/search",
+                control_family: "button",
+                control_key: "run-search",
+                mapping_kind: "safe-browser-navigation",
+                target: "/search?q={query}&scope={scope}",
+                permission_state: "scope buttons disabled when permission is missing",
+                evidence: "primary-action",
+            },
+            TriSurfaceControlInventoryRow {
+                surface: "search",
+                browser_route: "/search",
+                control_family: "link",
+                control_key: "selected-result-open",
+                mapping_kind: "api-route",
+                target: "POST /api/search/open",
+                permission_state: "open action uses permission-scoped backend resolution",
+                evidence: "OpenSelected",
+            },
+            TriSurfaceControlInventoryRow {
+                surface: "search",
+                browser_route: "/search",
+                control_family: "tab",
+                control_key: "scope-tabs",
+                mapping_kind: "safe-browser-navigation",
+                target: "/search?scope=all|loads|events|network|customers|carriers|locations",
+                permission_state: "individual scope tabs disabled by can_use_scope",
+                evidence: "Search scopes",
+            },
+            TriSurfaceControlInventoryRow {
+                surface: "search",
+                browser_route: "/search",
+                control_family: "filter",
+                control_key: "query-status-date-sort-filters",
+                mapping_kind: "api-route",
+                target: "GET /api/search",
+                permission_state: "server applies tenant and permission filters",
+                evidence: "current_params",
+            },
+            TriSurfaceControlInventoryRow {
+                surface: "search",
+                browser_route: "/search",
+                control_family: "export-control",
+                control_key: "export-review-and-download",
+                mapping_kind: "api-route",
+                target: "GET /api/search/export; POST /api/search/export/review",
+                permission_state: "disabled without search export permission",
+                evidence: "ExportReviewAction",
+            },
+            TriSurfaceControlInventoryRow {
+                surface: "search",
+                browser_route: "/search",
+                control_family: "saved-view-control",
+                control_key: "saved-views-panel",
+                mapping_kind: "api-route",
+                target: "GET /api/search/views; POST /api/search/views; PUT /api/search/views/:id; POST /api/search/views/:id/apply; POST /api/search/views/:id/reset; DELETE /api/search/views/:id",
+                permission_state: "panel disabled without saved-view permission",
+                evidence: "saved-views-toggle",
+            },
+            TriSurfaceControlInventoryRow {
+                surface: "search",
+                browser_route: "/search",
+                control_family: "alert-control",
+                control_key: "search-alerts-panel",
+                mapping_kind: "api-route",
+                target: "GET /api/search/alerts; POST /api/search/alerts; PUT /api/search/alerts/:id; DELETE /api/search/alerts/:id; POST /api/search/alerts/:id/test",
+                permission_state: "panel disabled without alert permission",
+                evidence: "search-alerts-toggle",
+            },
+            TriSurfaceControlInventoryRow {
+                surface: "search",
+                browser_route: "/search",
+                control_family: "inspector-action",
+                control_key: "toggle-inspector-open-result",
+                mapping_kind: "local-only",
+                target: "inspector_open and selected_result",
+                permission_state: "selection details are redacted by result payload",
+                evidence: "ToggleInspector",
+            },
+            TriSurfaceControlInventoryRow {
+                surface: "search",
+                browser_route: "/search",
+                control_family: "bulk-action",
+                control_key: "multi-select-export-review",
+                mapping_kind: "api-route",
+                target: "POST /api/search/export/review",
+                permission_state: "review denies export when selected records are restricted",
+                evidence: "selected_ids",
+            },
+            TriSurfaceControlInventoryRow {
+                surface: "search",
+                browser_route: "/search",
+                control_family: "refresh-action",
+                control_key: "query-refresh",
+                mapping_kind: "api-route",
+                target: "GET /api/search",
+                permission_state: "safe refresh action for authorized scopes",
+                evidence: "QueryRefresh",
+            },
+            TriSurfaceControlInventoryRow {
+                surface: "dashboard",
+                browser_route: "/dashboard",
+                control_family: "button",
+                control_key: "command-strip-buttons",
+                mapping_kind: "local-only",
+                target: "dashboard_command_strip_commands",
+                permission_state: "buttons compute disabled state before mutation",
+                evidence: "dashboard_command_strip_commands",
+            },
+            TriSurfaceControlInventoryRow {
+                surface: "dashboard",
+                browser_route: "/dashboard",
+                control_family: "link",
+                control_key: "cross-module-drill-in",
+                mapping_kind: "safe-browser-navigation",
+                target: "/loads/:id, /tasks/:id, /documents/:id, /customers/:id, /carriers/:id",
+                permission_state: "redacted and broken links marked disabled",
+                evidence: "dashboard_inspector_drill_in_links",
+            },
+            TriSurfaceControlInventoryRow {
+                surface: "dashboard",
+                browser_route: "/dashboard",
+                control_family: "tab",
+                control_key: "dashboard-sections",
+                mapping_kind: "safe-browser-navigation",
+                target: "/dashboard?section={summary|loads|exceptions|tasks|health|activity}",
+                permission_state: "sections filtered by server response and permission",
+                evidence: "dashboard_section_filter_url",
+            },
+            TriSurfaceControlInventoryRow {
+                surface: "dashboard",
+                browser_route: "/dashboard",
+                control_family: "filter",
+                control_key: "section-filter-toolbar",
+                mapping_kind: "api-route",
+                target: "GET /api/dashboard; GET /api/dashboard/loads; GET /api/dashboard/exceptions; GET /api/dashboard/tasks",
+                permission_state: "server applies dashboard route permissions",
+                evidence: "dashboard_filter_keys",
+            },
+            TriSurfaceControlInventoryRow {
+                surface: "dashboard",
+                browser_route: "/dashboard",
+                control_family: "export-control",
+                control_key: "dashboard-export-review",
+                mapping_kind: "api-route",
+                target: "GET /api/dashboard/export; POST /api/dashboard/export/review",
+                permission_state: "disabled without exportable records or permission",
+                evidence: "dashboard_export_query_keys",
+            },
+            TriSurfaceControlInventoryRow {
+                surface: "dashboard",
+                browser_route: "/dashboard",
+                control_family: "saved-view-control",
+                control_key: "dashboard-layouts",
+                mapping_kind: "api-route",
+                target: "GET /api/dashboard/layouts; POST /api/dashboard/layouts; PUT /api/dashboard/layouts/:layout_id; DELETE /api/dashboard/layouts/:layout_id",
+                permission_state: "layout mutations use dashboard permission registry",
+                evidence: "DASHBOARD_LAYOUTS_ROUTE",
+            },
+            TriSurfaceControlInventoryRow {
+                surface: "dashboard",
+                browser_route: "/dashboard",
+                control_family: "alert-control",
+                control_key: "dashboard-alert-rules",
+                mapping_kind: "api-route",
+                target: "GET /api/dashboard/alert-rules; POST /api/dashboard/alert-rules; POST /api/dashboard/alert-rules/evaluate",
+                permission_state: "alert actions are validated and permission checked",
+                evidence: "dashboard_alert_rule_payload",
+            },
+            TriSurfaceControlInventoryRow {
+                surface: "dashboard",
+                browser_route: "/dashboard",
+                control_family: "inspector-action",
+                control_key: "dashboard-inspector-actions",
+                mapping_kind: "api-route",
+                target: "POST /api/dashboard/actions/create-task; POST /api/dashboard/actions/assign; POST /api/dashboard/actions/status; POST /api/dashboard/actions/pin; POST /api/dashboard/actions/correction; POST /api/dashboard/actions/root-cause; POST /api/dashboard/actions/escalate; POST /api/dashboard/actions/shift-handoff; POST /api/dashboard/actions/push-loadboard; POST /api/dashboard/manager-notes",
+                permission_state: "actions rendered disabled or hidden unless permitted",
+                evidence: "dashboard_inspector_action_controls",
+            },
+            TriSurfaceControlInventoryRow {
+                surface: "dashboard",
+                browser_route: "/dashboard",
+                control_family: "bulk-action",
+                control_key: "dashboard-bulk-preview-confirm",
+                mapping_kind: "api-route",
+                target: "POST /api/dashboard/bulk/review; POST /api/dashboard/bulk",
+                permission_state: "preview is required before confirmed bulk mutation",
+                evidence: "dashboard_bulk_review",
+            },
+            TriSurfaceControlInventoryRow {
+                surface: "dashboard",
+                browser_route: "/dashboard",
+                control_family: "refresh-action",
+                control_key: "dashboard-refresh",
+                mapping_kind: "api-route",
+                target: "POST /api/dashboard/refresh",
+                permission_state: "safe refresh uses route permission registry",
+                evidence: "DASHBOARD_REFRESH_ROUTE",
+            },
+        ]
+    }
+
+    fn tri_surface_required_control_families() -> [&'static str; 10] {
+        [
+            "button",
+            "link",
+            "tab",
+            "filter",
+            "export-control",
+            "saved-view-control",
+            "alert-control",
+            "inspector-action",
+            "bulk-action",
+            "refresh-action",
+        ]
+    }
+
+    fn tri_surface_row_has_valid_mapping(row: &TriSurfaceControlInventoryRow) -> bool {
+        matches!(
+            row.mapping_kind,
+            "api-route" | "safe-browser-navigation" | "local-only" | "permission-disabled"
+        ) && !row.target.trim().is_empty()
+            && !row.permission_state.trim().is_empty()
+            && !row.evidence.trim().is_empty()
+            && row.browser_route.starts_with('/')
+    }
+
+    #[test]
+    fn operations_tri_surface_button_route_inventory_covers_visible_control_families() {
+        let operations_source = include_str!("operations.rs");
+        let search_source = include_str!("search.rs");
+        let dashboard_source = include_str!("dashboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let inventory_docs =
+            include_str!("../../../docs/operations-tri-surface-button-route-inventory.md");
+        let rows = tri_surface_control_inventory_rows();
+
+        for surface in ["command-center", "search", "dashboard"] {
+            for family in tri_surface_required_control_families() {
+                assert!(
+                    rows.iter()
+                        .any(|row| row.surface == surface && row.control_family == family),
+                    "missing {surface} {family} inventory row"
+                );
+            }
+        }
+
+        for row in &rows {
+            assert!(
+                tri_surface_row_has_valid_mapping(row),
+                "invalid inventory mapping for {} {}",
+                row.surface,
+                row.control_key
+            );
+            assert!(
+                inventory_docs.contains(row.control_key),
+                "inventory docs missing control key {}",
+                row.control_key
+            );
+            assert!(
+                inventory_docs.contains(row.target),
+                "inventory docs missing target {}",
+                row.target
+            );
+        }
+
+        for required_source_marker in [
+            "operations_export_control_view",
+            "operations_workflow_control_view",
+            "command-center-saved-view-toolbar",
+            "SearchShortcutAction",
+            "saved-views-toggle",
+            "search-alerts-toggle",
+            "dashboard_command_strip_commands",
+            "dashboard_inspector_action_controls",
+            "dashboard_bulk_review",
+        ] {
+            assert!(
+                operations_source.contains(required_source_marker)
+                    || search_source.contains(required_source_marker)
+                    || dashboard_source.contains(required_source_marker),
+                "missing tri-surface source marker {required_source_marker}"
+            );
+        }
+
+        for required_route in [
+            "GET /api/operations/command-center",
+            "POST /api/operations/exports",
+            "POST /api/operations/bulk-review",
+            "GET /api/operations/saved-views",
+            "GET /api/search",
+            "POST /api/search/open",
+            "GET /api/search/export",
+            "POST /api/search/export/review",
+            "GET /api/search/views",
+            "GET /api/search/alerts",
+            "GET /api/dashboard",
+            "POST /api/dashboard/refresh",
+            "GET /api/dashboard/export",
+            "POST /api/dashboard/export/review",
+            "POST /api/dashboard/bulk/review",
+            "POST /api/dashboard/actions/correction",
+        ] {
+            assert!(
+                route_docs.contains(required_route),
+                "route docs missing tri-surface route {required_route}"
+            );
+            assert!(
+                inventory_docs.contains(required_route),
+                "inventory docs missing tri-surface route {required_route}"
+            );
+        }
+
+        assert!(route_docs.contains("operations_tri_surface_button_route_inventory"));
+        assert!(route_docs.contains("docs/operations-tri-surface-button-route-inventory.md"));
+        assert!(inventory_docs.contains("No backend route was added"));
+        assert!(inventory_docs
+            .contains("No build, push, deploy, or IBM action is part of this inventory"));
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct TriSurfaceNavigationCleanupRow {
+        surface: &'static str,
+        control_key: &'static str,
+        visible_control: &'static str,
+        navigation_kind: &'static str,
+        safe_target: &'static str,
+        operator_copy: &'static str,
+        disabled_state: &'static str,
+        source_marker: &'static str,
+    }
+
+    fn tri_surface_navigation_cleanup_rows() -> Vec<TriSurfaceNavigationCleanupRow> {
+        vec![
+            TriSurfaceNavigationCleanupRow {
+                surface: "command-center",
+                control_key: "command-center-related-record-link",
+                visible_control: "related record link",
+                navigation_kind: "browser-route",
+                safe_target: "/loads/:id",
+                operator_copy: "Open source",
+                disabled_state: "Restricted records render without href",
+                source_marker: "command_center_is_browser_route",
+            },
+            TriSurfaceNavigationCleanupRow {
+                surface: "command-center",
+                control_key: "command-center-audit-export-download",
+                visible_control: "audit export action",
+                navigation_kind: "safe-download",
+                safe_target: "GET /api/operations/command-center/:item_id/audit/export",
+                operator_copy: "Download audit",
+                disabled_state: "Export action hidden unless export_permitted",
+                source_marker: "export_permitted",
+            },
+            TriSurfaceNavigationCleanupRow {
+                surface: "command-center",
+                control_key: "command-center-workflow-api-action",
+                visible_control: "workflow route action",
+                navigation_kind: "api-action-button",
+                safe_target: "POST /api/operations/bulk-review",
+                operator_copy: "Review selected work",
+                disabled_state: "Disabled until records and permission are present",
+                source_marker: "operations_workflow_control_view",
+            },
+            TriSurfaceNavigationCleanupRow {
+                surface: "search",
+                control_key: "search-result-open-action",
+                visible_control: "selected result open action",
+                navigation_kind: "api-action-button",
+                safe_target: "POST /api/search/open",
+                operator_copy: "Open selected",
+                disabled_state: "Disabled when selected result is restricted",
+                source_marker: "OpenSelected",
+            },
+            TriSurfaceNavigationCleanupRow {
+                surface: "search",
+                control_key: "search-scope-navigation",
+                visible_control: "scope tab",
+                navigation_kind: "browser-route",
+                safe_target: "/search?scope=loads",
+                operator_copy: "Loads",
+                disabled_state: "Disabled by can_use_scope when permission is missing",
+                source_marker: "Search scopes",
+            },
+            TriSurfaceNavigationCleanupRow {
+                surface: "search",
+                control_key: "search-export-download",
+                visible_control: "export download action",
+                navigation_kind: "safe-download",
+                safe_target: "GET /api/search/export",
+                operator_copy: "Export",
+                disabled_state: "Disabled without export permission or review confirmation",
+                source_marker: "ExportReviewAction",
+            },
+            TriSurfaceNavigationCleanupRow {
+                surface: "dashboard",
+                control_key: "dashboard-drill-in-link",
+                visible_control: "drill-in link",
+                navigation_kind: "browser-route",
+                safe_target: "/loads/:id",
+                operator_copy: "Open",
+                disabled_state: "Redacted or broken links render disabled",
+                source_marker: "dashboard_safe_href",
+            },
+            TriSurfaceNavigationCleanupRow {
+                surface: "dashboard",
+                control_key: "dashboard-inspector-api-action",
+                visible_control: "inspector action",
+                navigation_kind: "api-action-button",
+                safe_target: "POST /api/dashboard/actions/create-task",
+                operator_copy: "Create task",
+                disabled_state: "Rendered only when dashboard_inspector_action_controls permits it",
+                source_marker: "dashboard_inspector_action_controls",
+            },
+            TriSurfaceNavigationCleanupRow {
+                surface: "dashboard",
+                control_key: "dashboard-export-download",
+                visible_control: "export download action",
+                navigation_kind: "safe-download",
+                safe_target: "GET /api/dashboard/export",
+                operator_copy: "Export",
+                disabled_state: "Disabled without exportable records or permission",
+                source_marker: "dashboard_export_url_for_query",
+            },
+        ]
+    }
+
+    fn tri_surface_navigation_row_is_safe(row: &TriSurfaceNavigationCleanupRow) -> bool {
+        let valid_kind = matches!(
+            row.navigation_kind,
+            "browser-route" | "safe-download" | "api-action-button" | "local-state"
+        );
+        let target_is_valid = match row.navigation_kind {
+            "browser-route" => {
+                row.safe_target.starts_with('/') && !row.safe_target.starts_with("/api/")
+            }
+            "safe-download" => row.safe_target.starts_with("GET /api/"),
+            "api-action-button" => {
+                row.safe_target.starts_with("POST /api/")
+                    || row.safe_target.starts_with("PUT /api/")
+                    || row.safe_target.starts_with("PATCH /api/")
+                    || row.safe_target.starts_with("DELETE /api/")
+            }
+            "local-state" => !row.safe_target.starts_with("/api/"),
+            _ => false,
+        };
+
+        valid_kind
+            && target_is_valid
+            && !row.operator_copy.contains("/api/")
+            && !row.operator_copy.contains("POST ")
+            && !row.operator_copy.contains("GET ")
+            && !row.disabled_state.trim().is_empty()
+            && !row.source_marker.trim().is_empty()
+    }
+
+    #[test]
+    fn operations_tri_surface_navigation_cleanup_blocks_raw_api_links_and_debug_copy() {
+        let operations_source = include_str!("operations.rs");
+        let search_source = include_str!("search.rs");
+        let dashboard_source = include_str!("dashboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let cleanup_docs =
+            include_str!("../../../docs/operations-tri-surface-navigation-raw-link-cleanup.md");
+        let rows = tri_surface_navigation_cleanup_rows();
+
+        for surface in ["command-center", "search", "dashboard"] {
+            assert!(
+                rows.iter().any(|row| row.surface == surface),
+                "missing navigation cleanup row for {surface}"
+            );
+        }
+
+        for kind in ["browser-route", "safe-download", "api-action-button"] {
+            assert!(
+                rows.iter().any(|row| row.navigation_kind == kind),
+                "missing navigation cleanup kind {kind}"
+            );
+        }
+
+        for row in &rows {
+            assert!(
+                tri_surface_navigation_row_is_safe(row),
+                "unsafe navigation cleanup mapping for {} {}",
+                row.surface,
+                row.control_key
+            );
+            assert!(
+                cleanup_docs.contains(row.control_key),
+                "cleanup docs missing control key {}",
+                row.control_key
+            );
+            assert!(
+                cleanup_docs.contains(row.safe_target),
+                "cleanup docs missing safe target {}",
+                row.safe_target
+            );
+            assert!(
+                cleanup_docs.contains(row.operator_copy),
+                "cleanup docs missing operator copy {}",
+                row.operator_copy
+            );
+            assert!(
+                operations_source.contains(row.source_marker)
+                    || search_source.contains(row.source_marker)
+                    || dashboard_source.contains(row.source_marker),
+                "missing source marker {}",
+                row.source_marker
+            );
+        }
+
+        for forbidden_copy in [
+            "raw /api links in anchors",
+            "mutation URLs in cards",
+            "internal enum values",
+            "SQL labels",
+            "provider payload labels",
+            "debug copy",
+        ] {
+            assert!(
+                cleanup_docs.contains(forbidden_copy),
+                "cleanup docs missing forbidden copy rule {forbidden_copy}"
+            );
+        }
+
+        assert!(operations_source.contains("!command_center_is_browser_route"));
+        assert!(dashboard_source.contains("!href.starts_with(\"/api/\")"));
+        assert!(route_docs.contains("operations_tri_surface_navigation_raw_link_cleanup"));
+        assert!(route_docs.contains("docs/operations-tri-surface-navigation-raw-link-cleanup.md"));
+        assert!(cleanup_docs.contains("No backend route was added"));
+        assert!(
+            cleanup_docs.contains("No build, push, deploy, or IBM action is part of this cleanup")
+        );
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct TriSurfaceApiFailureMatrixRow {
+        surface: &'static str,
+        workflow: &'static str,
+        route_family: &'static str,
+        success_evidence: &'static str,
+        loading_evidence: &'static str,
+        empty_evidence: &'static str,
+        degraded_evidence: &'static str,
+        unauthorized_evidence: &'static str,
+        forbidden_evidence: &'static str,
+        rate_limited_evidence: &'static str,
+        validation_failure_evidence: &'static str,
+        server_failure_evidence: &'static str,
+        unavailable_evidence: &'static str,
+        retry_evidence: &'static str,
+        permission_denial_evidence: &'static str,
+        no_blank_screen_evidence: &'static str,
+    }
+
+    fn tri_surface_api_failure_matrix_rows() -> Vec<TriSurfaceApiFailureMatrixRow> {
+        vec![
+            TriSurfaceApiFailureMatrixRow {
+                surface: "command-center",
+                workflow: "tab load and refresh",
+                route_family: "GET /api/operations/command-center",
+                success_evidence: "CommandCenterResponse",
+                loading_evidence: "Loading",
+                empty_evidence: "No selection",
+                degraded_evidence: "command_center_freshness_label(\"degraded\")",
+                unauthorized_evidence: "operations-state-denied",
+                forbidden_evidence: "operations-state-denied",
+                rate_limited_evidence: "Retry after refresh or route recovery.",
+                validation_failure_evidence: "Command center unavailable",
+                server_failure_evidence: "Command center unavailable",
+                unavailable_evidence: "Freshness unavailable.",
+                retry_evidence: "refresh_pending",
+                permission_denial_evidence: "Permission hidden",
+                no_blank_screen_evidence: "operations-state-standard",
+            },
+            TriSurfaceApiFailureMatrixRow {
+                surface: "command-center",
+                workflow: "export, inspector, saved-view, alert, and bulk workflows",
+                route_family: "POST /api/operations/exports; GET /api/operations/saved-views; GET /api/operations/observability; GET /api/operations/activity; GET /api/operations/command-center/:item_id/permitted-actions; POST /api/operations/bulk-review",
+                success_evidence: "operations_export_control_view",
+                loading_evidence: "Checking source freshness.",
+                empty_evidence: "empty production copy",
+                degraded_evidence: "operations-state-degraded",
+                unauthorized_evidence: "operations_bulk_review_not_permitted",
+                forbidden_evidence: "operations_workflow_control_hidden",
+                rate_limited_evidence: "operations_command_center_request_update_rate_limited",
+                validation_failure_evidence: "operations_bulk_review_validation_failed",
+                server_failure_evidence: "Route unavailable.",
+                unavailable_evidence: "operations_workflow_unavailable_reason",
+                retry_evidence: "retry_available",
+                permission_denial_evidence: "not_permitted",
+                no_blank_screen_evidence: "operations-inspector",
+            },
+            TriSurfaceApiFailureMatrixRow {
+                surface: "search",
+                workflow: "tab load, refresh, inspector, saved-view, alert, health, recent, and export workflows",
+                route_family: "GET /api/search; POST /api/search/open; GET /api/search/export; POST /api/search/export/review; GET /api/search/views; POST /api/search/views; PUT /api/search/views/:id; POST /api/search/views/:id/apply; POST /api/search/views/:id/reset; DELETE /api/search/views/:id; GET /api/search/alerts; POST /api/search/alerts; PUT /api/search/alerts/:id; DELETE /api/search/alerts/:id; POST /api/search/alerts/:id/test; GET /api/search/health; GET /api/search/recent",
+                success_evidence: "SearchResultsResponse",
+                loading_evidence: "Searching",
+                empty_evidence: "search_empty_state",
+                degraded_evidence: "search_health_state_label(\"delayed\")",
+                unauthorized_evidence: "authentication_required",
+                forbidden_evidence: "forbidden",
+                rate_limited_evidence: "export_error_message(429",
+                validation_failure_evidence: "invalid_query",
+                server_failure_evidence: "Search unavailable",
+                unavailable_evidence: "panel_error_message",
+                retry_evidence: "SearchShortcutAction::Retry",
+                permission_denial_evidence: "can_use_scope",
+                no_blank_screen_evidence: "search-stack",
+            },
+            TriSurfaceApiFailureMatrixRow {
+                surface: "dashboard",
+                workflow: "tab load, refresh, export, inspector, saved-view, alert, and action workflows",
+                route_family: "GET /api/dashboard; GET /api/dashboard/loads; GET /api/dashboard/exceptions; GET /api/dashboard/tasks; POST /api/dashboard/refresh; GET /api/dashboard/export; POST /api/dashboard/export/review; GET /api/dashboard/layouts; POST /api/dashboard/layouts; GET /api/dashboard/alert-rules; POST /api/dashboard/alert-rules; POST /api/dashboard/alert-rules/evaluate; GET /api/dashboard/records/:record_kind/:record_id; POST /api/dashboard/actions/create-task; POST /api/dashboard/bulk/review; POST /api/dashboard/bulk",
+                success_evidence: "DashboardDataState",
+                loading_evidence: "dashboard_loading",
+                empty_evidence: "DashboardDataState::empty",
+                degraded_evidence: "dashboard-route-family-degraded",
+                unauthorized_evidence: "response.status() == 401",
+                forbidden_evidence: "response.status() == 403",
+                rate_limited_evidence: "Action unavailable",
+                validation_failure_evidence: "Record unavailable",
+                server_failure_evidence: "dashboard_unavailable_errors",
+                unavailable_evidence: "DashboardRouteFailureState::Unavailable",
+                retry_evidence: "dashboard_route_failure_retry_href",
+                permission_denial_evidence: "Permission hidden",
+                no_blank_screen_evidence: "dashboard-route-failure-map",
+            },
+        ]
+    }
+
+    fn tri_surface_required_failure_states() -> [&'static str; 10] {
+        [
+            "success",
+            "loading",
+            "empty",
+            "degraded",
+            "unauthorized",
+            "forbidden",
+            "rate-limited",
+            "validation failure",
+            "server failure",
+            "unavailable",
+        ]
+    }
+
+    fn tri_surface_failure_matrix_row_is_complete(row: &TriSurfaceApiFailureMatrixRow) -> bool {
+        [
+            row.success_evidence,
+            row.loading_evidence,
+            row.empty_evidence,
+            row.degraded_evidence,
+            row.unauthorized_evidence,
+            row.forbidden_evidence,
+            row.rate_limited_evidence,
+            row.validation_failure_evidence,
+            row.server_failure_evidence,
+            row.unavailable_evidence,
+            row.retry_evidence,
+            row.permission_denial_evidence,
+            row.no_blank_screen_evidence,
+        ]
+        .iter()
+        .all(|value| !value.trim().is_empty())
+            && row.route_family.contains("/api/")
+    }
+
+    #[test]
+    fn operations_tri_surface_api_failure_matrix_covers_routes_states_and_safe_copy() {
+        let operations_source = include_str!("operations.rs");
+        let search_source = include_str!("search.rs");
+        let dashboard_source = include_str!("dashboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let matrix_docs =
+            include_str!("../../../docs/operations-tri-surface-api-failure-matrix.md");
+        let rows = tri_surface_api_failure_matrix_rows();
+
+        for surface in ["command-center", "search", "dashboard"] {
+            assert!(
+                rows.iter().any(|row| row.surface == surface),
+                "missing API failure matrix surface {surface}"
+            );
+        }
+
+        for state in tri_surface_required_failure_states() {
+            assert!(
+                matrix_docs.contains(state),
+                "matrix docs missing required failure state {state}"
+            );
+        }
+
+        for row in &rows {
+            assert!(
+                tri_surface_failure_matrix_row_is_complete(row),
+                "incomplete API failure matrix row for {} {}",
+                row.surface,
+                row.workflow
+            );
+            assert!(
+                matrix_docs.contains(row.workflow),
+                "matrix docs missing workflow {}",
+                row.workflow
+            );
+            assert!(
+                matrix_docs.contains(row.route_family),
+                "matrix docs missing route family {}",
+                row.route_family
+            );
+            assert!(
+                operations_source.contains(row.success_evidence)
+                    || search_source.contains(row.success_evidence)
+                    || dashboard_source.contains(row.success_evidence),
+                "missing success evidence {}",
+                row.success_evidence
+            );
+            assert!(
+                operations_source.contains(row.retry_evidence)
+                    || search_source.contains(row.retry_evidence)
+                    || dashboard_source.contains(row.retry_evidence),
+                "missing retry evidence {}",
+                row.retry_evidence
+            );
+            assert!(
+                operations_source.contains(row.no_blank_screen_evidence)
+                    || search_source.contains(row.no_blank_screen_evidence)
+                    || dashboard_source.contains(row.no_blank_screen_evidence),
+                "missing no-blank-screen evidence {}",
+                row.no_blank_screen_evidence
+            );
+        }
+
+        for forbidden in [
+            "stack traces",
+            "database errors",
+            "provider payloads",
+            "credentials",
+            "tokens",
+            "cookies",
+            "authorization headers",
+            "raw correlation internals",
+        ] {
+            assert!(
+                matrix_docs.contains(forbidden),
+                "matrix docs missing leak prevention term {forbidden}"
+            );
+        }
+
+        for required_route in [
+            "GET /api/operations/command-center",
+            "POST /api/operations/exports",
+            "GET /api/search",
+            "POST /api/search/open",
+            "GET /api/dashboard",
+            "POST /api/dashboard/refresh",
+            "GET /api/dashboard/export",
+            "POST /api/dashboard/bulk/review",
+        ] {
+            assert!(route_docs.contains(required_route));
+            assert!(matrix_docs.contains(required_route));
+        }
+
+        assert!(route_docs.contains("operations_tri_surface_api_failure_matrix"));
+        assert!(route_docs.contains("docs/operations-tri-surface-api-failure-matrix.md"));
+        assert!(matrix_docs.contains("No backend route was added"));
+        assert!(
+            matrix_docs.contains("No build, push, deploy, or IBM action is part of this matrix")
+        );
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct TriSurfaceRouteDocumentationDriftRow {
+        surface: &'static str,
+        browser_route: &'static str,
+        route_family: &'static str,
+        route_class: &'static str,
+        backend_marker: &'static str,
+        frontend_marker: &'static str,
+        smoke_marker: &'static str,
+        required_contracts: &'static [&'static str],
+    }
+
+    fn tri_surface_route_documentation_drift_rows() -> Vec<TriSurfaceRouteDocumentationDriftRow> {
+        vec![
+            TriSurfaceRouteDocumentationDriftRow {
+                surface: "command-center",
+                browser_route: "/operations",
+                route_family: "GET /api/operations/command-center",
+                route_class: "tab-load-refresh",
+                backend_marker: "GET /api/operations/command-center",
+                frontend_marker: "GET /api/operations/command-center",
+                smoke_marker: "GET /api/operations/command-center",
+                required_contracts: &["permission", "redaction", "stable errors"],
+            },
+            TriSurfaceRouteDocumentationDriftRow {
+                surface: "command-center",
+                browser_route: "/operations",
+                route_family: "POST /api/operations/exports",
+                route_class: "export",
+                backend_marker: "POST /api/operations/exports",
+                frontend_marker: "POST /api/operations/exports",
+                smoke_marker: "POST /api/operations/exports",
+                required_contracts: &["permission", "idempotency", "redaction", "audit"],
+            },
+            TriSurfaceRouteDocumentationDriftRow {
+                surface: "command-center",
+                browser_route: "/operations",
+                route_family: "GET /api/operations/command-center/:item_id/permitted-actions",
+                route_class: "inspector-hydration",
+                backend_marker: "GET /api/operations/command-center/:item_id/permitted-actions",
+                frontend_marker: "permitted-actions",
+                smoke_marker: "GET /api/operations/command-center/:item_id/permitted-actions",
+                required_contracts: &["permission", "redaction", "stable errors"],
+            },
+            TriSurfaceRouteDocumentationDriftRow {
+                surface: "search",
+                browser_route: "/search",
+                route_family: "GET /api/search",
+                route_class: "tab-load-refresh",
+                backend_marker: "GET /api/search",
+                frontend_marker: "Request::get(&url)",
+                smoke_marker: "GET /api/search",
+                required_contracts: &["permission", "redaction", "stable errors"],
+            },
+            TriSurfaceRouteDocumentationDriftRow {
+                surface: "search",
+                browser_route: "/search",
+                route_family: "POST /api/search/open",
+                route_class: "inspector-action",
+                backend_marker: "POST /api/search/open",
+                frontend_marker: "POST /api/search/open",
+                smoke_marker: "POST /api/search/open",
+                required_contracts: &["permission", "redaction", "audit"],
+            },
+            TriSurfaceRouteDocumentationDriftRow {
+                surface: "search",
+                browser_route: "/search",
+                route_family: "GET /api/search/export",
+                route_class: "export",
+                backend_marker: "GET /api/search/export",
+                frontend_marker: "GET /api/search/export",
+                smoke_marker: "GET /api/search/export",
+                required_contracts: &["permission", "redaction", "audit"],
+            },
+            TriSurfaceRouteDocumentationDriftRow {
+                surface: "search",
+                browser_route: "/search",
+                route_family: "GET /api/search/views",
+                route_class: "saved-views",
+                backend_marker: "GET  /api/search/views",
+                frontend_marker: "GET /api/search/views",
+                smoke_marker: "GET /api/search/views",
+                required_contracts: &["permission", "stable errors"],
+            },
+            TriSurfaceRouteDocumentationDriftRow {
+                surface: "search",
+                browser_route: "/search",
+                route_family: "GET /api/search/alerts",
+                route_class: "alerts",
+                backend_marker: "GET  /api/search/alerts",
+                frontend_marker: "GET /api/search/alerts",
+                smoke_marker: "GET /api/search/alerts",
+                required_contracts: &["permission", "stable errors"],
+            },
+            TriSurfaceRouteDocumentationDriftRow {
+                surface: "dashboard",
+                browser_route: "/dashboard",
+                route_family: "GET /api/dashboard",
+                route_class: "tab-load-refresh",
+                backend_marker: "GET /api/dashboard",
+                frontend_marker: "DASHBOARD_DATA_ROUTE",
+                smoke_marker: "GET /api/dashboard",
+                required_contracts: &["permission", "redaction", "stable errors"],
+            },
+            TriSurfaceRouteDocumentationDriftRow {
+                surface: "dashboard",
+                browser_route: "/dashboard",
+                route_family: "POST /api/dashboard/refresh",
+                route_class: "refresh",
+                backend_marker: "POST /api/dashboard/refresh",
+                frontend_marker: "POST /api/dashboard/refresh",
+                smoke_marker: "POST /api/dashboard/refresh",
+                required_contracts: &["permission", "csrf", "idempotency", "audit"],
+            },
+            TriSurfaceRouteDocumentationDriftRow {
+                surface: "dashboard",
+                browser_route: "/dashboard",
+                route_family: "GET /api/dashboard/layouts",
+                route_class: "layouts",
+                backend_marker: "GET /api/dashboard/layouts",
+                frontend_marker: "GET /api/dashboard/layouts",
+                smoke_marker: "GET /api/dashboard/layouts",
+                required_contracts: &["permission", "stable errors"],
+            },
+            TriSurfaceRouteDocumentationDriftRow {
+                surface: "dashboard",
+                browser_route: "/dashboard",
+                route_family: "GET /api/dashboard/alert-rules",
+                route_class: "alerts",
+                backend_marker: "GET /api/dashboard/alert-rules",
+                frontend_marker: "GET /api/dashboard/alert-rules",
+                smoke_marker: "GET /api/dashboard/alert-rules",
+                required_contracts: &["permission", "redaction", "stable errors"],
+            },
+            TriSurfaceRouteDocumentationDriftRow {
+                surface: "dashboard",
+                browser_route: "/dashboard",
+                route_family: "GET /api/dashboard/records/:record_kind/:record_id",
+                route_class: "inspector-hydration",
+                backend_marker: "GET /api/dashboard/records/:record_kind/:record_id",
+                frontend_marker: "dashboard_record_route",
+                smoke_marker: "GET /api/dashboard/records/:record_kind/:record_id",
+                required_contracts: &["permission", "redaction", "stable errors"],
+            },
+            TriSurfaceRouteDocumentationDriftRow {
+                surface: "dashboard",
+                browser_route: "/dashboard",
+                route_family: "POST /api/dashboard/bulk/review",
+                route_class: "bulk-action",
+                backend_marker: "POST /api/dashboard/bulk/review",
+                frontend_marker: "POST /api/dashboard/bulk/review",
+                smoke_marker: "POST /api/dashboard/bulk/review",
+                required_contracts: &["permission", "csrf", "idempotency", "audit"],
+            },
+        ]
+    }
+
+    fn tri_surface_drift_required_route_classes() -> [&'static str; 8] {
+        [
+            "tab-load-refresh",
+            "export",
+            "saved-views",
+            "alerts",
+            "preferences",
+            "layouts",
+            "bulk-action",
+            "inspector-hydration",
+        ]
+    }
+
+    #[test]
+    fn operations_tri_surface_route_documentation_drift_gate_covers_sources_smoke_and_docs() {
+        let operations_source = include_str!("operations.rs");
+        let search_source = include_str!("search.rs");
+        let dashboard_source = include_str!("dashboard.rs");
+        let backend_operations = include_str!("../../../backend/src/api/operations.rs");
+        let backend_search = include_str!("../../../backend/src/api/search.rs");
+        let backend_dashboard = include_str!("../../../backend/src/api/dashboard.rs");
+        let operations_smoke = include_str!("../../../e2e/operations_post_deploy_smoke.spec.ts");
+        let search_smoke = include_str!("../../../e2e/search_post_deploy_smoke.spec.ts");
+        let dashboard_smoke = include_str!("../../../e2e/dashboard_post_deploy_smoke.spec.ts");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let drift_docs =
+            include_str!("../../../docs/operations-tri-surface-route-documentation-drift-gate.md");
+        let rows = tri_surface_route_documentation_drift_rows();
+
+        for surface in ["command-center", "search", "dashboard"] {
+            assert!(
+                rows.iter().any(|row| row.surface == surface),
+                "missing route drift surface {surface}"
+            );
+        }
+
+        for class in tri_surface_drift_required_route_classes() {
+            assert!(
+                drift_docs.contains(class),
+                "drift gate docs missing route class {class}"
+            );
+        }
+
+        for row in &rows {
+            assert!(drift_docs.contains(row.browser_route));
+            assert!(
+                route_docs.contains(row.route_family),
+                "apiroutes missing drift-gated route {}",
+                row.route_family
+            );
+            assert!(
+                drift_docs.contains(row.route_family),
+                "drift docs missing route {}",
+                row.route_family
+            );
+            assert!(
+                backend_operations.contains(row.backend_marker)
+                    || backend_search.contains(row.backend_marker)
+                    || backend_dashboard.contains(row.backend_marker),
+                "backend marker missing {}",
+                row.backend_marker
+            );
+            assert!(
+                operations_source.contains(row.frontend_marker)
+                    || search_source.contains(row.frontend_marker)
+                    || dashboard_source.contains(row.frontend_marker),
+                "frontend marker missing {}",
+                row.frontend_marker
+            );
+            assert!(
+                operations_smoke.contains(row.smoke_marker)
+                    || search_smoke.contains(row.smoke_marker)
+                    || dashboard_smoke.contains(row.smoke_marker),
+                "smoke marker missing {}",
+                row.smoke_marker
+            );
+            for contract in row.required_contracts {
+                assert!(
+                    drift_docs.contains(contract),
+                    "drift docs missing contract {contract} for {}",
+                    row.route_family
+                );
+            }
+        }
+
+        for blocker in [
+            "undocumented implemented route",
+            "stale documented route",
+            "frontend call missing smoke coverage",
+            "method mismatch",
+            "permission mismatch",
+            "idempotency mismatch",
+            "CSRF mismatch",
+            "redaction mismatch",
+            "audit mismatch",
+        ] {
+            assert!(
+                drift_docs.contains(blocker),
+                "drift docs missing release blocker {blocker}"
+            );
+        }
+
+        assert!(route_docs.contains("operations_tri_surface_route_documentation_drift_gate"));
+        assert!(
+            route_docs.contains("docs/operations-tri-surface-route-documentation-drift-gate.md")
+        );
+        assert!(drift_docs.contains("No backend route was added"));
+        assert!(drift_docs.contains("No build, push, deploy, or IBM action is part of this gate"));
     }
 }

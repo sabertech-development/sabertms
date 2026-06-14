@@ -19,6 +19,18 @@ pub struct DashboardResponse {
     #[serde(default)]
     pub activity: Vec<DashboardActivity>,
     #[serde(default)]
+    pub alert_rules: Vec<DashboardAlertRule>,
+    #[serde(default)]
+    pub forecast: Vec<DashboardForecastPanel>,
+    #[serde(default)]
+    pub panel_freshness: Vec<DashboardPanelFreshness>,
+    #[serde(default)]
+    pub latest_action_outcomes: Vec<DashboardActionOutcome>,
+    #[serde(default)]
+    pub pinned_critical_work: Vec<DashboardPinnedCriticalWork>,
+    #[serde(default)]
+    pub manager_notes: Vec<DashboardManagerNote>,
+    #[serde(default)]
     pub preferences: DashboardPreferences,
     #[serde(default)]
     pub bulk: Option<DashboardBulkResponse>,
@@ -43,7 +55,51 @@ pub struct DashboardSummary {
     #[serde(default)]
     pub overdue_tasks: i64,
     #[serde(default)]
+    pub forecast_risk_count: i64,
+    #[serde(default)]
+    pub forecast_risk_state: Option<String>,
+    #[serde(default)]
     pub last_refreshed_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DashboardForecastPanel {
+    #[serde(default)]
+    pub operating_window: Option<String>,
+    #[serde(default)]
+    pub window_start_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub window_end_at: Option<DateTime<Utc>>,
+    pub window_hours: i64,
+    pub pickup_count: i64,
+    pub delivery_count: i64,
+    pub billing_packets: i64,
+    pub tenders: i64,
+    pub document_deadlines: i64,
+    pub tracking_checkins: i64,
+    pub customer_escalations: i64,
+    #[serde(default)]
+    pub overnight_handoffs: i64,
+    pub risk_state: String,
+    #[serde(default)]
+    pub stale_source: bool,
+    #[serde(default)]
+    pub restricted: bool,
+    pub route_target: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DashboardPanelFreshness {
+    pub section: String,
+    pub state: String,
+    #[serde(default)]
+    pub as_of: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub age_seconds: Option<i64>,
+    #[serde(default)]
+    pub route_target: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -61,6 +117,20 @@ pub struct DashboardLoad {
     #[serde(default)]
     pub carrier_id: Option<String>,
     pub carrier: Option<String>,
+    #[serde(default)]
+    pub customer_priority_tier: Option<String>,
+    #[serde(default)]
+    pub customer_sla_minutes: Option<i64>,
+    #[serde(default)]
+    pub customer_priority_score: Option<i64>,
+    #[serde(default)]
+    pub customer_priority_rationale: Option<String>,
+    #[serde(default)]
+    pub revenue_priority: Option<String>,
+    #[serde(default)]
+    pub margin_priority: Option<String>,
+    #[serde(default)]
+    pub contract_priority: Option<String>,
     pub owner: Option<String>,
     pub updated_at: DateTime<Utc>,
     pub route_target: String,
@@ -80,6 +150,82 @@ pub struct DashboardLoad {
     pub tracking_readiness: Vec<DashboardTrackingReadiness>,
     #[serde(default)]
     pub message_indicators: Vec<DashboardMessageIndicator>,
+    #[serde(default)]
+    pub escalation: Option<DashboardEscalation>,
+    #[serde(default)]
+    pub shift_handoff: Option<DashboardShiftHandoff>,
+    #[serde(default)]
+    pub latest_action_outcome: Option<DashboardActionOutcome>,
+    #[serde(default)]
+    pub pinned_critical_work: Option<DashboardPinnedCriticalWork>,
+    #[serde(default)]
+    pub manager_notes: Vec<DashboardManagerNote>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DashboardEscalation {
+    pub escalation_type: String,
+    pub severity: String,
+    pub target_manager_email: String,
+    pub due_at: DateTime<Utc>,
+    pub reason: String,
+    pub audit_reference: String,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DashboardManagerNote {
+    pub note_id: String,
+    pub source_record_kind: String,
+    pub source_record_id: String,
+    pub body: String,
+    pub author_email: String,
+    pub visibility: String,
+    pub redacted: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub audit_reference: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DashboardShiftHandoff {
+    pub handoff_id: String,
+    pub next_shift_owner_email: String,
+    pub handoff_at: DateTime<Utc>,
+    pub notes: String,
+    pub unresolved_risk_acceptance: bool,
+    pub manager_signoff: bool,
+    #[serde(default)]
+    pub blockers: Vec<String>,
+    #[serde(default)]
+    pub stale_work: Vec<String>,
+    #[serde(default)]
+    pub owner_changes: Vec<String>,
+    #[serde(default)]
+    pub open_exceptions: Vec<String>,
+    #[serde(default)]
+    pub failed_integrations: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DashboardAlertRule {
+    pub id: String,
+    pub name: String,
+    pub rule_type: String,
+    pub owner_email: String,
+    pub scope: String,
+    pub threshold: i64,
+    pub schedule: String,
+    pub notification_target: String,
+    #[serde(default)]
+    pub last_run_at: Option<DateTime<Utc>>,
+    pub next_run_at: DateTime<Utc>,
+    #[serde(default)]
+    pub result_count: Option<i64>,
+    pub result_state: String,
+    pub route_target: String,
+    #[serde(default)]
+    pub restricted: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -125,10 +271,22 @@ pub struct DashboardException {
     pub severity: String,
     pub source_record_id: String,
     pub source_record_kind: String,
+    #[serde(default)]
+    pub root_cause: Option<String>,
     pub owner: Option<String>,
     pub status: String,
     pub route_target: String,
     pub updated_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub escalation: Option<DashboardEscalation>,
+    #[serde(default)]
+    pub shift_handoff: Option<DashboardShiftHandoff>,
+    #[serde(default)]
+    pub latest_action_outcome: Option<DashboardActionOutcome>,
+    #[serde(default)]
+    pub pinned_critical_work: Option<DashboardPinnedCriticalWork>,
+    #[serde(default)]
+    pub manager_notes: Vec<DashboardManagerNote>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -154,6 +312,16 @@ pub struct DashboardTask {
     pub updated_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub sla_state: Option<String>,
+    #[serde(default)]
+    pub escalation: Option<DashboardEscalation>,
+    #[serde(default)]
+    pub shift_handoff: Option<DashboardShiftHandoff>,
+    #[serde(default)]
+    pub latest_action_outcome: Option<DashboardActionOutcome>,
+    #[serde(default)]
+    pub pinned_critical_work: Option<DashboardPinnedCriticalWork>,
+    #[serde(default)]
+    pub manager_notes: Vec<DashboardManagerNote>,
     pub route_target: String,
 }
 
@@ -178,8 +346,41 @@ pub struct DashboardActivity {
     pub route_target: Option<String>,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DashboardActionOutcome {
+    pub action: String,
+    #[serde(default)]
+    pub actor: Option<String>,
+    pub occurred_at: DateTime<Utc>,
+    pub result: String,
+    pub affected_count: i64,
+    pub skipped_count: i64,
+    pub failed_count: i64,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub correlation_id: Option<String>,
+    #[serde(default)]
+    pub audit_reference: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DashboardPinnedCriticalWork {
+    pub pin_id: String,
+    pub source_record_kind: String,
+    pub source_record_id: String,
+    pub reason: String,
+    pub owner: String,
+    #[serde(default)]
+    pub expires_at: Option<DateTime<Utc>>,
+    pub audit_reference: String,
+    pub created_at: DateTime<Utc>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DashboardPreferences {
+    #[serde(default)]
+    pub selected_mode: Option<String>,
     #[serde(default)]
     pub layout: Vec<String>,
     #[serde(default)]
@@ -224,6 +425,16 @@ pub struct DashboardWarning {
     pub code: String,
     pub section: Option<String>,
     pub message: String,
+    #[serde(default)]
+    pub route_family: Option<String>,
+    #[serde(default)]
+    pub source_count: Option<i64>,
+    #[serde(default)]
+    pub dashboard_count: Option<i64>,
+    #[serde(default)]
+    pub tolerance: Option<i64>,
+    #[serde(default)]
+    pub correlation_id: Option<String>,
 }
 
 impl DashboardResponse {
@@ -236,6 +447,12 @@ impl DashboardResponse {
             tasks: Vec::new(),
             health: Vec::new(),
             activity: Vec::new(),
+            alert_rules: Vec::new(),
+            forecast: Vec::new(),
+            panel_freshness: Vec::new(),
+            latest_action_outcomes: Vec::new(),
+            pinned_critical_work: Vec::new(),
+            manager_notes: Vec::new(),
             preferences: DashboardPreferences::default(),
             bulk: None,
             next_cursor: None,
@@ -424,6 +641,22 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_preferences_contract_includes_selected_role_mode() {
+        let preferences = DashboardPreferences {
+            selected_mode: Some("tracking".to_string()),
+            layout: vec!["summary".to_string(), "load-console".to_string()],
+            columns: vec!["load".to_string(), "tracking".to_string()],
+            ..DashboardPreferences::default()
+        };
+
+        let value = serde_json::to_value(preferences).unwrap();
+
+        assert_eq!(value["selected_mode"], "tracking");
+        assert_eq!(value["layout"], json!(["summary", "load-console"]));
+        assert_eq!(value["columns"], json!(["load", "tracking"]));
+    }
+
+    #[test]
     fn dashboard_contract_docs_frontend_and_backend_fields_stay_aligned() {
         let frontend =
             include_str!("../../../frontend/src/pages/dashboard.rs").to_ascii_lowercase();
@@ -493,5 +726,119 @@ mod tests {
                 "missing frontend contract field {frontend_field}"
             );
         }
+    }
+
+    #[test]
+    fn dashboard_action_outcome_history_contract_is_safe_and_documented() {
+        let value = json!({
+            "contract_version": "dashboard.v1",
+            "summary": {},
+            "loads": [{
+                "id": "load-1",
+                "load_number": "SBR-1001",
+                "status": "covered",
+                "customer": "Saber Retail",
+                "origin": "Los Angeles, CA",
+                "destination": "Phoenix, AZ",
+                "pickup_at": null,
+                "delivery_at": null,
+                "carrier": null,
+                "owner": "ops@saber.example",
+                "updated_at": "2026-05-23T14:30:00Z",
+                "route_target": "/loads/load-1",
+                "loadboard_source_id": null,
+                "push_status": null,
+                "latest_action_outcome": {
+                    "action": "assign",
+                    "actor": "manager@saber.example",
+                    "occurred_at": "2026-05-23T14:31:00Z",
+                    "result": "success",
+                    "affected_count": 1,
+                    "skipped_count": 0,
+                    "failed_count": 0,
+                    "reason": "Assignment updated",
+                    "correlation_id": "corr-123",
+                    "audit_reference": "search_audit_log"
+                }
+            }],
+            "exceptions": [],
+            "tasks": [],
+            "health": [],
+            "activity": [],
+            "preferences": {}
+        });
+
+        let response: DashboardResponse = serde_json::from_value(value).unwrap();
+        let outcome = response.loads[0].latest_action_outcome.as_ref().unwrap();
+
+        assert_eq!(outcome.action, "assign");
+        assert_eq!(outcome.result, "success");
+        assert_eq!(outcome.affected_count, 1);
+        assert_eq!(outcome.skipped_count, 0);
+        assert_eq!(outcome.failed_count, 0);
+        assert_eq!(outcome.reason.as_deref(), Some("Assignment updated"));
+        assert_eq!(outcome.correlation_id.as_deref(), Some("corr-123"));
+        assert_eq!(outcome.audit_reference.as_deref(), Some("search_audit_log"));
+
+        let serialized = serde_json::to_string(&response).unwrap();
+        for forbidden in [
+            "postgres://",
+            "sqlstate",
+            "stack trace",
+            "bearer ",
+            "password",
+        ] {
+            assert!(!serialized.to_ascii_lowercase().contains(forbidden));
+        }
+        assert!(include_str!("../../../apiroutes.md").contains("latest_action_outcome"));
+    }
+
+    #[test]
+    fn dashboard_pinned_critical_work_contract_is_safe_and_documented() {
+        let value = json!({
+            "contract_version": "dashboard.v1",
+            "summary": {},
+            "loads": [{
+                "id": "load-1",
+                "load_number": "SBR-1001",
+                "status": "covered",
+                "customer": "Saber Retail",
+                "origin": "Los Angeles, CA",
+                "destination": "Phoenix, AZ",
+                "pickup_at": null,
+                "delivery_at": null,
+                "carrier": null,
+                "owner": "ops@saber.example",
+                "updated_at": "2026-05-23T14:30:00Z",
+                "route_target": "/loads/load-1",
+                "loadboard_source_id": null,
+                "push_status": null,
+                "pinned_critical_work": {
+                    "pin_id": "pin-1",
+                    "source_record_kind": "load",
+                    "source_record_id": "load-1",
+                    "reason": "Customer escalation must stay visible",
+                    "owner": "manager@saber.example",
+                    "expires_at": "2026-05-24T14:30:00Z",
+                    "audit_reference": "search_audit_log",
+                    "created_at": "2026-05-23T14:30:00Z"
+                }
+            }],
+            "exceptions": [],
+            "tasks": [],
+            "health": [],
+            "activity": [],
+            "preferences": {}
+        });
+
+        let response: DashboardResponse = serde_json::from_value(value).unwrap();
+        let pin = response.loads[0].pinned_critical_work.as_ref().unwrap();
+
+        assert_eq!(pin.source_record_kind, "load");
+        assert_eq!(pin.reason, "Customer escalation must stay visible");
+        assert_eq!(pin.owner, "manager@saber.example");
+        assert_eq!(pin.audit_reference, "search_audit_log");
+        assert!(pin.expires_at.is_some());
+        assert!(include_str!("../../../apiroutes.md").contains("pinned_critical_work"));
     }
 }

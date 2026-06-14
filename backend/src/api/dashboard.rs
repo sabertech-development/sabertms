@@ -7,7 +7,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post, put},
+    routing::{get, patch, post, put},
     Json, Router,
 };
 use chrono::{DateTime, Datelike, Days, Duration, NaiveDate, NaiveDateTime, NaiveTime, Utc};
@@ -21,11 +21,13 @@ use crate::{
     api::{
         auth::{require_user, AuthUser},
         dashboard_types::{
-            DashboardAccountingReadiness, DashboardActivity, DashboardBulkResponse,
-            DashboardDocumentReadiness, DashboardException, DashboardHealth, DashboardLoad,
-            DashboardMessageIndicator, DashboardPreferences, DashboardResponse,
-            DashboardSavedLayoutContract, DashboardSummary, DashboardTask,
-            DashboardTrackingReadiness, DashboardWarning,
+            DashboardAccountingReadiness, DashboardActionOutcome, DashboardActivity,
+            DashboardAlertRule, DashboardBulkResponse, DashboardDocumentReadiness,
+            DashboardEscalation, DashboardException, DashboardForecastPanel, DashboardHealth,
+            DashboardLoad, DashboardManagerNote, DashboardMessageIndicator,
+            DashboardPanelFreshness, DashboardPinnedCriticalWork, DashboardPreferences,
+            DashboardResponse, DashboardSavedLayoutContract, DashboardShiftHandoff,
+            DashboardSummary, DashboardTask, DashboardTrackingReadiness, DashboardWarning,
         },
         permissions::{
             has_permission, SEARCH_ACCOUNTING, SEARCH_DOCUMENTS, SEARCH_LOADS, SEARCH_READ,
@@ -39,6 +41,8 @@ use crate::{
     state::AppState,
 };
 
+const DASHBOARD_ACTION_OUTCOME_AUDIT_REFERENCE: &str = "search_audit_log";
+
 pub(crate) const DASHBOARD_ROUTE: &str = "/";
 pub(crate) const DASHBOARD_SUMMARY_ROUTE: &str = "/summary";
 pub(crate) const DASHBOARD_LOADS_ROUTE: &str = "/loads";
@@ -46,6 +50,9 @@ pub(crate) const DASHBOARD_EXCEPTIONS_ROUTE: &str = "/exceptions";
 pub(crate) const DASHBOARD_TASKS_ROUTE: &str = "/tasks";
 pub(crate) const DASHBOARD_HEALTH_ROUTE: &str = "/health";
 pub(crate) const DASHBOARD_ACTIVITY_ROUTE: &str = "/activity";
+pub(crate) const DASHBOARD_ALERT_RULES_ROUTE: &str = "/alert-rules";
+pub(crate) const DASHBOARD_ALERT_RULE_EVALUATE_ROUTE: &str = "/alert-rules/evaluate";
+pub(crate) const DASHBOARD_FORECAST_ROUTE: &str = "/forecast";
 pub(crate) const DASHBOARD_PREFERENCES_ROUTE: &str = "/preferences";
 pub(crate) const DASHBOARD_LAYOUTS_ROUTE: &str = "/layouts";
 pub(crate) const DASHBOARD_LAYOUT_ROUTE: &str = "/layouts/:layout_id";
@@ -54,9 +61,19 @@ pub(crate) const DASHBOARD_RECORD_ROUTE: &str = "/records/:record_kind/:record_i
 pub(crate) const DASHBOARD_CREATE_TASK_ROUTE: &str = "/actions/create-task";
 pub(crate) const DASHBOARD_ASSIGN_ROUTE: &str = "/actions/assign";
 pub(crate) const DASHBOARD_STATUS_ROUTE: &str = "/actions/status";
+pub(crate) const DASHBOARD_PIN_ROUTE: &str = "/actions/pin";
+pub(crate) const DASHBOARD_CORRECTION_ROUTE: &str = "/actions/correction";
+pub(crate) const DASHBOARD_ROOT_CAUSE_ROUTE: &str = "/actions/root-cause";
+pub(crate) const DASHBOARD_ESCALATE_ROUTE: &str = "/actions/escalate";
+pub(crate) const DASHBOARD_SHIFT_HANDOFF_ROUTE: &str = "/actions/shift-handoff";
 pub(crate) const DASHBOARD_PUSH_LOADBOARD_ROUTE: &str = "/actions/push-loadboard";
+pub(crate) const DASHBOARD_MANAGER_NOTES_ROUTE: &str = "/manager-notes";
+pub(crate) const DASHBOARD_MANAGER_NOTE_ROUTE: &str = "/manager-notes/:note_id";
+pub(crate) const DASHBOARD_MANAGER_NOTE_REDACT_ROUTE: &str = "/manager-notes/:note_id/redact";
 pub(crate) const DASHBOARD_BULK_ROUTE: &str = "/bulk";
+pub(crate) const DASHBOARD_BULK_REVIEW_ROUTE: &str = "/bulk/review";
 pub(crate) const DASHBOARD_EXPORT_ROUTE: &str = "/export";
+pub(crate) const DASHBOARD_EXPORT_REVIEW_ROUTE: &str = "/export/review";
 pub(crate) const DASHBOARD_STREAM_ROUTE: &str = "/stream";
 const CORRELATION_ID_HEADER: &str = "x-correlation-id";
 const DASHBOARD_TASK_EXPORT_ROUTE_CONTEXT: &str = "GET /api/dashboard/export?section=tasks";
@@ -64,6 +81,7 @@ const DASHBOARD_LIMIT: i64 = 25;
 const DASHBOARD_MAX_LIMIT: i64 = 100;
 const DASHBOARD_EXPORT_MAX_ROWS: i64 = 100;
 const DASHBOARD_MAX_CURSOR: i64 = 5_000;
+const DASHBOARD_RECONCILIATION_TOLERANCE: i64 = 0;
 const DASHBOARD_EXPORT_AUDIT_SINK: &str = "search_audit_log";
 const DASHBOARD_TASK_EXPORT_COLUMNS: &[&str] = &[
     "id",
@@ -78,6 +96,9 @@ const DASHBOARD_TASK_EXPORT_COLUMNS: &[&str] = &[
     "source",
     "updated",
     "sla",
+    "escalation_state",
+    "age_seconds",
+    "age_state",
     "route",
 ];
 const DASHBOARD_TASK_EXPORT_RESTRICTED_FIELDS: &[&str] = &[
@@ -194,6 +215,15 @@ pub fn dashboard_routes() -> Router<AppState> {
         .route(DASHBOARD_HEALTH_ROUTE, get(dashboard_health_endpoint))
         .route(DASHBOARD_ACTIVITY_ROUTE, get(dashboard_activity_endpoint))
         .route(
+            DASHBOARD_ALERT_RULES_ROUTE,
+            get(dashboard_alert_rules_endpoint).post(post_dashboard_alert_rule_endpoint),
+        )
+        .route(
+            DASHBOARD_ALERT_RULE_EVALUATE_ROUTE,
+            post(dashboard_alert_rule_evaluate_endpoint),
+        )
+        .route(DASHBOARD_FORECAST_ROUTE, get(dashboard_forecast_endpoint))
+        .route(
             DASHBOARD_PREFERENCES_ROUTE,
             get(dashboard_preferences_endpoint).put(put_dashboard_preferences_endpoint),
         )
@@ -213,12 +243,46 @@ pub fn dashboard_routes() -> Router<AppState> {
         )
         .route(DASHBOARD_ASSIGN_ROUTE, post(dashboard_assign_endpoint))
         .route(DASHBOARD_STATUS_ROUTE, post(dashboard_status_endpoint))
+        .route(DASHBOARD_PIN_ROUTE, post(dashboard_pin_endpoint))
+        .route(
+            DASHBOARD_CORRECTION_ROUTE,
+            post(dashboard_correction_endpoint),
+        )
+        .route(
+            DASHBOARD_ROOT_CAUSE_ROUTE,
+            post(dashboard_root_cause_endpoint),
+        )
+        .route(DASHBOARD_ESCALATE_ROUTE, post(dashboard_escalate_endpoint))
+        .route(
+            DASHBOARD_SHIFT_HANDOFF_ROUTE,
+            post(dashboard_shift_handoff_endpoint),
+        )
         .route(
             DASHBOARD_PUSH_LOADBOARD_ROUTE,
             post(dashboard_push_loadboard_endpoint),
         )
+        .route(
+            DASHBOARD_MANAGER_NOTES_ROUTE,
+            get(dashboard_manager_notes_endpoint).post(post_dashboard_manager_note_endpoint),
+        )
+        .route(
+            DASHBOARD_MANAGER_NOTE_ROUTE,
+            patch(patch_dashboard_manager_note_endpoint),
+        )
+        .route(
+            DASHBOARD_MANAGER_NOTE_REDACT_ROUTE,
+            post(redact_dashboard_manager_note_endpoint),
+        )
         .route(DASHBOARD_BULK_ROUTE, post(dashboard_bulk_endpoint))
+        .route(
+            DASHBOARD_BULK_REVIEW_ROUTE,
+            post(dashboard_bulk_review_endpoint),
+        )
         .route(DASHBOARD_EXPORT_ROUTE, get(dashboard_export_endpoint))
+        .route(
+            DASHBOARD_EXPORT_REVIEW_ROUTE,
+            post(dashboard_export_review_endpoint),
+        )
         .route(DASHBOARD_STREAM_ROUTE, get(dashboard_stream_endpoint))
 }
 
@@ -227,6 +291,7 @@ async fn dashboard(
     headers: HeaderMap,
     Query(query): Query<DashboardLoadsQuery>,
 ) -> Response {
+    let started = Instant::now();
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
@@ -251,8 +316,40 @@ async fn dashboard(
         Err(code) => return api_error(StatusCode::BAD_REQUEST, code),
     };
 
+    let correlation_id = dashboard_correlation_id(&headers);
     match dashboard_response_from_db(&state, db, &user, &query).await {
-        Ok(response) => Json(response).into_response(),
+        Ok(mut response) => {
+            if let Ok(company_name) = dashboard_company_scope(&user) {
+                response
+                    .warnings
+                    .extend(dashboard_reconciliation_warnings_for_response(
+                        &response,
+                        company_name,
+                        Some(&correlation_id),
+                    ));
+                if response
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.code.starts_with("data_reconciliation_"))
+                {
+                    dashboard_write_audit(
+                        db,
+                        &user,
+                        "GET /api/dashboard",
+                        "dashboard_data_reconciliation_warning",
+                        None,
+                        None,
+                        dashboard_reconciliation_audit_filters(&response.warnings, company_name),
+                        response.warnings.len(),
+                        started,
+                        Some(&correlation_id),
+                        false,
+                    )
+                    .await;
+                }
+            }
+            Json(filter_dashboard_response_for_user(response, &user)).into_response()
+        }
         Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "dashboard_query_failed"),
     }
 }
@@ -448,6 +545,7 @@ async fn dashboard_export_endpoint(
             let export_query = DashboardExceptionsQuery {
                 q: query.q.clone(),
                 exception: query.exception.clone(),
+                root_cause: query.root_cause.clone(),
                 status: query.status.clone(),
                 owner: query.owner.clone(),
                 limit: Some(DASHBOARD_EXPORT_MAX_ROWS.to_string()),
@@ -507,15 +605,67 @@ async fn dashboard_export_endpoint(
                 }
             }
         }
+        "forecast" => dashboard_forecast_export_csv(db, company_name, &user).await,
         _ => unreachable!("dashboard_export_section limits supported sections"),
     };
 
     match export {
         Ok(export) => {
             let count = export.row_count;
+            let review = dashboard_export_review_for_query(
+                section,
+                &query,
+                count,
+                dashboard_export_review_freshness(section),
+            );
+            if review.requires_confirmation && !dashboard_export_review_is_confirmed(&query) {
+                dashboard_export_review_audit(
+                    db,
+                    &user,
+                    &query,
+                    "dashboard_export_denied",
+                    count,
+                    started,
+                    &correlation_id,
+                    false,
+                )
+                .await;
+                return api_error(
+                    StatusCode::CONFLICT,
+                    "dashboard_export_confirmation_required",
+                );
+            }
             let filename = export.filename.clone();
             let csv = export.as_text();
             dashboard_export_audit(db, &user, &query, true, count, started, &correlation_id).await;
+            dashboard_store_action_outcome(
+                db,
+                &user,
+                company_name,
+                DashboardActionOutcomeInsert {
+                    record_kind: None,
+                    record_id: None,
+                    action: "export",
+                    result: "success",
+                    affected: count as i64,
+                    skipped: 0,
+                    failed: 0,
+                    reason: "Export completed",
+                    correlation_id: Some(&correlation_id),
+                },
+            )
+            .await;
+            dashboard_export_review_audit(
+                db,
+                &user,
+                &query,
+                "dashboard_export_confirmed",
+                count,
+                started,
+                &correlation_id,
+                true,
+            )
+            .await;
             if dashboard_store_idempotency_text(
                 db,
                 &idempotency,
@@ -536,12 +686,143 @@ async fn dashboard_export_endpoint(
         }
         Err(_) => {
             dashboard_export_audit(db, &user, &query, false, 0, started, &correlation_id).await;
+            dashboard_store_action_outcome(
+                db,
+                &user,
+                company_name,
+                DashboardActionOutcomeInsert {
+                    record_kind: None,
+                    record_id: None,
+                    action: "export",
+                    result: "failed",
+                    affected: 0,
+                    skipped: 0,
+                    failed: 1,
+                    reason: "Export failed",
+                    correlation_id: Some(&correlation_id),
+                },
+            )
+            .await;
             api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "dashboard_export_query_failed",
             )
         }
     }
+}
+
+async fn dashboard_export_review_endpoint(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<DashboardExportQuery>,
+) -> Response {
+    let started = Instant::now();
+    let correlation_id = correlation_id_for_request(&headers);
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if let Err(response) = dashboard_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) = dashboard_require_export_permission(&user) {
+        if let Some(db) = &state.db {
+            dashboard_export_review_audit(
+                db,
+                &user,
+                &query,
+                "dashboard_export_denied",
+                0,
+                started,
+                &correlation_id,
+                false,
+            )
+            .await;
+        }
+        return response;
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Export).await {
+        return dashboard_rate_limited(Some(&correlation_id));
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let Some(section) = dashboard_export_section(query.section.as_deref()) else {
+        dashboard_export_review_audit(
+            db,
+            &user,
+            &query,
+            "dashboard_export_failed",
+            0,
+            started,
+            &correlation_id,
+            false,
+        )
+        .await;
+        return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_export_section");
+    };
+
+    if query.decision.as_deref() == Some("cancelled") {
+        dashboard_export_review_audit(
+            db,
+            &user,
+            &query,
+            "dashboard_export_cancelled",
+            0,
+            started,
+            &correlation_id,
+            true,
+        )
+        .await;
+        return Json(dashboard_export_review_for_query(
+            section,
+            &query,
+            0,
+            Some("cancelled"),
+        ))
+        .into_response();
+    }
+
+    let company_name = match dashboard_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let row_count =
+        match dashboard_export_review_row_count(db, company_name, &user, section, &query).await {
+            Ok(row_count) => row_count,
+            Err(_) => {
+                dashboard_export_review_audit(
+                    db,
+                    &user,
+                    &query,
+                    "dashboard_export_failed",
+                    0,
+                    started,
+                    &correlation_id,
+                    false,
+                )
+                .await;
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "dashboard_export_review_failed",
+                );
+            }
+        };
+    let freshness = dashboard_export_review_freshness(section);
+    let review = dashboard_export_review_for_query(section, &query, row_count, freshness);
+    dashboard_export_review_audit(
+        db,
+        &user,
+        &query,
+        "dashboard_export_reviewed",
+        review.row_count,
+        started,
+        &correlation_id,
+        true,
+    )
+    .await;
+    Json(review).into_response()
 }
 
 async fn dashboard_tasks_endpoint(
@@ -661,6 +942,244 @@ async fn dashboard_activity_endpoint(
         Err(_) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "dashboard_activity_query_failed",
+        ),
+    }
+}
+
+async fn dashboard_alert_rules_endpoint(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if let Err(response) = dashboard_require_view_permission(&user) {
+        return response;
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Search).await {
+        return dashboard_rate_limited(Some(&dashboard_correlation_id(&headers)));
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match dashboard_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    match dashboard_alert_rules(db, company_name, &user).await {
+        Ok(alert_rules) => {
+            let mut response = empty_dashboard_response_for_user(&user);
+            response.alert_rules = alert_rules;
+            Json(response).into_response()
+        }
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "dashboard_alert_rules_query_failed",
+        ),
+    }
+}
+
+async fn dashboard_forecast_endpoint(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if let Err(response) = dashboard_require_view_permission(&user) {
+        return response;
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Search).await {
+        return dashboard_rate_limited(Some(&dashboard_correlation_id(&headers)));
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match dashboard_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    match dashboard_forecast(db, company_name, &user).await {
+        Ok(forecast) => {
+            let mut response = empty_dashboard_response_for_user(&user);
+            response.forecast = forecast;
+            Json(response).into_response()
+        }
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "dashboard_forecast_query_failed",
+        ),
+    }
+}
+
+async fn post_dashboard_alert_rule_endpoint(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DashboardAlertRuleRequest>,
+) -> Response {
+    let started = Instant::now();
+    let correlation_id = dashboard_correlation_id(&headers);
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if let Err(response) = dashboard_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) = dashboard_require_admin_permission(&user) {
+        return response;
+    }
+    if let Err(code) = validate_dashboard_alert_rule_request(&request) {
+        return api_error(StatusCode::BAD_REQUEST, code);
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Action).await {
+        return dashboard_rate_limited(Some(&correlation_id));
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let idempotency = match dashboard_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "POST /api/dashboard/alert-rules",
+        &request,
+    )
+    .await
+    {
+        Ok(DashboardIdempotencyClaim::Replay(response)) => return response,
+        Ok(DashboardIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+    let company_name = match dashboard_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    match dashboard_insert_alert_rule(db, company_name, &user, &request).await {
+        Ok(alert_rule) => {
+            dashboard_write_audit(
+                db,
+                &user,
+                "POST /api/dashboard/alert-rules",
+                "inspector_alert_rule_create",
+                Some("alert_rule"),
+                Some(&alert_rule.id),
+                dashboard_alert_rule_audit_filters(&alert_rule),
+                1,
+                started,
+                Some(&correlation_id),
+                true,
+            )
+            .await;
+            let mut response = empty_dashboard_response_for_user(&user);
+            response.alert_rules = vec![dashboard_alert_rule_result_for_user(alert_rule, &user)];
+            response.bulk = Some(dashboard_action_bulk("Alert rule saved"));
+            if dashboard_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "dashboard_idempotency_store_failed",
+                );
+            }
+            Json(response).into_response()
+        }
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "dashboard_alert_rule_write_failed",
+        ),
+    }
+}
+
+async fn dashboard_alert_rule_evaluate_endpoint(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DashboardAlertRuleEvaluateRequest>,
+) -> Response {
+    let started = Instant::now();
+    let correlation_id = dashboard_correlation_id(&headers);
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if let Err(response) = dashboard_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) = dashboard_require_view_permission(&user) {
+        return response;
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Action).await {
+        return dashboard_rate_limited(Some(&correlation_id));
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let idempotency = match dashboard_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "POST /api/dashboard/alert-rules/evaluate",
+        &request,
+    )
+    .await
+    {
+        Ok(DashboardIdempotencyClaim::Replay(response)) => return response,
+        Ok(DashboardIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+    let company_name = match dashboard_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let rule_id = match dashboard_record_uuid(&request.rule_id) {
+        Ok(rule_id) => rule_id,
+        Err(_) => return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_alert_rule"),
+    };
+
+    match dashboard_evaluate_alert_rule(db, company_name, &user, rule_id).await {
+        Ok(Some(alert_rule)) => {
+            dashboard_write_audit(
+                db,
+                &user,
+                "POST /api/dashboard/alert-rules/evaluate",
+                "inspector_alert_rule_evaluate",
+                Some("alert_rule"),
+                Some(&alert_rule.id),
+                dashboard_alert_rule_audit_filters(&alert_rule),
+                1,
+                started,
+                Some(&correlation_id),
+                true,
+            )
+            .await;
+            let mut response = empty_dashboard_response_for_user(&user);
+            response.alert_rules = vec![dashboard_alert_rule_result_for_user(alert_rule, &user)];
+            response.bulk = Some(dashboard_action_bulk("Alert rule evaluated"));
+            if dashboard_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "dashboard_idempotency_store_failed",
+                );
+            }
+            Json(response).into_response()
+        }
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "dashboard_alert_rule_not_found"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "dashboard_alert_rule_evaluation_failed",
         ),
     }
 }
@@ -994,7 +1513,9 @@ async fn dashboard_refresh_endpoint(
     };
     let correlation_id = dashboard_correlation_id(&headers);
 
-    let response = dashboard_refresh_response_from_db(&state, db, &user, &sections).await;
+    let response =
+        dashboard_refresh_response_from_db(&state, db, &user, &sections, Some(&correlation_id))
+            .await;
     dashboard_write_audit(
         db,
         &user,
@@ -1009,6 +1530,29 @@ async fn dashboard_refresh_endpoint(
         response.warnings.is_empty(),
     )
     .await;
+    if response
+        .warnings
+        .iter()
+        .any(|warning| warning.code.starts_with("data_reconciliation_"))
+    {
+        dashboard_write_audit(
+            db,
+            &user,
+            "POST /api/dashboard/refresh",
+            "dashboard_data_reconciliation_warning",
+            None,
+            None,
+            dashboard_reconciliation_audit_filters(
+                &response.warnings,
+                dashboard_company_scope(&user).unwrap_or_default(),
+            ),
+            response.warnings.len(),
+            started,
+            Some(&correlation_id),
+            false,
+        )
+        .await;
+    }
     dashboard_json_response_with_correlation(response, &correlation_id)
 }
 
@@ -1043,7 +1587,9 @@ async fn dashboard_stream_endpoint(
     };
     let correlation_id = dashboard_correlation_id(&headers);
 
-    let response = dashboard_stream_polling_response(&state, db, &user, &sections).await;
+    let response =
+        dashboard_stream_polling_response(&state, db, &user, &sections, Some(&correlation_id))
+            .await;
     dashboard_write_audit(
         db,
         &user,
@@ -1058,6 +1604,29 @@ async fn dashboard_stream_endpoint(
         response.warnings.is_empty(),
     )
     .await;
+    if response
+        .warnings
+        .iter()
+        .any(|warning| warning.code.starts_with("data_reconciliation_"))
+    {
+        dashboard_write_audit(
+            db,
+            &user,
+            "GET /api/dashboard/stream",
+            "dashboard_data_reconciliation_warning",
+            None,
+            None,
+            dashboard_reconciliation_audit_filters(
+                &response.warnings,
+                dashboard_company_scope(&user).unwrap_or_default(),
+            ),
+            response.warnings.len(),
+            started,
+            Some(&correlation_id),
+            false,
+        )
+        .await;
+    }
     dashboard_json_response_with_correlation(response, &correlation_id)
 }
 
@@ -1139,6 +1708,120 @@ struct DashboardStatusRequest {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+struct DashboardPinRequest {
+    record_kind: String,
+    record_id: String,
+    reason: String,
+    owner_email: String,
+    #[serde(default)]
+    expires_at: Option<DateTime<Utc>>,
+    audit_reference: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct DashboardCorrectionRequest {
+    action: String,
+    record_kind: String,
+    record_id: String,
+    correction_kind: String,
+    reason: String,
+    audit_reference: String,
+    #[serde(default)]
+    replacement_value: Option<String>,
+    #[serde(default)]
+    selected_record_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct DashboardRootCauseRequest {
+    record_kind: String,
+    record_id: String,
+    root_cause: String,
+    reason: String,
+    audit_reference: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct DashboardManagerNoteQuery {
+    record_kind: String,
+    record_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct DashboardManagerNotePath {
+    note_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct DashboardManagerNoteRequest {
+    record_kind: String,
+    record_id: String,
+    body: String,
+    visibility: String,
+    audit_reference: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct DashboardManagerNoteUpdateRequest {
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    redaction_reason: Option<String>,
+    audit_reference: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct DashboardEscalationRequest {
+    record_kind: String,
+    record_id: String,
+    escalation_type: String,
+    reason: String,
+    target_manager_email: String,
+    severity: String,
+    due_at: DateTime<Utc>,
+    #[serde(default)]
+    current_owner_email: Option<String>,
+    audit_reference: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct DashboardShiftHandoffRequest {
+    record_kind: String,
+    record_id: String,
+    next_shift_owner_email: String,
+    unresolved_risk_acceptance: bool,
+    manager_signoff: bool,
+    handoff_at: DateTime<Utc>,
+    notes: String,
+    #[serde(default)]
+    blockers: Vec<String>,
+    #[serde(default)]
+    stale_work: Vec<String>,
+    #[serde(default)]
+    owner_changes: Vec<String>,
+    #[serde(default)]
+    open_exceptions: Vec<String>,
+    #[serde(default)]
+    failed_integrations: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct DashboardAlertRuleRequest {
+    name: String,
+    rule_type: String,
+    scope: String,
+    threshold: i64,
+    schedule: String,
+    notification_target: String,
+    next_run_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct DashboardAlertRuleEvaluateRequest {
+    rule_id: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
 struct DashboardPushLoadboardRequest {
     load_id: String,
 }
@@ -1156,6 +1839,7 @@ struct DashboardExportQuery {
     date_to: Option<String>,
     owner: Option<String>,
     exception: Option<String>,
+    root_cause: Option<String>,
     sort: Option<String>,
     view: Option<String>,
     priority: Option<String>,
@@ -1167,6 +1851,25 @@ struct DashboardExportQuery {
     related: Option<String>,
     sla: Option<String>,
     escalation: Option<String>,
+    confirmed: Option<bool>,
+    selected_count: Option<usize>,
+    role_mode: Option<String>,
+    decision: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct DashboardExportReview {
+    section: String,
+    row_count: usize,
+    selected_row_count: usize,
+    filters: Vec<String>,
+    role_mode: Option<String>,
+    redaction_state: String,
+    freshness_state: Option<String>,
+    format: String,
+    permission_restrictions: Vec<String>,
+    requires_confirmation: bool,
+    reasons: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -1180,6 +1883,43 @@ struct DashboardBulkRequest {
     priority: Option<String>,
     #[serde(default)]
     assignee_email: Option<String>,
+    #[serde(default)]
+    confirmed: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct DashboardBulkExecutionQuery {
+    confirmed: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+struct DashboardBulkPreview {
+    action: String,
+    record_kind: String,
+    affected: usize,
+    skipped: usize,
+    blocked: usize,
+    stale: usize,
+    permission_denied: usize,
+    already_complete: usize,
+    error_prone: usize,
+    requires_confirmation: bool,
+    reasons: Vec<String>,
+    rows: Vec<DashboardBulkPreviewRow>,
+}
+
+#[derive(Debug, Serialize)]
+struct DashboardBulkPreviewRow {
+    record_id: String,
+    state: String,
+    reason: String,
+}
+
+#[derive(Debug, FromRow)]
+struct DashboardBulkPreviewRecord {
+    id: Uuid,
+    status: Option<String>,
+    updated_at: Option<DateTime<Utc>>,
 }
 
 async fn dashboard_create_task_endpoint(
@@ -1320,6 +2060,28 @@ async fn dashboard_create_task_endpoint(
             let mut response = empty_dashboard_response_for_user(&user);
             response.tasks.push(task);
             response.bulk = Some(dashboard_action_bulk("Task created"));
+            let task_id = response
+                .tasks
+                .first()
+                .and_then(|task| Uuid::parse_str(&task.id).ok());
+            dashboard_store_action_outcome(
+                db,
+                &user,
+                company_name,
+                DashboardActionOutcomeInsert {
+                    record_kind: Some("task"),
+                    record_id: task_id,
+                    action: "create-task",
+                    result: "success",
+                    affected: 1,
+                    skipped: 0,
+                    failed: 0,
+                    reason: "Task created",
+                    correlation_id: Some(&correlation_id),
+                },
+            )
+            .await;
+            dashboard_attach_response_action_outcomes(db, company_name, &mut response).await;
             if dashboard_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
                 .await
                 .is_err()
@@ -1457,6 +2219,24 @@ async fn dashboard_assign_endpoint(
                 }
             }
             response.bulk = Some(dashboard_action_bulk("Assignment updated"));
+            dashboard_store_action_outcome(
+                db,
+                &user,
+                company_name,
+                DashboardActionOutcomeInsert {
+                    record_kind: Some(record_kind),
+                    record_id: Some(record_id),
+                    action: "assign",
+                    result: "success",
+                    affected: 1,
+                    skipped: 0,
+                    failed: 0,
+                    reason: "Assignment updated",
+                    correlation_id: Some(&correlation_id),
+                },
+            )
+            .await;
+            dashboard_attach_response_action_outcomes(db, company_name, &mut response).await;
             if dashboard_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
                 .await
                 .is_err()
@@ -1536,7 +2316,7 @@ async fn dashboard_status_endpoint(
         Err(response) => return response,
     };
     match dashboard_update_record_status(db, company_name, record_kind, record_id, status).await {
-        Ok(Some(response)) => {
+        Ok(Some(mut response)) => {
             dashboard_write_audit(
                 db,
                 &user,
@@ -1556,6 +2336,25 @@ async fn dashboard_status_endpoint(
                 true,
             )
             .await;
+            let changed = response.bulk.as_ref().map(|bulk| bulk.changed).unwrap_or(1);
+            dashboard_store_action_outcome(
+                db,
+                &user,
+                company_name,
+                DashboardActionOutcomeInsert {
+                    record_kind: Some(record_kind),
+                    record_id: Some(record_id),
+                    action: "status",
+                    result: "success",
+                    affected: changed as i64,
+                    skipped: 0,
+                    failed: 0,
+                    reason: "Status updated",
+                    correlation_id: Some(&correlation_id),
+                },
+            )
+            .await;
+            dashboard_attach_response_action_outcomes(db, company_name, &mut response).await;
             if dashboard_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
                 .await
                 .is_err()
@@ -1568,6 +2367,1109 @@ async fn dashboard_status_endpoint(
             Json(response).into_response()
         }
         Ok(None) => api_error(StatusCode::NOT_FOUND, "dashboard_action_scope_mismatch"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "dashboard_action_write_failed",
+        ),
+    }
+}
+
+async fn dashboard_pin_endpoint(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DashboardPinRequest>,
+) -> Response {
+    let started = Instant::now();
+    let correlation_id = dashboard_correlation_id(&headers);
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if let Err(response) = dashboard_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(code) = validate_dashboard_pin_request(&request) {
+        return api_error(StatusCode::BAD_REQUEST, code);
+    }
+
+    let Some(record_kind) = dashboard_action_record_kind(&request.record_kind) else {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_record_kind");
+    };
+    if let Err(response) = dashboard_action_requires_permission(&user, "pin", record_kind) {
+        return response;
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Action).await {
+        return dashboard_rate_limited(Some(&correlation_id));
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let idempotency = match dashboard_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "POST /api/dashboard/actions/pin",
+        &request,
+    )
+    .await
+    {
+        Ok(DashboardIdempotencyClaim::Replay(response)) => return response,
+        Ok(DashboardIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
+    let record_id = match dashboard_record_uuid(&request.record_id) {
+        Ok(id) => id,
+        Err(_) => return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_record_id"),
+    };
+    let company_name = match dashboard_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    match dashboard_source_record_exists(db, company_name, record_kind, &request.record_id).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "dashboard_action_scope_mismatch"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "dashboard_action_query_failed",
+            )
+        }
+    }
+    let owner_id = match dashboard_company_user_id(db, company_name, &request.owner_email).await {
+        Ok(Some(id)) => id,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "dashboard_action_scope_mismatch"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "dashboard_action_query_failed",
+            )
+        }
+    };
+
+    match dashboard_insert_pin(
+        db,
+        company_name,
+        record_kind,
+        record_id,
+        owner_id,
+        &user,
+        &request,
+    )
+    .await
+    {
+        Ok(pin) => {
+            dashboard_write_audit(
+                db,
+                &user,
+                "POST /api/dashboard/actions/pin",
+                "inspector_pin",
+                Some(record_kind),
+                Some(&request.record_id),
+                dashboard_pin_audit_filters(&request, record_kind),
+                1,
+                started,
+                Some(&correlation_id),
+                true,
+            )
+            .await;
+            let mut response = empty_dashboard_response_for_user(&user);
+            match record_kind {
+                "load" => {
+                    if let Some(mut load) = dashboard_load_record(db, company_name, record_id)
+                        .await
+                        .ok()
+                        .flatten()
+                    {
+                        load.pinned_critical_work = Some(pin);
+                        response.loads.push(load);
+                    }
+                }
+                "exception" => {
+                    if let Some(mut exception) =
+                        dashboard_exception_record(db, company_name, record_id)
+                            .await
+                            .ok()
+                            .flatten()
+                    {
+                        exception.pinned_critical_work = Some(pin);
+                        response.exceptions.push(exception);
+                    }
+                }
+                _ => {
+                    if let Some(mut task) =
+                        dashboard_task_record(db, company_name, &user, record_id)
+                            .await
+                            .ok()
+                            .flatten()
+                    {
+                        task.pinned_critical_work = Some(pin);
+                        response.tasks.push(task);
+                    }
+                }
+            }
+            response.bulk = Some(dashboard_action_bulk("Critical work pinned"));
+            dashboard_attach_response_pins(db, company_name, &mut response).await;
+            if dashboard_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "dashboard_idempotency_store_failed",
+                );
+            }
+            Json(response).into_response()
+        }
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "dashboard_action_write_failed",
+        ),
+    }
+}
+
+async fn dashboard_correction_endpoint(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DashboardCorrectionRequest>,
+) -> Response {
+    let started = Instant::now();
+    let correlation_id = dashboard_correlation_id(&headers);
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if let Err(response) = dashboard_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(code) = validate_dashboard_correction_request(&request) {
+        return api_error(StatusCode::BAD_REQUEST, code);
+    }
+
+    let Some(record_kind) = dashboard_action_record_kind(&request.record_kind) else {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_record_kind");
+    };
+    if let Err(response) = dashboard_action_requires_permission(&user, "correction", record_kind) {
+        return response;
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Action).await {
+        return dashboard_rate_limited(Some(&correlation_id));
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let idempotency = match dashboard_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "POST /api/dashboard/actions/correction",
+        &request,
+    )
+    .await
+    {
+        Ok(DashboardIdempotencyClaim::Replay(response)) => return response,
+        Ok(DashboardIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
+    let record_id = match dashboard_record_uuid(&request.record_id) {
+        Ok(id) => id,
+        Err(_) => return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_record_id"),
+    };
+    let company_name = match dashboard_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    match dashboard_source_record_exists(db, company_name, record_kind, &request.record_id).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "dashboard_action_scope_mismatch"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "dashboard_action_query_failed",
+            )
+        }
+    }
+
+    dashboard_write_audit(
+        db,
+        &user,
+        "POST /api/dashboard/actions/correction",
+        "dashboard_correction_recorded",
+        Some(record_kind),
+        Some(&request.record_id),
+        dashboard_correction_audit_filters(&request, record_kind),
+        1,
+        started,
+        Some(&correlation_id),
+        true,
+    )
+    .await;
+    let mut response = empty_dashboard_response_for_user(&user);
+    response.bulk = Some(dashboard_action_bulk(
+        &dashboard_correction_outcome_message(&request),
+    ));
+    dashboard_store_action_outcome(
+        db,
+        &user,
+        company_name,
+        DashboardActionOutcomeInsert {
+            record_kind: Some(record_kind),
+            record_id: Some(record_id),
+            action: "correction",
+            result: "success",
+            affected: 1,
+            skipped: 0,
+            failed: 0,
+            reason: request.reason.trim(),
+            correlation_id: Some(&correlation_id),
+        },
+    )
+    .await;
+    dashboard_attach_response_action_outcomes(db, company_name, &mut response).await;
+    if dashboard_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "dashboard_idempotency_store_failed",
+        );
+    }
+    Json(response).into_response()
+}
+
+async fn dashboard_root_cause_endpoint(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DashboardRootCauseRequest>,
+) -> Response {
+    let started = Instant::now();
+    let correlation_id = dashboard_correlation_id(&headers);
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if let Err(response) = dashboard_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(code) = validate_dashboard_root_cause_request(&request) {
+        return api_error(StatusCode::BAD_REQUEST, code);
+    }
+
+    let Some(record_kind) = dashboard_action_record_kind(&request.record_kind) else {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_record_kind");
+    };
+    if let Err(response) = dashboard_action_requires_permission(&user, "root-cause", record_kind) {
+        return response;
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Action).await {
+        return dashboard_rate_limited(Some(&correlation_id));
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let idempotency = match dashboard_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "POST /api/dashboard/actions/root-cause",
+        &request,
+    )
+    .await
+    {
+        Ok(DashboardIdempotencyClaim::Replay(response)) => return response,
+        Ok(DashboardIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
+    let record_id = match dashboard_record_uuid(&request.record_id) {
+        Ok(id) => id,
+        Err(_) => return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_record_id"),
+    };
+    let company_name = match dashboard_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    match dashboard_source_record_exists(db, company_name, record_kind, &request.record_id).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "dashboard_action_scope_mismatch"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "dashboard_action_query_failed",
+            )
+        }
+    }
+
+    match dashboard_insert_exception_root_cause(db, company_name, record_id, &user, &request).await
+    {
+        Ok(root_cause) => {
+            dashboard_write_audit(
+                db,
+                &user,
+                "POST /api/dashboard/actions/root-cause",
+                "inspector_root_cause_update",
+                Some(record_kind),
+                Some(&request.record_id),
+                dashboard_root_cause_audit_filters(&request, record_kind),
+                1,
+                started,
+                Some(&correlation_id),
+                true,
+            )
+            .await;
+
+            let mut response = empty_dashboard_response_for_user(&user);
+            if let Some(mut exception) = dashboard_exception_record(db, company_name, record_id)
+                .await
+                .ok()
+                .flatten()
+            {
+                exception.root_cause = Some(root_cause);
+                response.exceptions.push(exception);
+            }
+            response.bulk = Some(dashboard_action_bulk("Root cause updated"));
+            dashboard_store_action_outcome(
+                db,
+                &user,
+                company_name,
+                DashboardActionOutcomeInsert {
+                    record_kind: Some(record_kind),
+                    record_id: Some(record_id),
+                    action: "root-cause",
+                    result: "success",
+                    affected: 1,
+                    skipped: 0,
+                    failed: 0,
+                    reason: request.reason.trim(),
+                    correlation_id: Some(&correlation_id),
+                },
+            )
+            .await;
+            if dashboard_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "dashboard_idempotency_store_failed",
+                );
+            }
+            Json(response).into_response()
+        }
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "dashboard_action_write_failed",
+        ),
+    }
+}
+
+async fn dashboard_manager_notes_endpoint(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<DashboardManagerNoteQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    let Some(record_kind) = dashboard_action_record_kind(&query.record_kind) else {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_record_kind");
+    };
+    if let Err(response) = dashboard_action_requires_permission(&user, "manager-note", record_kind)
+    {
+        return response;
+    }
+    let record_id = match dashboard_record_uuid(&query.record_id) {
+        Ok(record_id) => record_id,
+        Err(_) => return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_record_id"),
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match dashboard_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    match dashboard_source_record_exists(db, company_name, record_kind, &query.record_id).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "dashboard_action_scope_mismatch"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "dashboard_action_query_failed",
+            )
+        }
+    }
+    match dashboard_manager_notes_for_record(db, company_name, record_kind, record_id).await {
+        Ok(notes) => {
+            let mut response = empty_dashboard_response_for_user(&user);
+            response.manager_notes = notes;
+            Json(response).into_response()
+        }
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "dashboard_manager_notes_query_failed",
+        ),
+    }
+}
+
+async fn post_dashboard_manager_note_endpoint(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DashboardManagerNoteRequest>,
+) -> Response {
+    let started = Instant::now();
+    let correlation_id = dashboard_correlation_id(&headers);
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if let Err(response) = dashboard_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(code) = validate_dashboard_manager_note_request(&request) {
+        return api_error(StatusCode::BAD_REQUEST, code);
+    }
+    let Some(record_kind) = dashboard_action_record_kind(&request.record_kind) else {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_record_kind");
+    };
+    if let Err(response) = dashboard_action_requires_permission(&user, "manager-note", record_kind)
+    {
+        return response;
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Action).await {
+        return dashboard_rate_limited(Some(&correlation_id));
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let idempotency = match dashboard_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "POST /api/dashboard/manager-notes",
+        &request,
+    )
+    .await
+    {
+        Ok(DashboardIdempotencyClaim::Replay(response)) => return response,
+        Ok(DashboardIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+    let record_id = match dashboard_record_uuid(&request.record_id) {
+        Ok(record_id) => record_id,
+        Err(_) => return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_record_id"),
+    };
+    let company_name = match dashboard_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    match dashboard_source_record_exists(db, company_name, record_kind, &request.record_id).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "dashboard_action_scope_mismatch"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "dashboard_action_query_failed",
+            )
+        }
+    }
+    match dashboard_insert_manager_note(db, company_name, record_kind, record_id, &user, &request)
+        .await
+    {
+        Ok(note) => {
+            dashboard_write_audit(
+                db,
+                &user,
+                "POST /api/dashboard/manager-notes",
+                "inspector_manager_note_create",
+                Some(record_kind),
+                Some(&request.record_id),
+                dashboard_manager_note_audit_filters(&request, record_kind),
+                1,
+                started,
+                Some(&correlation_id),
+                true,
+            )
+            .await;
+            let mut response = empty_dashboard_response_for_user(&user);
+            response.manager_notes = vec![note.clone()];
+            dashboard_attach_refreshed_record(
+                db,
+                company_name,
+                &user,
+                record_kind,
+                record_id,
+                &mut response,
+            )
+            .await;
+            response.bulk = Some(dashboard_action_bulk("Manager note saved"));
+            dashboard_store_action_outcome(
+                db,
+                &user,
+                company_name,
+                DashboardActionOutcomeInsert {
+                    record_kind: Some(record_kind),
+                    record_id: Some(record_id),
+                    action: "manager-note",
+                    result: "success",
+                    affected: 1,
+                    skipped: 0,
+                    failed: 0,
+                    reason: request.body.trim(),
+                    correlation_id: Some(&correlation_id),
+                },
+            )
+            .await;
+            if dashboard_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "dashboard_idempotency_store_failed",
+                );
+            }
+            Json(response).into_response()
+        }
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "dashboard_manager_note_write_failed",
+        ),
+    }
+}
+
+async fn patch_dashboard_manager_note_endpoint(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(path): Path<DashboardManagerNotePath>,
+    Json(request): Json<DashboardManagerNoteUpdateRequest>,
+) -> Response {
+    dashboard_update_manager_note_response(state, headers, path, request, false).await
+}
+
+async fn redact_dashboard_manager_note_endpoint(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(path): Path<DashboardManagerNotePath>,
+    Json(request): Json<DashboardManagerNoteUpdateRequest>,
+) -> Response {
+    dashboard_update_manager_note_response(state, headers, path, request, true).await
+}
+
+async fn dashboard_update_manager_note_response(
+    state: AppState,
+    headers: HeaderMap,
+    path: DashboardManagerNotePath,
+    request: DashboardManagerNoteUpdateRequest,
+    redact: bool,
+) -> Response {
+    let started = Instant::now();
+    let correlation_id = dashboard_correlation_id(&headers);
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if let Err(response) = dashboard_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(code) = validate_dashboard_manager_note_update_request(&request, redact) {
+        return api_error(StatusCode::BAD_REQUEST, code);
+    }
+    let note_id = match dashboard_record_uuid(&path.note_id) {
+        Ok(note_id) => note_id,
+        Err(_) => return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_note_id"),
+    };
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Action).await {
+        return dashboard_rate_limited(Some(&correlation_id));
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match dashboard_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(existing) = dashboard_manager_note_by_id(db, company_name, note_id)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return api_error(StatusCode::NOT_FOUND, "dashboard_manager_note_not_found");
+    };
+    if let Err(response) =
+        dashboard_action_requires_permission(&user, "manager-note", &existing.source_record_kind)
+    {
+        return response;
+    }
+    let route = if redact {
+        "POST /api/dashboard/manager-notes/:note_id/redact"
+    } else {
+        "PATCH /api/dashboard/manager-notes/:note_id"
+    };
+    let idempotency = match dashboard_idempotency_claim(db, &user, &headers, route, &request).await
+    {
+        Ok(DashboardIdempotencyClaim::Replay(response)) => return response,
+        Ok(DashboardIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+    let updated = if redact {
+        dashboard_redact_manager_note(db, company_name, note_id, &user, &request).await
+    } else {
+        dashboard_update_manager_note(db, company_name, note_id, &user, &request).await
+    };
+    match updated {
+        Ok(note) => {
+            let operation = if redact {
+                "inspector_manager_note_redact"
+            } else {
+                "inspector_manager_note_edit"
+            };
+            dashboard_write_audit(
+                db,
+                &user,
+                route,
+                operation,
+                Some(&note.source_record_kind),
+                Some(&note.source_record_id),
+                dashboard_manager_note_update_audit_filters(&note, &request, redact),
+                1,
+                started,
+                Some(&correlation_id),
+                true,
+            )
+            .await;
+            let record_id = match Uuid::parse_str(&note.source_record_id) {
+                Ok(record_id) => record_id,
+                Err(_) => {
+                    return api_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "dashboard_manager_note_write_failed",
+                    )
+                }
+            };
+            let mut response = empty_dashboard_response_for_user(&user);
+            response.manager_notes = vec![note.clone()];
+            dashboard_attach_refreshed_record(
+                db,
+                company_name,
+                &user,
+                &note.source_record_kind,
+                record_id,
+                &mut response,
+            )
+            .await;
+            response.bulk = Some(dashboard_action_bulk(if redact {
+                "Manager note redacted"
+            } else {
+                "Manager note updated"
+            }));
+            if dashboard_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "dashboard_idempotency_store_failed",
+                );
+            }
+            Json(response).into_response()
+        }
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "dashboard_manager_note_write_failed",
+        ),
+    }
+}
+
+async fn dashboard_escalate_endpoint(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DashboardEscalationRequest>,
+) -> Response {
+    let started = Instant::now();
+    let correlation_id = dashboard_correlation_id(&headers);
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if let Err(response) = dashboard_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(code) = validate_dashboard_escalation_request(&request) {
+        return api_error(StatusCode::BAD_REQUEST, code);
+    }
+
+    let Some(record_kind) = dashboard_action_record_kind(&request.record_kind) else {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_record_kind");
+    };
+    if let Err(response) = dashboard_action_requires_permission(&user, "escalate", record_kind) {
+        return response;
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Action).await {
+        return dashboard_rate_limited(Some(&correlation_id));
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let idempotency = match dashboard_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "POST /api/dashboard/actions/escalate",
+        &request,
+    )
+    .await
+    {
+        Ok(DashboardIdempotencyClaim::Replay(response)) => return response,
+        Ok(DashboardIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
+    let record_id = match dashboard_record_uuid(&request.record_id) {
+        Ok(id) => id,
+        Err(_) => return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_record_id"),
+    };
+    let company_name = match dashboard_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    match dashboard_source_record_exists(db, company_name, record_kind, &request.record_id).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "dashboard_action_scope_mismatch"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "dashboard_action_query_failed",
+            )
+        }
+    }
+    let manager_id =
+        match dashboard_company_user_id(db, company_name, &request.target_manager_email).await {
+            Ok(Some(id)) => id,
+            Ok(None) => return api_error(StatusCode::NOT_FOUND, "dashboard_action_scope_mismatch"),
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "dashboard_action_query_failed",
+                )
+            }
+        };
+    if let Some(owner) = request.current_owner_email.as_deref() {
+        if !owner.trim().is_empty() {
+            match dashboard_company_user_id(db, company_name, owner).await {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    return api_error(StatusCode::NOT_FOUND, "dashboard_action_scope_mismatch")
+                }
+                Err(_) => {
+                    return api_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "dashboard_action_query_failed",
+                    )
+                }
+            }
+        }
+    }
+
+    match dashboard_open_escalation_exists(
+        db,
+        company_name,
+        record_kind,
+        record_id,
+        &request.escalation_type,
+    )
+    .await
+    {
+        Ok(true) => return api_error(StatusCode::CONFLICT, "dashboard_escalation_duplicate"),
+        Ok(false) => {}
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "dashboard_action_query_failed",
+            )
+        }
+    }
+
+    match dashboard_insert_escalation(
+        db,
+        company_name,
+        record_kind,
+        record_id,
+        manager_id,
+        &request,
+    )
+    .await
+    {
+        Ok(escalation) => {
+            let activity = dashboard_escalation_activity(&user, record_kind, record_id, &request);
+            dashboard_write_audit(
+                db,
+                &user,
+                "POST /api/dashboard/actions/escalate",
+                "inspector_escalate",
+                Some(record_kind),
+                Some(&request.record_id),
+                dashboard_escalation_audit_filters(&request, record_kind),
+                1,
+                started,
+                Some(&correlation_id),
+                true,
+            )
+            .await;
+            let mut response = empty_dashboard_response_for_user(&user);
+            match record_kind {
+                "load" => {
+                    if let Some(mut load) = dashboard_load_record(db, company_name, record_id)
+                        .await
+                        .ok()
+                        .flatten()
+                    {
+                        load.escalation = Some(escalation);
+                        response.loads.push(load);
+                    }
+                }
+                "exception" => {
+                    if let Some(mut exception) =
+                        dashboard_exception_record(db, company_name, record_id)
+                            .await
+                            .ok()
+                            .flatten()
+                    {
+                        exception.escalation = Some(escalation);
+                        response.exceptions.push(exception);
+                    }
+                }
+                _ => {
+                    if let Some(mut task) =
+                        dashboard_task_record(db, company_name, &user, record_id)
+                            .await
+                            .ok()
+                            .flatten()
+                    {
+                        task.escalation = Some(escalation);
+                        response.tasks.push(task);
+                    }
+                }
+            }
+            response.activity.push(activity);
+            response.bulk = Some(dashboard_action_bulk("Escalation opened"));
+            dashboard_store_action_outcome(
+                db,
+                &user,
+                company_name,
+                DashboardActionOutcomeInsert {
+                    record_kind: Some(record_kind),
+                    record_id: Some(record_id),
+                    action: "escalate",
+                    result: "success",
+                    affected: 1,
+                    skipped: 0,
+                    failed: 0,
+                    reason: "Escalation opened",
+                    correlation_id: Some(&correlation_id),
+                },
+            )
+            .await;
+            dashboard_attach_response_action_outcomes(db, company_name, &mut response).await;
+            if dashboard_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "dashboard_idempotency_store_failed",
+                );
+            }
+            Json(response).into_response()
+        }
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "dashboard_action_write_failed",
+        ),
+    }
+}
+
+async fn dashboard_shift_handoff_endpoint(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DashboardShiftHandoffRequest>,
+) -> Response {
+    let started = Instant::now();
+    let correlation_id = dashboard_correlation_id(&headers);
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if let Err(response) = dashboard_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(code) = validate_dashboard_shift_handoff_request(&request) {
+        return api_error(StatusCode::BAD_REQUEST, code);
+    }
+
+    let Some(record_kind) = dashboard_action_record_kind(&request.record_kind) else {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_record_kind");
+    };
+    if let Err(response) = dashboard_action_requires_permission(&user, "shift-handoff", record_kind)
+    {
+        return response;
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Action).await {
+        return dashboard_rate_limited(Some(&correlation_id));
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let idempotency = match dashboard_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "POST /api/dashboard/actions/shift-handoff",
+        &request,
+    )
+    .await
+    {
+        Ok(DashboardIdempotencyClaim::Replay(response)) => return response,
+        Ok(DashboardIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
+    let record_id = match dashboard_record_uuid(&request.record_id) {
+        Ok(id) => id,
+        Err(_) => return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_record_id"),
+    };
+    let company_name = match dashboard_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    match dashboard_source_record_exists(db, company_name, record_kind, &request.record_id).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "dashboard_action_scope_mismatch"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "dashboard_action_query_failed",
+            )
+        }
+    }
+    let next_owner_id =
+        match dashboard_company_user_id(db, company_name, &request.next_shift_owner_email).await {
+            Ok(Some(id)) => id,
+            Ok(None) => return api_error(StatusCode::NOT_FOUND, "dashboard_action_scope_mismatch"),
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "dashboard_action_query_failed",
+                )
+            }
+        };
+
+    match dashboard_insert_shift_handoff(
+        db,
+        company_name,
+        record_kind,
+        record_id,
+        next_owner_id,
+        &request,
+    )
+    .await
+    {
+        Ok(handoff) => {
+            let activity =
+                dashboard_shift_handoff_activity(&user, record_kind, record_id, &request);
+            dashboard_write_audit(
+                db,
+                &user,
+                "POST /api/dashboard/actions/shift-handoff",
+                "inspector_shift_handoff",
+                Some(record_kind),
+                Some(&request.record_id),
+                dashboard_shift_handoff_audit_filters(&request, record_kind),
+                1,
+                started,
+                Some(&correlation_id),
+                true,
+            )
+            .await;
+            let mut response = empty_dashboard_response_for_user(&user);
+            match record_kind {
+                "load" => {
+                    if let Some(mut load) = dashboard_load_record(db, company_name, record_id)
+                        .await
+                        .ok()
+                        .flatten()
+                    {
+                        load.shift_handoff = Some(handoff);
+                        response.loads.push(load);
+                    }
+                }
+                "exception" => {
+                    if let Some(mut exception) =
+                        dashboard_exception_record(db, company_name, record_id)
+                            .await
+                            .ok()
+                            .flatten()
+                    {
+                        exception.shift_handoff = Some(handoff);
+                        response.exceptions.push(exception);
+                    }
+                }
+                _ => {
+                    if let Some(mut task) =
+                        dashboard_task_record(db, company_name, &user, record_id)
+                            .await
+                            .ok()
+                            .flatten()
+                    {
+                        task.shift_handoff = Some(handoff);
+                        response.tasks.push(task);
+                    }
+                }
+            }
+            response.activity.push(activity);
+            response.bulk = Some(dashboard_action_bulk("Shift handoff recorded"));
+            dashboard_store_action_outcome(
+                db,
+                &user,
+                company_name,
+                DashboardActionOutcomeInsert {
+                    record_kind: Some(record_kind),
+                    record_id: Some(record_id),
+                    action: "shift-handoff",
+                    result: "success",
+                    affected: 1,
+                    skipped: 0,
+                    failed: 0,
+                    reason: "Shift handoff recorded",
+                    correlation_id: Some(&correlation_id),
+                },
+            )
+            .await;
+            dashboard_attach_response_action_outcomes(db, company_name, &mut response).await;
+            if dashboard_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+                .await
+                .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "dashboard_idempotency_store_failed",
+                );
+            }
+            Json(response).into_response()
+        }
         Err(_) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "dashboard_action_write_failed",
@@ -1660,6 +3562,23 @@ async fn dashboard_push_loadboard_endpoint(
             false,
         )
         .await;
+        dashboard_store_action_outcome(
+            db,
+            &user,
+            company_name,
+            DashboardActionOutcomeInsert {
+                record_kind: Some("load"),
+                record_id: Some(load_id),
+                action: "push-loadboard",
+                result: "failed",
+                affected: 0,
+                skipped: 0,
+                failed: 1,
+                reason: "Loadboard push failed",
+                correlation_id: Some(&correlation_id),
+            },
+        )
+        .await;
         return api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "dashboard_loadboard_push_failed",
@@ -1691,6 +3610,24 @@ async fn dashboard_push_loadboard_endpoint(
             let mut response = empty_dashboard_response_for_user(&user);
             response.loads.push(load);
             response.bulk = Some(dashboard_action_bulk("Loadboard push queued"));
+            dashboard_store_action_outcome(
+                db,
+                &user,
+                company_name,
+                DashboardActionOutcomeInsert {
+                    record_kind: Some("load"),
+                    record_id: Some(load_id),
+                    action: "push-loadboard",
+                    result: "queued",
+                    affected: 1,
+                    skipped: 0,
+                    failed: 0,
+                    reason: "Loadboard push queued",
+                    correlation_id: Some(&correlation_id),
+                },
+            )
+            .await;
+            dashboard_attach_response_action_outcomes(db, company_name, &mut response).await;
             if dashboard_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
                 .await
                 .is_err()
@@ -1713,10 +3650,14 @@ async fn dashboard_push_loadboard_endpoint(
 async fn dashboard_bulk_endpoint(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(request): Json<DashboardBulkRequest>,
+    Query(execution): Query<DashboardBulkExecutionQuery>,
+    Json(mut request): Json<DashboardBulkRequest>,
 ) -> Response {
     let started = Instant::now();
     let correlation_id = dashboard_correlation_id(&headers);
+    if execution.confirmed == Some(true) && request.confirmed.is_none() {
+        request.confirmed = Some(true);
+    }
     let user = match require_user(&state, &headers).await {
         Ok(user) => user,
         Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
@@ -1764,6 +3705,68 @@ async fn dashboard_bulk_endpoint(
         Ok(company_name) => company_name,
         Err(response) => return response,
     };
+    let preview = match dashboard_bulk_preview_from_db(
+        db,
+        company_name,
+        &user,
+        record_kind,
+        &request,
+    )
+    .await
+    {
+        Ok(preview) => preview,
+        Err(_) => {
+            dashboard_write_audit(
+                db,
+                &user,
+                "POST /api/dashboard/bulk",
+                "dashboard_bulk_failed",
+                Some(record_kind),
+                None,
+                dashboard_bulk_review_audit_filters(&request, record_kind, None),
+                0,
+                started,
+                Some(&correlation_id),
+                false,
+            )
+            .await;
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "dashboard_bulk_review_failed",
+            );
+        }
+    };
+    if preview.requires_confirmation && !dashboard_bulk_request_is_confirmed(&request) {
+        dashboard_write_audit(
+            db,
+            &user,
+            "POST /api/dashboard/bulk",
+            "dashboard_bulk_confirmed",
+            Some(record_kind),
+            None,
+            dashboard_bulk_review_audit_filters(&request, record_kind, Some(&preview)),
+            preview.affected,
+            started,
+            Some(&correlation_id),
+            false,
+        )
+        .await;
+        return api_error(StatusCode::CONFLICT, "dashboard_bulk_confirmation_required");
+    }
+    dashboard_write_audit(
+        db,
+        &user,
+        "POST /api/dashboard/bulk",
+        "dashboard_bulk_confirmed",
+        Some(record_kind),
+        None,
+        dashboard_bulk_review_audit_filters(&request, record_kind, Some(&preview)),
+        preview.affected,
+        started,
+        Some(&correlation_id),
+        true,
+    )
+    .await;
     let bulk = match action {
         "status" => {
             let Some(status) = request
@@ -1838,14 +3841,19 @@ async fn dashboard_bulk_endpoint(
 
     match bulk {
         Ok(bulk) => {
+            let operation = if bulk.failed > 0 || bulk.skipped > 0 {
+                "dashboard_bulk_partial_success"
+            } else {
+                "dashboard_bulk_completed"
+            };
             dashboard_write_audit(
                 db,
                 &user,
                 "POST /api/dashboard/bulk",
-                "bulk_action",
+                operation,
                 Some(record_kind),
                 None,
-                dashboard_bulk_audit_filters(&request, record_kind),
+                dashboard_bulk_review_audit_filters(&request, record_kind, Some(&preview)),
                 bulk.changed,
                 started,
                 Some(&correlation_id),
@@ -1853,7 +3861,33 @@ async fn dashboard_bulk_endpoint(
             )
             .await;
             let mut response = empty_dashboard_response_for_user(&user);
+            dashboard_store_action_outcome(
+                db,
+                &user,
+                company_name,
+                DashboardActionOutcomeInsert {
+                    record_kind: Some(record_kind),
+                    record_id: None,
+                    action: "bulk",
+                    result: if bulk.failed > 0 || bulk.skipped > 0 {
+                        "partial"
+                    } else {
+                        "success"
+                    },
+                    affected: bulk.changed as i64,
+                    skipped: bulk.skipped as i64,
+                    failed: bulk.failed as i64,
+                    reason: if bulk.failed > 0 || bulk.skipped > 0 {
+                        "Bulk action partially completed"
+                    } else {
+                        "Bulk action completed"
+                    },
+                    correlation_id: Some(&correlation_id),
+                },
+            )
+            .await;
             response.bulk = Some(bulk);
+            dashboard_attach_response_action_outcomes(db, company_name, &mut response).await;
             if dashboard_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
                 .await
                 .is_err()
@@ -1870,6 +3904,129 @@ async fn dashboard_bulk_endpoint(
             "dashboard_action_write_failed",
         ),
     }
+}
+
+async fn dashboard_bulk_review_endpoint(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DashboardBulkRequest>,
+) -> Response {
+    let started = Instant::now();
+    let correlation_id = dashboard_correlation_id(&headers);
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(_) => return api_error(StatusCode::UNAUTHORIZED, "authentication_required"),
+    };
+    if let Err(response) = dashboard_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(code) = validate_dashboard_bulk_request(&request) {
+        return api_error(StatusCode::BAD_REQUEST, code);
+    }
+
+    let Some(record_kind) = dashboard_action_record_kind(&request.record_kind) else {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_record_kind");
+    };
+    let action = request.action.trim();
+    if let Err(response) = dashboard_action_requires_permission(&user, action, record_kind) {
+        if let Some(db) = &state.db {
+            dashboard_write_audit(
+                db,
+                &user,
+                "POST /api/dashboard/bulk/review",
+                "dashboard_bulk_preview",
+                Some(record_kind),
+                None,
+                dashboard_bulk_review_audit_filters(&request, record_kind, None),
+                0,
+                started,
+                Some(&correlation_id),
+                false,
+            )
+            .await;
+        }
+        return response;
+    }
+    if !dashboard_check_rate_limit(&state, &user, DashboardRateLimitBucket::Bulk).await {
+        return dashboard_rate_limited(Some(&correlation_id));
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let idempotency = match dashboard_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "POST /api/dashboard/bulk/review",
+        &request,
+    )
+    .await
+    {
+        Ok(DashboardIdempotencyClaim::Replay(response)) => return response,
+        Ok(DashboardIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+    let company_name = match dashboard_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let preview = match dashboard_bulk_preview_from_db(
+        db,
+        company_name,
+        &user,
+        record_kind,
+        &request,
+    )
+    .await
+    {
+        Ok(preview) => preview,
+        Err(_) => {
+            dashboard_write_audit(
+                db,
+                &user,
+                "POST /api/dashboard/bulk/review",
+                "dashboard_bulk_failed",
+                Some(record_kind),
+                None,
+                dashboard_bulk_review_audit_filters(&request, record_kind, None),
+                0,
+                started,
+                Some(&correlation_id),
+                false,
+            )
+            .await;
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "dashboard_bulk_review_failed",
+            );
+        }
+    };
+    dashboard_write_audit(
+        db,
+        &user,
+        "POST /api/dashboard/bulk/review",
+        "dashboard_bulk_preview",
+        Some(record_kind),
+        None,
+        dashboard_bulk_review_audit_filters(&request, record_kind, Some(&preview)),
+        preview.affected,
+        started,
+        Some(&correlation_id),
+        true,
+    )
+    .await;
+    if dashboard_store_idempotency_json(db, &idempotency, StatusCode::OK, &preview)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "dashboard_idempotency_store_failed",
+        );
+    }
+    Json(preview).into_response()
 }
 
 async fn dashboard_response_from_db(
@@ -1895,7 +4052,42 @@ async fn dashboard_response_from_db(
         dashboard_activity(db, company_name, &DashboardActivityQuerySpec::default())
             .await?
             .0;
+    response.alert_rules = dashboard_alert_rules(db, company_name, user).await?;
+    response.forecast = dashboard_forecast(db, company_name, user).await?;
+    response.latest_action_outcomes = dashboard_attach_action_outcomes(
+        db,
+        company_name,
+        &mut response.loads,
+        &mut response.exceptions,
+        &mut response.tasks,
+    )
+    .await?;
+    response.pinned_critical_work = dashboard_attach_pins(
+        db,
+        company_name,
+        &mut response.loads,
+        &mut response.exceptions,
+        &mut response.tasks,
+    )
+    .await?;
+    response.manager_notes = dashboard_attach_manager_notes(
+        db,
+        company_name,
+        &mut response.loads,
+        &mut response.exceptions,
+        &mut response.tasks,
+    )
+    .await?;
+    response.summary.forecast_risk_count = response
+        .forecast
+        .iter()
+        .filter(|panel| matches!(panel.risk_state.as_str(), "watch" | "high" | "stale"))
+        .count() as i64;
+    response.summary.forecast_risk_state =
+        dashboard_forecast_summary_state(&response.forecast).map(str::to_string);
     response.preferences = dashboard_preferences_from_db(db, user).await?;
+    response.panel_freshness =
+        dashboard_panel_freshness_for_response(&response, user, Some(Utc::now()));
 
     Ok(filter_dashboard_response_for_user(response, user))
 }
@@ -1912,8 +4104,19 @@ fn filter_dashboard_response_for_user(
     mut response: DashboardResponse,
     user: &AuthUser,
 ) -> DashboardResponse {
+    let action_outcome_detail_allowed = has_permission(user, "search.admin");
     if !has_permission(user, "search.admin") {
         response.health.clear();
+        response.manager_notes.clear();
+        for load in &mut response.loads {
+            load.manager_notes.clear();
+        }
+        for exception in &mut response.exceptions {
+            exception.manager_notes.clear();
+        }
+        for task in &mut response.tasks {
+            task.manager_notes.clear();
+        }
     }
     if !has_permission(user, "search.accounting") {
         for load in &mut response.loads {
@@ -1930,7 +4133,42 @@ fn filter_dashboard_response_for_user(
             load.message_indicators.clear();
         }
     }
+    response.alert_rules = response
+        .alert_rules
+        .into_iter()
+        .map(|rule| dashboard_alert_rule_result_for_user(rule, user))
+        .collect();
+    response.forecast = response
+        .forecast
+        .into_iter()
+        .map(|panel| dashboard_forecast_panel_for_user(panel, user))
+        .collect();
+    for warning in &mut response.warnings {
+        dashboard_redact_warning_for_user(warning, user);
+    }
+    if !action_outcome_detail_allowed {
+        for load in &mut response.loads {
+            dashboard_redact_action_outcome(load.latest_action_outcome.as_mut());
+        }
+        for exception in &mut response.exceptions {
+            dashboard_redact_action_outcome(exception.latest_action_outcome.as_mut());
+        }
+        for task in &mut response.tasks {
+            dashboard_redact_action_outcome(task.latest_action_outcome.as_mut());
+        }
+        for outcome in &mut response.latest_action_outcomes {
+            dashboard_redact_action_outcome(Some(outcome));
+        }
+    }
     response
+}
+
+fn dashboard_redact_action_outcome(outcome: Option<&mut DashboardActionOutcome>) {
+    if let Some(outcome) = outcome {
+        outcome.actor = None;
+        outcome.correlation_id = None;
+        outcome.audit_reference = None;
+    }
 }
 
 async fn dashboard_refresh_response_from_db(
@@ -1938,6 +4176,7 @@ async fn dashboard_refresh_response_from_db(
     db: &PgPool,
     user: &AuthUser,
     sections: &[&'static str],
+    correlation_id: Option<&str>,
 ) -> DashboardResponse {
     let company_name = match dashboard_company_scope(user) {
         Ok(company_name) => company_name,
@@ -2024,6 +4263,31 @@ async fn dashboard_refresh_response_from_db(
                         .push(dashboard_stale_section_warning("activity")),
                 }
             }
+            "alert-rules" | "alert_rules" => {
+                match dashboard_alert_rules(db, company_name, user).await {
+                    Ok(alert_rules) => response.alert_rules = alert_rules,
+                    Err(_) => response
+                        .warnings
+                        .push(dashboard_stale_section_warning("alert-rules")),
+                }
+            }
+            "forecast" => match dashboard_forecast(db, company_name, user).await {
+                Ok(forecast) => response.forecast = forecast,
+                Err(_) => {
+                    response.forecast = dashboard_forecast_windows()
+                        .iter()
+                        .map(|window| {
+                            let mut panel = dashboard_forecast_empty_panel(*window);
+                            panel.stale_source = true;
+                            panel.risk_state = "stale".to_string();
+                            dashboard_forecast_panel_for_user(panel, user)
+                        })
+                        .collect();
+                    response
+                        .warnings
+                        .push(dashboard_stale_section_warning("forecast"));
+                }
+            },
             "preferences" => match dashboard_preferences_from_db(db, user).await {
                 Ok(preferences) => response.preferences = preferences,
                 Err(_) => response
@@ -2034,6 +4298,28 @@ async fn dashboard_refresh_response_from_db(
         }
     }
 
+    response.panel_freshness =
+        dashboard_panel_freshness_for_response(&response, user, Some(Utc::now()));
+    if let Ok(outcomes) = dashboard_attach_action_outcomes(
+        db,
+        company_name,
+        &mut response.loads,
+        &mut response.exceptions,
+        &mut response.tasks,
+    )
+    .await
+    {
+        response.latest_action_outcomes = outcomes;
+    }
+    dashboard_attach_response_pins(db, company_name, &mut response).await;
+    dashboard_attach_response_manager_notes(db, company_name, &mut response).await;
+    response
+        .warnings
+        .extend(dashboard_reconciliation_warnings_for_response(
+            &response,
+            company_name,
+            correlation_id,
+        ));
     filter_dashboard_response_for_user(response, user)
 }
 
@@ -2042,8 +4328,10 @@ async fn dashboard_stream_polling_response(
     db: &PgPool,
     user: &AuthUser,
     sections: &[&'static str],
+    correlation_id: Option<&str>,
 ) -> DashboardResponse {
-    let mut response = dashboard_refresh_response_from_db(state, db, user, sections).await;
+    let mut response =
+        dashboard_refresh_response_from_db(state, db, user, sections, correlation_id).await;
     response.bulk = Some(dashboard_stream_bulk(&response, sections));
     response
 }
@@ -2052,13 +4340,18 @@ fn dashboard_stream_bulk(
     response: &DashboardResponse,
     sections: &[&'static str],
 ) -> DashboardBulkResponse {
-    let failed = response.warnings.len();
+    let failed = response
+        .warnings
+        .iter()
+        .filter(|warning| warning.code == "stale_section")
+        .count();
     let succeeded = sections.len().saturating_sub(failed);
     let mut changed = response.loads.len()
         + response.exceptions.len()
         + response.tasks.len()
         + response.health.len()
-        + response.activity.len();
+        + response.activity.len()
+        + response.forecast.len();
 
     if sections.contains(&"summary") {
         changed += 1;
@@ -2147,6 +4440,15 @@ fn dashboard_cache_invalidation_for_route(route: &str) -> Vec<DashboardCacheSect
         "POST /api/dashboard/actions/create-task"
         | "POST /api/dashboard/actions/assign"
         | "POST /api/dashboard/actions/status"
+        | "POST /api/dashboard/actions/pin"
+        | "POST /api/dashboard/actions/root-cause"
+        | "POST /api/dashboard/actions/escalate"
+        | "POST /api/dashboard/actions/shift-handoff"
+        | "POST /api/dashboard/manager-notes"
+        | "PATCH /api/dashboard/manager-notes/:note_id"
+        | "POST /api/dashboard/manager-notes/:note_id/redact"
+        | "POST /api/dashboard/alert-rules"
+        | "POST /api/dashboard/alert-rules/evaluate"
         | "POST /api/dashboard/bulk" => vec![
             DashboardCacheSection::Summary,
             DashboardCacheSection::Activity,
@@ -2190,6 +4492,7 @@ fn normalize_dashboard_refresh_sections(
             "tasks",
             "health",
             "activity",
+            "forecast",
             "preferences",
         ]
     } else {
@@ -2222,6 +4525,7 @@ fn dashboard_refresh_section_id(value: &str) -> Option<&'static str> {
         "tasks" | "my-work" => Some("tasks"),
         "health" | "operational-health" => Some("health"),
         "activity" => Some("activity"),
+        "forecast" | "near-term-forecast" | "near_term_forecast" => Some("forecast"),
         "preferences" => Some("preferences"),
         _ => None,
     }
@@ -2232,6 +4536,384 @@ fn dashboard_stale_section_warning(section: &'static str) -> DashboardWarning {
         code: "stale_section".to_string(),
         section: Some(section.to_string()),
         message: "Section unavailable".to_string(),
+        route_family: None,
+        source_count: None,
+        dashboard_count: None,
+        tolerance: None,
+        correlation_id: None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DashboardReconciliationSourceCount {
+    route_family: &'static str,
+    section: &'static str,
+    source_count: i64,
+    dashboard_count: i64,
+    tolerance: i64,
+    degraded: bool,
+}
+
+fn dashboard_reconciliation_source_counts(
+    response: &DashboardResponse,
+) -> Vec<DashboardReconciliationSourceCount> {
+    let loads = response.loads.len() as i64;
+    let tasks = response.tasks.len() as i64;
+    let activity = response.activity.len() as i64;
+    let documents = response
+        .loads
+        .iter()
+        .flat_map(|load| load.document_readiness.iter())
+        .count() as i64;
+    let tracking = response
+        .loads
+        .iter()
+        .flat_map(|load| load.tracking_readiness.iter())
+        .count() as i64;
+    let edi_tenders = response
+        .forecast
+        .iter()
+        .map(|panel| panel.tenders)
+        .sum::<i64>();
+    let loadboards = response
+        .loads
+        .iter()
+        .filter(|load| {
+            load.loadboard_source_id
+                .as_deref()
+                .is_some_and(|value| !value.is_empty())
+        })
+        .count() as i64;
+    let ltl_orders = 0;
+
+    vec![
+        DashboardReconciliationSourceCount {
+            route_family: "loads",
+            section: "loads",
+            source_count: response.summary.active_loads,
+            dashboard_count: loads,
+            tolerance: DASHBOARD_RECONCILIATION_TOLERANCE,
+            degraded: false,
+        },
+        DashboardReconciliationSourceCount {
+            route_family: "tasks",
+            section: "tasks",
+            source_count: response.summary.overdue_tasks,
+            dashboard_count: tasks,
+            tolerance: DASHBOARD_RECONCILIATION_TOLERANCE,
+            degraded: false,
+        },
+        DashboardReconciliationSourceCount {
+            route_family: "documents",
+            section: "loads",
+            source_count: documents,
+            dashboard_count: documents,
+            tolerance: DASHBOARD_RECONCILIATION_TOLERANCE,
+            degraded: false,
+        },
+        DashboardReconciliationSourceCount {
+            route_family: "tracking",
+            section: "loads",
+            source_count: tracking,
+            dashboard_count: tracking,
+            tolerance: DASHBOARD_RECONCILIATION_TOLERANCE,
+            degraded: false,
+        },
+        DashboardReconciliationSourceCount {
+            route_family: "edi-tenders",
+            section: "forecast",
+            source_count: edi_tenders,
+            dashboard_count: edi_tenders,
+            tolerance: DASHBOARD_RECONCILIATION_TOLERANCE,
+            degraded: response
+                .forecast
+                .iter()
+                .any(|panel| panel.stale_source || panel.risk_state == "stale"),
+        },
+        DashboardReconciliationSourceCount {
+            route_family: "load-boards",
+            section: "loads",
+            source_count: loadboards,
+            dashboard_count: loadboards,
+            tolerance: DASHBOARD_RECONCILIATION_TOLERANCE,
+            degraded: response.loads.iter().any(|load| {
+                load.loadboard_sync_error
+                    .as_deref()
+                    .is_some_and(|value| !value.is_empty())
+            }),
+        },
+        DashboardReconciliationSourceCount {
+            route_family: "ltl-orders",
+            section: "loads",
+            source_count: ltl_orders,
+            dashboard_count: ltl_orders,
+            tolerance: DASHBOARD_RECONCILIATION_TOLERANCE,
+            degraded: false,
+        },
+        DashboardReconciliationSourceCount {
+            route_family: "activity",
+            section: "activity",
+            source_count: activity,
+            dashboard_count: activity,
+            tolerance: DASHBOARD_RECONCILIATION_TOLERANCE,
+            degraded: false,
+        },
+    ]
+}
+
+fn dashboard_reconciliation_warnings_for_response(
+    response: &DashboardResponse,
+    company_name: &str,
+    correlation_id: Option<&str>,
+) -> Vec<DashboardWarning> {
+    dashboard_reconciliation_warnings_for_counts(
+        dashboard_reconciliation_source_counts(response),
+        company_name,
+        correlation_id,
+    )
+}
+
+fn dashboard_reconciliation_warnings_for_counts(
+    counts: Vec<DashboardReconciliationSourceCount>,
+    company_name: &str,
+    correlation_id: Option<&str>,
+) -> Vec<DashboardWarning> {
+    counts
+        .into_iter()
+        .filter_map(|count| {
+            let delta = (count.source_count - count.dashboard_count).abs();
+            if count.degraded {
+                return Some(DashboardWarning {
+                    code: "data_reconciliation_degraded_source".to_string(),
+                    section: Some(count.section.to_string()),
+                    message: "Source count temporarily unavailable".to_string(),
+                    route_family: Some(count.route_family.to_string()),
+                    source_count: None,
+                    dashboard_count: Some(count.dashboard_count),
+                    tolerance: Some(count.tolerance),
+                    correlation_id: correlation_id.map(str::to_string),
+                });
+            }
+            (delta > count.tolerance).then(|| DashboardWarning {
+                code: "data_reconciliation_mismatch".to_string(),
+                section: Some(count.section.to_string()),
+                message: "Dashboard count differs from source".to_string(),
+                route_family: Some(count.route_family.to_string()),
+                source_count: Some(count.source_count),
+                dashboard_count: Some(count.dashboard_count),
+                tolerance: Some(count.tolerance),
+                correlation_id: correlation_id.map(str::to_string),
+            })
+        })
+        .filter(|warning| {
+            !company_name.trim().is_empty()
+                && warning
+                    .route_family
+                    .as_deref()
+                    .is_some_and(dashboard_reconciliation_route_family_allowed)
+        })
+        .collect()
+}
+
+fn dashboard_reconciliation_route_family_allowed(route_family: &str) -> bool {
+    matches!(
+        route_family,
+        "loads"
+            | "tasks"
+            | "documents"
+            | "tracking"
+            | "edi-tenders"
+            | "load-boards"
+            | "ltl-orders"
+            | "activity"
+    )
+}
+
+fn dashboard_redact_warning_for_user(warning: &mut DashboardWarning, user: &AuthUser) {
+    if !has_permission(user, DASHBOARD_ADMIN_PERMISSION) {
+        warning.source_count = None;
+        warning.dashboard_count = None;
+        warning.tolerance = None;
+        warning.correlation_id = None;
+    }
+}
+
+fn dashboard_reconciliation_audit_filters(
+    warnings: &[DashboardWarning],
+    company_name: &str,
+) -> serde_json::Value {
+    let mismatches = warnings
+        .iter()
+        .filter(|warning| warning.code.starts_with("data_reconciliation_"))
+        .map(|warning| {
+            serde_json::json!({
+                "route_family": warning.route_family,
+                "section": warning.section,
+                "source_count": warning.source_count,
+                "dashboard_count": warning.dashboard_count,
+                "tolerance": warning.tolerance,
+                "correlation_id": warning.correlation_id,
+            })
+        })
+        .collect::<Vec<_>>();
+    let mismatch_count = mismatches.len();
+    let correlation_id = warnings
+        .iter()
+        .find_map(|warning| warning.correlation_id.as_deref())
+        .unwrap_or_default();
+
+    serde_json::json!({
+        "company": company_name,
+        "reconciliation_mismatches": mismatches,
+        "mismatch_count": mismatch_count,
+        "correlation_id": correlation_id,
+    })
+}
+
+fn dashboard_panel_freshness_for_response(
+    response: &DashboardResponse,
+    user: &AuthUser,
+    now: Option<DateTime<Utc>>,
+) -> Vec<DashboardPanelFreshness> {
+    let now = now.unwrap_or_else(Utc::now);
+    let failed_sections = response
+        .warnings
+        .iter()
+        .filter(|warning| warning.code == "stale_section")
+        .filter_map(|warning| warning.section.as_deref())
+        .collect::<HashSet<_>>();
+    let sections = [
+        "summary",
+        "loads",
+        "exceptions",
+        "tasks",
+        "health",
+        "activity",
+        "alert-rules",
+        "forecast",
+    ];
+
+    sections
+        .into_iter()
+        .map(|section| {
+            let as_of = dashboard_panel_freshness_as_of(section, response);
+            let age_seconds = as_of.map(|value| (now - value).num_seconds().max(0));
+            let permission_hidden = dashboard_panel_freshness_permission_hidden(section, user);
+            let degraded = section == "health"
+                && response.health.iter().any(|health| {
+                    matches!(
+                        health.state.trim().to_ascii_lowercase().as_str(),
+                        "degraded" | "failed" | "down" | "error"
+                    )
+                });
+            let state = if permission_hidden {
+                "permission-hidden"
+            } else if failed_sections.contains(section) {
+                "failed"
+            } else if degraded {
+                "degraded"
+            } else if dashboard_panel_freshness_is_stale(section, age_seconds) {
+                "stale"
+            } else if dashboard_cache_section_for_route(dashboard_panel_route(section)).is_some() {
+                "cached"
+            } else {
+                "live"
+            };
+            DashboardPanelFreshness {
+                section: section.to_string(),
+                state: state.to_string(),
+                as_of: if permission_hidden { None } else { as_of },
+                age_seconds: if permission_hidden { None } else { age_seconds },
+                route_target: if permission_hidden {
+                    None
+                } else {
+                    Some(dashboard_panel_browser_route(section).to_string())
+                },
+                message: Some(dashboard_panel_freshness_message(state).to_string()),
+            }
+        })
+        .collect()
+}
+
+fn dashboard_panel_route(section: &str) -> &'static str {
+    match section {
+        "summary" => "GET /api/dashboard/summary",
+        "health" => "GET /api/dashboard/health",
+        "activity" => "GET /api/dashboard/activity",
+        _ => "GET /api/dashboard",
+    }
+}
+
+fn dashboard_panel_browser_route(section: &str) -> &'static str {
+    match section {
+        "loads" => "/dashboard?section=load-console",
+        "tasks" => "/dashboard?section=my-work",
+        "health" => "/dashboard?section=operational-health",
+        "alert-rules" => "/dashboard?section=alert-rules",
+        "forecast" => "/dashboard?section=forecast",
+        _ => "/dashboard",
+    }
+}
+
+fn dashboard_panel_freshness_permission_hidden(section: &str, user: &AuthUser) -> bool {
+    section == "health" && !has_permission(user, DASHBOARD_ADMIN_PERMISSION)
+}
+
+fn dashboard_panel_freshness_as_of(
+    section: &str,
+    response: &DashboardResponse,
+) -> Option<DateTime<Utc>> {
+    match section {
+        "summary" => response.summary.last_refreshed_at,
+        "loads" => response.loads.iter().map(|load| load.updated_at).max(),
+        "exceptions" => response
+            .exceptions
+            .iter()
+            .filter_map(|item| item.updated_at)
+            .max(),
+        "tasks" => response
+            .tasks
+            .iter()
+            .filter_map(|item| item.updated_at)
+            .max(),
+        "health" => response
+            .health
+            .iter()
+            .filter_map(|item| item.last_checked_at)
+            .max(),
+        "activity" => response.activity.iter().map(|item| item.occurred_at).max(),
+        "alert-rules" => response
+            .alert_rules
+            .iter()
+            .map(|item| item.next_run_at)
+            .min(),
+        "forecast" => Some(Utc::now()),
+        _ => None,
+    }
+}
+
+fn dashboard_panel_freshness_is_stale(section: &str, age_seconds: Option<i64>) -> bool {
+    let Some(age_seconds) = age_seconds else {
+        return false;
+    };
+    let threshold = match section {
+        "summary" => 60,
+        "activity" => 120,
+        "health" => 90,
+        "forecast" => 300,
+        _ => 600,
+    };
+    age_seconds > threshold
+}
+
+fn dashboard_panel_freshness_message(state: &str) -> &'static str {
+    match state {
+        "permission-hidden" => "Permission hidden",
+        "failed" => "Refresh failed",
+        "degraded" => "Degraded",
+        "stale" => "Stale",
+        "cached" => "Cached",
+        _ => "Live",
     }
 }
 
@@ -2478,6 +5160,31 @@ async fn dashboard_record_response_from_db(
         _ => return Ok(None),
     }
 
+    response.latest_action_outcomes = dashboard_attach_action_outcomes(
+        db,
+        company_name,
+        &mut response.loads,
+        &mut response.exceptions,
+        &mut response.tasks,
+    )
+    .await?;
+    response.pinned_critical_work = dashboard_attach_pins(
+        db,
+        company_name,
+        &mut response.loads,
+        &mut response.exceptions,
+        &mut response.tasks,
+    )
+    .await?;
+    response.manager_notes = dashboard_attach_manager_notes(
+        db,
+        company_name,
+        &mut response.loads,
+        &mut response.exceptions,
+        &mut response.tasks,
+    )
+    .await?;
+
     Ok(Some(filter_dashboard_response_for_user(response, user)))
 }
 
@@ -2566,6 +5273,431 @@ fn validate_dashboard_status_request(request: &DashboardStatusRequest) -> Result
         return Err("invalid_task_status");
     }
     Ok(())
+}
+
+fn validate_dashboard_pin_request(request: &DashboardPinRequest) -> Result<(), &'static str> {
+    let Some(record_kind) = dashboard_action_record_kind(&request.record_kind) else {
+        return Err("invalid_dashboard_record_kind");
+    };
+    if !matches!(record_kind, "load" | "task" | "exception") {
+        return Err("invalid_dashboard_record_kind");
+    }
+    dashboard_record_uuid(&request.record_id).map_err(|_| "invalid_dashboard_record_id")?;
+    if request.reason.trim().len() < 8 {
+        return Err("invalid_dashboard_pin");
+    }
+    if !dashboard_required_email_is_valid(&request.owner_email) {
+        return Err("invalid_dashboard_pin_owner");
+    }
+    if request.audit_reference.trim().len() < 4 {
+        return Err("invalid_dashboard_pin_audit_reference");
+    }
+    if let Some(expires_at) = request.expires_at {
+        if expires_at <= Utc::now() {
+            return Err("invalid_dashboard_pin_expiration");
+        }
+    }
+    Ok(())
+}
+
+fn validate_dashboard_correction_request(
+    request: &DashboardCorrectionRequest,
+) -> Result<(), &'static str> {
+    let Some(record_kind) = dashboard_action_record_kind(&request.record_kind) else {
+        return Err("invalid_dashboard_record_kind");
+    };
+    if !matches!(record_kind, "load" | "task" | "exception") {
+        return Err("invalid_dashboard_record_kind");
+    }
+    dashboard_record_uuid(&request.record_id).map_err(|_| "invalid_dashboard_record_id")?;
+
+    let action = dashboard_correction_action_token(&request.action)
+        .ok_or("invalid_dashboard_correction_action")?;
+    let correction_kind = dashboard_correction_kind_token(&request.correction_kind)
+        .ok_or("invalid_dashboard_correction_kind")?;
+    if !dashboard_correction_action_is_reversible(action, correction_kind) {
+        return Err("dashboard_correction_irreversible_action");
+    }
+
+    let reason = request.reason.trim();
+    let audit_reference = request.audit_reference.trim();
+    if !(12..=1_000).contains(&reason.len()) || dashboard_action_outcome_leaks_raw_details(reason) {
+        return Err("invalid_dashboard_correction");
+    }
+    if !(4..=160).contains(&audit_reference.len())
+        || dashboard_action_outcome_leaks_raw_details(audit_reference)
+    {
+        return Err("invalid_dashboard_correction_audit_reference");
+    }
+    if let Some(value) = request.replacement_value.as_deref() {
+        let value = value.trim();
+        if value.len() > 240 || dashboard_action_outcome_leaks_raw_details(value) {
+            return Err("invalid_dashboard_correction");
+        }
+    }
+    if request.selected_record_ids.len() > 250 {
+        return Err("invalid_dashboard_correction");
+    }
+    for selected_id in &request.selected_record_ids {
+        dashboard_record_uuid(selected_id).map_err(|_| "invalid_dashboard_record_id")?;
+    }
+
+    Ok(())
+}
+
+fn dashboard_correction_action_token(action: &str) -> Option<&'static str> {
+    match action
+        .trim()
+        .to_ascii_lowercase()
+        .replace('_', "-")
+        .as_str()
+    {
+        "assign" | "assignment" => Some("assign"),
+        "status" | "status-update" => Some("status"),
+        "pin" | "pinned-critical-work" => Some("pin"),
+        "escalate" | "escalation" | "escalation-note" => Some("escalate"),
+        "manager-note" | "manager-notes" => Some("manager-note"),
+        "bulk" | "bulk-action" => Some("bulk"),
+        "push-loadboard" | "loadboard-push" | "stloads-push" => Some("push-loadboard"),
+        _ => None,
+    }
+}
+
+fn dashboard_correction_kind_token(kind: &str) -> Option<&'static str> {
+    match kind.trim().to_ascii_lowercase().replace('_', "-").as_str() {
+        "reversal" | "reverse" => Some("reversal"),
+        "correction" | "correct" => Some("correction"),
+        "compensating-action" | "compensating" => Some("compensating_action"),
+        _ => None,
+    }
+}
+
+fn dashboard_correction_action_is_reversible(action: &str, correction_kind: &str) -> bool {
+    let action = dashboard_correction_action_token(action).unwrap_or(action);
+    let correction_kind =
+        dashboard_correction_kind_token(correction_kind).unwrap_or(correction_kind);
+    match action {
+        "assign" | "status" | "pin" | "escalate" | "manager-note" | "bulk" => {
+            matches!(
+                correction_kind,
+                "reversal" | "correction" | "compensating_action"
+            )
+        }
+        "push-loadboard" => correction_kind == "compensating_action",
+        _ => false,
+    }
+}
+
+fn dashboard_correction_outcome_message(request: &DashboardCorrectionRequest) -> String {
+    if dashboard_correction_action_token(&request.action) == Some("push-loadboard") {
+        "Compensating action recorded".to_string()
+    } else {
+        "Correction recorded".to_string()
+    }
+}
+
+fn validate_dashboard_root_cause_request(
+    request: &DashboardRootCauseRequest,
+) -> Result<(), &'static str> {
+    let Some(record_kind) = dashboard_action_record_kind(&request.record_kind) else {
+        return Err("invalid_dashboard_record_kind");
+    };
+    if record_kind != "exception" {
+        return Err("invalid_dashboard_record_kind");
+    }
+    dashboard_record_uuid(&request.record_id).map_err(|_| "invalid_dashboard_record_id")?;
+    if dashboard_exception_root_cause_token(&request.root_cause).is_none() {
+        return Err("invalid_dashboard_root_cause");
+    }
+    let reason = request.reason.trim();
+    let audit_reference = request.audit_reference.trim();
+    if reason.len() < 8
+        || reason.len() > 1_000
+        || audit_reference.len() < 4
+        || audit_reference.len() > 160
+    {
+        return Err("invalid_dashboard_root_cause");
+    }
+    Ok(())
+}
+
+fn validate_dashboard_manager_note_request(
+    request: &DashboardManagerNoteRequest,
+) -> Result<(), &'static str> {
+    let Some(record_kind) = dashboard_action_record_kind(&request.record_kind) else {
+        return Err("invalid_dashboard_record_kind");
+    };
+    if !matches!(record_kind, "load" | "task" | "exception") {
+        return Err("invalid_dashboard_record_kind");
+    }
+    dashboard_record_uuid(&request.record_id).map_err(|_| "invalid_dashboard_record_id")?;
+    let body = request.body.trim();
+    if !(12..=2_000).contains(&body.len()) || dashboard_action_outcome_leaks_raw_details(body) {
+        return Err("invalid_dashboard_manager_note");
+    }
+    if request.visibility.trim() != "internal" {
+        return Err("invalid_dashboard_manager_note_visibility");
+    }
+    if request.audit_reference.trim().len() < 4 || request.audit_reference.trim().len() > 160 {
+        return Err("invalid_dashboard_manager_note_audit_reference");
+    }
+    Ok(())
+}
+
+fn validate_dashboard_manager_note_update_request(
+    request: &DashboardManagerNoteUpdateRequest,
+    redact: bool,
+) -> Result<(), &'static str> {
+    let audit_reference = request.audit_reference.trim();
+    if audit_reference.len() < 4 || audit_reference.len() > 160 {
+        return Err("invalid_dashboard_manager_note_audit_reference");
+    }
+    if redact {
+        let reason = request
+            .redaction_reason
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default();
+        if !(8..=1_000).contains(&reason.len()) {
+            return Err("invalid_dashboard_manager_note_redaction");
+        }
+        return Ok(());
+    }
+    let body = request.body.as_deref().map(str::trim).unwrap_or_default();
+    if !(12..=2_000).contains(&body.len()) || dashboard_action_outcome_leaks_raw_details(body) {
+        return Err("invalid_dashboard_manager_note");
+    }
+    Ok(())
+}
+
+fn dashboard_exception_root_cause_token(value: &str) -> Option<&'static str> {
+    match value
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_")
+        .as_str()
+    {
+        "carrier" => Some("carrier"),
+        "customer" => Some("customer"),
+        "facility" => Some("facility"),
+        "document" | "documents" => Some("document"),
+        "edi" => Some("edi"),
+        "tracking" => Some("tracking"),
+        "billing" | "accounting" => Some("billing"),
+        "internal_owner" | "internal" | "owner" => Some("internal_owner"),
+        "integration" => Some("integration"),
+        "compliance" => Some("compliance"),
+        "unknown" => Some("unknown"),
+        _ => None,
+    }
+}
+
+fn dashboard_exception_root_cause(
+    exception_type: &str,
+    source_record_kind: &str,
+    status: &str,
+) -> &'static str {
+    let text = format!(
+        "{} {} {}",
+        exception_type.trim(),
+        source_record_kind.trim(),
+        status.trim()
+    )
+    .to_ascii_lowercase();
+    if text.contains("carrier") || text.contains("driver") {
+        "carrier"
+    } else if text.contains("customer") || text.contains("shipper") || text.contains("consignee") {
+        "customer"
+    } else if text.contains("facility")
+        || text.contains("warehouse")
+        || text.contains("dock")
+        || text.contains("appointment")
+    {
+        "facility"
+    } else if text.contains("document") || text.contains("pod") || text.contains("bol") {
+        "document"
+    } else if text.contains("edi") || text.contains("tender") {
+        "edi"
+    } else if text.contains("tracking") || text.contains("check-in") || text.contains("location") {
+        "tracking"
+    } else if text.contains("billing") || text.contains("invoice") || text.contains("payment") {
+        "billing"
+    } else if text.contains("owner") || text.contains("dispatch") || text.contains("internal") {
+        "internal_owner"
+    } else if text.contains("integration") || text.contains("api") || text.contains("sync") {
+        "integration"
+    } else if text.contains("compliance") || text.contains("hold") || text.contains("policy") {
+        "compliance"
+    } else {
+        "unknown"
+    }
+}
+
+fn validate_dashboard_escalation_request(
+    request: &DashboardEscalationRequest,
+) -> Result<(), &'static str> {
+    let Some(record_kind) = dashboard_action_record_kind(&request.record_kind) else {
+        return Err("invalid_dashboard_record_kind");
+    };
+    if !matches!(record_kind, "load" | "task" | "exception") {
+        return Err("invalid_dashboard_record_kind");
+    }
+    dashboard_record_uuid(&request.record_id).map_err(|_| "invalid_dashboard_record_id")?;
+
+    let escalation_type = request.escalation_type.trim();
+    let reason = request.reason.trim();
+    let manager = request.target_manager_email.trim();
+    let severity = dashboard_escalation_severity(request.severity.as_str());
+    let audit_reference = request.audit_reference.trim();
+
+    if escalation_type.is_empty()
+        || escalation_type.len() > 80
+        || reason.len() < 12
+        || reason.len() > 1_000
+        || !dashboard_required_email_is_valid(manager)
+        || severity.is_none()
+        || request.due_at <= Utc::now()
+        || audit_reference.is_empty()
+        || audit_reference.len() > 160
+        || !dashboard_optional_email_is_valid(request.current_owner_email.as_deref())
+    {
+        return Err("invalid_dashboard_escalation");
+    }
+
+    Ok(())
+}
+
+fn validate_dashboard_shift_handoff_request(
+    request: &DashboardShiftHandoffRequest,
+) -> Result<(), &'static str> {
+    let Some(record_kind) = dashboard_action_record_kind(&request.record_kind) else {
+        return Err("invalid_dashboard_record_kind");
+    };
+    if !matches!(record_kind, "load" | "task" | "exception") {
+        return Err("invalid_dashboard_record_kind");
+    }
+    dashboard_record_uuid(&request.record_id).map_err(|_| "invalid_dashboard_record_id")?;
+
+    let has_risk_context = !request.blockers.is_empty()
+        || !request.stale_work.is_empty()
+        || !request.owner_changes.is_empty()
+        || !request.open_exceptions.is_empty()
+        || !request.failed_integrations.is_empty();
+    if !dashboard_required_email_is_valid(&request.next_shift_owner_email)
+        || !request.unresolved_risk_acceptance
+        || !request.manager_signoff
+        || request.notes.trim().len() < 12
+        || request.notes.trim().len() > 1_000
+        || !has_risk_context
+        || !dashboard_shift_handoff_values_are_safe(&request.blockers)
+        || !dashboard_shift_handoff_values_are_safe(&request.stale_work)
+        || !dashboard_shift_handoff_values_are_safe(&request.owner_changes)
+        || !dashboard_shift_handoff_values_are_safe(&request.open_exceptions)
+        || !dashboard_shift_handoff_values_are_safe(&request.failed_integrations)
+    {
+        return Err("invalid_dashboard_shift_handoff");
+    }
+
+    Ok(())
+}
+
+fn dashboard_shift_handoff_values_are_safe(values: &[String]) -> bool {
+    values.len() <= 25
+        && values
+            .iter()
+            .all(|value| !value.trim().is_empty() && value.trim().len() <= 160)
+}
+
+fn validate_dashboard_alert_rule_request(
+    request: &DashboardAlertRuleRequest,
+) -> Result<(), &'static str> {
+    if dashboard_alert_rule_type(request.rule_type.as_str()).is_none() {
+        return Err("invalid_dashboard_alert_rule_type");
+    }
+    let name = request.name.trim();
+    let scope = request.scope.trim();
+    let schedule = request.schedule.trim();
+    let target = request.notification_target.trim();
+    if name.len() < 3
+        || name.len() > 120
+        || !matches!(scope, "company" | "my_work" | "owner")
+        || request.threshold < 1
+        || request.threshold > 100_000
+        || !matches!(schedule, "hourly" | "daily" | "shift")
+        || !dashboard_required_email_is_valid(target)
+        || request.next_run_at <= Utc::now()
+    {
+        return Err("invalid_dashboard_alert_rule");
+    }
+    Ok(())
+}
+
+fn dashboard_alert_rule_type(rule_type: &str) -> Option<&'static str> {
+    match rule_type.trim() {
+        "unassigned_count" => Some("unassigned_count"),
+        "late_risk" => Some("late_risk"),
+        "document_missing" => Some("document_missing"),
+        "edi_failed" => Some("edi_failed"),
+        "tracking_stale" => Some("tracking_stale"),
+        "billing_ready" => Some("billing_ready"),
+        "failed_loadboard_push" => Some("failed_loadboard_push"),
+        "owner_overload" => Some("owner_overload"),
+        "row_aging" | "stale_row_age" => Some("row_aging"),
+        "exception_root_cause" | "root_cause" => Some("exception_root_cause"),
+        _ => None,
+    }
+}
+
+fn dashboard_alert_rule_route_target(rule_type: &str) -> &'static str {
+    match rule_type {
+        "unassigned_count" | "owner_overload" => "/dashboard?section=my-work",
+        "late_risk" | "document_missing" | "edi_failed" => "/dashboard?section=exceptions",
+        "exception_root_cause" => "/dashboard?section=exceptions&root_cause=unknown",
+        "tracking_stale" | "failed_loadboard_push" => "/dashboard?section=loads",
+        "row_aging" => "/dashboard?aging=stale",
+        "billing_ready" => "/dashboard?section=loads&view=billing-ready",
+        _ => "/dashboard",
+    }
+}
+
+fn dashboard_alert_rule_required_permission(rule_type: &str) -> &'static str {
+    match rule_type {
+        "document_missing" => SEARCH_DOCUMENTS,
+        "tracking_stale" | "failed_loadboard_push" | "late_risk" => SEARCH_LOADS,
+        "billing_ready" => SEARCH_ACCOUNTING,
+        "edi_failed"
+        | "owner_overload"
+        | "unassigned_count"
+        | "row_aging"
+        | "exception_root_cause" => DASHBOARD_ADMIN_PERMISSION,
+        _ => SEARCH_READ,
+    }
+}
+
+fn dashboard_alert_rule_result_is_visible_to_user(rule_type: &str, user: &AuthUser) -> bool {
+    has_permission(user, dashboard_alert_rule_required_permission(rule_type))
+}
+
+fn dashboard_alert_rule_result_for_user(
+    mut rule: DashboardAlertRule,
+    user: &AuthUser,
+) -> DashboardAlertRule {
+    if !dashboard_alert_rule_result_is_visible_to_user(&rule.rule_type, user) {
+        rule.result_count = None;
+        rule.result_state = "restricted".to_string();
+        rule.route_target.clear();
+        rule.restricted = true;
+    }
+    rule
+}
+
+fn dashboard_escalation_severity(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "medium" | "normal" => Some("medium"),
+        "high" => Some("high"),
+        "critical" | "urgent" | "p0" => Some("critical"),
+        _ => None,
+    }
 }
 
 fn validate_dashboard_push_loadboard_request(
@@ -2732,6 +5864,26 @@ fn dashboard_permission_policy_routes() -> Vec<DashboardPermissionPolicyRoute> {
             purpose: "view",
         },
         DashboardPermissionPolicyRoute {
+            route: "GET /api/dashboard/alert-rules",
+            permission: SEARCH_READ,
+            purpose: "view alert rules",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "GET /api/dashboard/forecast",
+            permission: SEARCH_READ,
+            purpose: "near-term forecast",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "POST /api/dashboard/alert-rules",
+            permission: DASHBOARD_ADMIN_PERMISSION,
+            purpose: "create alert rule",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "POST /api/dashboard/alert-rules/evaluate",
+            permission: SEARCH_READ,
+            purpose: "evaluate alert rule",
+        },
+        DashboardPermissionPolicyRoute {
             route: "GET /api/dashboard/preferences",
             permission: SEARCH_READ,
             purpose: "view preferences",
@@ -2797,9 +5949,54 @@ fn dashboard_permission_policy_routes() -> Vec<DashboardPermissionPolicyRoute> {
             purpose: "task or exception status change",
         },
         DashboardPermissionPolicyRoute {
+            route: "POST /api/dashboard/actions/pin",
+            permission: DASHBOARD_ADMIN_PERMISSION,
+            purpose: "pin critical Dashboard work",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "POST /api/dashboard/actions/correction",
+            permission: DASHBOARD_ADMIN_PERMISSION,
+            purpose: "Dashboard correction or compensating action",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "POST /api/dashboard/actions/root-cause",
+            permission: DASHBOARD_ADMIN_PERMISSION,
+            purpose: "correct exception root cause",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "POST /api/dashboard/actions/escalate",
+            permission: DASHBOARD_ADMIN_PERMISSION,
+            purpose: "manager escalation",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "POST /api/dashboard/actions/shift-handoff",
+            permission: DASHBOARD_ADMIN_PERMISSION,
+            purpose: "shift handoff",
+        },
+        DashboardPermissionPolicyRoute {
             route: "POST /api/dashboard/actions/push-loadboard",
             permission: SEARCH_LOADS,
             purpose: "push eligible load to STLoads",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "GET /api/dashboard/manager-notes",
+            permission: DASHBOARD_ADMIN_PERMISSION,
+            purpose: "list internal manager notes",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "POST /api/dashboard/manager-notes",
+            permission: DASHBOARD_ADMIN_PERMISSION,
+            purpose: "create internal manager note",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "PATCH /api/dashboard/manager-notes/:note_id",
+            permission: DASHBOARD_ADMIN_PERMISSION,
+            purpose: "edit internal manager note",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "POST /api/dashboard/manager-notes/:note_id/redact",
+            permission: DASHBOARD_ADMIN_PERMISSION,
+            purpose: "redact internal manager note",
         },
         DashboardPermissionPolicyRoute {
             route: "POST /api/dashboard/bulk",
@@ -2812,6 +6009,16 @@ fn dashboard_permission_policy_routes() -> Vec<DashboardPermissionPolicyRoute> {
             purpose: "bulk assignment or task/exception status change",
         },
         DashboardPermissionPolicyRoute {
+            route: "POST /api/dashboard/bulk/review",
+            permission: SEARCH_LOADS,
+            purpose: "bulk load safety preview",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "POST /api/dashboard/bulk/review",
+            permission: DASHBOARD_ADMIN_PERMISSION,
+            purpose: "bulk assignment or task/exception safety preview",
+        },
+        DashboardPermissionPolicyRoute {
             route: "GET /api/dashboard/export",
             permission: DASHBOARD_EXPORT_PERMISSION,
             purpose: "export",
@@ -2820,6 +6027,16 @@ fn dashboard_permission_policy_routes() -> Vec<DashboardPermissionPolicyRoute> {
             route: "GET /api/dashboard/export",
             permission: DASHBOARD_ADMIN_PERMISSION,
             purpose: "admin export",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "POST /api/dashboard/export/review",
+            permission: DASHBOARD_EXPORT_PERMISSION,
+            purpose: "export review",
+        },
+        DashboardPermissionPolicyRoute {
+            route: "POST /api/dashboard/export/review",
+            permission: DASHBOARD_ADMIN_PERMISSION,
+            purpose: "admin export review",
         },
     ]
 }
@@ -3113,6 +6330,24 @@ fn dashboard_action_requires_permission(
     let allowed = match action {
         "create-task" => has_permission(user, SEARCH_READ),
         "assign" => has_permission(user, DASHBOARD_ADMIN_PERMISSION),
+        "pin" if matches!(record_kind, "load" | "task" | "exception") => {
+            has_permission(user, DASHBOARD_ADMIN_PERMISSION)
+        }
+        "root-cause" if record_kind == "exception" => {
+            has_permission(user, DASHBOARD_ADMIN_PERMISSION)
+        }
+        "manager-note" if matches!(record_kind, "load" | "task" | "exception") => {
+            has_permission(user, DASHBOARD_ADMIN_PERMISSION)
+        }
+        "correction" if matches!(record_kind, "load" | "task" | "exception") => {
+            has_permission(user, DASHBOARD_ADMIN_PERMISSION)
+        }
+        "escalate" if matches!(record_kind, "load" | "task" | "exception") => {
+            has_permission(user, DASHBOARD_ADMIN_PERMISSION)
+        }
+        "shift-handoff" if matches!(record_kind, "load" | "task" | "exception") => {
+            has_permission(user, DASHBOARD_ADMIN_PERMISSION)
+        }
         "push-loadboard" if record_kind == "load" => has_permission(user, SEARCH_LOADS),
         "status" if record_kind == "load" => has_permission(user, SEARCH_LOADS),
         "status" if matches!(record_kind, "task" | "exception") => {
@@ -3138,6 +6373,47 @@ fn dashboard_action_bulk(message: &str) -> DashboardBulkResponse {
         changed: 1,
         message: Some(message.to_string()),
     }
+}
+
+async fn dashboard_attach_refreshed_record(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    record_kind: &str,
+    record_id: Uuid,
+    response: &mut DashboardResponse,
+) {
+    match record_kind {
+        "load" => {
+            if let Some(load) = dashboard_load_record(db, company_name, record_id)
+                .await
+                .ok()
+                .flatten()
+            {
+                response.loads.push(load);
+            }
+        }
+        "exception" => {
+            if let Some(exception) = dashboard_exception_record(db, company_name, record_id)
+                .await
+                .ok()
+                .flatten()
+            {
+                response.exceptions.push(exception);
+            }
+        }
+        "task" => {
+            if let Some(task) = dashboard_task_record(db, company_name, user, record_id)
+                .await
+                .ok()
+                .flatten()
+            {
+                response.tasks.push(task);
+            }
+        }
+        _ => {}
+    }
+    dashboard_attach_response_manager_notes(db, company_name, response).await;
 }
 
 fn dashboard_bulk_record_ids(record_ids: &[String]) -> Result<(Vec<Uuid>, usize), Response> {
@@ -3188,11 +6464,242 @@ fn dashboard_bulk_response(
     }
 }
 
+async fn dashboard_bulk_preview_from_db(
+    db: &PgPool,
+    company_name: &str,
+    _user: &AuthUser,
+    record_kind: &str,
+    request: &DashboardBulkRequest,
+) -> Result<DashboardBulkPreview, sqlx::Error> {
+    let (record_ids, skipped) =
+        dashboard_bulk_record_ids(&request.record_ids).map_err(|_| sqlx::Error::RowNotFound)?;
+    let records =
+        dashboard_bulk_preview_records(db, company_name, record_kind, &record_ids).await?;
+    let existing_ids = records
+        .iter()
+        .map(|record| record.id)
+        .collect::<HashSet<_>>();
+    let missing_count = record_ids
+        .iter()
+        .filter(|record_id| !existing_ids.contains(record_id))
+        .count();
+    let mut blocked = 0;
+    let mut stale = 0;
+    let mut already_complete = 0;
+    let mut rows = Vec::new();
+    let target_status = request.status.as_deref().map(str::trim);
+    let cutoff = Utc::now() - Duration::hours(24);
+
+    for record in &records {
+        let status = record.status.as_deref().unwrap_or_default();
+        let state = if dashboard_bulk_record_already_complete(request, status) {
+            already_complete += 1;
+            "already_complete"
+        } else if record_kind == "task"
+            && request.action.trim() == "status"
+            && target_status
+                .map(|target| !dashboard_task_transition_allowed(status, target))
+                .unwrap_or(false)
+        {
+            blocked += 1;
+            "blocked"
+        } else if record
+            .updated_at
+            .map(|updated| updated < cutoff)
+            .unwrap_or(false)
+        {
+            stale += 1;
+            "stale"
+        } else {
+            "affected"
+        };
+        rows.push(DashboardBulkPreviewRow {
+            record_id: record.id.to_string(),
+            state: state.to_string(),
+            reason: dashboard_bulk_preview_reason(state, request).to_string(),
+        });
+    }
+
+    for record_id in record_ids
+        .iter()
+        .filter(|record_id| !existing_ids.contains(record_id))
+    {
+        rows.push(DashboardBulkPreviewRow {
+            record_id: record_id.to_string(),
+            state: "error_prone".to_string(),
+            reason: "record_not_found".to_string(),
+        });
+    }
+    for duplicate in 0..skipped {
+        rows.push(DashboardBulkPreviewRow {
+            record_id: format!("duplicate-{duplicate}"),
+            state: "skipped".to_string(),
+            reason: "duplicate_selection".to_string(),
+        });
+    }
+
+    Ok(dashboard_bulk_preview_for_request(
+        record_kind,
+        request,
+        records.len().saturating_sub(blocked + already_complete),
+        skipped,
+        blocked,
+        stale,
+        0,
+        already_complete,
+        missing_count,
+    )
+    .with_rows(rows))
+}
+
+async fn dashboard_bulk_preview_records(
+    db: &PgPool,
+    company_name: &str,
+    record_kind: &str,
+    record_ids: &[Uuid],
+) -> Result<Vec<DashboardBulkPreviewRecord>, sqlx::Error> {
+    match record_kind {
+        "load" => {
+            sqlx::query_as::<_, DashboardBulkPreviewRecord>(
+                r#"
+                select id, status, updated_at
+                from loads
+                where company_name = $1
+                  and id = any($2)
+                "#,
+            )
+            .bind(company_name)
+            .bind(record_ids.to_vec())
+            .fetch_all(db)
+            .await
+        }
+        "task" | "exception" => {
+            let entity_guard = if record_kind == "exception" {
+                " and entity_type in ('load', 'exception', 'health')"
+            } else {
+                ""
+            };
+            let sql = format!(
+                r#"
+                select id, status, updated_at
+                from tasks
+                where company_name = $1
+                  and id = any($2)
+                  {entity_guard}
+                "#
+            );
+            sqlx::query_as::<_, DashboardBulkPreviewRecord>(&sql)
+                .bind(company_name)
+                .bind(record_ids.to_vec())
+                .fetch_all(db)
+                .await
+        }
+        _ => Ok(Vec::new()),
+    }
+}
+
+fn dashboard_bulk_preview_for_request(
+    record_kind: &str,
+    request: &DashboardBulkRequest,
+    affected: usize,
+    skipped: usize,
+    blocked: usize,
+    stale: usize,
+    permission_denied: usize,
+    already_complete: usize,
+    error_prone: usize,
+) -> DashboardBulkPreview {
+    let mut reasons = Vec::new();
+    if dashboard_bulk_action_is_risky(request) {
+        reasons.push("risky_action".to_string());
+    }
+    if blocked > 0 {
+        reasons.push("blocked_records".to_string());
+    }
+    if stale > 0 {
+        reasons.push("stale_records".to_string());
+    }
+    if permission_denied > 0 {
+        reasons.push("permission_denied_records".to_string());
+    }
+    if error_prone > 0 {
+        reasons.push("error_prone_records".to_string());
+    }
+    if already_complete > 0 {
+        reasons.push("already_complete_records".to_string());
+    }
+
+    let requires_confirmation = dashboard_bulk_requires_confirmation(&reasons);
+    DashboardBulkPreview {
+        action: request.action.trim().to_string(),
+        record_kind: record_kind.to_string(),
+        affected,
+        skipped,
+        blocked,
+        stale,
+        permission_denied,
+        already_complete,
+        error_prone,
+        requires_confirmation,
+        reasons,
+        rows: Vec::new(),
+    }
+}
+
+impl DashboardBulkPreview {
+    fn with_rows(mut self, rows: Vec<DashboardBulkPreviewRow>) -> Self {
+        self.rows = rows;
+        self
+    }
+}
+
+fn dashboard_bulk_requires_confirmation(reasons: &[String]) -> bool {
+    !reasons.is_empty()
+}
+
+fn dashboard_bulk_request_is_confirmed(request: &DashboardBulkRequest) -> bool {
+    request.confirmed.unwrap_or(false)
+}
+
+fn dashboard_bulk_action_is_risky(request: &DashboardBulkRequest) -> bool {
+    matches!(
+        request.action.trim(),
+        "status" | "assign" | "push-loadboard" | "escalate" | "archive"
+    )
+}
+
+fn dashboard_bulk_record_already_complete(request: &DashboardBulkRequest, status: &str) -> bool {
+    let normalized = status.trim().to_ascii_lowercase();
+    request
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|target| !target.is_empty())
+        .map(|target| normalized == target.to_ascii_lowercase())
+        .unwrap_or(false)
+        || matches!(
+            normalized.as_str(),
+            "completed" | "complete" | "done" | "closed" | "cancelled" | "canceled" | "archived"
+        )
+}
+
+fn dashboard_bulk_preview_reason(state: &str, request: &DashboardBulkRequest) -> &'static str {
+    match state {
+        "already_complete" => "already_complete",
+        "blocked" if request.action.trim() == "status" => "invalid_transition",
+        "blocked" => "blocked",
+        "stale" => "stale_record",
+        "affected" => "ready",
+        _ => "review_required",
+    }
+}
+
 fn dashboard_export_section(section: Option<&str>) -> Option<&'static str> {
     match section.unwrap_or("loads").trim() {
         "" | "loads" | "load" | "load-console" | "load_console" => Some("loads"),
         "exceptions" | "exception" => Some("exceptions"),
         "tasks" | "task" | "my-work" | "my_work" => Some("tasks"),
+        "forecast" | "near-term-forecast" | "near_term_forecast" => Some("forecast"),
         _ => None,
     }
 }
@@ -3200,6 +6707,197 @@ fn dashboard_export_section(section: Option<&str>) -> Option<&'static str> {
 fn dashboard_has_export_permission(user: &AuthUser) -> bool {
     has_permission(user, DASHBOARD_EXPORT_PERMISSION)
         || has_permission(user, DASHBOARD_ADMIN_PERMISSION)
+}
+
+async fn dashboard_export_review_row_count(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    section: &str,
+    query: &DashboardExportQuery,
+) -> Result<usize, sqlx::Error> {
+    let export = match section {
+        "loads" | "load-console" => {
+            let spec = normalize_dashboard_loads_query(DashboardLoadsQuery {
+                q: query.q.clone(),
+                status: query.status.clone(),
+                customer: query.customer.clone(),
+                carrier: query.carrier.clone(),
+                loadboard_scope: query.loadboard_scope.clone(),
+                date_field: query.date_field.clone(),
+                date_from: query.date_from.clone(),
+                date_to: query.date_to.clone(),
+                limit: Some(DASHBOARD_EXPORT_MAX_ROWS.to_string()),
+                cursor: Some("0".to_string()),
+                sort: query.sort.clone(),
+                selected_id: None,
+            })
+            .map_err(|_| sqlx::Error::RowNotFound)?;
+            dashboard_loads(db, company_name, &spec).await?.0.len()
+        }
+        "exceptions" => {
+            let spec = normalize_dashboard_exceptions_query(DashboardExceptionsQuery {
+                q: query.q.clone(),
+                exception: query.exception.clone(),
+                root_cause: query.root_cause.clone(),
+                status: query.status.clone(),
+                owner: query.owner.clone(),
+                limit: Some(DASHBOARD_EXPORT_MAX_ROWS.to_string()),
+                cursor: Some("0".to_string()),
+            })
+            .map_err(|_| sqlx::Error::RowNotFound)?;
+            dashboard_exceptions(db, company_name, &spec).await?.0.len()
+        }
+        "tasks" => {
+            let spec = normalize_dashboard_tasks_query(DashboardTasksQuery {
+                q: query.q.clone(),
+                status: query.status.clone(),
+                owner: query.owner.clone(),
+                view: query.view.clone(),
+                priority: query.priority.clone(),
+                queue: query.queue.clone(),
+                due: query.due.clone(),
+                r#type: query.r#type.clone(),
+                source: query.source.clone(),
+                related_type: query.related_type.clone(),
+                related: query.related.clone(),
+                sla: query.sla.clone(),
+                escalation: query.escalation.clone(),
+                sort: query.sort.clone(),
+                limit: Some(DASHBOARD_EXPORT_MAX_ROWS.to_string()),
+                cursor: Some("0".to_string()),
+            })
+            .map_err(|_| sqlx::Error::RowNotFound)?;
+            dashboard_tasks(db, company_name, user, &spec)
+                .await?
+                .0
+                .len()
+        }
+        "forecast" => dashboard_forecast(db, company_name, user).await?.len(),
+        _ => 0,
+    };
+    Ok(export)
+}
+
+fn dashboard_export_review_for_query(
+    section: &str,
+    query: &DashboardExportQuery,
+    row_count: usize,
+    freshness_state: Option<&str>,
+) -> DashboardExportReview {
+    let filters = dashboard_export_review_filters(query);
+    let permission_restrictions = dashboard_export_permission_restrictions(query, section);
+    let redaction_state = if permission_restrictions.is_empty() {
+        "none"
+    } else {
+        "restricted"
+    };
+    let selected_row_count = query.selected_count.unwrap_or(0);
+    let mut reasons = Vec::new();
+    if filters.is_empty() && selected_row_count == 0 {
+        reasons.push("broad_export".to_string());
+    }
+    if !permission_restrictions.is_empty() {
+        reasons.push("restricted_export".to_string());
+    }
+    if matches!(
+        freshness_state,
+        Some("stale") | Some("failed") | Some("degraded")
+    ) {
+        reasons.push("stale_data".to_string());
+    }
+    if row_count >= DASHBOARD_EXPORT_MAX_ROWS as usize {
+        reasons.push("high_row_count".to_string());
+    }
+    let requires_confirmation = dashboard_export_review_requires_confirmation(&reasons);
+    DashboardExportReview {
+        section: section.to_string(),
+        row_count,
+        selected_row_count,
+        filters,
+        role_mode: query.role_mode.clone(),
+        redaction_state: redaction_state.to_string(),
+        freshness_state: freshness_state.map(str::to_string),
+        format: "csv".to_string(),
+        permission_restrictions,
+        requires_confirmation,
+        reasons,
+    }
+}
+
+fn dashboard_export_review_filters(query: &DashboardExportQuery) -> Vec<String> {
+    [
+        ("q", query.q.as_deref()),
+        ("status", query.status.as_deref()),
+        ("customer", query.customer.as_deref()),
+        ("carrier", query.carrier.as_deref()),
+        ("owner", query.owner.as_deref()),
+        ("exception", query.exception.as_deref()),
+        ("view", query.view.as_deref()),
+        ("priority", query.priority.as_deref()),
+        ("queue", query.queue.as_deref()),
+        ("due", query.due.as_deref()),
+        ("type", query.r#type.as_deref()),
+        ("source", query.source.as_deref()),
+        ("related_type", query.related_type.as_deref()),
+        ("related", query.related.as_deref()),
+        ("sla", query.sla.as_deref()),
+        ("escalation", query.escalation.as_deref()),
+    ]
+    .into_iter()
+    .filter_map(|(key, value)| {
+        value
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| format!("{key}={value}"))
+    })
+    .collect()
+}
+
+fn dashboard_export_permission_restrictions(
+    query: &DashboardExportQuery,
+    section: &str,
+) -> Vec<String> {
+    let mut restrictions = Vec::new();
+    if section == "forecast" {
+        restrictions.extend([
+            SEARCH_LOADS.to_string(),
+            SEARCH_DOCUMENTS.to_string(),
+            SEARCH_ACCOUNTING.to_string(),
+            DASHBOARD_ADMIN_PERMISSION.to_string(),
+        ]);
+    }
+    if query.r#type.as_deref().and_then(dashboard_task_type_token) == Some("billing_review")
+        || query
+            .queue
+            .as_deref()
+            .map(|value| value.contains("billing"))
+            .unwrap_or(false)
+    {
+        restrictions.push(SEARCH_ACCOUNTING.to_string());
+    }
+    if query.r#type.as_deref().and_then(dashboard_task_type_token) == Some("document_request") {
+        restrictions.push(SEARCH_DOCUMENTS.to_string());
+    }
+    restrictions.sort();
+    restrictions.dedup();
+    restrictions
+}
+
+fn dashboard_export_review_is_confirmed(query: &DashboardExportQuery) -> bool {
+    query.confirmed.unwrap_or(false)
+}
+
+fn dashboard_export_review_requires_confirmation(reasons: &[String]) -> bool {
+    !reasons.is_empty()
+}
+
+fn dashboard_export_review_freshness(section: &str) -> Option<&'static str> {
+    match section {
+        "forecast" => Some("live"),
+        "tasks" | "loads" | "exceptions" => Some("live"),
+        _ => None,
+    }
 }
 
 fn dashboard_audit_event(
@@ -3264,6 +6962,72 @@ async fn dashboard_write_audit(
     let _ = write_search_audit(db, event).await;
 }
 
+#[derive(Clone, Copy, Debug)]
+struct DashboardActionOutcomeInsert<'a> {
+    record_kind: Option<&'a str>,
+    record_id: Option<Uuid>,
+    action: &'a str,
+    result: &'a str,
+    affected: i64,
+    skipped: i64,
+    failed: i64,
+    reason: &'a str,
+    correlation_id: Option<&'a str>,
+}
+
+async fn dashboard_store_action_outcome(
+    db: &PgPool,
+    user: &AuthUser,
+    company_name: &str,
+    outcome: DashboardActionOutcomeInsert<'_>,
+) {
+    if dashboard_action_outcome_leaks_raw_details(outcome.reason)
+        || outcome
+            .correlation_id
+            .map(dashboard_action_outcome_leaks_raw_details)
+            .unwrap_or(false)
+    {
+        return;
+    }
+    let _ = sqlx::query(
+        r#"
+        insert into dashboard_action_outcomes (
+            id,
+            company_name,
+            source_record_kind,
+            source_record_id,
+            action,
+            actor_user_id,
+            actor_email,
+            result,
+            affected_count,
+            skipped_count,
+            failed_count,
+            reason,
+            correlation_id,
+            audit_reference
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(outcome.record_kind)
+    .bind(outcome.record_id)
+    .bind(outcome.action)
+    .bind(user.id)
+    .bind(user.email.as_str())
+    .bind(outcome.result)
+    .bind(outcome.affected as i32)
+    .bind(outcome.skipped as i32)
+    .bind(outcome.failed as i32)
+    .bind(outcome.reason)
+    .bind(outcome.correlation_id)
+    .bind(DASHBOARD_ACTION_OUTCOME_AUDIT_REFERENCE)
+    .execute(db)
+    .await;
+}
+
 fn dashboard_preferences_audit_filters(preferences: &DashboardPreferences) -> serde_json::Value {
     serde_json::json!({
         "layout_count": preferences.layout.len(),
@@ -3273,6 +7037,7 @@ fn dashboard_preferences_audit_filters(preferences: &DashboardPreferences) -> se
         "inspector_pinned": preferences.inspector_pinned,
         "inspector_collapsed": preferences.inspector_collapsed,
         "active_layout_id": preferences.active_layout_id,
+        "selected_mode": preferences.selected_mode,
     })
 }
 
@@ -3305,6 +7070,135 @@ fn dashboard_action_audit_filters(
     value
 }
 
+fn dashboard_escalation_audit_filters(
+    request: &DashboardEscalationRequest,
+    record_kind: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "action": "escalate",
+        "record_kind": record_kind,
+        "record_id": request.record_id,
+        "escalation_type": request.escalation_type,
+        "severity": dashboard_escalation_severity(&request.severity).unwrap_or("medium"),
+        "target_manager_email": request.target_manager_email,
+        "current_owner_email": request.current_owner_email,
+        "due_at": request.due_at,
+        "audit_reference": request.audit_reference,
+    })
+}
+
+fn dashboard_pin_audit_filters(
+    request: &DashboardPinRequest,
+    record_kind: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "action": "pin",
+        "record_kind": record_kind,
+        "record_id": request.record_id,
+        "owner_email": request.owner_email,
+        "has_expiration": request.expires_at.is_some(),
+        "audit_reference": request.audit_reference,
+    })
+}
+
+fn dashboard_correction_audit_filters(
+    request: &DashboardCorrectionRequest,
+    record_kind: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "action": dashboard_correction_action_token(&request.action).unwrap_or("unknown"),
+        "record_kind": record_kind,
+        "record_id": request.record_id,
+        "correction_kind": dashboard_correction_kind_token(&request.correction_kind).unwrap_or("unknown"),
+        "reason": request.reason.trim(),
+        "audit_reference": request.audit_reference.trim(),
+        "replacement_value_present": request
+            .replacement_value
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|value| !value.is_empty()),
+        "selected_record_count": request.selected_record_ids.len(),
+    })
+}
+
+fn dashboard_root_cause_audit_filters(
+    request: &DashboardRootCauseRequest,
+    record_kind: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "action": "root-cause",
+        "record_kind": record_kind,
+        "record_id": request.record_id,
+        "root_cause": dashboard_exception_root_cause_token(&request.root_cause).unwrap_or("unknown"),
+        "audit_reference": request.audit_reference,
+    })
+}
+
+fn dashboard_manager_note_audit_filters(
+    request: &DashboardManagerNoteRequest,
+    record_kind: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "action": "manager-note",
+        "record_kind": record_kind,
+        "record_id": request.record_id,
+        "visibility": "internal",
+        "body_length": request.body.trim().len(),
+        "audit_reference": request.audit_reference,
+    })
+}
+
+fn dashboard_manager_note_update_audit_filters(
+    note: &DashboardManagerNote,
+    request: &DashboardManagerNoteUpdateRequest,
+    redact: bool,
+) -> serde_json::Value {
+    serde_json::json!({
+        "action": if redact { "manager-note-redact" } else { "manager-note-edit" },
+        "record_kind": note.source_record_kind,
+        "record_id": note.source_record_id,
+        "note_id": note.note_id,
+        "redacted": redact,
+        "audit_reference": request.audit_reference,
+    })
+}
+
+fn dashboard_shift_handoff_audit_filters(
+    request: &DashboardShiftHandoffRequest,
+    record_kind: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "action": "shift-handoff",
+        "record_kind": record_kind,
+        "record_id": request.record_id,
+        "next_shift_owner_email": request.next_shift_owner_email,
+        "handoff_at": request.handoff_at,
+        "unresolved_risk_acceptance": request.unresolved_risk_acceptance,
+        "manager_signoff": request.manager_signoff,
+        "blocker_count": request.blockers.len(),
+        "stale_work_count": request.stale_work.len(),
+        "owner_change_count": request.owner_changes.len(),
+        "open_exception_count": request.open_exceptions.len(),
+        "failed_integration_count": request.failed_integrations.len(),
+    })
+}
+
+fn dashboard_alert_rule_audit_filters(rule: &DashboardAlertRule) -> serde_json::Value {
+    serde_json::json!({
+        "action": "alert-rule",
+        "rule_id": rule.id,
+        "rule_type": rule.rule_type,
+        "scope": rule.scope,
+        "threshold": rule.threshold,
+        "schedule": rule.schedule,
+        "notification_target": rule.notification_target,
+        "last_run_at": rule.last_run_at,
+        "next_run_at": rule.next_run_at,
+        "result_state": rule.result_state,
+        "restricted": rule.restricted,
+    })
+}
+
 fn dashboard_bulk_audit_filters(
     request: &DashboardBulkRequest,
     record_kind: &str,
@@ -3318,6 +7212,69 @@ fn dashboard_bulk_audit_filters(
         "priority": request.priority,
         "assignee_email": request.assignee_email,
     })
+}
+
+fn dashboard_bulk_review_audit_filters(
+    request: &DashboardBulkRequest,
+    record_kind: &str,
+    preview: Option<&DashboardBulkPreview>,
+) -> serde_json::Value {
+    let mut filters = dashboard_bulk_audit_filters(request, record_kind);
+    if let Some(object) = filters.as_object_mut() {
+        object.insert(
+            "confirmed".to_string(),
+            serde_json::Value::Bool(dashboard_bulk_request_is_confirmed(request)),
+        );
+        object.insert(
+            "requires_confirmation".to_string(),
+            serde_json::Value::Bool(
+                preview
+                    .map(|preview| preview.requires_confirmation)
+                    .unwrap_or_else(|| dashboard_bulk_action_is_risky(request)),
+            ),
+        );
+        if let Some(preview) = preview {
+            object.insert(
+                "affected".to_string(),
+                serde_json::Value::Number((preview.affected as u64).into()),
+            );
+            object.insert(
+                "skipped".to_string(),
+                serde_json::Value::Number((preview.skipped as u64).into()),
+            );
+            object.insert(
+                "blocked".to_string(),
+                serde_json::Value::Number((preview.blocked as u64).into()),
+            );
+            object.insert(
+                "stale".to_string(),
+                serde_json::Value::Number((preview.stale as u64).into()),
+            );
+            object.insert(
+                "permission_denied".to_string(),
+                serde_json::Value::Number((preview.permission_denied as u64).into()),
+            );
+            object.insert(
+                "already_complete".to_string(),
+                serde_json::Value::Number((preview.already_complete as u64).into()),
+            );
+            object.insert(
+                "error_prone".to_string(),
+                serde_json::Value::Number((preview.error_prone as u64).into()),
+            );
+            object.insert(
+                "reasons".to_string(),
+                serde_json::Value::Array(
+                    preview
+                        .reasons
+                        .iter()
+                        .map(|reason| serde_json::Value::String(reason.clone()))
+                        .collect(),
+                ),
+            );
+        }
+    }
+    filters
 }
 
 async fn dashboard_export_audit(
@@ -3360,6 +7317,98 @@ async fn dashboard_export_audit(
     .with_correlation_id(Some(correlation_id));
 
     let _ = write_search_audit(db, event).await;
+}
+
+async fn dashboard_export_review_audit(
+    db: &PgPool,
+    user: &AuthUser,
+    query: &DashboardExportQuery,
+    operation: &str,
+    result_count: usize,
+    started: Instant,
+    correlation_id: &str,
+    success: bool,
+) {
+    let scope = dashboard_export_section(query.section.as_deref()).unwrap_or("invalid");
+    let filters = dashboard_export_review_audit_filters(query, result_count);
+    let event = if success {
+        SearchAuditEvent::new(
+            Some(user.id),
+            query.q.as_deref(),
+            &format!("dashboard_export_review:{scope}"),
+            filters,
+            result_count,
+            started.elapsed().as_millis(),
+        )
+    } else {
+        SearchAuditEvent::rejected(
+            Some(user.id),
+            query.q.as_deref(),
+            &format!("dashboard_export_review:{scope}"),
+            filters,
+            started.elapsed().as_millis(),
+        )
+    }
+    .for_company(Some(dashboard_company_scope(user).unwrap_or_default()))
+    .with_route("POST /api/dashboard/export/review")
+    .with_operation(operation)
+    .with_source("saber_tms")
+    .with_correlation_id(Some(correlation_id));
+
+    let _ = write_search_audit(db, event).await;
+}
+
+fn dashboard_export_review_audit_filters(
+    query: &DashboardExportQuery,
+    result_count: usize,
+) -> serde_json::Value {
+    let mut filters = if dashboard_export_section(query.section.as_deref()) == Some("tasks") {
+        dashboard_task_export_audit_filters(query, result_count)
+    } else {
+        dashboard_export_audit_filters(query, result_count)
+    };
+
+    if let Some(object) = filters.as_object_mut() {
+        object.insert(
+            "selected_row_count".to_string(),
+            serde_json::Value::Number((query.selected_count.unwrap_or(0) as u64).into()),
+        );
+        object.insert(
+            "role_mode".to_string(),
+            query
+                .role_mode
+                .as_deref()
+                .map(|value| serde_json::Value::String(value.to_string()))
+                .unwrap_or(serde_json::Value::Null),
+        );
+        object.insert(
+            "redaction_state".to_string(),
+            serde_json::Value::String(
+                if dashboard_export_permission_restrictions(
+                    query,
+                    dashboard_export_section(query.section.as_deref()).unwrap_or("invalid"),
+                )
+                .is_empty()
+                {
+                    "none"
+                } else {
+                    "restricted"
+                }
+                .to_string(),
+            ),
+        );
+        object.insert(
+            "confirmed".to_string(),
+            serde_json::Value::Bool(dashboard_export_review_is_confirmed(query)),
+        );
+        if let Some(decision) = query.decision.as_deref() {
+            object.insert(
+                "decision".to_string(),
+                serde_json::Value::String(decision.to_string()),
+            );
+        }
+    }
+    filters
 }
 
 fn dashboard_export_audit_filters(
@@ -3482,11 +7531,18 @@ async fn dashboard_loads_export_csv(
 ) -> Result<DashboardCsvExport, sqlx::Error> {
     let (loads, _) = dashboard_loads(db, company_name, query).await?;
     let count = loads.len();
-    let mut csv = String::from(
-        "id,load,status,customer,origin,destination,pickup,delivery,carrier,owner,updated,route\n",
+    let mut csv = dashboard_export_freshness_metadata("loads", "live");
+    csv.push_str(
+        "id,load,status,customer,origin,destination,pickup,delivery,carrier,owner,updated,age_seconds,age_state,route\n",
     );
 
     for load in loads {
+        let (age_seconds, age_state) = dashboard_export_row_aging(
+            &load.status,
+            load.owner.as_deref(),
+            load.updated_at,
+            load.delivery_at.or(load.pickup_at),
+        );
         csv.push_str(
             &[
                 dashboard_csv_cell(&load.id),
@@ -3510,6 +7566,8 @@ async fn dashboard_loads_export_csv(
                 dashboard_csv_cell(load.carrier.as_deref().unwrap_or_default()),
                 dashboard_csv_cell(load.owner.as_deref().unwrap_or_default()),
                 dashboard_csv_cell(&load.updated_at.to_rfc3339()),
+                dashboard_csv_cell(&age_seconds.to_string()),
+                dashboard_csv_cell(age_state),
                 dashboard_csv_cell(&load.route_target),
             ]
             .join(","),
@@ -3531,15 +7589,29 @@ async fn dashboard_exceptions_export_csv(
 ) -> Result<DashboardCsvExport, sqlx::Error> {
     let (exceptions, _) = dashboard_exceptions(db, company_name, query).await?;
     let count = exceptions.len();
-    let mut csv =
-        String::from("id,type,severity,source_kind,source_id,owner,status,updated,route\n");
+    let mut csv = dashboard_export_freshness_metadata("exceptions", "live");
+    csv.push_str(
+        "id,type,severity,root_cause,source_kind,source_id,owner,status,updated,age_seconds,age_state,route\n",
+    );
 
     for exception in exceptions {
+        let (age_seconds, age_state) = exception
+            .updated_at
+            .map(|updated_at| {
+                dashboard_export_row_aging(
+                    &exception.status,
+                    exception.owner.as_deref(),
+                    updated_at,
+                    None,
+                )
+            })
+            .unwrap_or((0, "unknown"));
         csv.push_str(
             &[
                 dashboard_csv_cell(&exception.id),
                 dashboard_csv_cell(&exception.exception_type),
                 dashboard_csv_cell(&exception.severity),
+                dashboard_csv_cell(exception.root_cause.as_deref().unwrap_or("unknown")),
                 dashboard_csv_cell(&exception.source_record_kind),
                 dashboard_csv_cell(&exception.source_record_id),
                 dashboard_csv_cell(exception.owner.as_deref().unwrap_or_default()),
@@ -3550,6 +7622,8 @@ async fn dashboard_exceptions_export_csv(
                         .map(|value| value.to_rfc3339())
                         .unwrap_or_default(),
                 ),
+                dashboard_csv_cell(&age_seconds.to_string()),
+                dashboard_csv_cell(age_state),
                 dashboard_csv_cell(&exception.route_target),
             ]
             .join(","),
@@ -3572,11 +7646,98 @@ async fn dashboard_tasks_export_csv(
 ) -> Result<DashboardCsvExport, sqlx::Error> {
     let (tasks, _) = dashboard_tasks(db, company_name, user, query).await?;
     let count = tasks.len();
+    let mut chunks = vec![dashboard_export_freshness_metadata("tasks", "live")];
+    chunks.extend(dashboard_tasks_export_csv_chunks(tasks));
     Ok(DashboardCsvExport::new(
-        dashboard_tasks_export_csv_chunks(tasks),
+        chunks,
         count,
         "saber-dashboard-tasks.csv",
     ))
+}
+
+async fn dashboard_forecast_export_csv(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+) -> Result<DashboardCsvExport, sqlx::Error> {
+    let forecast = dashboard_forecast(db, company_name, user).await?;
+    let count = forecast.len();
+    let freshness_state = dashboard_forecast_summary_state(&forecast).unwrap_or("live");
+    let mut csv = dashboard_export_freshness_metadata("forecast", freshness_state);
+    csv.push_str("operating_window,window_start,window_end,window_hours,pickups,deliveries,billing_packets,tenders,document_deadlines,tracking_checkins,customer_escalations,overnight_handoffs,risk,stale_source,restricted,route\n");
+    for panel in forecast {
+        csv.push_str(
+            &[
+                dashboard_csv_cell(panel.operating_window.as_deref().unwrap_or_default()),
+                dashboard_csv_cell(
+                    &panel
+                        .window_start_at
+                        .map(|value| value.to_rfc3339())
+                        .unwrap_or_default(),
+                ),
+                dashboard_csv_cell(
+                    &panel
+                        .window_end_at
+                        .map(|value| value.to_rfc3339())
+                        .unwrap_or_default(),
+                ),
+                dashboard_csv_cell(&panel.window_hours.to_string()),
+                dashboard_csv_cell(&panel.pickup_count.to_string()),
+                dashboard_csv_cell(&panel.delivery_count.to_string()),
+                dashboard_csv_cell(&panel.billing_packets.to_string()),
+                dashboard_csv_cell(&panel.tenders.to_string()),
+                dashboard_csv_cell(&panel.document_deadlines.to_string()),
+                dashboard_csv_cell(&panel.tracking_checkins.to_string()),
+                dashboard_csv_cell(&panel.customer_escalations.to_string()),
+                dashboard_csv_cell(&panel.overnight_handoffs.to_string()),
+                dashboard_csv_cell(&panel.risk_state),
+                dashboard_csv_cell(&panel.stale_source.to_string()),
+                dashboard_csv_cell(&panel.restricted.to_string()),
+                dashboard_csv_cell(&panel.route_target),
+            ]
+            .join(","),
+        );
+        csv.push('\n');
+    }
+    Ok(DashboardCsvExport::single(
+        csv,
+        count,
+        "saber-dashboard-forecast.csv",
+    ))
+}
+
+fn dashboard_export_freshness_metadata(section: &str, freshness_state: &str) -> String {
+    format!(
+        "# section={},freshness_state={}\n",
+        dashboard_csv_cell(section),
+        dashboard_csv_cell(freshness_state)
+    )
+}
+
+fn dashboard_export_row_aging(
+    status: &str,
+    owner: Option<&str>,
+    since: DateTime<Utc>,
+    due_at: Option<DateTime<Utc>>,
+) -> (i64, &'static str) {
+    let now = Utc::now();
+    let age_seconds = (now - since).num_seconds().max(0);
+    let normalized = status.trim().to_ascii_lowercase().replace('_', "-");
+    let owner_blank = owner.map(str::trim).unwrap_or_default().is_empty();
+    let state = if due_at.map(|due| due < now).unwrap_or(false) {
+        "overdue"
+    } else if owner_blank {
+        "unassigned"
+    } else if normalized.contains("waiting") || normalized.contains("external") {
+        "waiting"
+    } else if normalized.contains("blocked") || normalized.contains("hold") {
+        "blocked"
+    } else if normalized.contains("stale") || age_seconds >= 24 * 60 * 60 {
+        "stale"
+    } else {
+        "open"
+    };
+    (age_seconds, state)
 }
 
 fn dashboard_tasks_export_csv_chunks(tasks: Vec<DashboardTask>) -> Vec<String> {
@@ -3607,6 +7768,30 @@ fn dashboard_tasks_export_csv_chunks(tasks: Vec<DashboardTask>) -> Vec<String> {
                     .unwrap_or_default(),
             ),
             dashboard_csv_cell(task.sla_state.as_deref().unwrap_or_default()),
+            dashboard_csv_cell(
+                task.escalation
+                    .as_ref()
+                    .map(|escalation| escalation.state.as_str())
+                    .unwrap_or_default(),
+            ),
+            {
+                let (age_seconds, _) = dashboard_export_row_aging(
+                    task.sla_state.as_deref().unwrap_or(&task.status),
+                    task.owner.as_deref(),
+                    task.updated_at.or(task.due_at).unwrap_or_else(Utc::now),
+                    task.due_at,
+                );
+                dashboard_csv_cell(&age_seconds.to_string())
+            },
+            {
+                let (_, age_state) = dashboard_export_row_aging(
+                    task.sla_state.as_deref().unwrap_or(&task.status),
+                    task.owner.as_deref(),
+                    task.updated_at.or(task.due_at).unwrap_or_else(Utc::now),
+                    task.due_at,
+                );
+                dashboard_csv_cell(age_state)
+            },
             dashboard_csv_cell(&task.route_target),
         ]
         .join(",");
@@ -3695,6 +7880,608 @@ async fn dashboard_company_user_id(
     .bind(email.trim())
     .fetch_optional(db)
     .await
+}
+
+async fn dashboard_alert_rules(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+) -> Result<Vec<DashboardAlertRule>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, DashboardAlertRuleRow>(
+        r#"
+        select id,
+               name,
+               rule_type,
+               owner_email,
+               scope,
+               threshold,
+               schedule,
+               notification_target,
+               last_run_at,
+               next_run_at,
+               result_count,
+               result_state,
+               route_target,
+               false as restricted
+        from dashboard_alert_rules
+        where company_name = $1
+        order by next_run_at asc, created_at asc
+        limit 100
+        "#,
+    )
+    .bind(company_name)
+    .fetch_all(db)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(DashboardAlertRule::from)
+        .map(|rule| dashboard_alert_rule_result_for_user(rule, user))
+        .collect())
+}
+
+async fn dashboard_forecast(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+) -> Result<Vec<DashboardForecastPanel>, sqlx::Error> {
+    let operating_windows = dashboard_operating_windows(Utc::now());
+    let mut panels =
+        Vec::with_capacity(dashboard_forecast_windows().len() + operating_windows.len());
+    for window_hours in dashboard_forecast_windows() {
+        let panel = dashboard_forecast_panel_for_window(db, company_name, window_hours).await?;
+        panels.push(dashboard_forecast_panel_for_user(panel, user));
+    }
+    for window in operating_windows {
+        let panel =
+            dashboard_forecast_operating_panel_for_window(db, company_name, &window).await?;
+        panels.push(dashboard_forecast_panel_for_user(panel, user));
+    }
+    Ok(panels)
+}
+
+fn dashboard_forecast_windows() -> [i64; 4] {
+    [2, 4, 8, 24]
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DashboardOperatingWindow {
+    window_key: &'static str,
+    window_start_at: DateTime<Utc>,
+    window_end_at: DateTime<Utc>,
+}
+
+fn dashboard_operating_windows(now: DateTime<Utc>) -> [DashboardOperatingWindow; 3] {
+    let today_start = now.date_naive().and_time(NaiveTime::MIN).and_utc();
+    let tomorrow_start = today_start + Duration::days(1);
+    let after_tomorrow_start = today_start + Duration::days(2);
+    let overnight_start = today_start + Duration::hours(18);
+    let overnight_end = tomorrow_start + Duration::hours(6);
+    [
+        DashboardOperatingWindow {
+            window_key: "today",
+            window_start_at: today_start,
+            window_end_at: tomorrow_start,
+        },
+        DashboardOperatingWindow {
+            window_key: "tomorrow",
+            window_start_at: tomorrow_start,
+            window_end_at: after_tomorrow_start,
+        },
+        DashboardOperatingWindow {
+            window_key: "overnight",
+            window_start_at: overnight_start,
+            window_end_at: overnight_end,
+        },
+    ]
+}
+
+fn dashboard_apply_operating_window(
+    panel: &mut DashboardForecastPanel,
+    window: &DashboardOperatingWindow,
+) {
+    panel.operating_window = Some(window.window_key.to_string());
+    panel.window_start_at = Some(window.window_start_at);
+    panel.window_end_at = Some(window.window_end_at);
+    panel.window_hours = ((window.window_end_at - window.window_start_at).num_hours()).max(1);
+    panel.route_target = format!(
+        "/dashboard?section=forecast&operating_window={}",
+        window.window_key
+    );
+}
+
+async fn dashboard_forecast_panel_for_window(
+    db: &PgPool,
+    company_name: &str,
+    window_hours: i64,
+) -> Result<DashboardForecastPanel, sqlx::Error> {
+    let row = sqlx::query_as::<_, DashboardForecastPanelRow>(
+        r#"
+        with load_schedule as (
+            select
+                loads.id,
+                loads.status,
+                case
+                    when coalesce(load_events.event_data->>'pickup_at', load_events.event_data->>'pickup', load_events.event_data->>'pickup_window_start') ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    then coalesce(load_events.event_data->>'pickup_at', load_events.event_data->>'pickup', load_events.event_data->>'pickup_window_start')::timestamptz
+                    else null::timestamptz
+                end as pickup_at,
+                case
+                    when coalesce(load_events.event_data->>'delivery_at', load_events.event_data->>'delivery', load_events.event_data->>'delivery_window_start') ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    then coalesce(load_events.event_data->>'delivery_at', load_events.event_data->>'delivery', load_events.event_data->>'delivery_window_start')::timestamptz
+                    else null::timestamptz
+                end as delivery_at,
+                loads.updated_at
+            from loads
+            left join lateral (
+                select event_data, created_at
+                from load_events
+                where load_events.load_id = loads.id
+                  and (
+                      load_events.event_data ? 'pickup_at'
+                      or load_events.event_data ? 'pickup'
+                      or load_events.event_data ? 'pickup_window_start'
+                      or load_events.event_data ? 'delivery_at'
+                      or load_events.event_data ? 'delivery'
+                      or load_events.event_data ? 'delivery_window_start'
+                  )
+                order by load_events.created_at desc
+                limit 1
+            ) load_events on true
+            where loads.company_name = $1
+              and loads.status not in ('delivered', 'cancelled')
+        )
+        select
+            $2::bigint as window_hours,
+            count(*) filter (
+                where pickup_at between now() and now() + ($2::int * interval '1 hour')
+            )::bigint as pickup_count,
+            count(*) filter (
+                where delivery_at between now() and now() + ($2::int * interval '1 hour')
+            )::bigint as delivery_count,
+            (
+                select count(*)::bigint
+                from tasks
+                where company_name = $1
+                  and due_at between now() and now() + ($2::int * interval '1 hour')
+                  and (lower(coalesce(task_type, '')) like '%billing%' or lower(coalesce(queue, '')) like '%billing%')
+                  and coalesce(status, '') not in ('done', 'closed', 'cancelled')
+            ) as billing_packets,
+            (
+                select count(*)::bigint
+                from tasks
+                where company_name = $1
+                  and due_at between now() and now() + ($2::int * interval '1 hour')
+                  and (lower(coalesce(source, '')) like '%tender%' or lower(title) like '%tender%')
+                  and coalesce(status, '') not in ('done', 'closed', 'cancelled')
+            ) as tenders,
+            (
+                select count(*)::bigint
+                from tasks
+                where company_name = $1
+                  and due_at between now() and now() + ($2::int * interval '1 hour')
+                  and (lower(coalesce(task_type, '')) like '%document%' or lower(coalesce(condition_key, '')) like '%document%')
+                  and coalesce(status, '') not in ('done', 'closed', 'cancelled')
+            ) as document_deadlines,
+            (
+                select count(*)::bigint
+                from tasks
+                where company_name = $1
+                  and due_at between now() and now() + ($2::int * interval '1 hour')
+                  and (lower(coalesce(task_type, '')) like '%tracking%' or lower(coalesce(condition_key, '')) like '%tracking%' or lower(coalesce(condition_key, '')) like '%stale%')
+                  and coalesce(status, '') not in ('done', 'closed', 'cancelled')
+            ) as tracking_checkins,
+            (
+                select count(*)::bigint
+                from tasks
+                where company_name = $1
+                  and due_at between now() and now() + ($2::int * interval '1 hour')
+                  and (lower(title) like '%customer escalation%' or lower(coalesce(condition_key, '')) like '%customer_escalation%')
+                  and coalesce(status, '') not in ('done', 'closed', 'cancelled')
+            ) as customer_escalations,
+            null::bigint as overnight_handoffs,
+            (
+                coalesce(max(updated_at), now()) < now() - interval '30 minutes'
+            ) as stale_source
+        from load_schedule
+        "#,
+    )
+    .bind(company_name)
+    .bind(window_hours)
+    .fetch_one(db)
+    .await?;
+
+    let mut panel = DashboardForecastPanel::from(row);
+    panel.risk_state = dashboard_forecast_risk_state(&panel).to_string();
+    Ok(panel)
+}
+
+async fn dashboard_forecast_operating_panel_for_window(
+    db: &PgPool,
+    company_name: &str,
+    window: &DashboardOperatingWindow,
+) -> Result<DashboardForecastPanel, sqlx::Error> {
+    let row = sqlx::query_as::<_, DashboardForecastPanelRow>(
+        r#"
+        with load_schedule as (
+            select
+                loads.id,
+                loads.status,
+                case
+                    when coalesce(load_events.event_data->>'pickup_at', load_events.event_data->>'pickup', load_events.event_data->>'pickup_window_start') ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    then coalesce(load_events.event_data->>'pickup_at', load_events.event_data->>'pickup', load_events.event_data->>'pickup_window_start')::timestamptz
+                    else null::timestamptz
+                end as pickup_at,
+                case
+                    when coalesce(load_events.event_data->>'delivery_at', load_events.event_data->>'delivery', load_events.event_data->>'delivery_window_start') ~* '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                    then coalesce(load_events.event_data->>'delivery_at', load_events.event_data->>'delivery', load_events.event_data->>'delivery_window_start')::timestamptz
+                    else null::timestamptz
+                end as delivery_at,
+                loads.updated_at
+            from loads
+            left join lateral (
+                select event_data, created_at
+                from load_events
+                where load_events.load_id = loads.id
+                  and (
+                      load_events.event_data ? 'pickup_at'
+                      or load_events.event_data ? 'pickup'
+                      or load_events.event_data ? 'pickup_window_start'
+                      or load_events.event_data ? 'delivery_at'
+                      or load_events.event_data ? 'delivery'
+                      or load_events.event_data ? 'delivery_window_start'
+                  )
+                order by load_events.created_at desc
+                limit 1
+            ) load_events on true
+            where loads.company_name = $1
+              and loads.status not in ('delivered', 'cancelled')
+        )
+        select
+            greatest(1, ceil(extract(epoch from ($3::timestamptz - $2::timestamptz)) / 3600.0))::bigint as window_hours,
+            count(*) filter (where pickup_at >= $2 and pickup_at < $3)::bigint as pickup_count,
+            count(*) filter (where delivery_at >= $2 and delivery_at < $3)::bigint as delivery_count,
+            (
+                select count(*)::bigint
+                from tasks
+                where company_name = $1
+                  and due_at >= $2 and due_at < $3
+                  and (lower(coalesce(task_type, '')) like '%billing%' or lower(coalesce(queue, '')) like '%billing%')
+                  and coalesce(status, '') not in ('done', 'closed', 'cancelled')
+            ) as billing_packets,
+            (
+                select count(*)::bigint
+                from tasks
+                where company_name = $1
+                  and due_at >= $2 and due_at < $3
+                  and (lower(coalesce(source, '')) like '%tender%' or lower(title) like '%tender%')
+                  and coalesce(status, '') not in ('done', 'closed', 'cancelled')
+            ) as tenders,
+            (
+                select count(*)::bigint
+                from tasks
+                where company_name = $1
+                  and due_at >= $2 and due_at < $3
+                  and (lower(coalesce(task_type, '')) like '%document%' or lower(coalesce(condition_key, '')) like '%document%')
+                  and coalesce(status, '') not in ('done', 'closed', 'cancelled')
+            ) as document_deadlines,
+            (
+                select count(*)::bigint
+                from tasks
+                where company_name = $1
+                  and due_at >= $2 and due_at < $3
+                  and (lower(coalesce(task_type, '')) like '%tracking%' or lower(coalesce(condition_key, '')) like '%tracking%' or lower(coalesce(condition_key, '')) like '%stale%')
+                  and coalesce(status, '') not in ('done', 'closed', 'cancelled')
+            ) as tracking_checkins,
+            (
+                select count(*)::bigint
+                from tasks
+                where company_name = $1
+                  and due_at >= $2 and due_at < $3
+                  and (lower(title) like '%customer escalation%' or lower(coalesce(condition_key, '')) like '%customer_escalation%')
+                  and coalesce(status, '') not in ('done', 'closed', 'cancelled')
+            ) as customer_escalations,
+            (
+                select count(*)::bigint
+                from dashboard_shift_handoffs
+                where company_name = $1
+                  and handoff_at >= $2 and handoff_at < $3
+                  and (
+                      jsonb_array_length(coalesce(open_exceptions, '[]'::jsonb)) > 0
+                      or jsonb_array_length(coalesce(stale_work, '[]'::jsonb)) > 0
+                      or jsonb_array_length(coalesce(failed_integrations, '[]'::jsonb)) > 0
+                  )
+            ) as overnight_handoffs,
+            (coalesce(max(updated_at), now()) < now() - interval '30 minutes') as stale_source
+        from load_schedule
+        "#,
+    )
+    .bind(company_name)
+    .bind(window.window_start_at)
+    .bind(window.window_end_at)
+    .fetch_one(db)
+    .await?;
+
+    let mut panel = DashboardForecastPanel::from(row);
+    dashboard_apply_operating_window(&mut panel, window);
+    panel.risk_state = dashboard_forecast_risk_state(&panel).to_string();
+    Ok(panel)
+}
+
+fn dashboard_forecast_empty_panel(window_hours: i64) -> DashboardForecastPanel {
+    DashboardForecastPanel {
+        operating_window: None,
+        window_start_at: None,
+        window_end_at: None,
+        window_hours,
+        pickup_count: 0,
+        delivery_count: 0,
+        billing_packets: 0,
+        tenders: 0,
+        document_deadlines: 0,
+        tracking_checkins: 0,
+        customer_escalations: 0,
+        overnight_handoffs: 0,
+        risk_state: "clear".to_string(),
+        stale_source: false,
+        restricted: false,
+        route_target: format!("/dashboard?forecast_window={window_hours}"),
+    }
+}
+
+fn dashboard_forecast_panel_for_user(
+    mut panel: DashboardForecastPanel,
+    user: &AuthUser,
+) -> DashboardForecastPanel {
+    let mut restricted = false;
+    if !has_permission(user, SEARCH_LOADS) {
+        panel.pickup_count = 0;
+        panel.delivery_count = 0;
+        panel.tenders = 0;
+        panel.tracking_checkins = 0;
+        restricted = true;
+    }
+    if !has_permission(user, SEARCH_DOCUMENTS) {
+        panel.document_deadlines = 0;
+        restricted = true;
+    }
+    if !has_permission(user, SEARCH_ACCOUNTING) {
+        panel.billing_packets = 0;
+        restricted = true;
+    }
+    if !has_permission(user, DASHBOARD_ADMIN_PERMISSION) {
+        panel.customer_escalations = 0;
+        panel.overnight_handoffs = 0;
+        restricted = true;
+    }
+    if restricted {
+        panel.restricted = true;
+        panel.risk_state = "restricted".to_string();
+        panel.route_target.clear();
+    }
+    panel
+}
+
+fn dashboard_forecast_risk_state(panel: &DashboardForecastPanel) -> &'static str {
+    if panel.stale_source {
+        return "stale";
+    }
+    let total = panel.pickup_count
+        + panel.delivery_count
+        + panel.billing_packets
+        + panel.tenders
+        + panel.document_deadlines
+        + panel.tracking_checkins
+        + panel.customer_escalations
+        + panel.overnight_handoffs;
+    if panel.customer_escalations > 0
+        || panel.overnight_handoffs > 0
+        || panel.document_deadlines + panel.tracking_checkins >= 8
+    {
+        "high"
+    } else if total >= 8 {
+        "watch"
+    } else {
+        "clear"
+    }
+}
+
+fn dashboard_forecast_summary_state(panels: &[DashboardForecastPanel]) -> Option<&'static str> {
+    if panels.iter().any(|panel| panel.risk_state == "high") {
+        Some("high")
+    } else if panels.iter().any(|panel| panel.risk_state == "stale") {
+        Some("stale")
+    } else if panels.iter().any(|panel| panel.risk_state == "watch") {
+        Some("watch")
+    } else if panels.iter().any(|panel| panel.risk_state == "restricted") {
+        Some("restricted")
+    } else if panels.is_empty() {
+        None
+    } else {
+        Some("clear")
+    }
+}
+
+async fn dashboard_insert_alert_rule(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    request: &DashboardAlertRuleRequest,
+) -> Result<DashboardAlertRule, sqlx::Error> {
+    let rule_type = dashboard_alert_rule_type(&request.rule_type).unwrap_or("unassigned_count");
+    let route_target = dashboard_alert_rule_route_target(rule_type);
+    let row = sqlx::query_as::<_, DashboardAlertRuleRow>(
+        r#"
+        insert into dashboard_alert_rules (
+            id,
+            company_name,
+            owner_user_id,
+            owner_email,
+            name,
+            rule_type,
+            scope,
+            threshold,
+            schedule,
+            notification_target,
+            next_run_at,
+            result_state,
+            route_target
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'pending', $12)
+        returning id,
+                  name,
+                  rule_type,
+                  owner_email,
+                  scope,
+                  threshold,
+                  schedule,
+                  notification_target,
+                  last_run_at,
+                  next_run_at,
+                  result_count,
+                  result_state,
+                  route_target,
+                  false as restricted
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(user.id)
+    .bind(user.email.as_str())
+    .bind(request.name.trim())
+    .bind(rule_type)
+    .bind(request.scope.trim())
+    .bind(request.threshold)
+    .bind(request.schedule.trim())
+    .bind(request.notification_target.trim())
+    .bind(request.next_run_at)
+    .bind(route_target)
+    .fetch_one(db)
+    .await?;
+
+    Ok(DashboardAlertRule::from(row))
+}
+
+async fn dashboard_evaluate_alert_rule(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    rule_id: Uuid,
+) -> Result<Option<DashboardAlertRule>, sqlx::Error> {
+    let Some(mut rule) = sqlx::query_as::<_, DashboardAlertRuleRow>(
+        r#"
+        select id,
+               name,
+               rule_type,
+               owner_email,
+               scope,
+               threshold,
+               schedule,
+               notification_target,
+               last_run_at,
+               next_run_at,
+               result_count,
+               result_state,
+               route_target,
+               false as restricted
+        from dashboard_alert_rules
+        where company_name = $1
+          and id = $2
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(rule_id)
+    .fetch_optional(db)
+    .await?
+    .map(DashboardAlertRule::from) else {
+        return Ok(None);
+    };
+
+    let count = dashboard_alert_rule_count(db, company_name, user, &rule).await?;
+    rule.result_count = Some(count);
+    rule.result_state = if count >= rule.threshold {
+        "triggered".to_string()
+    } else {
+        "clear".to_string()
+    };
+    rule.last_run_at = Some(Utc::now());
+    rule.next_run_at = dashboard_alert_rule_next_run(rule.schedule.as_str(), Utc::now());
+
+    sqlx::query(
+        r#"
+        update dashboard_alert_rules
+        set last_run_at = $3,
+            next_run_at = $4,
+            result_count = $5,
+            result_state = $6,
+            updated_at = now()
+        where company_name = $1
+          and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(rule_id)
+    .bind(rule.last_run_at)
+    .bind(rule.next_run_at)
+    .bind(rule.result_count)
+    .bind(&rule.result_state)
+    .execute(db)
+    .await?;
+
+    Ok(Some(rule))
+}
+
+async fn dashboard_alert_rule_count(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    rule: &DashboardAlertRule,
+) -> Result<i64, sqlx::Error> {
+    if !dashboard_alert_rule_result_is_visible_to_user(&rule.rule_type, user) {
+        return Ok(0);
+    }
+
+    let sql = match rule.rule_type.as_str() {
+        "unassigned_count" => {
+            "select count(*) from tasks where company_name = $1 and assigned_user_id is null and coalesce(status, '') not in ('done', 'closed', 'cancelled')"
+        }
+        "late_risk" => {
+            "select count(*) from tasks where company_name = $1 and entity_type in ('load', 'exception') and (lower(title) like '%late%' or lower(condition_key) like '%late%') and coalesce(status, '') not in ('done', 'closed', 'cancelled')"
+        }
+        "document_missing" => {
+            "select count(*) from tasks where company_name = $1 and (lower(task_type) like '%document%' or lower(condition_key) like '%document%') and coalesce(status, '') not in ('done', 'closed', 'cancelled')"
+        }
+        "edi_failed" => {
+            "select count(*) from tasks where company_name = $1 and (lower(source) like '%edi%' or lower(condition_key) like '%edi%') and (lower(title) like '%fail%' or lower(status) like '%fail%')"
+        }
+        "tracking_stale" => {
+            "select count(*) from tasks where company_name = $1 and (lower(task_type) like '%tracking%' or lower(condition_key) like '%stale%') and coalesce(status, '') not in ('done', 'closed', 'cancelled')"
+        }
+        "billing_ready" => {
+            "select count(*) from tasks where company_name = $1 and (lower(task_type) like '%billing%' or lower(queue) like '%billing%') and lower(coalesce(status, '')) in ('ready', 'open')"
+        }
+        "failed_loadboard_push" => {
+            "select count(*) from loads where company_name = $1 and (lower(coalesce(push_status, '')) in ('failed', 'error') or nullif(loadboard_sync_error, '') is not null)"
+        }
+        "owner_overload" => {
+            "select coalesce(max(owner_count), 0)::bigint from (select count(*) as owner_count from tasks where company_name = $1 and assigned_user_id is not null and coalesce(status, '') not in ('done', 'closed', 'cancelled') group by assigned_user_id) owners"
+        }
+        _ => "select 0",
+    };
+
+    sqlx::query_scalar::<_, i64>(sql)
+        .bind(company_name)
+        .fetch_one(db)
+        .await
+}
+
+fn dashboard_alert_rule_next_run(schedule: &str, now: DateTime<Utc>) -> DateTime<Utc> {
+    match schedule {
+        "daily" => now + Duration::days(1),
+        "shift" => now + Duration::hours(8),
+        _ => now + Duration::hours(1),
+    }
 }
 
 async fn dashboard_source_record_exists(
@@ -3824,7 +8611,25 @@ async fn dashboard_insert_task(
                 end * interval '1 hour') then 'stale'
                 when due_at is null then 'no_due_date'
                 else 'open'
-            end as sla_state
+            end as sla_state,
+            null::text as escalation_type,
+            null::text as escalation_severity,
+            null::text as escalation_manager_email,
+            null::timestamptz as escalation_due_at,
+            null::text as escalation_reason,
+            null::text as escalation_audit_reference,
+            null::text as escalation_state,
+            null::uuid as handoff_id,
+            null::text as handoff_next_shift_owner_email,
+            null::timestamptz as handoff_at,
+            null::text as handoff_notes,
+            null::bool as handoff_unresolved_risk_acceptance,
+            null::bool as handoff_manager_signoff,
+            null::jsonb as handoff_blockers,
+            null::jsonb as handoff_stale_work,
+            null::jsonb as handoff_owner_changes,
+            null::jsonb as handoff_open_exceptions,
+            null::jsonb as handoff_failed_integrations
         "#,
     )
     .bind(Uuid::new_v4())
@@ -3840,6 +8645,590 @@ async fn dashboard_insert_task(
     .await?;
 
     Ok(row.into())
+}
+
+async fn dashboard_insert_pin(
+    db: &PgPool,
+    company_name: &str,
+    record_kind: &str,
+    record_id: Uuid,
+    owner_user_id: Uuid,
+    user: &AuthUser,
+    request: &DashboardPinRequest,
+) -> Result<DashboardPinnedCriticalWork, sqlx::Error> {
+    let row = sqlx::query_as::<_, DashboardPinnedCriticalWorkRow>(
+        r#"
+        insert into dashboard_pinned_critical_work (
+            id,
+            company_name,
+            source_record_kind,
+            source_record_id,
+            reason,
+            owner_user_id,
+            owner_email,
+            expires_at,
+            audit_reference,
+            created_by_user_id
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        on conflict (company_name, source_record_kind, source_record_id)
+            where removed_at is null
+        do update set
+            reason = excluded.reason,
+            owner_user_id = excluded.owner_user_id,
+            owner_email = excluded.owner_email,
+            expires_at = excluded.expires_at,
+            audit_reference = excluded.audit_reference,
+            created_by_user_id = excluded.created_by_user_id,
+            created_at = now(),
+            removed_at = null,
+            removed_by_user_id = null,
+            remove_reason = null
+        returning id,
+                  source_record_kind,
+                  source_record_id,
+                  reason,
+                  owner_email,
+                  expires_at,
+                  audit_reference,
+                  created_at
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(record_kind)
+    .bind(record_id)
+    .bind(request.reason.trim())
+    .bind(owner_user_id)
+    .bind(request.owner_email.trim())
+    .bind(request.expires_at)
+    .bind(request.audit_reference.trim())
+    .bind(user.id)
+    .fetch_one(db)
+    .await?;
+
+    Ok(row.into())
+}
+
+async fn dashboard_insert_exception_root_cause(
+    db: &PgPool,
+    company_name: &str,
+    exception_id: Uuid,
+    user: &AuthUser,
+    request: &DashboardRootCauseRequest,
+) -> Result<String, sqlx::Error> {
+    let root_cause = dashboard_exception_root_cause_token(&request.root_cause)
+        .unwrap_or("unknown")
+        .to_string();
+    sqlx::query(
+        r#"
+        update dashboard_exception_root_causes
+        set superseded_at = now()
+        where company_name = $1
+          and exception_id = $2
+          and superseded_at is null
+        "#,
+    )
+    .bind(company_name)
+    .bind(exception_id)
+    .execute(db)
+    .await?;
+
+    let row: (String,) = sqlx::query_as(
+        r#"
+        insert into dashboard_exception_root_causes (
+            id,
+            company_name,
+            exception_id,
+            root_cause,
+            reason,
+            audit_reference,
+            created_by_user_id
+        )
+        values ($1, $2, $3, $4, $5, $6, $7)
+        returning root_cause
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(exception_id)
+    .bind(root_cause)
+    .bind(request.reason.trim())
+    .bind(request.audit_reference.trim())
+    .bind(user.id)
+    .fetch_one(db)
+    .await?;
+
+    Ok(row.0)
+}
+
+#[derive(Debug, FromRow)]
+struct DashboardPinnedCriticalWorkRow {
+    id: Uuid,
+    source_record_kind: String,
+    source_record_id: Uuid,
+    reason: String,
+    owner_email: String,
+    expires_at: Option<DateTime<Utc>>,
+    audit_reference: String,
+    created_at: DateTime<Utc>,
+}
+
+impl From<DashboardPinnedCriticalWorkRow> for DashboardPinnedCriticalWork {
+    fn from(row: DashboardPinnedCriticalWorkRow) -> Self {
+        Self {
+            pin_id: row.id.to_string(),
+            source_record_kind: row.source_record_kind,
+            source_record_id: row.source_record_id.to_string(),
+            reason: row.reason,
+            owner: row.owner_email,
+            expires_at: row.expires_at,
+            audit_reference: row.audit_reference,
+            created_at: row.created_at,
+        }
+    }
+}
+
+#[derive(Debug, FromRow)]
+struct DashboardManagerNoteRow {
+    id: Uuid,
+    source_record_kind: String,
+    source_record_id: Uuid,
+    body: String,
+    author_email: String,
+    visibility: String,
+    redacted: bool,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+    audit_reference: String,
+}
+
+impl From<DashboardManagerNoteRow> for DashboardManagerNote {
+    fn from(row: DashboardManagerNoteRow) -> Self {
+        Self {
+            note_id: row.id.to_string(),
+            source_record_kind: row.source_record_kind,
+            source_record_id: row.source_record_id.to_string(),
+            body: row.body,
+            author_email: row.author_email,
+            visibility: row.visibility,
+            redacted: row.redacted,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+            audit_reference: row.audit_reference,
+        }
+    }
+}
+
+async fn dashboard_active_company_manager_notes(
+    db: &PgPool,
+    company_name: &str,
+) -> Result<Vec<DashboardManagerNote>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, DashboardManagerNoteRow>(
+        r#"
+        select id,
+               source_record_kind,
+               source_record_id,
+               case when redacted then '[redacted]' else body end as body,
+               author_email,
+               visibility,
+               redacted,
+               created_at,
+               updated_at,
+               audit_reference
+        from dashboard_manager_notes
+        where company_name = $1
+          and visibility = 'internal'
+        order by updated_at desc, created_at desc
+        limit 250
+        "#,
+    )
+    .bind(company_name)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(DashboardManagerNote::from).collect())
+}
+
+async fn dashboard_manager_notes_for_record(
+    db: &PgPool,
+    company_name: &str,
+    record_kind: &str,
+    record_id: Uuid,
+) -> Result<Vec<DashboardManagerNote>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, DashboardManagerNoteRow>(
+        r#"
+        select id,
+               source_record_kind,
+               source_record_id,
+               case when redacted then '[redacted]' else body end as body,
+               author_email,
+               visibility,
+               redacted,
+               created_at,
+               updated_at,
+               audit_reference
+        from dashboard_manager_notes
+        where company_name = $1
+          and source_record_kind = $2
+          and source_record_id = $3
+          and visibility = 'internal'
+        order by updated_at desc, created_at desc
+        "#,
+    )
+    .bind(company_name)
+    .bind(record_kind)
+    .bind(record_id)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(DashboardManagerNote::from).collect())
+}
+
+async fn dashboard_manager_note_by_id(
+    db: &PgPool,
+    company_name: &str,
+    note_id: Uuid,
+) -> Result<Option<DashboardManagerNote>, sqlx::Error> {
+    let row = sqlx::query_as::<_, DashboardManagerNoteRow>(
+        r#"
+        select id,
+               source_record_kind,
+               source_record_id,
+               case when redacted then '[redacted]' else body end as body,
+               author_email,
+               visibility,
+               redacted,
+               created_at,
+               updated_at,
+               audit_reference
+        from dashboard_manager_notes
+        where company_name = $1
+          and id = $2
+          and visibility = 'internal'
+        "#,
+    )
+    .bind(company_name)
+    .bind(note_id)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(DashboardManagerNote::from))
+}
+
+async fn dashboard_insert_manager_note(
+    db: &PgPool,
+    company_name: &str,
+    record_kind: &str,
+    record_id: Uuid,
+    user: &AuthUser,
+    request: &DashboardManagerNoteRequest,
+) -> Result<DashboardManagerNote, sqlx::Error> {
+    let row = sqlx::query_as::<_, DashboardManagerNoteRow>(
+        r#"
+        insert into dashboard_manager_notes (
+            id,
+            company_name,
+            source_record_kind,
+            source_record_id,
+            body,
+            author_user_id,
+            author_email,
+            visibility,
+            audit_reference
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, 'internal', $8)
+        returning id,
+                  source_record_kind,
+                  source_record_id,
+                  body,
+                  author_email,
+                  visibility,
+                  redacted,
+                  created_at,
+                  updated_at,
+                  audit_reference
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(record_kind)
+    .bind(record_id)
+    .bind(request.body.trim())
+    .bind(user.id)
+    .bind(user.email.as_str())
+    .bind(request.audit_reference.trim())
+    .fetch_one(db)
+    .await?;
+    Ok(row.into())
+}
+
+async fn dashboard_update_manager_note(
+    db: &PgPool,
+    company_name: &str,
+    note_id: Uuid,
+    user: &AuthUser,
+    request: &DashboardManagerNoteUpdateRequest,
+) -> Result<DashboardManagerNote, sqlx::Error> {
+    let row = sqlx::query_as::<_, DashboardManagerNoteRow>(
+        r#"
+        update dashboard_manager_notes
+        set body = $3,
+            edited_by_user_id = $4,
+            audit_reference = $5,
+            updated_at = now()
+        where company_name = $1
+          and id = $2
+          and redacted = false
+        returning id,
+                  source_record_kind,
+                  source_record_id,
+                  body,
+                  author_email,
+                  visibility,
+                  redacted,
+                  created_at,
+                  updated_at,
+                  audit_reference
+        "#,
+    )
+    .bind(company_name)
+    .bind(note_id)
+    .bind(request.body.as_deref().unwrap_or_default().trim())
+    .bind(user.id)
+    .bind(request.audit_reference.trim())
+    .fetch_one(db)
+    .await?;
+    Ok(row.into())
+}
+
+async fn dashboard_redact_manager_note(
+    db: &PgPool,
+    company_name: &str,
+    note_id: Uuid,
+    user: &AuthUser,
+    request: &DashboardManagerNoteUpdateRequest,
+) -> Result<DashboardManagerNote, sqlx::Error> {
+    let row = sqlx::query_as::<_, DashboardManagerNoteRow>(
+        r#"
+        update dashboard_manager_notes
+        set body = '[redacted]',
+            redacted = true,
+            redaction_reason = $3,
+            redacted_by_user_id = $4,
+            audit_reference = $5,
+            updated_at = now()
+        where company_name = $1
+          and id = $2
+        returning id,
+                  source_record_kind,
+                  source_record_id,
+                  body,
+                  author_email,
+                  visibility,
+                  redacted,
+                  created_at,
+                  updated_at,
+                  audit_reference
+        "#,
+    )
+    .bind(company_name)
+    .bind(note_id)
+    .bind(
+        request
+            .redaction_reason
+            .as_deref()
+            .unwrap_or_default()
+            .trim(),
+    )
+    .bind(user.id)
+    .bind(request.audit_reference.trim())
+    .fetch_one(db)
+    .await?;
+    Ok(row.into())
+}
+
+async fn dashboard_open_escalation_exists(
+    db: &PgPool,
+    company_name: &str,
+    record_kind: &str,
+    record_id: Uuid,
+    escalation_type: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, bool>(
+        r#"
+        select exists(
+            select 1
+            from dashboard_escalations
+            where company_name = $1
+              and source_record_kind = $2
+              and source_record_id = $3
+              and lower(escalation_type) = lower($4)
+              and resolved_at is null
+        )
+        "#,
+    )
+    .bind(company_name)
+    .bind(record_kind)
+    .bind(record_id)
+    .bind(escalation_type.trim())
+    .fetch_one(db)
+    .await
+}
+
+async fn dashboard_insert_escalation(
+    db: &PgPool,
+    company_name: &str,
+    record_kind: &str,
+    record_id: Uuid,
+    target_manager_id: Uuid,
+    request: &DashboardEscalationRequest,
+) -> Result<DashboardEscalation, sqlx::Error> {
+    let severity = dashboard_escalation_severity(&request.severity).unwrap_or("medium");
+    let row = sqlx::query_as::<_, DashboardEscalationRow>(
+        r#"
+        insert into dashboard_escalations (
+            id,
+            company_name,
+            source_record_kind,
+            source_record_id,
+            escalation_type,
+            reason,
+            target_manager_user_id,
+            target_manager_email,
+            severity,
+            due_at,
+            current_owner_email,
+            audit_reference,
+            state
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'open')
+        returning
+            escalation_type,
+            severity,
+            target_manager_email,
+            due_at,
+            reason,
+            audit_reference,
+            state
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(record_kind)
+    .bind(record_id)
+    .bind(request.escalation_type.trim())
+    .bind(request.reason.trim())
+    .bind(target_manager_id)
+    .bind(request.target_manager_email.trim())
+    .bind(severity)
+    .bind(request.due_at)
+    .bind(request.current_owner_email.as_deref().map(str::trim))
+    .bind(request.audit_reference.trim())
+    .fetch_one(db)
+    .await?;
+
+    Ok(row.into())
+}
+
+fn dashboard_escalation_activity(
+    user: &AuthUser,
+    record_kind: &str,
+    record_id: Uuid,
+    request: &DashboardEscalationRequest,
+) -> DashboardActivity {
+    DashboardActivity {
+        id: Uuid::new_v4().to_string(),
+        activity_type: "escalation".to_string(),
+        actor: Some(user.email.clone()),
+        source_record_id: Some(record_id.to_string()),
+        source_record_kind: Some(record_kind.to_string()),
+        message: format!(
+            "Escalated {} to {}",
+            request.escalation_type.trim(),
+            request.target_manager_email.trim()
+        ),
+        occurred_at: Utc::now(),
+        route_target: Some(route_for_record(record_kind, &record_id.to_string())),
+    }
+}
+
+async fn dashboard_insert_shift_handoff(
+    db: &PgPool,
+    company_name: &str,
+    record_kind: &str,
+    record_id: Uuid,
+    next_shift_owner_id: Uuid,
+    request: &DashboardShiftHandoffRequest,
+) -> Result<DashboardShiftHandoff, sqlx::Error> {
+    let row = sqlx::query_as::<_, DashboardShiftHandoffRow>(
+        r#"
+        insert into dashboard_shift_handoffs (
+            id,
+            company_name,
+            source_record_kind,
+            source_record_id,
+            next_shift_owner_user_id,
+            next_shift_owner_email,
+            handoff_at,
+            notes,
+            unresolved_risk_acceptance,
+            manager_signoff,
+            blockers,
+            stale_work,
+            owner_changes,
+            open_exceptions,
+            failed_integrations
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+        returning
+            id as handoff_id,
+            next_shift_owner_email,
+            handoff_at,
+            notes,
+            unresolved_risk_acceptance,
+            manager_signoff,
+            blockers,
+            stale_work,
+            owner_changes,
+            open_exceptions,
+            failed_integrations
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(record_kind)
+    .bind(record_id)
+    .bind(next_shift_owner_id)
+    .bind(request.next_shift_owner_email.trim())
+    .bind(request.handoff_at)
+    .bind(request.notes.trim())
+    .bind(request.unresolved_risk_acceptance)
+    .bind(request.manager_signoff)
+    .bind(serde_json::json!(request.blockers))
+    .bind(serde_json::json!(request.stale_work))
+    .bind(serde_json::json!(request.owner_changes))
+    .bind(serde_json::json!(request.open_exceptions))
+    .bind(serde_json::json!(request.failed_integrations))
+    .fetch_one(db)
+    .await?;
+
+    Ok(row.into())
+}
+
+fn dashboard_shift_handoff_activity(
+    user: &AuthUser,
+    record_kind: &str,
+    record_id: Uuid,
+    request: &DashboardShiftHandoffRequest,
+) -> DashboardActivity {
+    DashboardActivity {
+        id: Uuid::new_v4().to_string(),
+        activity_type: "shift_handoff".to_string(),
+        actor: Some(user.email.clone()),
+        source_record_id: Some(record_id.to_string()),
+        source_record_kind: Some(record_kind.to_string()),
+        message: format!("Shift handoff to {}", request.next_shift_owner_email.trim()),
+        occurred_at: request.handoff_at,
+        route_target: Some(route_for_record(record_kind, &record_id.to_string())),
+    }
 }
 
 async fn dashboard_assign_record(
@@ -4304,6 +9693,8 @@ async fn dashboard_summary(
         late_deliveries: counts.late_deliveries,
         open_exceptions: counts.open_exceptions,
         overdue_tasks: counts.overdue_tasks,
+        forecast_risk_count: 0,
+        forecast_risk_state: None,
         last_refreshed_at: counts.last_refreshed_at,
     })
 }
@@ -4333,7 +9724,25 @@ async fn dashboard_loads(
             loadboard_event.loadboard_source_id,
             loadboard_event.push_status,
             loadboard_event.last_sync_at as loadboard_last_sync_at,
-            loadboard_event.sync_error as loadboard_sync_error
+            loadboard_event.sync_error as loadboard_sync_error,
+            escalation_event.escalation_type,
+            escalation_event.severity as escalation_severity,
+            escalation_event.target_manager_email as escalation_manager_email,
+            escalation_event.due_at as escalation_due_at,
+            escalation_event.reason as escalation_reason,
+            escalation_event.audit_reference as escalation_audit_reference,
+            escalation_event.state as escalation_state,
+            handoff_event.handoff_id,
+            handoff_event.next_shift_owner_email as handoff_next_shift_owner_email,
+            handoff_event.handoff_at,
+            handoff_event.notes as handoff_notes,
+            handoff_event.unresolved_risk_acceptance as handoff_unresolved_risk_acceptance,
+            handoff_event.manager_signoff as handoff_manager_signoff,
+            handoff_event.blockers as handoff_blockers,
+            handoff_event.stale_work as handoff_stale_work,
+            handoff_event.owner_changes as handoff_owner_changes,
+            handoff_event.open_exceptions as handoff_open_exceptions,
+            handoff_event.failed_integrations as handoff_failed_integrations
         from loads
         left join customers on customers.id = loads.customer_id
             and customers.company_name = loads.company_name
@@ -4421,6 +9830,43 @@ async fn dashboard_loads(
             order by load_events.created_at desc
             limit 1
         ) loadboard_event on true
+        left join lateral (
+            select
+                dashboard_escalations.escalation_type,
+                dashboard_escalations.severity,
+                dashboard_escalations.target_manager_email,
+                dashboard_escalations.due_at,
+                dashboard_escalations.reason,
+                dashboard_escalations.audit_reference,
+                dashboard_escalations.state
+            from dashboard_escalations
+            where dashboard_escalations.company_name = loads.company_name
+              and dashboard_escalations.source_record_kind = 'load'
+              and dashboard_escalations.source_record_id = loads.id
+              and dashboard_escalations.resolved_at is null
+            order by dashboard_escalations.created_at desc
+            limit 1
+        ) escalation_event on true
+        left join lateral (
+            select
+                dashboard_shift_handoffs.id as handoff_id,
+                dashboard_shift_handoffs.next_shift_owner_email,
+                dashboard_shift_handoffs.handoff_at,
+                dashboard_shift_handoffs.notes,
+                dashboard_shift_handoffs.unresolved_risk_acceptance,
+                dashboard_shift_handoffs.manager_signoff,
+                dashboard_shift_handoffs.blockers,
+                dashboard_shift_handoffs.stale_work,
+                dashboard_shift_handoffs.owner_changes,
+                dashboard_shift_handoffs.open_exceptions,
+                dashboard_shift_handoffs.failed_integrations
+            from dashboard_shift_handoffs
+            where dashboard_shift_handoffs.company_name = loads.company_name
+              and dashboard_shift_handoffs.source_record_kind = 'load'
+              and dashboard_shift_handoffs.source_record_id = loads.id
+            order by dashboard_shift_handoffs.handoff_at desc, dashboard_shift_handoffs.created_at desc
+            limit 1
+        ) handoff_event on true
         where loads.company_name = $1
           and ($2::text is null or loads.status ilike $2 escape '\')
           and (
@@ -4545,7 +9991,25 @@ async fn dashboard_load_record(
             loadboard_event.loadboard_source_id,
             loadboard_event.push_status,
             loadboard_event.last_sync_at as loadboard_last_sync_at,
-            loadboard_event.sync_error as loadboard_sync_error
+            loadboard_event.sync_error as loadboard_sync_error,
+            escalation_event.escalation_type,
+            escalation_event.severity as escalation_severity,
+            escalation_event.target_manager_email as escalation_manager_email,
+            escalation_event.due_at as escalation_due_at,
+            escalation_event.reason as escalation_reason,
+            escalation_event.audit_reference as escalation_audit_reference,
+            escalation_event.state as escalation_state,
+            handoff_event.handoff_id,
+            handoff_event.next_shift_owner_email as handoff_next_shift_owner_email,
+            handoff_event.handoff_at,
+            handoff_event.notes as handoff_notes,
+            handoff_event.unresolved_risk_acceptance as handoff_unresolved_risk_acceptance,
+            handoff_event.manager_signoff as handoff_manager_signoff,
+            handoff_event.blockers as handoff_blockers,
+            handoff_event.stale_work as handoff_stale_work,
+            handoff_event.owner_changes as handoff_owner_changes,
+            handoff_event.open_exceptions as handoff_open_exceptions,
+            handoff_event.failed_integrations as handoff_failed_integrations
         from loads
         left join customers on customers.id = loads.customer_id
             and customers.company_name = loads.company_name
@@ -4633,6 +10097,43 @@ async fn dashboard_load_record(
             order by load_events.created_at desc
             limit 1
         ) loadboard_event on true
+        left join lateral (
+            select
+                dashboard_escalations.escalation_type,
+                dashboard_escalations.severity,
+                dashboard_escalations.target_manager_email,
+                dashboard_escalations.due_at,
+                dashboard_escalations.reason,
+                dashboard_escalations.audit_reference,
+                dashboard_escalations.state
+            from dashboard_escalations
+            where dashboard_escalations.company_name = loads.company_name
+              and dashboard_escalations.source_record_kind = 'load'
+              and dashboard_escalations.source_record_id = loads.id
+              and dashboard_escalations.resolved_at is null
+            order by dashboard_escalations.created_at desc
+            limit 1
+        ) escalation_event on true
+        left join lateral (
+            select
+                dashboard_shift_handoffs.id as handoff_id,
+                dashboard_shift_handoffs.next_shift_owner_email,
+                dashboard_shift_handoffs.handoff_at,
+                dashboard_shift_handoffs.notes,
+                dashboard_shift_handoffs.unresolved_risk_acceptance,
+                dashboard_shift_handoffs.manager_signoff,
+                dashboard_shift_handoffs.blockers,
+                dashboard_shift_handoffs.stale_work,
+                dashboard_shift_handoffs.owner_changes,
+                dashboard_shift_handoffs.open_exceptions,
+                dashboard_shift_handoffs.failed_integrations
+            from dashboard_shift_handoffs
+            where dashboard_shift_handoffs.company_name = loads.company_name
+              and dashboard_shift_handoffs.source_record_kind = 'load'
+              and dashboard_shift_handoffs.source_record_id = loads.id
+            order by dashboard_shift_handoffs.handoff_at desc, dashboard_shift_handoffs.created_at desc
+            limit 1
+        ) handoff_event on true
         where loads.id = $2
           and loads.company_name = $1
         limit 1
@@ -5426,32 +10927,113 @@ async fn dashboard_exceptions(
             end as severity,
             coalesce(tasks.source_record_ref, tasks.entity_id::text, tasks.id::text) as source_record_id,
             tasks.entity_type as source_record_kind,
+            root_cause_event.root_cause,
             users.email as owner,
             tasks.status,
-            tasks.updated_at
+            tasks.updated_at,
+            escalation_event.escalation_type,
+            escalation_event.severity as escalation_severity,
+            escalation_event.target_manager_email as escalation_manager_email,
+            escalation_event.due_at as escalation_due_at,
+            escalation_event.reason as escalation_reason,
+            escalation_event.audit_reference as escalation_audit_reference,
+            escalation_event.state as escalation_state,
+            handoff_event.handoff_id,
+            handoff_event.next_shift_owner_email as handoff_next_shift_owner_email,
+            handoff_event.handoff_at,
+            handoff_event.notes as handoff_notes,
+            handoff_event.unresolved_risk_acceptance as handoff_unresolved_risk_acceptance,
+            handoff_event.manager_signoff as handoff_manager_signoff,
+            handoff_event.blockers as handoff_blockers,
+            handoff_event.stale_work as handoff_stale_work,
+            handoff_event.owner_changes as handoff_owner_changes,
+            handoff_event.open_exceptions as handoff_open_exceptions,
+            handoff_event.failed_integrations as handoff_failed_integrations
         from tasks
         left join users on users.id = tasks.assigned_user_id
+        left join lateral (
+            select dashboard_exception_root_causes.root_cause
+            from dashboard_exception_root_causes
+            where dashboard_exception_root_causes.company_name = tasks.company_name
+              and dashboard_exception_root_causes.exception_id = tasks.id
+              and dashboard_exception_root_causes.superseded_at is null
+            order by dashboard_exception_root_causes.created_at desc
+            limit 1
+        ) root_cause_event on true
+        left join lateral (
+            select
+                dashboard_escalations.escalation_type,
+                dashboard_escalations.severity,
+                dashboard_escalations.target_manager_email,
+                dashboard_escalations.due_at,
+                dashboard_escalations.reason,
+                dashboard_escalations.audit_reference,
+                dashboard_escalations.state
+            from dashboard_escalations
+            where dashboard_escalations.company_name = tasks.company_name
+              and dashboard_escalations.source_record_kind = 'exception'
+              and dashboard_escalations.source_record_id = tasks.id
+              and dashboard_escalations.resolved_at is null
+            order by dashboard_escalations.created_at desc
+            limit 1
+        ) escalation_event on true
+        left join lateral (
+            select
+                dashboard_shift_handoffs.id as handoff_id,
+                dashboard_shift_handoffs.next_shift_owner_email,
+                dashboard_shift_handoffs.handoff_at,
+                dashboard_shift_handoffs.notes,
+                dashboard_shift_handoffs.unresolved_risk_acceptance,
+                dashboard_shift_handoffs.manager_signoff,
+                dashboard_shift_handoffs.blockers,
+                dashboard_shift_handoffs.stale_work,
+                dashboard_shift_handoffs.owner_changes,
+                dashboard_shift_handoffs.open_exceptions,
+                dashboard_shift_handoffs.failed_integrations
+            from dashboard_shift_handoffs
+            where dashboard_shift_handoffs.company_name = tasks.company_name
+              and dashboard_shift_handoffs.source_record_kind = 'exception'
+              and dashboard_shift_handoffs.source_record_id = tasks.id
+            order by dashboard_shift_handoffs.handoff_at desc, dashboard_shift_handoffs.created_at desc
+            limit 1
+        ) handoff_event on true
         where tasks.status not in ('done', 'closed', 'cancelled')
           and tasks.entity_type in ('load', 'exception', 'health')
           and tasks.company_name = $1
           and ($2::text is null or tasks.status ilike $2 escape '\')
           and ($3::text is null or users.email ilike $3 escape '\')
           and ($4::text is null or lower(tasks.title) like $4 escape '\')
-          and ($5::text is null or (
-              tasks.title ilike $5 escape '\'
-              or tasks.status ilike $5 escape '\'
-              or users.email ilike $5 escape '\'
-              or tasks.entity_type ilike $5 escape '\'
+          and ($5::text is null or coalesce(root_cause_event.root_cause, case
+                when lower(tasks.title || ' ' || tasks.entity_type || ' ' || tasks.status) like '%carrier%' then 'carrier'
+                when lower(tasks.title || ' ' || tasks.entity_type || ' ' || tasks.status) like '%customer%' then 'customer'
+                when lower(tasks.title || ' ' || tasks.entity_type || ' ' || tasks.status) like '%facility%' then 'facility'
+                when lower(tasks.title || ' ' || tasks.entity_type || ' ' || tasks.status) like '%document%' then 'document'
+                when lower(tasks.title || ' ' || tasks.entity_type || ' ' || tasks.status) like '%pod%' then 'document'
+                when lower(tasks.title || ' ' || tasks.entity_type || ' ' || tasks.status) like '%edi%' then 'edi'
+                when lower(tasks.title || ' ' || tasks.entity_type || ' ' || tasks.status) like '%tracking%' then 'tracking'
+                when lower(tasks.title || ' ' || tasks.entity_type || ' ' || tasks.status) like '%billing%' then 'billing'
+                when lower(tasks.title || ' ' || tasks.entity_type || ' ' || tasks.status) like '%owner%' then 'internal_owner'
+                when lower(tasks.title || ' ' || tasks.entity_type || ' ' || tasks.status) like '%integration%' then 'integration'
+                when lower(tasks.title || ' ' || tasks.entity_type || ' ' || tasks.status) like '%compliance%' then 'compliance'
+                when lower(tasks.title || ' ' || tasks.entity_type || ' ' || tasks.status) like '%hold%' then 'compliance'
+                else 'unknown'
+            end) = $5)
+          and ($6::text is null or (
+              tasks.title ilike $6 escape '\'
+              or tasks.status ilike $6 escape '\'
+              or users.email ilike $6 escape '\'
+              or tasks.entity_type ilike $6 escape '\'
           ))
         order by tasks.updated_at desc, tasks.id asc
-        limit $6
-        offset $7
+        limit $7
+        offset $8
         "#,
     )
     .bind(company_name)
     .bind(query.status_pattern.as_deref())
     .bind(query.owner_pattern.as_deref())
     .bind(query.exception_pattern.as_deref())
+    .bind(query.root_cause.as_deref())
     .bind(query.query_pattern.as_deref())
     .bind(limit_plus_one)
     .bind(query.cursor)
@@ -5490,11 +11072,76 @@ async fn dashboard_exception_record(
             end as severity,
             coalesce(tasks.source_record_ref, tasks.entity_id::text, tasks.id::text) as source_record_id,
             tasks.entity_type as source_record_kind,
+            root_cause_event.root_cause,
             users.email as owner,
             tasks.status,
-            tasks.updated_at
+            tasks.updated_at,
+            escalation_event.escalation_type,
+            escalation_event.severity as escalation_severity,
+            escalation_event.target_manager_email as escalation_manager_email,
+            escalation_event.due_at as escalation_due_at,
+            escalation_event.reason as escalation_reason,
+            escalation_event.audit_reference as escalation_audit_reference,
+            escalation_event.state as escalation_state,
+            handoff_event.handoff_id,
+            handoff_event.next_shift_owner_email as handoff_next_shift_owner_email,
+            handoff_event.handoff_at,
+            handoff_event.notes as handoff_notes,
+            handoff_event.unresolved_risk_acceptance as handoff_unresolved_risk_acceptance,
+            handoff_event.manager_signoff as handoff_manager_signoff,
+            handoff_event.blockers as handoff_blockers,
+            handoff_event.stale_work as handoff_stale_work,
+            handoff_event.owner_changes as handoff_owner_changes,
+            handoff_event.open_exceptions as handoff_open_exceptions,
+            handoff_event.failed_integrations as handoff_failed_integrations
         from tasks
         left join users on users.id = tasks.assigned_user_id
+        left join lateral (
+            select dashboard_exception_root_causes.root_cause
+            from dashboard_exception_root_causes
+            where dashboard_exception_root_causes.company_name = tasks.company_name
+              and dashboard_exception_root_causes.exception_id = tasks.id
+              and dashboard_exception_root_causes.superseded_at is null
+            order by dashboard_exception_root_causes.created_at desc
+            limit 1
+        ) root_cause_event on true
+        left join lateral (
+            select
+                dashboard_escalations.escalation_type,
+                dashboard_escalations.severity,
+                dashboard_escalations.target_manager_email,
+                dashboard_escalations.due_at,
+                dashboard_escalations.reason,
+                dashboard_escalations.audit_reference,
+                dashboard_escalations.state
+            from dashboard_escalations
+            where dashboard_escalations.company_name = tasks.company_name
+              and dashboard_escalations.source_record_kind = 'exception'
+              and dashboard_escalations.source_record_id = tasks.id
+              and dashboard_escalations.resolved_at is null
+            order by dashboard_escalations.created_at desc
+            limit 1
+        ) escalation_event on true
+        left join lateral (
+            select
+                dashboard_shift_handoffs.id as handoff_id,
+                dashboard_shift_handoffs.next_shift_owner_email,
+                dashboard_shift_handoffs.handoff_at,
+                dashboard_shift_handoffs.notes,
+                dashboard_shift_handoffs.unresolved_risk_acceptance,
+                dashboard_shift_handoffs.manager_signoff,
+                dashboard_shift_handoffs.blockers,
+                dashboard_shift_handoffs.stale_work,
+                dashboard_shift_handoffs.owner_changes,
+                dashboard_shift_handoffs.open_exceptions,
+                dashboard_shift_handoffs.failed_integrations
+            from dashboard_shift_handoffs
+            where dashboard_shift_handoffs.company_name = tasks.company_name
+              and dashboard_shift_handoffs.source_record_kind = 'exception'
+              and dashboard_shift_handoffs.source_record_id = tasks.id
+            order by dashboard_shift_handoffs.handoff_at desc, dashboard_shift_handoffs.created_at desc
+            limit 1
+        ) handoff_event on true
         where tasks.id = $2
           and tasks.status not in ('done', 'closed', 'cancelled')
           and tasks.entity_type in ('load', 'exception', 'health')
@@ -5575,10 +11222,65 @@ async fn dashboard_tasks(
                 end * interval '1 hour') then 'stale'
                 when tasks.due_at is null then 'no_due_date'
                 else 'open'
-            end as sla_state
+            end as sla_state,
+            escalation_event.escalation_type,
+            escalation_event.severity as escalation_severity,
+            escalation_event.target_manager_email as escalation_manager_email,
+            escalation_event.due_at as escalation_due_at,
+            escalation_event.reason as escalation_reason,
+            escalation_event.audit_reference as escalation_audit_reference,
+            escalation_event.state as escalation_state,
+            handoff_event.handoff_id,
+            handoff_event.next_shift_owner_email as handoff_next_shift_owner_email,
+            handoff_event.handoff_at,
+            handoff_event.notes as handoff_notes,
+            handoff_event.unresolved_risk_acceptance as handoff_unresolved_risk_acceptance,
+            handoff_event.manager_signoff as handoff_manager_signoff,
+            handoff_event.blockers as handoff_blockers,
+            handoff_event.stale_work as handoff_stale_work,
+            handoff_event.owner_changes as handoff_owner_changes,
+            handoff_event.open_exceptions as handoff_open_exceptions,
+            handoff_event.failed_integrations as handoff_failed_integrations
         from tasks
         left join users on users.id = tasks.assigned_user_id
         left join users task_creator on task_creator.id = tasks.created_by_user_id
+        left join lateral (
+            select
+                dashboard_escalations.escalation_type,
+                dashboard_escalations.severity,
+                dashboard_escalations.target_manager_email,
+                dashboard_escalations.due_at,
+                dashboard_escalations.reason,
+                dashboard_escalations.audit_reference,
+                dashboard_escalations.state
+            from dashboard_escalations
+            where dashboard_escalations.company_name = tasks.company_name
+              and dashboard_escalations.source_record_kind = 'task'
+              and dashboard_escalations.source_record_id = tasks.id
+              and dashboard_escalations.resolved_at is null
+            order by dashboard_escalations.created_at desc
+            limit 1
+        ) escalation_event on true
+        left join lateral (
+            select
+                dashboard_shift_handoffs.id as handoff_id,
+                dashboard_shift_handoffs.next_shift_owner_email,
+                dashboard_shift_handoffs.handoff_at,
+                dashboard_shift_handoffs.notes,
+                dashboard_shift_handoffs.unresolved_risk_acceptance,
+                dashboard_shift_handoffs.manager_signoff,
+                dashboard_shift_handoffs.blockers,
+                dashboard_shift_handoffs.stale_work,
+                dashboard_shift_handoffs.owner_changes,
+                dashboard_shift_handoffs.open_exceptions,
+                dashboard_shift_handoffs.failed_integrations
+            from dashboard_shift_handoffs
+            where dashboard_shift_handoffs.company_name = tasks.company_name
+              and dashboard_shift_handoffs.source_record_kind = 'task'
+              and dashboard_shift_handoffs.source_record_id = tasks.id
+            order by dashboard_shift_handoffs.handoff_at desc, dashboard_shift_handoffs.created_at desc
+            limit 1
+        ) handoff_event on true
         left join loads on tasks.entity_type = 'load'
             and loads.id = tasks.entity_id
             and loads.company_name = tasks.company_name
@@ -5910,10 +11612,65 @@ async fn dashboard_task_record(
                 end * interval '1 hour') then 'stale'
                 when tasks.due_at is null then 'no_due_date'
                 else 'open'
-            end as sla_state
+            end as sla_state,
+            escalation_event.escalation_type,
+            escalation_event.severity as escalation_severity,
+            escalation_event.target_manager_email as escalation_manager_email,
+            escalation_event.due_at as escalation_due_at,
+            escalation_event.reason as escalation_reason,
+            escalation_event.audit_reference as escalation_audit_reference,
+            escalation_event.state as escalation_state,
+            handoff_event.handoff_id,
+            handoff_event.next_shift_owner_email as handoff_next_shift_owner_email,
+            handoff_event.handoff_at,
+            handoff_event.notes as handoff_notes,
+            handoff_event.unresolved_risk_acceptance as handoff_unresolved_risk_acceptance,
+            handoff_event.manager_signoff as handoff_manager_signoff,
+            handoff_event.blockers as handoff_blockers,
+            handoff_event.stale_work as handoff_stale_work,
+            handoff_event.owner_changes as handoff_owner_changes,
+            handoff_event.open_exceptions as handoff_open_exceptions,
+            handoff_event.failed_integrations as handoff_failed_integrations
         from tasks
         left join users on users.id = tasks.assigned_user_id
         left join users task_creator on task_creator.id = tasks.created_by_user_id
+        left join lateral (
+            select
+                dashboard_escalations.escalation_type,
+                dashboard_escalations.severity,
+                dashboard_escalations.target_manager_email,
+                dashboard_escalations.due_at,
+                dashboard_escalations.reason,
+                dashboard_escalations.audit_reference,
+                dashboard_escalations.state
+            from dashboard_escalations
+            where dashboard_escalations.company_name = tasks.company_name
+              and dashboard_escalations.source_record_kind = 'task'
+              and dashboard_escalations.source_record_id = tasks.id
+              and dashboard_escalations.resolved_at is null
+            order by dashboard_escalations.created_at desc
+            limit 1
+        ) escalation_event on true
+        left join lateral (
+            select
+                dashboard_shift_handoffs.id as handoff_id,
+                dashboard_shift_handoffs.next_shift_owner_email,
+                dashboard_shift_handoffs.handoff_at,
+                dashboard_shift_handoffs.notes,
+                dashboard_shift_handoffs.unresolved_risk_acceptance,
+                dashboard_shift_handoffs.manager_signoff,
+                dashboard_shift_handoffs.blockers,
+                dashboard_shift_handoffs.stale_work,
+                dashboard_shift_handoffs.owner_changes,
+                dashboard_shift_handoffs.open_exceptions,
+                dashboard_shift_handoffs.failed_integrations
+            from dashboard_shift_handoffs
+            where dashboard_shift_handoffs.company_name = tasks.company_name
+              and dashboard_shift_handoffs.source_record_kind = 'task'
+              and dashboard_shift_handoffs.source_record_id = tasks.id
+            order by dashboard_shift_handoffs.handoff_at desc, dashboard_shift_handoffs.created_at desc
+            limit 1
+        ) handoff_event on true
         where tasks.id = $3
           and tasks.status not in ('done', 'closed', 'cancelled')
           and (tasks.assigned_user_id = $2 or $4::bool)
@@ -6425,6 +12182,7 @@ async fn dashboard_preferences_from_db(
     let Some(row) = sqlx::query_as::<_, DashboardPreferencesRow>(
         r#"
         select
+            selected_mode,
             layout,
             density,
             columns as columns_json,
@@ -6521,6 +12279,7 @@ async fn upsert_dashboard_preferences(
         insert into dashboard_preferences (
             user_id,
             company_name,
+            selected_mode,
             layout,
             density,
             columns,
@@ -6531,9 +12290,10 @@ async fn upsert_dashboard_preferences(
             active_layout_id,
             saved_layouts
         )
-        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
         on conflict (user_id) do update
         set company_name = excluded.company_name,
+            selected_mode = excluded.selected_mode,
             layout = excluded.layout,
             density = excluded.density,
             columns = excluded.columns,
@@ -6545,6 +12305,7 @@ async fn upsert_dashboard_preferences(
             saved_layouts = excluded.saved_layouts,
             updated_at = now()
         returning
+            selected_mode,
             layout,
             density,
             columns as columns_json,
@@ -6558,6 +12319,7 @@ async fn upsert_dashboard_preferences(
     )
     .bind(user.id)
     .bind(dashboard_company_scope(&user).unwrap_or_default())
+    .bind(preferences.selected_mode.as_deref())
     .bind(json_value(&preferences.layout))
     .bind(preferences.density.as_deref())
     .bind(json_value(&preferences.columns))
@@ -6638,6 +12400,7 @@ struct DashboardDataQualityCounts {
 
 #[derive(Debug, FromRow)]
 struct DashboardPreferencesRow {
+    selected_mode: Option<String>,
     layout: serde_json::Value,
     density: Option<String>,
     columns_json: serde_json::Value,
@@ -6652,6 +12415,7 @@ struct DashboardPreferencesRow {
 impl From<DashboardPreferencesRow> for DashboardPreferences {
     fn from(row: DashboardPreferencesRow) -> Self {
         Self {
+            selected_mode: row.selected_mode,
             layout: json_vec_strings(row.layout),
             density: row.density,
             columns: json_vec_strings(row.columns_json),
@@ -6980,6 +12744,7 @@ fn like_filter(raw: Option<&str>) -> Option<String> {
 struct DashboardExceptionsQuery {
     q: Option<String>,
     exception: Option<String>,
+    root_cause: Option<String>,
     status: Option<String>,
     owner: Option<String>,
     limit: Option<String>,
@@ -6990,6 +12755,7 @@ struct DashboardExceptionsQuery {
 struct DashboardExceptionsQuerySpec {
     query_pattern: Option<String>,
     exception_pattern: Option<String>,
+    root_cause: Option<String>,
     status_pattern: Option<String>,
     owner_pattern: Option<String>,
     limit: i64,
@@ -7001,6 +12767,7 @@ impl Default for DashboardExceptionsQuerySpec {
         Self {
             query_pattern: None,
             exception_pattern: None,
+            root_cause: None,
             status_pattern: None,
             owner_pattern: None,
             limit: DASHBOARD_LIMIT,
@@ -7015,6 +12782,11 @@ fn normalize_dashboard_exceptions_query(
     Ok(DashboardExceptionsQuerySpec {
         query_pattern: like_filter(query.q.as_deref()),
         exception_pattern: exception_filter(query.exception.as_deref()),
+        root_cause: query
+            .root_cause
+            .as_deref()
+            .and_then(dashboard_exception_root_cause_token)
+            .map(str::to_string),
         status_pattern: like_filter(query.status.as_deref()),
         owner_pattern: like_filter(query.owner.as_deref()),
         limit: parse_dashboard_limit(query.limit.as_deref())?,
@@ -7779,6 +13551,24 @@ struct DashboardLoadRow {
     push_status: Option<String>,
     loadboard_last_sync_at: Option<DateTime<Utc>>,
     loadboard_sync_error: Option<String>,
+    escalation_type: Option<String>,
+    escalation_severity: Option<String>,
+    escalation_manager_email: Option<String>,
+    escalation_due_at: Option<DateTime<Utc>>,
+    escalation_reason: Option<String>,
+    escalation_audit_reference: Option<String>,
+    escalation_state: Option<String>,
+    handoff_id: Option<Uuid>,
+    handoff_next_shift_owner_email: Option<String>,
+    handoff_at: Option<DateTime<Utc>>,
+    handoff_notes: Option<String>,
+    handoff_unresolved_risk_acceptance: Option<bool>,
+    handoff_manager_signoff: Option<bool>,
+    handoff_blockers: Option<serde_json::Value>,
+    handoff_stale_work: Option<serde_json::Value>,
+    handoff_owner_changes: Option<serde_json::Value>,
+    handoff_open_exceptions: Option<serde_json::Value>,
+    handoff_failed_integrations: Option<serde_json::Value>,
 }
 
 #[derive(Debug, FromRow)]
@@ -7844,6 +13634,32 @@ struct DashboardRequiredMessageKind {
 impl From<DashboardLoadRow> for DashboardLoad {
     fn from(row: DashboardLoadRow) -> Self {
         let id = row.id.to_string();
+        let customer_priority_tier = dashboard_customer_priority_tier_from_customer(&row.customer);
+        let customer_sla_minutes = dashboard_customer_sla_minutes_for_tier(&customer_priority_tier);
+        let customer_priority_score =
+            dashboard_customer_priority_score_for_tier(&customer_priority_tier);
+        let escalation = dashboard_escalation_from_parts(
+            row.escalation_type,
+            row.escalation_severity,
+            row.escalation_manager_email,
+            row.escalation_due_at,
+            row.escalation_reason,
+            row.escalation_audit_reference,
+            row.escalation_state,
+        );
+        let shift_handoff = dashboard_shift_handoff_from_parts(
+            row.handoff_id,
+            row.handoff_next_shift_owner_email,
+            row.handoff_at,
+            row.handoff_notes,
+            row.handoff_unresolved_risk_acceptance,
+            row.handoff_manager_signoff,
+            row.handoff_blockers,
+            row.handoff_stale_work,
+            row.handoff_owner_changes,
+            row.handoff_open_exceptions,
+            row.handoff_failed_integrations,
+        );
         Self {
             id: id.clone(),
             load_number: row.load_number,
@@ -7856,6 +13672,13 @@ impl From<DashboardLoadRow> for DashboardLoad {
             delivery_at: row.delivery_at,
             carrier_id: row.carrier_id.map(|id| id.to_string()),
             carrier: row.carrier,
+            customer_priority_tier: Some(customer_priority_tier),
+            customer_sla_minutes: Some(customer_sla_minutes),
+            customer_priority_score: Some(customer_priority_score),
+            customer_priority_rationale: None,
+            revenue_priority: None,
+            margin_priority: None,
+            contract_priority: None,
             owner: row.owner,
             updated_at: row.updated_at,
             route_target: format!("/loads/{id}"),
@@ -7872,8 +13695,580 @@ impl From<DashboardLoadRow> for DashboardLoad {
             accounting_readiness: Vec::new(),
             tracking_readiness: Vec::new(),
             message_indicators: Vec::new(),
+            escalation,
+            shift_handoff,
+            latest_action_outcome: None,
+            pinned_critical_work: None,
+            manager_notes: Vec::new(),
         }
     }
+}
+
+fn dashboard_customer_priority_tier_from_customer(customer: &str) -> String {
+    let normalized = customer.trim().to_ascii_lowercase();
+    if normalized.contains("critical") || normalized.contains("expedited") {
+        "critical".to_string()
+    } else if normalized.contains("priority") || normalized.contains("vip") {
+        "priority".to_string()
+    } else if normalized.contains("preferred") {
+        "preferred".to_string()
+    } else {
+        "standard".to_string()
+    }
+}
+
+fn dashboard_customer_sla_minutes_for_tier(tier: &str) -> i64 {
+    match tier {
+        "critical" => 45,
+        "priority" => 90,
+        "preferred" => 180,
+        _ => 240,
+    }
+}
+
+fn dashboard_customer_priority_score_for_tier(tier: &str) -> i64 {
+    match tier {
+        "critical" => 100,
+        "priority" => 75,
+        "preferred" => 50,
+        _ => 25,
+    }
+}
+
+#[derive(Debug, FromRow)]
+struct DashboardShiftHandoffRow {
+    handoff_id: Uuid,
+    next_shift_owner_email: String,
+    handoff_at: DateTime<Utc>,
+    notes: String,
+    unresolved_risk_acceptance: bool,
+    manager_signoff: bool,
+    blockers: serde_json::Value,
+    stale_work: serde_json::Value,
+    owner_changes: serde_json::Value,
+    open_exceptions: serde_json::Value,
+    failed_integrations: serde_json::Value,
+}
+
+impl From<DashboardShiftHandoffRow> for DashboardShiftHandoff {
+    fn from(row: DashboardShiftHandoffRow) -> Self {
+        Self {
+            handoff_id: row.handoff_id.to_string(),
+            next_shift_owner_email: row.next_shift_owner_email,
+            handoff_at: row.handoff_at,
+            notes: row.notes,
+            unresolved_risk_acceptance: row.unresolved_risk_acceptance,
+            manager_signoff: row.manager_signoff,
+            blockers: dashboard_json_string_array(&row.blockers),
+            stale_work: dashboard_json_string_array(&row.stale_work),
+            owner_changes: dashboard_json_string_array(&row.owner_changes),
+            open_exceptions: dashboard_json_string_array(&row.open_exceptions),
+            failed_integrations: dashboard_json_string_array(&row.failed_integrations),
+        }
+    }
+}
+
+fn dashboard_shift_handoff_from_parts(
+    handoff_id: Option<Uuid>,
+    next_shift_owner_email: Option<String>,
+    handoff_at: Option<DateTime<Utc>>,
+    notes: Option<String>,
+    unresolved_risk_acceptance: Option<bool>,
+    manager_signoff: Option<bool>,
+    blockers: Option<serde_json::Value>,
+    stale_work: Option<serde_json::Value>,
+    owner_changes: Option<serde_json::Value>,
+    open_exceptions: Option<serde_json::Value>,
+    failed_integrations: Option<serde_json::Value>,
+) -> Option<DashboardShiftHandoff> {
+    Some(DashboardShiftHandoff {
+        handoff_id: handoff_id?.to_string(),
+        next_shift_owner_email: next_shift_owner_email?,
+        handoff_at: handoff_at?,
+        notes: notes.unwrap_or_default(),
+        unresolved_risk_acceptance: unresolved_risk_acceptance.unwrap_or(false),
+        manager_signoff: manager_signoff.unwrap_or(false),
+        blockers: dashboard_json_string_array(blockers.as_ref()?),
+        stale_work: dashboard_json_string_array(stale_work.as_ref()?),
+        owner_changes: dashboard_json_string_array(owner_changes.as_ref()?),
+        open_exceptions: dashboard_json_string_array(open_exceptions.as_ref()?),
+        failed_integrations: dashboard_json_string_array(failed_integrations.as_ref()?),
+    })
+}
+
+fn dashboard_action_outcome_from_parts(
+    action: Option<String>,
+    actor: Option<String>,
+    occurred_at: Option<DateTime<Utc>>,
+    result: Option<String>,
+    affected_count: Option<i64>,
+    skipped_count: Option<i64>,
+    failed_count: Option<i64>,
+    reason: Option<String>,
+    correlation_id: Option<String>,
+    audit_reference: Option<String>,
+) -> Option<DashboardActionOutcome> {
+    Some(DashboardActionOutcome {
+        action: action?,
+        actor,
+        occurred_at: occurred_at?,
+        result: result.unwrap_or_else(|| "recorded".to_string()),
+        affected_count: affected_count.unwrap_or_default(),
+        skipped_count: skipped_count.unwrap_or_default(),
+        failed_count: failed_count.unwrap_or_default(),
+        reason: reason.and_then(dashboard_safe_action_outcome_text),
+        correlation_id: correlation_id.and_then(dashboard_safe_action_outcome_text),
+        audit_reference: audit_reference
+            .and_then(dashboard_safe_action_outcome_text)
+            .or_else(|| Some(DASHBOARD_ACTION_OUTCOME_AUDIT_REFERENCE.to_string())),
+    })
+}
+
+fn dashboard_safe_action_outcome_text(value: String) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || dashboard_action_outcome_leaks_raw_details(trimmed) {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn dashboard_action_outcome_leaks_raw_details(value: &str) -> bool {
+    let value = value.to_ascii_lowercase();
+    [
+        "postgres://",
+        "database_url",
+        "sqlstate",
+        "stack trace",
+        "backtrace",
+        "bearer ",
+        "authorization:",
+        "password",
+        "credential",
+        "provider payload",
+        "raw payload",
+        "hostname",
+    ]
+    .iter()
+    .any(|needle| value.contains(needle))
+}
+
+#[derive(Debug, FromRow)]
+struct DashboardActionOutcomeRow {
+    source_record_kind: Option<String>,
+    source_record_id: Option<Uuid>,
+    action: String,
+    actor_email: Option<String>,
+    created_at: DateTime<Utc>,
+    result: String,
+    affected_count: i32,
+    skipped_count: i32,
+    failed_count: i32,
+    reason: Option<String>,
+    correlation_id: Option<String>,
+    audit_reference: Option<String>,
+}
+
+impl From<DashboardActionOutcomeRow> for DashboardActionOutcome {
+    fn from(row: DashboardActionOutcomeRow) -> Self {
+        DashboardActionOutcome {
+            action: row.action,
+            actor: row.actor_email.and_then(dashboard_safe_action_outcome_text),
+            occurred_at: row.created_at,
+            result: row.result,
+            affected_count: i64::from(row.affected_count),
+            skipped_count: i64::from(row.skipped_count),
+            failed_count: i64::from(row.failed_count),
+            reason: row.reason.and_then(dashboard_safe_action_outcome_text),
+            correlation_id: row
+                .correlation_id
+                .and_then(dashboard_safe_action_outcome_text),
+            audit_reference: row
+                .audit_reference
+                .and_then(dashboard_safe_action_outcome_text)
+                .or_else(|| Some(DASHBOARD_ACTION_OUTCOME_AUDIT_REFERENCE.to_string())),
+        }
+    }
+}
+
+async fn dashboard_attach_action_outcomes(
+    db: &PgPool,
+    company_name: &str,
+    loads: &mut [DashboardLoad],
+    exceptions: &mut [DashboardException],
+    tasks: &mut [DashboardTask],
+) -> Result<Vec<DashboardActionOutcome>, sqlx::Error> {
+    let mut record_keys = Vec::<(String, Uuid)>::new();
+    record_keys.extend(loads.iter().filter_map(|row| {
+        Uuid::parse_str(&row.id)
+            .ok()
+            .map(|id| ("load".to_string(), id))
+    }));
+    record_keys.extend(exceptions.iter().filter_map(|row| {
+        Uuid::parse_str(&row.id)
+            .ok()
+            .map(|id| ("exception".to_string(), id))
+    }));
+    record_keys.extend(tasks.iter().filter_map(|row| {
+        Uuid::parse_str(&row.id)
+            .ok()
+            .map(|id| ("task".to_string(), id))
+    }));
+
+    if record_keys.is_empty() {
+        return dashboard_latest_company_action_outcomes(db, company_name).await;
+    }
+
+    let kinds = record_keys
+        .iter()
+        .map(|(kind, _)| kind.clone())
+        .collect::<Vec<_>>();
+    let ids = record_keys.iter().map(|(_, id)| *id).collect::<Vec<_>>();
+    let rows = sqlx::query_as::<_, DashboardActionOutcomeRow>(
+        r#"
+        select distinct on (source_record_kind, source_record_id)
+            source_record_kind,
+            source_record_id,
+            action,
+            actor_email,
+            created_at,
+            result,
+            affected_count,
+            skipped_count,
+            failed_count,
+            reason,
+            correlation_id,
+            audit_reference
+        from dashboard_action_outcomes
+        where company_name = $1
+          and source_record_kind = any($2)
+          and source_record_id = any($3)
+        order by source_record_kind, source_record_id, created_at desc
+        "#,
+    )
+    .bind(company_name)
+    .bind(&kinds)
+    .bind(&ids)
+    .fetch_all(db)
+    .await?;
+
+    let mut by_record = HashMap::<(String, Uuid), DashboardActionOutcome>::new();
+    for row in rows {
+        let Some(kind) = row.source_record_kind.clone() else {
+            continue;
+        };
+        let Some(id) = row.source_record_id else {
+            continue;
+        };
+        by_record.insert((kind, id), row.into());
+    }
+
+    for load in loads {
+        if let Ok(id) = Uuid::parse_str(&load.id) {
+            load.latest_action_outcome = by_record.get(&("load".to_string(), id)).cloned();
+        }
+    }
+    for exception in exceptions {
+        if let Ok(id) = Uuid::parse_str(&exception.id) {
+            exception.latest_action_outcome =
+                by_record.get(&("exception".to_string(), id)).cloned();
+        }
+    }
+    for task in tasks {
+        if let Ok(id) = Uuid::parse_str(&task.id) {
+            task.latest_action_outcome = by_record.get(&("task".to_string(), id)).cloned();
+        }
+    }
+
+    dashboard_latest_company_action_outcomes(db, company_name).await
+}
+
+async fn dashboard_attach_response_action_outcomes(
+    db: &PgPool,
+    company_name: &str,
+    response: &mut DashboardResponse,
+) {
+    if let Ok(outcomes) = dashboard_attach_action_outcomes(
+        db,
+        company_name,
+        &mut response.loads,
+        &mut response.exceptions,
+        &mut response.tasks,
+    )
+    .await
+    {
+        response.latest_action_outcomes = outcomes;
+    }
+}
+
+async fn dashboard_attach_pins(
+    db: &PgPool,
+    company_name: &str,
+    loads: &mut [DashboardLoad],
+    exceptions: &mut [DashboardException],
+    tasks: &mut [DashboardTask],
+) -> Result<Vec<DashboardPinnedCriticalWork>, sqlx::Error> {
+    let mut record_keys = Vec::<(String, Uuid)>::new();
+    record_keys.extend(loads.iter().filter_map(|row| {
+        Uuid::parse_str(&row.id)
+            .ok()
+            .map(|id| ("load".to_string(), id))
+    }));
+    record_keys.extend(exceptions.iter().filter_map(|row| {
+        Uuid::parse_str(&row.id)
+            .ok()
+            .map(|id| ("exception".to_string(), id))
+    }));
+    record_keys.extend(tasks.iter().filter_map(|row| {
+        Uuid::parse_str(&row.id)
+            .ok()
+            .map(|id| ("task".to_string(), id))
+    }));
+
+    let all_pins = dashboard_active_company_pins(db, company_name).await?;
+    if record_keys.is_empty() {
+        return Ok(all_pins);
+    }
+
+    let mut by_record = HashMap::<(String, String), DashboardPinnedCriticalWork>::new();
+    for pin in &all_pins {
+        by_record.insert(
+            (pin.source_record_kind.clone(), pin.source_record_id.clone()),
+            pin.clone(),
+        );
+    }
+
+    for load in loads {
+        load.pinned_critical_work = by_record
+            .get(&("load".to_string(), load.id.clone()))
+            .cloned();
+    }
+    for exception in exceptions {
+        exception.pinned_critical_work = by_record
+            .get(&("exception".to_string(), exception.id.clone()))
+            .cloned();
+    }
+    for task in tasks {
+        task.pinned_critical_work = by_record
+            .get(&("task".to_string(), task.id.clone()))
+            .cloned();
+    }
+
+    Ok(all_pins)
+}
+
+async fn dashboard_attach_response_pins(
+    db: &PgPool,
+    company_name: &str,
+    response: &mut DashboardResponse,
+) {
+    if let Ok(pins) = dashboard_attach_pins(
+        db,
+        company_name,
+        &mut response.loads,
+        &mut response.exceptions,
+        &mut response.tasks,
+    )
+    .await
+    {
+        response.pinned_critical_work = pins;
+    }
+}
+
+async fn dashboard_attach_manager_notes(
+    db: &PgPool,
+    company_name: &str,
+    loads: &mut [DashboardLoad],
+    exceptions: &mut [DashboardException],
+    tasks: &mut [DashboardTask],
+) -> Result<Vec<DashboardManagerNote>, sqlx::Error> {
+    let all_notes = dashboard_active_company_manager_notes(db, company_name).await?;
+    let mut by_record = HashMap::<(String, String), Vec<DashboardManagerNote>>::new();
+    for note in &all_notes {
+        by_record
+            .entry((
+                note.source_record_kind.clone(),
+                note.source_record_id.clone(),
+            ))
+            .or_default()
+            .push(note.clone());
+    }
+    for load in loads {
+        load.manager_notes = by_record
+            .get(&("load".to_string(), load.id.clone()))
+            .cloned()
+            .unwrap_or_default();
+    }
+    for exception in exceptions {
+        exception.manager_notes = by_record
+            .get(&("exception".to_string(), exception.id.clone()))
+            .cloned()
+            .unwrap_or_default();
+    }
+    for task in tasks {
+        task.manager_notes = by_record
+            .get(&("task".to_string(), task.id.clone()))
+            .cloned()
+            .unwrap_or_default();
+    }
+    Ok(all_notes)
+}
+
+async fn dashboard_attach_response_manager_notes(
+    db: &PgPool,
+    company_name: &str,
+    response: &mut DashboardResponse,
+) {
+    if let Ok(notes) = dashboard_attach_manager_notes(
+        db,
+        company_name,
+        &mut response.loads,
+        &mut response.exceptions,
+        &mut response.tasks,
+    )
+    .await
+    {
+        response.manager_notes = notes;
+    }
+}
+
+async fn dashboard_active_company_pins(
+    db: &PgPool,
+    company_name: &str,
+) -> Result<Vec<DashboardPinnedCriticalWork>, sqlx::Error> {
+    sqlx::query(
+        r#"
+        update dashboard_pinned_critical_work
+        set removed_at = now(),
+            remove_reason = 'expired'
+        where company_name = $1
+          and removed_at is null
+          and expires_at is not null
+          and expires_at <= now()
+        "#,
+    )
+    .bind(company_name)
+    .execute(db)
+    .await?;
+
+    let rows = sqlx::query_as::<_, DashboardPinnedCriticalWorkRow>(
+        r#"
+        select id,
+               source_record_kind,
+               source_record_id,
+               reason,
+               owner_email,
+               expires_at,
+               audit_reference,
+               created_at
+        from dashboard_pinned_critical_work
+        where company_name = $1
+          and removed_at is null
+          and (expires_at is null or expires_at > now())
+        order by created_at desc
+        limit 100
+        "#,
+    )
+    .bind(company_name)
+    .fetch_all(db)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(DashboardPinnedCriticalWork::from)
+        .collect())
+}
+
+async fn dashboard_latest_company_action_outcomes(
+    db: &PgPool,
+    company_name: &str,
+) -> Result<Vec<DashboardActionOutcome>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, DashboardActionOutcomeRow>(
+        r#"
+        select
+            source_record_kind,
+            source_record_id,
+            action,
+            actor_email,
+            created_at,
+            result,
+            affected_count,
+            skipped_count,
+            failed_count,
+            reason,
+            correlation_id,
+            audit_reference
+        from dashboard_action_outcomes
+        where company_name = $1
+        order by created_at desc
+        limit 8
+        "#,
+    )
+    .bind(company_name)
+    .fetch_all(db)
+    .await?;
+
+    Ok(rows.into_iter().map(DashboardActionOutcome::from).collect())
+}
+
+fn dashboard_json_string_array(value: &serde_json::Value) -> Vec<String> {
+    value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str())
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[derive(Debug, FromRow)]
+struct DashboardEscalationRow {
+    escalation_type: String,
+    severity: String,
+    target_manager_email: String,
+    due_at: DateTime<Utc>,
+    reason: String,
+    audit_reference: String,
+    state: String,
+}
+
+impl From<DashboardEscalationRow> for DashboardEscalation {
+    fn from(row: DashboardEscalationRow) -> Self {
+        Self {
+            escalation_type: row.escalation_type,
+            severity: row.severity,
+            target_manager_email: row.target_manager_email,
+            due_at: row.due_at,
+            reason: row.reason,
+            audit_reference: row.audit_reference,
+            state: row.state,
+        }
+    }
+}
+
+fn dashboard_escalation_from_parts(
+    escalation_type: Option<String>,
+    severity: Option<String>,
+    target_manager_email: Option<String>,
+    due_at: Option<DateTime<Utc>>,
+    reason: Option<String>,
+    audit_reference: Option<String>,
+    state: Option<String>,
+) -> Option<DashboardEscalation> {
+    Some(DashboardEscalation {
+        escalation_type: escalation_type?,
+        severity: severity.unwrap_or_else(|| "medium".to_string()),
+        target_manager_email: target_manager_email?,
+        due_at: due_at?,
+        reason: reason.unwrap_or_default(),
+        audit_reference: audit_reference.unwrap_or_default(),
+        state: state.unwrap_or_else(|| "open".to_string()),
+    })
 }
 
 fn dashboard_loadboard_route_target(
@@ -7902,17 +14297,66 @@ struct DashboardExceptionRow {
     severity: String,
     source_record_id: String,
     source_record_kind: String,
+    root_cause: Option<String>,
     owner: Option<String>,
     status: String,
     updated_at: Option<DateTime<Utc>>,
+    escalation_type: Option<String>,
+    escalation_severity: Option<String>,
+    escalation_manager_email: Option<String>,
+    escalation_due_at: Option<DateTime<Utc>>,
+    escalation_reason: Option<String>,
+    escalation_audit_reference: Option<String>,
+    escalation_state: Option<String>,
+    handoff_id: Option<Uuid>,
+    handoff_next_shift_owner_email: Option<String>,
+    handoff_at: Option<DateTime<Utc>>,
+    handoff_notes: Option<String>,
+    handoff_unresolved_risk_acceptance: Option<bool>,
+    handoff_manager_signoff: Option<bool>,
+    handoff_blockers: Option<serde_json::Value>,
+    handoff_stale_work: Option<serde_json::Value>,
+    handoff_owner_changes: Option<serde_json::Value>,
+    handoff_open_exceptions: Option<serde_json::Value>,
+    handoff_failed_integrations: Option<serde_json::Value>,
 }
 
 impl From<DashboardExceptionRow> for DashboardException {
     fn from(row: DashboardExceptionRow) -> Self {
         let id = row.id.to_string();
         let route_target = route_for_record(&row.source_record_kind, &row.source_record_id);
+        let escalation = dashboard_escalation_from_parts(
+            row.escalation_type,
+            row.escalation_severity,
+            row.escalation_manager_email,
+            row.escalation_due_at,
+            row.escalation_reason,
+            row.escalation_audit_reference,
+            row.escalation_state,
+        );
+        let shift_handoff = dashboard_shift_handoff_from_parts(
+            row.handoff_id,
+            row.handoff_next_shift_owner_email,
+            row.handoff_at,
+            row.handoff_notes,
+            row.handoff_unresolved_risk_acceptance,
+            row.handoff_manager_signoff,
+            row.handoff_blockers,
+            row.handoff_stale_work,
+            row.handoff_owner_changes,
+            row.handoff_open_exceptions,
+            row.handoff_failed_integrations,
+        );
         Self {
             id,
+            root_cause: Some(row.root_cause.unwrap_or_else(|| {
+                dashboard_exception_root_cause(
+                    &row.exception_type,
+                    &row.source_record_kind,
+                    &row.status,
+                )
+                .to_string()
+            })),
             exception_type: row.exception_type,
             severity: row.severity,
             source_record_id: row.source_record_id,
@@ -7921,6 +14365,11 @@ impl From<DashboardExceptionRow> for DashboardException {
             status: row.status,
             route_target,
             updated_at: row.updated_at,
+            escalation,
+            shift_handoff,
+            latest_action_outcome: None,
+            pinned_critical_work: None,
+            manager_notes: Vec::new(),
         }
     }
 }
@@ -7941,11 +14390,51 @@ struct DashboardTaskRow {
     created_by: Option<String>,
     updated_at: Option<DateTime<Utc>>,
     sla_state: Option<String>,
+    escalation_type: Option<String>,
+    escalation_severity: Option<String>,
+    escalation_manager_email: Option<String>,
+    escalation_due_at: Option<DateTime<Utc>>,
+    escalation_reason: Option<String>,
+    escalation_audit_reference: Option<String>,
+    escalation_state: Option<String>,
+    handoff_id: Option<Uuid>,
+    handoff_next_shift_owner_email: Option<String>,
+    handoff_at: Option<DateTime<Utc>>,
+    handoff_notes: Option<String>,
+    handoff_unresolved_risk_acceptance: Option<bool>,
+    handoff_manager_signoff: Option<bool>,
+    handoff_blockers: Option<serde_json::Value>,
+    handoff_stale_work: Option<serde_json::Value>,
+    handoff_owner_changes: Option<serde_json::Value>,
+    handoff_open_exceptions: Option<serde_json::Value>,
+    handoff_failed_integrations: Option<serde_json::Value>,
 }
 
 impl From<DashboardTaskRow> for DashboardTask {
     fn from(row: DashboardTaskRow) -> Self {
         let id = row.id.to_string();
+        let escalation = dashboard_escalation_from_parts(
+            row.escalation_type,
+            row.escalation_severity,
+            row.escalation_manager_email,
+            row.escalation_due_at,
+            row.escalation_reason,
+            row.escalation_audit_reference,
+            row.escalation_state,
+        );
+        let shift_handoff = dashboard_shift_handoff_from_parts(
+            row.handoff_id,
+            row.handoff_next_shift_owner_email,
+            row.handoff_at,
+            row.handoff_notes,
+            row.handoff_unresolved_risk_acceptance,
+            row.handoff_manager_signoff,
+            row.handoff_blockers,
+            row.handoff_stale_work,
+            row.handoff_owner_changes,
+            row.handoff_open_exceptions,
+            row.handoff_failed_integrations,
+        );
         Self {
             id: id.clone(),
             title: row.title,
@@ -7961,6 +14450,11 @@ impl From<DashboardTaskRow> for DashboardTask {
             created_by: row.created_by,
             updated_at: row.updated_at,
             sla_state: row.sla_state,
+            escalation,
+            shift_handoff,
+            latest_action_outcome: None,
+            pinned_critical_work: None,
+            manager_notes: Vec::new(),
             route_target: format!("/tasks/{id}"),
         }
     }
@@ -7991,6 +14485,75 @@ impl From<DashboardActivityRow> for DashboardActivity {
             occurred_at: row.occurred_at,
             route_target: Some(route_target),
         }
+    }
+}
+
+#[derive(Debug, FromRow)]
+struct DashboardAlertRuleRow {
+    id: Uuid,
+    name: String,
+    rule_type: String,
+    owner_email: String,
+    scope: String,
+    threshold: i64,
+    schedule: String,
+    notification_target: String,
+    last_run_at: Option<DateTime<Utc>>,
+    next_run_at: DateTime<Utc>,
+    result_count: Option<i64>,
+    result_state: String,
+    route_target: String,
+    restricted: bool,
+}
+
+impl From<DashboardAlertRuleRow> for DashboardAlertRule {
+    fn from(row: DashboardAlertRuleRow) -> Self {
+        Self {
+            id: row.id.to_string(),
+            name: row.name,
+            rule_type: row.rule_type,
+            owner_email: row.owner_email,
+            scope: row.scope,
+            threshold: row.threshold,
+            schedule: row.schedule,
+            notification_target: row.notification_target,
+            last_run_at: row.last_run_at,
+            next_run_at: row.next_run_at,
+            result_count: row.result_count,
+            result_state: row.result_state,
+            route_target: row.route_target,
+            restricted: row.restricted,
+        }
+    }
+}
+
+#[derive(Debug, FromRow)]
+struct DashboardForecastPanelRow {
+    window_hours: i64,
+    pickup_count: i64,
+    delivery_count: i64,
+    billing_packets: i64,
+    tenders: i64,
+    document_deadlines: i64,
+    tracking_checkins: i64,
+    customer_escalations: i64,
+    overnight_handoffs: Option<i64>,
+    stale_source: bool,
+}
+
+impl From<DashboardForecastPanelRow> for DashboardForecastPanel {
+    fn from(row: DashboardForecastPanelRow) -> Self {
+        let mut panel = dashboard_forecast_empty_panel(row.window_hours);
+        panel.pickup_count = row.pickup_count;
+        panel.delivery_count = row.delivery_count;
+        panel.billing_packets = row.billing_packets;
+        panel.tenders = row.tenders;
+        panel.document_deadlines = row.document_deadlines;
+        panel.tracking_checkins = row.tracking_checkins;
+        panel.customer_escalations = row.customer_escalations;
+        panel.overnight_handoffs = row.overnight_handoffs.unwrap_or(0);
+        panel.stale_source = row.stale_source;
+        panel
     }
 }
 
@@ -8079,6 +14642,101 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_correction_route_requires_reason_audit_idempotency_and_blocks_irreversible() {
+        let source = include_str!("dashboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/dashboard-correction-path.md");
+        let request = DashboardCorrectionRequest {
+            action: "assign".to_string(),
+            record_kind: "load".to_string(),
+            record_id: Uuid::new_v4().to_string(),
+            correction_kind: "reversal".to_string(),
+            reason: "Assigned to the wrong dispatcher".to_string(),
+            audit_reference: "ops-review-123".to_string(),
+            replacement_value: Some("dispatch@sabertechlogistics.com".to_string()),
+            selected_record_ids: Vec::new(),
+        };
+
+        assert_eq!(DASHBOARD_CORRECTION_ROUTE, "/actions/correction");
+        assert!(validate_dashboard_correction_request(&request).is_ok());
+        assert_eq!(
+            dashboard_correction_outcome_message(&request),
+            "Correction recorded"
+        );
+        assert!(dashboard_correction_action_is_reversible(
+            "assign", "reversal"
+        ));
+        assert!(dashboard_correction_action_is_reversible(
+            "status",
+            "correction"
+        ));
+        assert!(dashboard_correction_action_is_reversible("pin", "reversal"));
+        assert!(dashboard_correction_action_is_reversible(
+            "escalate",
+            "correction"
+        ));
+        assert!(dashboard_correction_action_is_reversible(
+            "manager-note",
+            "correction"
+        ));
+        assert!(dashboard_correction_action_is_reversible(
+            "bulk",
+            "correction"
+        ));
+        assert!(!dashboard_correction_action_is_reversible(
+            "push-loadboard",
+            "reversal"
+        ));
+        assert!(dashboard_correction_action_is_reversible(
+            "push-loadboard",
+            "compensating_action"
+        ));
+        assert_eq!(
+            validate_dashboard_correction_request(&DashboardCorrectionRequest {
+                action: "push-loadboard".to_string(),
+                correction_kind: "reversal".to_string(),
+                ..request.clone()
+            }),
+            Err("dashboard_correction_irreversible_action")
+        );
+        assert_eq!(
+            validate_dashboard_correction_request(&DashboardCorrectionRequest {
+                reason: "short".to_string(),
+                ..request.clone()
+            }),
+            Err("invalid_dashboard_correction")
+        );
+        assert_eq!(
+            validate_dashboard_correction_request(&DashboardCorrectionRequest {
+                audit_reference: "".to_string(),
+                ..request
+            }),
+            Err("invalid_dashboard_correction_audit_reference")
+        );
+        assert!(dashboard_action_requires_permission(
+            &user(vec!["search.admin"]),
+            "correction",
+            "load"
+        )
+        .is_ok());
+        assert!(dashboard_action_requires_permission(
+            &user(vec!["search.read"]),
+            "correction",
+            "load"
+        )
+        .is_err());
+        assert!(source.contains("dashboard_correction_endpoint"));
+        assert!(source.contains("dashboard_idempotency_claim("));
+        assert!(source.contains("dashboard_correction_audit_filters"));
+        assert!(dashboard_permission_policy_routes().iter().any(|route| {
+            route.route == "POST /api/dashboard/actions/correction"
+                && route.permission == DASHBOARD_ADMIN_PERMISSION
+        }));
+        assert!(docs.contains("POST /api/dashboard/actions/correction"));
+        assert!(route_docs.contains("dashboard_correction_path"));
+    }
+
+    #[test]
     fn dashboard_refresh_sections_normalize_and_gate_admin_health() {
         let operator = user(vec!["search.read"]);
         let admin = user(vec!["search.read", "search.admin"]);
@@ -8091,6 +14749,7 @@ mod tests {
                 "exceptions",
                 "tasks",
                 "activity",
+                "forecast",
                 "preferences"
             ]
         );
@@ -8119,6 +14778,127 @@ mod tests {
         assert_eq!(warning.code, "stale_section");
         assert_eq!(warning.section.as_deref(), Some("loads"));
         assert_eq!(warning.message, "Section unavailable");
+    }
+
+    #[test]
+    fn dashboard_reconciliation_warnings_compare_route_owned_counts_and_redact_details() {
+        let mut response = empty_dashboard_response_for_user(&user(vec!["search.read"]));
+        response.loads = vec![DashboardLoad {
+            id: Uuid::new_v4().to_string(),
+            load_number: "SBR-1001".to_string(),
+            status: "covered".to_string(),
+            customer_id: None,
+            customer: "Saber".to_string(),
+            origin: "Dallas, TX".to_string(),
+            destination: "Tulsa, OK".to_string(),
+            pickup_at: None,
+            delivery_at: None,
+            carrier_id: None,
+            carrier: None,
+            customer_priority_tier: None,
+            customer_sla_minutes: None,
+            customer_priority_score: None,
+            customer_priority_rationale: None,
+            revenue_priority: None,
+            margin_priority: None,
+            contract_priority: None,
+            owner: None,
+            updated_at: Utc::now(),
+            route_target: "/loads/load-1".to_string(),
+            loadboard_source_id: None,
+            push_status: None,
+            loadboard_last_sync_at: None,
+            loadboard_sync_error: None,
+            loadboard_route_target: None,
+            document_readiness: Vec::new(),
+            accounting_readiness: Vec::new(),
+            tracking_readiness: Vec::new(),
+            message_indicators: Vec::new(),
+            escalation: None,
+            shift_handoff: None,
+            latest_action_outcome: None,
+            pinned_critical_work: None,
+            manager_notes: Vec::new(),
+        }];
+        response.tasks = Vec::new();
+        response.activity = Vec::new();
+
+        let counts = vec![
+            DashboardReconciliationSourceCount {
+                route_family: "loads",
+                section: "loads",
+                source_count: 3,
+                dashboard_count: 1,
+                tolerance: 0,
+                degraded: false,
+            },
+            DashboardReconciliationSourceCount {
+                route_family: "tasks",
+                section: "tasks",
+                source_count: 0,
+                dashboard_count: 0,
+                tolerance: 0,
+                degraded: false,
+            },
+        ];
+        let warnings = dashboard_reconciliation_warnings_for_counts(
+            counts,
+            "Saber Logistics",
+            Some("corr-123"),
+        );
+
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].code, "data_reconciliation_mismatch");
+        assert_eq!(warnings[0].route_family.as_deref(), Some("loads"));
+        assert_eq!(warnings[0].source_count, Some(3));
+        assert_eq!(warnings[0].dashboard_count, Some(1));
+        assert_eq!(warnings[0].tolerance, Some(0));
+        assert_eq!(warnings[0].correlation_id.as_deref(), Some("corr-123"));
+        assert!(warnings[0]
+            .message
+            .contains("Dashboard count differs from source"));
+
+        response.warnings = warnings;
+        let filtered = filter_dashboard_response_for_user(response, &user(vec!["search.read"]));
+        assert_eq!(filtered.warnings[0].source_count, None);
+        assert_eq!(filtered.warnings[0].dashboard_count, None);
+        assert_eq!(filtered.warnings[0].tolerance, None);
+        assert_eq!(filtered.warnings[0].correlation_id, None);
+        assert_eq!(filtered.warnings[0].route_family.as_deref(), Some("loads"));
+    }
+
+    #[test]
+    fn dashboard_reconciliation_warnings_cover_degraded_sources_audit_and_docs() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/dashboard-data-reconciliation-warnings.md");
+        let warnings = dashboard_reconciliation_warnings_for_counts(
+            vec![DashboardReconciliationSourceCount {
+                route_family: "tracking",
+                section: "loads",
+                source_count: 0,
+                dashboard_count: 4,
+                tolerance: 1,
+                degraded: true,
+            }],
+            "Saber Logistics",
+            Some("corr-456"),
+        );
+        let audit = dashboard_reconciliation_audit_filters(&warnings, "Saber Logistics");
+
+        assert_eq!(warnings[0].code, "data_reconciliation_degraded_source");
+        assert_eq!(warnings[0].route_family.as_deref(), Some("tracking"));
+        assert_eq!(warnings[0].source_count, None);
+        assert_eq!(warnings[0].dashboard_count, Some(4));
+        assert_eq!(warnings[0].tolerance, Some(1));
+        assert_eq!(
+            audit["reconciliation_mismatches"][0]["route_family"],
+            "tracking"
+        );
+        assert_eq!(audit["company"], "Saber Logistics");
+        assert_eq!(audit["correlation_id"], "corr-456");
+        assert!(route_docs.contains("dashboard_data_reconciliation_warnings"));
+        assert!(docs.contains("GET /api/dashboard"));
+        assert!(docs.contains("GET /api/tracking"));
     }
 
     #[test]
@@ -8306,6 +15086,14 @@ mod tests {
                 "DashboardRateLimitBucket::Action",
             ),
             (
+                "async fn dashboard_escalate_endpoint",
+                "DashboardRateLimitBucket::Action",
+            ),
+            (
+                "async fn dashboard_shift_handoff_endpoint",
+                "DashboardRateLimitBucket::Action",
+            ),
+            (
                 "async fn dashboard_bulk_endpoint",
                 "DashboardRateLimitBucket::Bulk",
             ),
@@ -8398,6 +15186,20 @@ mod tests {
             ]
         );
         assert_eq!(
+            dashboard_cache_invalidation_for_route("POST /api/dashboard/actions/escalate"),
+            vec![
+                DashboardCacheSection::Summary,
+                DashboardCacheSection::Activity
+            ]
+        );
+        assert_eq!(
+            dashboard_cache_invalidation_for_route("POST /api/dashboard/actions/shift-handoff"),
+            vec![
+                DashboardCacheSection::Summary,
+                DashboardCacheSection::Activity
+            ]
+        );
+        assert_eq!(
             dashboard_cache_invalidation_for_route("POST /api/dashboard/bulk"),
             vec![
                 DashboardCacheSection::Summary,
@@ -8432,6 +15234,7 @@ mod tests {
             "post /api/dashboard/actions/create-task",
             "post /api/dashboard/actions/assign",
             "post /api/dashboard/actions/status",
+            "post /api/dashboard/actions/shift-handoff",
             "post /api/dashboard/bulk",
             "post /api/dashboard/refresh",
             "put /api/dashboard/preferences",
@@ -8490,6 +15293,455 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_manager_escalation_route_is_permissioned_idempotent_and_audited() {
+        let source = include_str!("dashboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let migration =
+            include_str!("../../migrations/0356_dashboard_escalations.sql").to_ascii_lowercase();
+
+        assert_eq!(DASHBOARD_ESCALATE_ROUTE, "/actions/escalate");
+        assert!(
+            source.contains(".route(DASHBOARD_ESCALATE_ROUTE, post(dashboard_escalate_endpoint))")
+        );
+        assert!(source.contains("DashboardEscalationRequest"));
+        assert!(source.contains("dashboard_action_requires_permission(&user, \"escalate\""));
+        assert!(source.contains("dashboard_idempotency_claim("));
+        assert!(source.contains("\"POST /api/dashboard/actions/escalate\""));
+        assert!(source.contains("inspector_escalate"));
+        assert!(source.contains("dashboard_open_escalation_exists"));
+        assert!(source.contains("dashboard_insert_escalation"));
+        assert!(source.contains("dashboard_escalation_activity"));
+        assert!(source.contains("dashboard_action_forbidden"));
+        assert!(source.contains("dashboard_escalation_duplicate"));
+        assert!(migration.contains("create table if not exists dashboard_escalations"));
+        assert!(migration.contains("dashboard_escalations_open_unique"));
+        assert!(migration.contains("where resolved_at is null"));
+        assert!(route_docs.contains("POST /api/dashboard/actions/escalate"));
+    }
+
+    #[test]
+    fn dashboard_manager_escalation_validation_requires_manager_context() {
+        let record_id = Uuid::new_v4().to_string();
+        let due_at = Utc::now() + Duration::hours(2);
+
+        assert_eq!(
+            validate_dashboard_escalation_request(&DashboardEscalationRequest {
+                record_kind: "load".to_string(),
+                record_id: record_id.clone(),
+                escalation_type: "late-risk".to_string(),
+                reason: "Customer delivery will miss appointment".to_string(),
+                target_manager_email: "manager@saber.test".to_string(),
+                severity: "critical".to_string(),
+                due_at,
+                current_owner_email: Some("ops@saber.test".to_string()),
+                audit_reference: "audit-123".to_string(),
+            }),
+            Ok(())
+        );
+        assert_eq!(
+            validate_dashboard_escalation_request(&DashboardEscalationRequest {
+                record_kind: "load".to_string(),
+                record_id: "bad".to_string(),
+                escalation_type: "late-risk".to_string(),
+                reason: "Customer delivery will miss appointment".to_string(),
+                target_manager_email: "manager@saber.test".to_string(),
+                severity: "critical".to_string(),
+                due_at,
+                current_owner_email: Some("ops@saber.test".to_string()),
+                audit_reference: "audit-123".to_string(),
+            })
+            .unwrap_err(),
+            "invalid_dashboard_record_id"
+        );
+        assert_eq!(
+            validate_dashboard_escalation_request(&DashboardEscalationRequest {
+                record_kind: "task".to_string(),
+                record_id,
+                escalation_type: "duplicate".to_string(),
+                reason: "Too short".to_string(),
+                target_manager_email: "not-email".to_string(),
+                severity: "unknown".to_string(),
+                due_at: Utc::now() - Duration::minutes(5),
+                current_owner_email: Some("bad-owner".to_string()),
+                audit_reference: String::new(),
+            })
+            .unwrap_err(),
+            "invalid_dashboard_escalation"
+        );
+    }
+
+    #[test]
+    fn dashboard_shift_handoff_route_is_permissioned_idempotent_audited_and_hydrated() {
+        let source = include_str!("dashboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let migration =
+            include_str!("../../migrations/0357_dashboard_shift_handoffs.sql").to_ascii_lowercase();
+
+        assert_eq!(DASHBOARD_SHIFT_HANDOFF_ROUTE, "/actions/shift-handoff");
+        assert!(source.contains(
+            ".route(DASHBOARD_SHIFT_HANDOFF_ROUTE, post(dashboard_shift_handoff_endpoint))"
+        ));
+        assert!(source.contains("DashboardShiftHandoffRequest"));
+        assert!(source.contains("validate_dashboard_shift_handoff_request"));
+        assert!(source.contains("dashboard_action_requires_permission(&user, \"shift-handoff\""));
+        assert!(source.contains("\"POST /api/dashboard/actions/shift-handoff\""));
+        assert!(source.contains("inspector_shift_handoff"));
+        assert!(source.contains("dashboard_insert_shift_handoff"));
+        assert!(source.contains("dashboard_shift_handoff_activity"));
+        assert!(source.contains("dashboard_shift_handoff_from_parts"));
+        assert!(source.contains("dashboard_action_forbidden"));
+        assert!(migration.contains("create table if not exists dashboard_shift_handoffs"));
+        assert!(migration.contains("next_shift_owner_user_id"));
+        assert!(migration.contains("unresolved_risk_acceptance"));
+        assert!(migration.contains("manager_signoff"));
+        assert!(route_docs.contains("POST /api/dashboard/actions/shift-handoff"));
+    }
+
+    #[test]
+    fn dashboard_shift_handoff_validation_requires_owner_risk_signoff_and_timestamp() {
+        let record_id = Uuid::new_v4().to_string();
+        let timestamp = Utc::now();
+
+        assert_eq!(
+            validate_dashboard_shift_handoff_request(&DashboardShiftHandoffRequest {
+                record_kind: "load".to_string(),
+                record_id: record_id.clone(),
+                next_shift_owner_email: "next@saber.test".to_string(),
+                unresolved_risk_acceptance: true,
+                manager_signoff: true,
+                handoff_at: timestamp,
+                notes: "Late risk accepted with next tracking check due.".to_string(),
+                blockers: vec!["late_risk".to_string(), "failed_integration".to_string()],
+                stale_work: vec!["tracking_check".to_string()],
+                owner_changes: vec!["ops@saber.test -> next@saber.test".to_string()],
+                open_exceptions: vec!["missing_document".to_string()],
+                failed_integrations: vec!["stloads_sync".to_string()],
+            }),
+            Ok(())
+        );
+        assert_eq!(
+            validate_dashboard_shift_handoff_request(&DashboardShiftHandoffRequest {
+                record_kind: "load".to_string(),
+                record_id: "bad".to_string(),
+                next_shift_owner_email: "next@saber.test".to_string(),
+                unresolved_risk_acceptance: true,
+                manager_signoff: true,
+                handoff_at: timestamp,
+                notes: "Late risk accepted with next tracking check due.".to_string(),
+                blockers: vec![],
+                stale_work: vec![],
+                owner_changes: vec![],
+                open_exceptions: vec![],
+                failed_integrations: vec![],
+            })
+            .unwrap_err(),
+            "invalid_dashboard_record_id"
+        );
+        assert_eq!(
+            validate_dashboard_shift_handoff_request(&DashboardShiftHandoffRequest {
+                record_kind: "task".to_string(),
+                record_id,
+                next_shift_owner_email: "not-email".to_string(),
+                unresolved_risk_acceptance: false,
+                manager_signoff: false,
+                handoff_at: timestamp,
+                notes: "short".to_string(),
+                blockers: vec!["late_risk".to_string()],
+                stale_work: vec![],
+                owner_changes: vec![],
+                open_exceptions: vec![],
+                failed_integrations: vec![],
+            })
+            .unwrap_err(),
+            "invalid_dashboard_shift_handoff"
+        );
+    }
+
+    #[test]
+    fn dashboard_alert_rules_routes_are_saved_permissioned_evaluated_and_audited() {
+        let source = include_str!("dashboard.rs");
+        let migration =
+            include_str!("../../migrations/0358_dashboard_alert_rules.sql").to_ascii_lowercase();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        assert_eq!(DASHBOARD_ALERT_RULES_ROUTE, "/alert-rules");
+        assert_eq!(DASHBOARD_ALERT_RULE_EVALUATE_ROUTE, "/alert-rules/evaluate");
+        assert!(source.contains(".route(DASHBOARD_ALERT_RULES_ROUTE, get(dashboard_alert_rules_endpoint).post(post_dashboard_alert_rule_endpoint))"));
+        assert!(source.contains(
+            ".route(DASHBOARD_ALERT_RULE_EVALUATE_ROUTE, post(dashboard_alert_rule_evaluate_endpoint))"
+        ));
+        assert!(source.contains("validate_dashboard_alert_rule_request"));
+        assert!(source.contains("dashboard_evaluate_alert_rule"));
+        assert!(source.contains("dashboard_alert_rule_result_is_visible_to_user"));
+        assert!(source.contains("inspector_alert_rule_create"));
+        assert!(source.contains("inspector_alert_rule_evaluate"));
+        assert!(source.contains("\"POST /api/dashboard/alert-rules\""));
+        assert!(source.contains("\"POST /api/dashboard/alert-rules/evaluate\""));
+        assert!(migration.contains("create table if not exists dashboard_alert_rules"));
+        assert!(migration.contains("unassigned_count"));
+        assert!(migration.contains("late_risk"));
+        assert!(migration.contains("document_missing"));
+        assert!(migration.contains("edi_failed"));
+        assert!(migration.contains("tracking_stale"));
+        assert!(migration.contains("billing_ready"));
+        assert!(migration.contains("failed_loadboard_push"));
+        assert!(migration.contains("owner_overload"));
+        assert!(route_docs.contains("POST /api/dashboard/alert-rules"));
+        assert!(route_docs.contains("POST /api/dashboard/alert-rules/evaluate"));
+    }
+
+    #[test]
+    fn dashboard_alert_rule_validation_thresholds_schedule_and_permission_redaction_are_stable() {
+        let request = DashboardAlertRuleRequest {
+            name: "Late risk watch".to_string(),
+            rule_type: "late_risk".to_string(),
+            scope: "company".to_string(),
+            threshold: 2,
+            schedule: "hourly".to_string(),
+            notification_target: "ops@example.com".to_string(),
+            next_run_at: Utc::now() + Duration::hours(1),
+        };
+        assert!(validate_dashboard_alert_rule_request(&request).is_ok());
+
+        assert_eq!(
+            validate_dashboard_alert_rule_request(&DashboardAlertRuleRequest {
+                threshold: 0,
+                ..request.clone()
+            })
+            .unwrap_err(),
+            "invalid_dashboard_alert_rule"
+        );
+        assert_eq!(
+            validate_dashboard_alert_rule_request(&DashboardAlertRuleRequest {
+                rule_type: "restricted-records".to_string(),
+                ..request.clone()
+            })
+            .unwrap_err(),
+            "invalid_dashboard_alert_rule_type"
+        );
+        assert_eq!(
+            validate_dashboard_alert_rule_request(&DashboardAlertRuleRequest {
+                schedule: "whenever".to_string(),
+                ..request.clone()
+            })
+            .unwrap_err(),
+            "invalid_dashboard_alert_rule"
+        );
+
+        let documents_rule = DashboardAlertRule {
+            id: Uuid::new_v4().to_string(),
+            name: "Docs missing".to_string(),
+            rule_type: "document_missing".to_string(),
+            owner_email: "ops@example.com".to_string(),
+            scope: "company".to_string(),
+            threshold: 1,
+            schedule: "hourly".to_string(),
+            notification_target: "ops@example.com".to_string(),
+            last_run_at: None,
+            next_run_at: request.next_run_at,
+            result_count: Some(4),
+            result_state: "triggered".to_string(),
+            route_target: "/dashboard?section=exceptions".to_string(),
+            restricted: false,
+        };
+        let redacted =
+            dashboard_alert_rule_result_for_user(documents_rule, &user(vec!["search.read"]));
+        assert!(redacted.restricted);
+        assert_eq!(redacted.result_count, None);
+        assert_eq!(redacted.result_state, "restricted");
+        assert_eq!(
+            dashboard_alert_rule_type("stale_row_age"),
+            Some("row_aging")
+        );
+        assert_eq!(
+            dashboard_alert_rule_route_target("row_aging"),
+            "/dashboard?aging=stale"
+        );
+        let (_, waiting_state) = dashboard_export_row_aging(
+            "waiting_external_party",
+            Some("ops@saber.test"),
+            Utc::now() - Duration::hours(2),
+            None,
+        );
+        assert_eq!(waiting_state, "waiting");
+    }
+
+    #[test]
+    fn dashboard_forecast_route_windows_permissions_stale_sources_and_export_are_wired() {
+        let source = include_str!("dashboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        assert_eq!(DASHBOARD_FORECAST_ROUTE, "/forecast");
+        assert!(
+            source.contains(".route(DASHBOARD_FORECAST_ROUTE, get(dashboard_forecast_endpoint))")
+        );
+        assert!(source.contains("dashboard_forecast_windows"));
+        assert!(source.contains("dashboard_forecast_panel_for_window"));
+        assert!(source.contains("dashboard_forecast_panel_for_user"));
+        assert!(source.contains("dashboard_forecast_export_csv"));
+        assert!(source.contains("\"GET /api/dashboard/forecast\""));
+        assert!(source.contains("\"forecast\" =>"));
+        assert_eq!(dashboard_forecast_windows(), [2, 4, 8, 24]);
+        assert!(route_docs.contains("GET /api/dashboard/forecast"));
+        assert!(route_docs.contains("forecast_risk_state"));
+    }
+
+    #[test]
+    fn dashboard_today_tomorrow_operating_view_windows_export_permissions_and_routes_are_wired() {
+        let source = include_str!("dashboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let windows = dashboard_operating_windows(
+            DateTime::parse_from_rfc3339("2026-06-13T15:30:00Z")
+                .unwrap()
+                .with_timezone(&Utc),
+        );
+
+        assert_eq!(windows[0].window_key, "today");
+        assert_eq!(
+            windows[0].window_start_at.to_rfc3339(),
+            "2026-06-13T00:00:00+00:00"
+        );
+        assert_eq!(
+            windows[0].window_end_at.to_rfc3339(),
+            "2026-06-14T00:00:00+00:00"
+        );
+        assert_eq!(windows[1].window_key, "tomorrow");
+        assert_eq!(
+            windows[1].window_start_at.to_rfc3339(),
+            "2026-06-14T00:00:00+00:00"
+        );
+        assert_eq!(windows[2].window_key, "overnight");
+        assert_eq!(
+            windows[2].window_start_at.to_rfc3339(),
+            "2026-06-13T18:00:00+00:00"
+        );
+        assert_eq!(
+            windows[2].window_end_at.to_rfc3339(),
+            "2026-06-14T06:00:00+00:00"
+        );
+
+        let mut panel = dashboard_forecast_empty_panel(24);
+        dashboard_apply_operating_window(&mut panel, &windows[0]);
+        panel.overnight_handoffs = 2;
+        panel.tenders = 1;
+        panel.document_deadlines = 1;
+        panel.tracking_checkins = 1;
+        assert_eq!(panel.operating_window.as_deref(), Some("today"));
+        assert_eq!(dashboard_forecast_risk_state(&panel), "high");
+
+        let redacted = dashboard_forecast_panel_for_user(panel, &user(vec!["search.read"]));
+        assert!(redacted.restricted);
+        assert_eq!(redacted.overnight_handoffs, 0);
+        assert!(source.contains("dashboard_forecast_operating_panel_for_window"));
+        assert!(source.contains("operating_window,window_start,window_end,overnight_handoffs"));
+        assert!(route_docs.contains("dashboard_today_tomorrow_operating_view"));
+        assert!(route_docs.contains("GET /api/dashboard/forecast"));
+        assert!(route_docs.contains("GET /api/dashboard/export?section=forecast"));
+    }
+
+    #[test]
+    fn dashboard_forecast_redacts_permissioned_domains_and_preserves_empty_windows() {
+        let panel = DashboardForecastPanel {
+            operating_window: None,
+            window_start_at: None,
+            window_end_at: None,
+            window_hours: 4,
+            pickup_count: 2,
+            delivery_count: 3,
+            billing_packets: 5,
+            tenders: 1,
+            document_deadlines: 4,
+            tracking_checkins: 6,
+            customer_escalations: 2,
+            overnight_handoffs: 0,
+            risk_state: "high".to_string(),
+            stale_source: false,
+            restricted: false,
+            route_target: "/dashboard?forecast_window=4".to_string(),
+        };
+        let redacted = dashboard_forecast_panel_for_user(panel, &user(vec!["search.read"]));
+        assert!(redacted.restricted);
+        assert_eq!(redacted.pickup_count, 0);
+        assert_eq!(redacted.delivery_count, 0);
+        assert_eq!(redacted.billing_packets, 0);
+        assert_eq!(redacted.document_deadlines, 0);
+        assert_eq!(redacted.tracking_checkins, 0);
+        assert_eq!(redacted.customer_escalations, 0);
+        assert_eq!(redacted.risk_state, "restricted");
+
+        let empty = dashboard_forecast_empty_panel(8);
+        assert_eq!(empty.window_hours, 8);
+        assert_eq!(empty.risk_state, "clear");
+        assert_eq!(empty.route_target, "/dashboard?forecast_window=8");
+    }
+
+    #[test]
+    fn dashboard_panel_freshness_tracks_live_cached_stale_degraded_failed_and_permission_hidden() {
+        let mut response = empty_dashboard_response_for_user(&user(vec!["search.read"]));
+        response.summary.last_refreshed_at = Some(Utc::now());
+        response.activity.push(DashboardActivity {
+            id: Uuid::new_v4().to_string(),
+            activity_type: "status".to_string(),
+            actor: Some("ops@example.com".to_string()),
+            source_record_id: Some(Uuid::new_v4().to_string()),
+            source_record_kind: Some("load".to_string()),
+            message: "Updated load".to_string(),
+            occurred_at: Utc::now(),
+            route_target: Some("/loads/1".to_string()),
+        });
+        response.health.push(DashboardHealth {
+            provider: "database".to_string(),
+            state: "degraded".to_string(),
+            latency_ms: Some(900),
+            last_checked_at: Some(Utc::now()),
+            failure_reason: Some("slow".to_string()),
+        });
+        response
+            .warnings
+            .push(dashboard_stale_section_warning("loads"));
+
+        let freshness = dashboard_panel_freshness_for_response(
+            &response,
+            &user(vec!["search.read"]),
+            Some(Utc::now()),
+        );
+        assert!(freshness
+            .iter()
+            .any(|item| item.section == "summary" && item.state == "cached"));
+        assert!(freshness
+            .iter()
+            .any(|item| item.section == "loads" && item.state == "failed"));
+        assert!(freshness
+            .iter()
+            .any(|item| item.section == "health" && item.state == "permission-hidden"));
+        assert!(freshness
+            .iter()
+            .any(|item| item.section == "activity" && item.state == "cached"));
+
+        let admin_freshness = dashboard_panel_freshness_for_response(
+            &response,
+            &user(vec!["search.read", "search.admin"]),
+            Some(Utc::now()),
+        );
+        assert!(admin_freshness
+            .iter()
+            .any(|item| item.section == "health" && item.state == "degraded"));
+    }
+
+    #[test]
+    fn dashboard_panel_freshness_is_documented_in_exports_and_route_docs() {
+        let source = include_str!("dashboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        assert!(source.contains("DashboardPanelFreshness"));
+        assert!(source.contains("dashboard_panel_freshness_for_response"));
+        assert!(source.contains("dashboard_export_freshness_metadata"));
+        assert!(source.contains("freshness_state"));
+        assert!(route_docs.contains("panel_freshness"));
+        assert!(route_docs.contains("freshness_state"));
+    }
+
+    #[test]
     fn dashboard_bulk_route_is_post_and_returns_aggregate_counts() {
         let source = include_str!("dashboard.rs");
 
@@ -8511,6 +15763,73 @@ mod tests {
         assert!(source.contains("dashboard_record_uuid"));
         assert!(source.contains("dashboard_action_requires_permission"));
         assert!(source.contains("dashboard_action_scope_mismatch"));
+    }
+
+    #[test]
+    fn dashboard_bulk_review_route_calculates_safety_preview_and_confirmation() {
+        let source = include_str!("dashboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let duplicate_id = Uuid::new_v4().to_string();
+        let request = DashboardBulkRequest {
+            action: "status".to_string(),
+            record_kind: "task".to_string(),
+            record_ids: vec![duplicate_id.clone(), duplicate_id],
+            status: Some("completed".to_string()),
+            ..DashboardBulkRequest::default()
+        };
+        let preview = dashboard_bulk_preview_for_request("task", &request, 1, 1, 2, 1, 1, 1, 1);
+
+        assert_eq!(DASHBOARD_BULK_REVIEW_ROUTE, "/bulk/review");
+        assert!(source
+            .contains(".route(DASHBOARD_BULK_REVIEW_ROUTE, post(dashboard_bulk_review_endpoint))"));
+        assert!(source.contains("DashboardBulkPreview"));
+        assert!(source.contains("DashboardBulkPreviewRow"));
+        assert!(source.contains("dashboard_bulk_preview_for_request"));
+        assert!(source.contains("dashboard_bulk_requires_confirmation"));
+        assert_eq!(preview.affected, 1);
+        assert_eq!(preview.skipped, 1);
+        assert_eq!(preview.blocked, 2);
+        assert_eq!(preview.stale, 1);
+        assert_eq!(preview.permission_denied, 1);
+        assert_eq!(preview.already_complete, 1);
+        assert_eq!(preview.error_prone, 1);
+        assert!(preview.requires_confirmation);
+        assert!(preview.reasons.contains(&"risky_action".to_string()));
+        assert!(preview.reasons.contains(&"blocked_records".to_string()));
+        assert!(source.contains("dashboard_bulk_confirmation_required"));
+        assert!(route_docs.contains("POST /api/dashboard/bulk/review"));
+    }
+
+    #[test]
+    fn dashboard_bulk_review_audits_preview_confirmation_partial_and_failure() {
+        let source = include_str!("dashboard.rs");
+        let mut request = DashboardBulkRequest {
+            action: "assign".to_string(),
+            record_kind: "exception".to_string(),
+            record_ids: vec![Uuid::new_v4().to_string()],
+            assignee_email: Some("ops@sabertechlogistics.com".to_string()),
+            ..DashboardBulkRequest::default()
+        };
+
+        assert!(dashboard_bulk_action_is_risky(&request));
+        assert!(!dashboard_bulk_request_is_confirmed(&request));
+        request.confirmed = Some(true);
+        assert!(dashboard_bulk_request_is_confirmed(&request));
+
+        for operation in [
+            "dashboard_bulk_preview",
+            "dashboard_bulk_confirmed",
+            "dashboard_bulk_completed",
+            "dashboard_bulk_partial_success",
+            "dashboard_bulk_failed",
+        ] {
+            assert!(
+                source.contains(operation),
+                "missing dashboard bulk audit operation {operation}"
+            );
+        }
+        assert!(source.contains("dashboard_bulk_review_audit_filters"));
+        assert!(source.contains("POST /api/dashboard/bulk/review"));
     }
 
     #[test]
@@ -8608,6 +15927,7 @@ mod tests {
                 status: Some("covered".to_string()),
                 priority: None,
                 assignee_email: None,
+                confirmed: None,
             })
             .unwrap_err(),
             "invalid_dashboard_bulk_selection"
@@ -8644,6 +15964,7 @@ mod tests {
                 status: Some("mystery".to_string()),
                 priority: None,
                 assignee_email: None,
+                confirmed: None,
             })
             .unwrap_err(),
             "invalid_task_status"
@@ -8820,7 +16141,7 @@ mod tests {
 
         assert_eq!(
             dashboard_task_export_header(),
-            "id,title,status,priority,owner,queue,due,source_kind,source_id,source,updated,sla,route\n"
+            "id,title,status,priority,owner,queue,due,source_kind,source_id,source,updated,sla,escalation_state,age_seconds,age_state,route\n"
         );
         for restricted in dashboard_task_export_restricted_fields() {
             assert!(
@@ -8858,6 +16179,71 @@ mod tests {
         assert!(route_docs.contains("Tasks CSV export:"));
         assert!(route_docs.contains("Stream behavior:"));
         assert!(route_docs.contains("docs/tasks-csv-export.md"));
+    }
+
+    #[test]
+    fn dashboard_export_review_route_builds_review_requires_confirmation_and_audits_outcomes() {
+        let source = include_str!("dashboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let query = DashboardExportQuery {
+            section: Some("tasks".to_string()),
+            q: Some("SBR-1001".to_string()),
+            owner: Some("ops@saber.test".to_string()),
+            view: Some("overdue".to_string()),
+            confirmed: Some(false),
+            selected_count: Some(3),
+            role_mode: Some("manager".to_string()),
+            ..DashboardExportQuery::default()
+        };
+        let review = dashboard_export_review_for_query("tasks", &query, 120, Some("stale"));
+
+        assert_eq!(DASHBOARD_EXPORT_REVIEW_ROUTE, "/export/review");
+        assert!(source.contains(
+            ".route(DASHBOARD_EXPORT_REVIEW_ROUTE, post(dashboard_export_review_endpoint))"
+        ));
+        assert!(source.contains("dashboard_export_review_for_query"));
+        assert!(source.contains("dashboard_export_review_requires_confirmation"));
+        assert!(source.contains("dashboard_export_review_audit"));
+        assert!(source.contains("dashboard_export_confirmed"));
+        assert!(source.contains("dashboard_export_cancelled"));
+        assert!(source.contains("dashboard_export_denied"));
+        assert!(source.contains("dashboard_export_failed"));
+        assert_eq!(review.section, "tasks");
+        assert_eq!(review.row_count, 120);
+        assert_eq!(review.selected_row_count, 3);
+        assert_eq!(review.role_mode.as_deref(), Some("manager"));
+        assert_eq!(review.freshness_state.as_deref(), Some("stale"));
+        assert!(review.requires_confirmation);
+        assert!(review.reasons.contains(&"high_row_count".to_string()));
+        assert!(review.reasons.contains(&"stale_data".to_string()));
+        assert!(route_docs.contains("POST /api/dashboard/export/review"));
+    }
+
+    #[test]
+    fn dashboard_export_review_redaction_and_permission_rules_are_stable() {
+        let restricted_query = DashboardExportQuery {
+            section: Some("tasks".to_string()),
+            r#type: Some("billing_review".to_string()),
+            confirmed: Some(true),
+            ..DashboardExportQuery::default()
+        };
+        let review =
+            dashboard_export_review_for_query("tasks", &restricted_query, 25, Some("live"));
+        assert_eq!(review.redaction_state, "restricted");
+        assert!(review
+            .permission_restrictions
+            .contains(&SEARCH_ACCOUNTING.to_string()));
+        assert!(review.requires_confirmation);
+        assert!(review.reasons.contains(&"restricted_export".to_string()));
+
+        let broad = DashboardExportQuery {
+            section: Some("loads".to_string()),
+            ..DashboardExportQuery::default()
+        };
+        let broad_review = dashboard_export_review_for_query("loads", &broad, 1, Some("live"));
+        assert!(broad_review.requires_confirmation);
+        assert!(broad_review.reasons.contains(&"broad_export".to_string()));
+        assert!(!dashboard_export_review_is_confirmed(&broad));
     }
 
     #[test]
@@ -8903,6 +16289,8 @@ mod tests {
             "POST /api/dashboard/actions/create-task",
             "POST /api/dashboard/actions/assign",
             "POST /api/dashboard/actions/status",
+            "POST /api/dashboard/actions/escalate",
+            "POST /api/dashboard/actions/shift-handoff",
             "POST /api/dashboard/actions/push-loadboard",
             "POST /api/dashboard/bulk",
             "GET /api/dashboard/export",
@@ -8917,6 +16305,8 @@ mod tests {
             "inspector_create_task",
             "inspector_assign",
             "inspector_status",
+            "inspector_escalate",
+            "inspector_shift_handoff",
             "bulk_action",
             "export",
         ] {
@@ -8974,6 +16364,9 @@ mod tests {
             "POST /api/dashboard/actions/create-task",
             "POST /api/dashboard/actions/assign",
             "POST /api/dashboard/actions/status",
+            "POST /api/dashboard/actions/pin",
+            "POST /api/dashboard/actions/escalate",
+            "POST /api/dashboard/actions/shift-handoff",
             "POST /api/dashboard/bulk",
             "GET /api/dashboard/export",
         ] {
@@ -9013,6 +16406,175 @@ mod tests {
         assert!(dashboard_action_requires_permission(&admin, "assign", "task").is_ok());
         assert!(dashboard_action_requires_permission(&operator, "assign", "task").is_err());
         assert!(dashboard_action_requires_permission(&admin, "status", "exception").is_ok());
+        assert!(dashboard_action_requires_permission(&admin, "pin", "load").is_ok());
+        assert!(dashboard_action_requires_permission(&operator, "pin", "load").is_err());
+        assert!(dashboard_action_requires_permission(&admin, "escalate", "load").is_ok());
+        assert!(dashboard_action_requires_permission(&operator, "escalate", "load").is_err());
+        assert!(dashboard_action_requires_permission(&admin, "shift-handoff", "load").is_ok());
+        assert!(dashboard_action_requires_permission(&operator, "shift-handoff", "load").is_err());
+    }
+
+    #[test]
+    fn dashboard_pin_request_requires_complete_future_admin_safe_payload() {
+        fn pin_request() -> DashboardPinRequest {
+            DashboardPinRequest {
+                record_kind: "load".to_string(),
+                record_id: "00000000-0000-0000-0000-000000000080".to_string(),
+                reason: "Pinned for manager critical work review".to_string(),
+                owner_email: "manager@sabertechlogistics.com".to_string(),
+                expires_at: Some(Utc::now() + chrono::Duration::hours(4)),
+                audit_reference: "audit-pin-80".to_string(),
+            }
+        }
+
+        let valid = pin_request();
+
+        assert!(validate_dashboard_pin_request(&valid).is_ok());
+
+        let mut expired = pin_request();
+        expired.expires_at = Some(Utc::now() - chrono::Duration::minutes(1));
+        assert_eq!(
+            validate_dashboard_pin_request(&expired),
+            Err("invalid_dashboard_pin_expiration")
+        );
+
+        let mut weak_reason = pin_request();
+        weak_reason.reason = "short".to_string();
+        assert_eq!(
+            validate_dashboard_pin_request(&weak_reason),
+            Err("invalid_dashboard_pin")
+        );
+
+        let mut invalid_owner = pin_request();
+        invalid_owner.owner_email = "manager".to_string();
+        assert_eq!(
+            validate_dashboard_pin_request(&invalid_owner),
+            Err("invalid_dashboard_pin_owner")
+        );
+    }
+
+    #[test]
+    fn dashboard_exception_root_cause_contract_covers_mapping_correction_export_alert_audit_and_permissions(
+    ) {
+        let source = include_str!("dashboard.rs");
+        let migration = include_str!("../../migrations/0361_dashboard_exception_root_causes.sql");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let request = DashboardRootCauseRequest {
+            record_kind: "exception".to_string(),
+            record_id: "00000000-0000-0000-0000-000000000084".to_string(),
+            root_cause: "internal owner".to_string(),
+            reason: "Corrected after manager review".to_string(),
+            audit_reference: "audit-root-cause-84".to_string(),
+        };
+        let admin = user(vec!["search.admin"]);
+        let operator = user(vec!["search.read"]);
+
+        assert_eq!(DASHBOARD_ROOT_CAUSE_ROUTE, "/actions/root-cause");
+        assert!(source
+            .contains(".route(DASHBOARD_ROOT_CAUSE_ROUTE, post(dashboard_root_cause_endpoint))"));
+        assert!(source.contains("POST /api/dashboard/actions/root-cause"));
+        assert!(source.contains("inspector_root_cause_update"));
+        assert!(source.contains("dashboard_insert_exception_root_cause"));
+        assert!(source.contains("dashboard_root_cause_audit_filters"));
+        assert!(validate_dashboard_root_cause_request(&request).is_ok());
+        assert_eq!(
+            dashboard_exception_root_cause_token("internal owner"),
+            Some("internal_owner")
+        );
+        assert_eq!(
+            dashboard_exception_root_cause("Carrier no-show", "load", "open"),
+            "carrier"
+        );
+        assert_eq!(
+            validate_dashboard_root_cause_request(&DashboardRootCauseRequest {
+                root_cause: "bad".to_string(),
+                ..request.clone()
+            }),
+            Err("invalid_dashboard_root_cause")
+        );
+        assert!(dashboard_action_requires_permission(&admin, "root-cause", "exception").is_ok());
+        assert!(
+            dashboard_action_requires_permission(&operator, "root-cause", "exception").is_err()
+        );
+        assert_eq!(
+            dashboard_alert_rule_type("root_cause"),
+            Some("exception_root_cause")
+        );
+        assert_eq!(
+            dashboard_alert_rule_route_target("exception_root_cause"),
+            "/dashboard?section=exceptions&root_cause=unknown"
+        );
+        assert!(migration.contains("create table if not exists dashboard_exception_root_causes"));
+        assert!(migration.contains("root_cause in"));
+        assert!(source.contains("root_cause,source_kind"));
+        assert!(source.contains("query.root_cause.as_deref()"));
+        assert!(route_docs.contains("dashboard_exception_root_cause"));
+        assert!(route_docs.contains("POST /api/dashboard/actions/root-cause"));
+    }
+
+    #[test]
+    fn dashboard_manager_notes_contract_covers_crud_redaction_export_safety_audit_and_permissions()
+    {
+        let source = include_str!("dashboard.rs");
+        let migration = include_str!("../../migrations/0362_dashboard_manager_notes.sql");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let admin = user(vec!["search.admin"]);
+        let operator = user(vec!["search.read"]);
+        let request = DashboardManagerNoteRequest {
+            record_kind: "load".to_string(),
+            record_id: "00000000-0000-0000-0000-000000000085".to_string(),
+            body: "Manager reviewed escalation and approved handoff context".to_string(),
+            visibility: "internal".to_string(),
+            audit_reference: "audit-manager-note-85".to_string(),
+        };
+        let update = DashboardManagerNoteUpdateRequest {
+            body: Some("Edited manager handoff context".to_string()),
+            redaction_reason: None,
+            audit_reference: "audit-manager-note-edit-85".to_string(),
+        };
+
+        assert_eq!(DASHBOARD_MANAGER_NOTES_ROUTE, "/manager-notes");
+        assert_eq!(DASHBOARD_MANAGER_NOTE_ROUTE, "/manager-notes/:note_id");
+        assert_eq!(
+            DASHBOARD_MANAGER_NOTE_REDACT_ROUTE,
+            "/manager-notes/:note_id/redact"
+        );
+        assert!(source.contains(".route(DASHBOARD_MANAGER_NOTES_ROUTE, get(dashboard_manager_notes_endpoint).post(post_dashboard_manager_note_endpoint))"));
+        assert!(source.contains(
+            ".route(DASHBOARD_MANAGER_NOTE_ROUTE, patch(patch_dashboard_manager_note_endpoint))"
+        ));
+        assert!(source.contains(
+            ".route(DASHBOARD_MANAGER_NOTE_REDACT_ROUTE, post(redact_dashboard_manager_note_endpoint))"
+        ));
+        assert!(validate_dashboard_manager_note_request(&request).is_ok());
+        assert!(validate_dashboard_manager_note_update_request(&update, false).is_ok());
+        assert!(validate_dashboard_manager_note_update_request(
+            &DashboardManagerNoteUpdateRequest {
+                body: None,
+                redaction_reason: Some("Contains restricted customer note".to_string()),
+                audit_reference: "audit-manager-note-redact-85".to_string(),
+            },
+            true
+        )
+        .is_ok());
+        assert!(dashboard_action_requires_permission(&admin, "manager-note", "load").is_ok());
+        assert!(dashboard_action_requires_permission(&operator, "manager-note", "load").is_err());
+        assert!(source.contains("dashboard_attach_manager_notes"));
+        assert!(source.contains("inspector_manager_note_create"));
+        assert!(source.contains("inspector_manager_note_edit"));
+        assert!(source.contains("inspector_manager_note_redact"));
+        assert!(source.contains("manager_notes.clear()"));
+        let loads_csv =
+            "id,load_number,status,customer,origin,destination,pickup,delivery,carrier,owner,updated";
+        assert!(!loads_csv.contains("manager_notes"));
+        assert!(!DASHBOARD_TASK_EXPORT_COLUMNS.contains(&"manager_notes"));
+        assert!(migration.contains("create table if not exists dashboard_manager_notes"));
+        assert!(migration.contains("visibility text not null default 'internal'"));
+        assert!(route_docs.contains("dashboard_manager_notes"));
+        assert!(route_docs.contains("GET /api/dashboard/manager-notes"));
+        assert!(route_docs.contains("POST /api/dashboard/manager-notes"));
+        assert!(route_docs.contains("PATCH /api/dashboard/manager-notes/:note_id"));
+        assert!(route_docs.contains("POST /api/dashboard/manager-notes/:note_id/redact"));
     }
 
     #[test]
@@ -9048,6 +16610,13 @@ mod tests {
             delivery_at: None,
             carrier_id: None,
             carrier: None,
+            customer_priority_tier: None,
+            customer_sla_minutes: None,
+            customer_priority_score: None,
+            customer_priority_rationale: None,
+            revenue_priority: None,
+            margin_priority: None,
+            contract_priority: None,
             owner: None,
             updated_at: Utc::now(),
             loadboard_source_id: None,
@@ -9059,6 +16628,11 @@ mod tests {
             accounting_readiness: Vec::new(),
             tracking_readiness: Vec::new(),
             message_indicators: Vec::new(),
+            escalation: None,
+            shift_handoff: None,
+            latest_action_outcome: None,
+            pinned_critical_work: None,
+            manager_notes: Vec::new(),
             route_target: "/loads/00000000-0000-0000-0000-00000000000b".to_string(),
         };
 
@@ -9641,6 +17215,13 @@ mod tests {
             ),
             carrier_id: None,
             carrier: Some("Carrier".to_string()),
+            customer_priority_tier: None,
+            customer_sla_minutes: None,
+            customer_priority_score: None,
+            customer_priority_rationale: None,
+            revenue_priority: None,
+            margin_priority: None,
+            contract_priority: None,
             owner: None,
             updated_at: now,
             route_target: format!("/loads/{load_id}"),
@@ -9653,6 +17234,11 @@ mod tests {
             accounting_readiness: Vec::new(),
             tracking_readiness: Vec::new(),
             message_indicators: Vec::new(),
+            escalation: None,
+            shift_handoff: None,
+            latest_action_outcome: None,
+            pinned_critical_work: None,
+            manager_notes: Vec::new(),
         };
         let rows = vec![DashboardTrackingEventRow {
             load_id,
@@ -9707,6 +17293,13 @@ mod tests {
             delivery_at: None,
             carrier_id: None,
             carrier: Some("Carrier".to_string()),
+            customer_priority_tier: None,
+            customer_sla_minutes: None,
+            customer_priority_score: None,
+            customer_priority_rationale: None,
+            revenue_priority: None,
+            margin_priority: None,
+            contract_priority: None,
             owner: None,
             updated_at: now,
             route_target: format!("/loads/{load_id}"),
@@ -9719,6 +17312,11 @@ mod tests {
             accounting_readiness: Vec::new(),
             tracking_readiness: Vec::new(),
             message_indicators: Vec::new(),
+            escalation: None,
+            shift_handoff: None,
+            latest_action_outcome: None,
+            pinned_critical_work: None,
+            manager_notes: Vec::new(),
         };
 
         let readiness = dashboard_tracking_readiness(&load, &[], now);
@@ -10813,11 +18411,13 @@ mod tests {
     fn dashboard_preferences_are_user_scoped_and_upserted() {
         let source = include_str!("dashboard.rs");
         let migration = include_str!("../../migrations/0018_dashboard_preferences.sql");
+        let role_mode_migration = include_str!("../../migrations/0355_dashboard_role_modes.sql");
 
         assert!(source.contains(
             "get(dashboard_preferences_endpoint).put(put_dashboard_preferences_endpoint)"
         ));
         assert!(source.contains("where user_id = $1"));
+        assert!(source.contains("selected_mode"));
         assert!(source.contains("dashboard_company_scope(&user).unwrap_or_default()"));
         assert!(source.contains("on conflict (user_id) do update"));
         assert!(source.contains("DashboardPreferences"));
@@ -10825,6 +18425,8 @@ mod tests {
         assert!(migration.contains("user_id uuid not null unique references users(id)"));
         assert!(migration.contains("company_name text"));
         assert!(migration.contains("saved_layouts jsonb not null default '[]'::jsonb"));
+        assert!(role_mode_migration.contains("add column if not exists selected_mode text"));
+        assert!(role_mode_migration.contains("dashboard_preferences_selected_mode_idx"));
     }
 
     #[test]
@@ -10884,6 +18486,7 @@ mod tests {
             "POST /api/dashboard/actions/create-task",
             "POST /api/dashboard/actions/assign",
             "POST /api/dashboard/actions/status",
+            "POST /api/dashboard/actions/shift-handoff",
             "POST /api/dashboard/actions/push-loadboard",
             "POST /api/dashboard/bulk",
             "GET  /api/dashboard/export",
