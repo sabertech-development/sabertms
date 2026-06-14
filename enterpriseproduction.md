@@ -6,48 +6,6 @@ Command Center scope is frozen as of 2026-06-12. The freeze evidence is `docs/co
 
 Search scope is frozen as of 2026-06-13. The freeze evidence is `docs/search-scope-freeze.md`; Search feature changes after this point require production-blocker, security, tenant-isolation, auth, permission, CSRF, idempotency, data-loss, audit, export, compliance, migration-checksum, rollback, or live-stability classification.
 
-94. [ ] Add Loads end-to-end lifecycle clarity.
-    - Show one route-backed load lifecycle from quote, tender, or intake through created, covered, dispatched, in transit, delivered, billed, and closed.
-    - Display current phase, next safe action, blockers, owner, SLA state, and source of truth on every load row and inspector.
-    - Prevent impossible lifecycle transitions and require reason, idempotency key, CSRF, company scope, and audit evidence for lifecycle mutations.
-    - Add tests for lifecycle phase mapping, valid transitions, invalid transition rejection, permission denial, next-action display, and audit.
-    - Record every new or changed route in `apiroutes.md`.
-
-95. [ ] Add production Loads detail route.
-    - Build `/loads/:id` as a full production detail page with overview, stops, carrier, tracking, documents, financials, exceptions, audit, messages, and activity sections.
-    - Hydrate every section from implemented company-scoped routes or safe embedded load payload fields.
-    - Show clean loading, empty, degraded, forbidden, not found, and stale-selection states without demo rows or raw API copy.
-    - Add tests for detail route load, section hydration, direct URL navigation, permission redaction, missing load, and broken linked-section behavior.
-    - Record every new or changed route in `apiroutes.md`.
-
-96. [ ] Add Loads stop management.
-    - Add multi-stop stop CRUD with stop type, sequence, appointment windows, facility rules, address, contact, arrival status, departure status, timezone, notes, and stop-level documents.
-    - Enforce sequence validation, timezone-safe appointment rules, duplicate stop prevention, and company scope.
-    - Show stop status in Loads rows, inspector, detail page, tracking readiness, documents, and exports.
-    - Add tests for stop create, update, reorder, delete or archive, appointment validation, document linkage, permissions, and audit.
-    - Record every new or changed route in `apiroutes.md`.
-
-97. [ ] Add Loads carrier assignment workflow.
-    - Add assign, unassign, reassign, compliance check, carrier contact, dispatch contact, eligibility blockers, override with reason, and carrier assignment audit.
-    - Prevent assignment when carrier authority, insurance, safety, equipment, lane, customer rule, or compliance state blocks dispatch unless an authorized override is recorded.
-    - Surface assignment state in rows, inspector, detail page, Command Center, Dashboard, Search, exports, and tasks.
-    - Add tests for assignment, reassignment, compliance blockers, override permission, cross-company carrier rejection, and audit.
-    - Record every new or changed route in `apiroutes.md`.
-
-98. [ ] Add Loads rate confirmation workflow.
-    - Generate, preview, send, resend, revise, void, accept, reject, and store signed rate confirmations from load, carrier, lane, equipment, financial, accessorial, and terms data.
-    - Preserve version history and route every carrier response to activity, documents, audit, and exceptions when needed.
-    - Redact margin, internal notes, private contacts, and restricted financial fields from users without permission.
-    - Add tests for generation, preview, send, resend, versioning, carrier acceptance, rejection, redaction, and audit.
-    - Record every new or changed route in `apiroutes.md`.
-
-99. [ ] Add Loads accessorial workflow.
-    - Add detention, layover, truck ordered not used, lumper, driver assist, extra stop, redelivery, storage, facility delay, and other accessorial evidence workflows.
-    - Capture reason code, stop, timeline evidence, documents, amount, approval state, billing handoff, customer visibility, carrier visibility, and audit references.
-    - Prevent unauthorized financial edits and route approved accessorials to billing readiness.
-    - Add tests for accessorial creation, evidence package, approval, rejection, billing handoff, permission redaction, and audit.
-    - Record every new or changed route in `apiroutes.md`.
-
 100. [ ] Add Loads exception workflow.
     - Add load-level exceptions with severity, owner, root cause, blocking state, next action, SLA, escalation, resolution, and audit evidence.
     - Support exception types for carrier, customer, facility, documents, tracking, EDI, billing, STLoads, compliance, and internal owner issues.
