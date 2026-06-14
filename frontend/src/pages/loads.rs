@@ -1051,6 +1051,16 @@ struct LoadExceptionRecord {
     #[serde(default)]
     due_at: Option<String>,
     #[serde(default)]
+    root_cause: Option<String>,
+    #[serde(default)]
+    blocking_state: Option<String>,
+    #[serde(default)]
+    next_action: Option<String>,
+    #[serde(default)]
+    sla_at: Option<String>,
+    #[serde(default)]
+    audit_reference: Option<String>,
+    #[serde(default)]
     resolution_note: Option<String>,
     #[serde(default)]
     route_target: Option<String>,
@@ -9997,6 +10007,37 @@ fn load_exception_items(load: &LoadRecord, permissions: &[String]) -> Vec<(Strin
                 .unwrap_or_else(empty_cell),
         ),
         (
+            "Root cause".to_string(),
+            exception
+                .and_then(|record| nonempty_owned(record.root_cause.as_deref()))
+                .unwrap_or_else(empty_cell),
+        ),
+        (
+            "Blocker".to_string(),
+            exception
+                .and_then(|record| nonempty_owned(record.blocking_state.as_deref()))
+                .unwrap_or_else(empty_cell),
+        ),
+        (
+            "Next".to_string(),
+            exception
+                .and_then(|record| nonempty_owned(record.next_action.as_deref()))
+                .unwrap_or_else(empty_cell),
+        ),
+        (
+            "SLA".to_string(),
+            exception
+                .and_then(|record| record.sla_at.as_deref())
+                .map(compact_timestamp)
+                .unwrap_or_else(empty_cell),
+        ),
+        (
+            "Audit".to_string(),
+            exception
+                .and_then(|record| nonempty_owned(record.audit_reference.as_deref()))
+                .unwrap_or_else(empty_cell),
+        ),
+        (
             "Resolution".to_string(),
             exception
                 .and_then(|record| nonempty_owned(record.resolution_note.as_deref()))
@@ -10021,12 +10062,79 @@ fn load_exception_actions(load: &LoadRecord, exception: Option<&LoadExceptionRec
         .and_then(|record| record.route_target.as_deref())
         .unwrap_or("/loads/:load_id/exceptions/:exception_id");
     format!(
-        "Open | {detail} | Resolve | {}/{}/resolve | Escalate | {}/{}/escalate",
+        "Open | {detail} | PATCH {}/{} | Resolve | {}/{}/resolve | Escalate | {}/{}/escalate",
+        base,
+        urlencoding::encode(id),
         base,
         urlencoding::encode(id),
         base,
         urlencoding::encode(id)
     )
+}
+
+fn load_exception_dashboard_state(load: &LoadRecord) -> String {
+    let exception = load.exception_records.first();
+    let severity = exception
+        .and_then(|record| nonempty_owned(record.severity.as_deref()))
+        .or_else(|| nonempty_owned(load.exception_severity.as_deref()))
+        .map(|value| title_case_token(&value))
+        .unwrap_or_else(|| "None".to_string());
+    let state = exception
+        .and_then(|record| nonempty_owned(record.state.as_deref()))
+        .or_else(|| nonempty_owned(load.exception_state.as_deref()))
+        .unwrap_or_else(|| "none".to_string());
+    let blocker = exception
+        .and_then(|record| nonempty_owned(record.blocking_state.as_deref()))
+        .unwrap_or_else(|| "clear".to_string());
+
+    format!("{severity} | {state} | {blocker}")
+}
+
+fn load_exception_search_text(load: &LoadRecord) -> String {
+    load.exception_records
+        .iter()
+        .flat_map(|record| {
+            [
+                record.reason_code.as_deref(),
+                record.reason_label.as_deref(),
+                record.owner.as_deref(),
+                record.severity.as_deref(),
+                record.state.as_deref(),
+                record.root_cause.as_deref(),
+                record.blocking_state.as_deref(),
+                record.next_action.as_deref(),
+                record.audit_reference.as_deref(),
+            ]
+        })
+        .flatten()
+        .chain(load.exception_state.as_deref())
+        .chain(load.exception_severity.as_deref())
+        .filter(|value| !value.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn load_exception_task_state(load: &LoadRecord) -> String {
+    let exception = load.exception_records.first();
+    if exception
+        .and_then(|record| record.blocking_state.as_deref())
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false)
+    {
+        "exception_blocked".to_string()
+    } else if exception
+        .and_then(|record| record.state.as_deref())
+        .is_some_and(|state| state == "escalated")
+    {
+        "exception_escalated".to_string()
+    } else if exception
+        .and_then(|record| record.state.as_deref())
+        .is_some_and(|state| state == "resolved")
+    {
+        "exception_resolved".to_string()
+    } else {
+        "exception_open".to_string()
+    }
 }
 
 fn load_appointment_table_state(load: &LoadRecord) -> String {
@@ -20172,12 +20280,17 @@ mod tests {
         load.exception_severity = Some("critical".to_string());
         load.exception_records = vec![LoadExceptionRecord {
             id: Some("exception-1".to_string()),
-            reason_code: Some("late_pickup".to_string()),
-            reason_label: Some("Late pickup".to_string()),
+            reason_code: Some("carrier".to_string()),
+            reason_label: Some("Carrier".to_string()),
             owner: Some("ops@saber.test".to_string()),
             severity: Some("critical".to_string()),
-            state: Some("open".to_string()),
+            state: Some("blocked".to_string()),
             due_at: Some("2026-05-24T12:00:00Z".to_string()),
+            root_cause: Some("Driver unavailable".to_string()),
+            blocking_state: Some("dispatch_blocked".to_string()),
+            next_action: Some("Recover carrier".to_string()),
+            sla_at: Some("2026-05-24T13:00:00Z".to_string()),
+            audit_reference: Some("AUD-EX-1".to_string()),
             resolution_note: None,
             route_target: Some("/loads/load-1/exceptions/exception-1".to_string()),
         }];
@@ -20186,19 +20299,41 @@ mod tests {
         let items = load_exception_items(&load, &["search.loads".to_string()]);
         assert!(items
             .iter()
-            .any(|(label, value)| label == "Reason" && value == "Late pickup"));
+            .any(|(label, value)| label == "Reason" && value == "Carrier"));
         assert!(items
             .iter()
             .any(|(label, value)| label == "Owner" && value == "ops@saber.test"));
         assert!(items
             .iter()
             .any(|(label, value)| label == "Due" && value.contains("2026-05-24")));
+        assert!(items
+            .iter()
+            .any(|(label, value)| { label == "Root cause" && value == "Driver unavailable" }));
+        assert!(items
+            .iter()
+            .any(|(label, value)| { label == "Blocker" && value == "dispatch_blocked" }));
+        assert!(items
+            .iter()
+            .any(|(label, value)| { label == "Next" && value == "Recover carrier" }));
+        assert!(items
+            .iter()
+            .any(|(label, value)| { label == "SLA" && value.contains("2026-05-24") }));
+        assert!(items
+            .iter()
+            .any(|(label, value)| { label == "Audit" && value == "AUD-EX-1" }));
         assert!(items.iter().any(|(label, value)| {
             label == "Actions"
                 && value.contains("/api/loadboard/loads/load-1/exceptions")
+                && value.contains("PATCH")
                 && value.contains("/resolve")
                 && value.contains("/escalate")
         }));
+        assert_eq!(
+            load_exception_dashboard_state(&load),
+            "Critical | blocked | dispatch_blocked"
+        );
+        assert!(load_exception_search_text(&load).contains("Driver unavailable"));
+        assert_eq!(load_exception_task_state(&load), "exception_blocked");
 
         let source = include_str!("loads.rs");
         for expected in [
@@ -20206,7 +20341,11 @@ mod tests {
             "LoadExceptionRecord",
             "load_exception_items",
             "load_exception_table_state",
+            "load_exception_dashboard_state",
+            "load_exception_search_text",
+            "load_exception_task_state",
             "/api/loadboard/loads/:id/exceptions",
+            "/api/loadboard/loads/:id/exceptions/:exception_id",
             "/api/loadboard/loads/:id/exceptions/:exception_id/resolve",
             "/api/loadboard/loads/:id/exceptions/:exception_id/escalate",
         ] {

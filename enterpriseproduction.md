@@ -6,13 +6,6 @@ Command Center scope is frozen as of 2026-06-12. The freeze evidence is `docs/co
 
 Search scope is frozen as of 2026-06-13. The freeze evidence is `docs/search-scope-freeze.md`; Search feature changes after this point require production-blocker, security, tenant-isolation, auth, permission, CSRF, idempotency, data-loss, audit, export, compliance, migration-checksum, rollback, or live-stability classification.
 
-100. [ ] Add Loads exception workflow.
-    - Add load-level exceptions with severity, owner, root cause, blocking state, next action, SLA, escalation, resolution, and audit evidence.
-    - Support exception types for carrier, customer, facility, documents, tracking, EDI, billing, STLoads, compliance, and internal owner issues.
-    - Surface exceptions in Loads rows, inspector, detail, Command Center, Dashboard, Search, tasks, and exports.
-    - Add tests for exception create, update, escalate, resolve, duplicate prevention, permission denial, and audit.
-    - Record every new or changed route in `apiroutes.md`.
-
 101. [ ] Add Loads appointment management.
     - Add pickup and delivery appointment scheduling, confirmation, missed appointment, reschedule history, facility constraints, appointment source, and customer notification impact.
     - Keep appointment calculations timezone-safe and facility-rule aware.

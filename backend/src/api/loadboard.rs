@@ -2712,6 +2712,10 @@ pub fn loadboard_routes() -> Router<AppState> {
             get(get_load_exceptions).post(create_load_exception),
         )
         .route(
+            "/loads/:id/exceptions/:exception_id",
+            patch(update_load_exception),
+        )
+        .route(
             "/loads/:id/exceptions/:exception_id/resolve",
             post(resolve_load_exception),
         )
@@ -4028,12 +4032,18 @@ pub struct LoadExceptionRequest {
     pub owner: Option<String>,
     pub severity: Option<String>,
     pub due_at: Option<String>,
+    pub root_cause: Option<String>,
+    pub blocking_state: Option<String>,
+    pub next_action: Option<String>,
+    pub sla_at: Option<String>,
+    pub audit_reference: Option<String>,
     pub note: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct LoadExceptionResolutionRequest {
     pub resolution_note: Option<String>,
+    pub audit_reference: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -4041,6 +4051,24 @@ pub struct LoadExceptionEscalationRequest {
     pub severity: Option<String>,
     pub owner: Option<String>,
     pub due_at: Option<String>,
+    pub next_action: Option<String>,
+    pub sla_at: Option<String>,
+    pub audit_reference: Option<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct LoadExceptionUpdateRequest {
+    pub reason_code: Option<String>,
+    pub owner: Option<String>,
+    pub severity: Option<String>,
+    pub state: Option<String>,
+    pub due_at: Option<String>,
+    pub root_cause: Option<String>,
+    pub blocking_state: Option<String>,
+    pub next_action: Option<String>,
+    pub sla_at: Option<String>,
+    pub audit_reference: Option<String>,
     pub note: Option<String>,
 }
 
@@ -4053,6 +4081,11 @@ pub struct LoadExceptionRecord {
     pub severity: String,
     pub state: String,
     pub due_at: Option<DateTime<Utc>>,
+    pub root_cause: Option<String>,
+    pub blocking_state: Option<String>,
+    pub next_action: Option<String>,
+    pub sla_at: Option<DateTime<Utc>>,
+    pub audit_reference: Option<String>,
     pub resolution_note: Option<String>,
     pub route_target: String,
     pub created_at: DateTime<Utc>,
@@ -18257,6 +18290,7 @@ async fn get_load_exceptions(
     let exceptions = match sqlx::query_as::<_, LoadExceptionRecord>(
         r#"
         select id, reason_code, reason_label, owner, severity, state, due_at,
+               root_cause, blocking_state, next_action, sla_at, audit_reference,
                resolution_note,
                '/loads/' || load_id::text || '/exceptions/' || id::text as route_target,
                created_at, updated_at
@@ -18349,6 +18383,38 @@ async fn create_load_exception(
     let reason_code = payload["reason_code"].as_str().unwrap_or("custom");
     let severity = payload["severity"].as_str().unwrap_or("medium");
     let due_at = payload["due_at"].as_str();
+    let duplicate_key = load_exception_duplicate_key(&payload);
+
+    match active_load_exception_duplicate(db, id, company_name, None, &duplicate_key).await {
+        Ok(Some(_)) => {
+            let _ = write_search_audit(
+                db,
+                load_route_audit_event(
+                    &user,
+                    &headers,
+                    "POST /api/loadboard/loads/:id/exceptions",
+                    "load_exception_duplicate_detected",
+                    Some(id),
+                    0,
+                    started,
+                    false,
+                    serde_json::json!({
+                        "duplicate_key": duplicate_key,
+                        "reason_code": reason_code
+                    }),
+                ),
+            )
+            .await;
+            return api_error(StatusCode::CONFLICT, "duplicate_active_load_exception");
+        }
+        Ok(None) => {}
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_exception_duplicate_check_failed",
+            )
+        }
+    }
 
     let mut tx = match db.begin().await {
         Ok(tx) => tx,
@@ -18358,9 +18424,10 @@ async fn create_load_exception(
         r#"
         insert into load_exceptions (
             id, load_id, company_name, reason_code, reason_label, owner, severity,
-            state, due_at, note, created_by, updated_by
+            state, due_at, root_cause, blocking_state, next_action, sla_at,
+            audit_reference, note, created_by, updated_by
         )
-        values ($1, $2, $3, $4, $5, $6, $7, 'open', $8, $9, $10, $10)
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $16)
         "#,
     )
     .bind(exception_id)
@@ -18370,7 +18437,13 @@ async fn create_load_exception(
     .bind(load_exception_reason_label(reason_code))
     .bind(payload["owner"].as_str())
     .bind(severity)
+    .bind(payload["state"].as_str().unwrap_or("open"))
     .bind(due_at)
+    .bind(payload["root_cause"].as_str())
+    .bind(payload["blocking_state"].as_str())
+    .bind(payload["next_action"].as_str())
+    .bind(payload["sla_at"].as_str())
+    .bind(payload["audit_reference"].as_str())
     .bind(payload["note"].as_str())
     .bind(user.id)
     .execute(&mut *tx)
@@ -18435,12 +18508,32 @@ async fn create_load_exception(
     Json(LoadExceptionMutationResponse {
         load_id: id,
         exception_id,
-        state: "open".to_string(),
+        state: payload["state"].as_str().unwrap_or("open").to_string(),
         severity: severity.to_string(),
         event_id,
         route: "POST /api/loadboard/loads/:id/exceptions",
     })
     .into_response()
+}
+
+async fn update_load_exception(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((load_id, exception_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<LoadExceptionUpdateRequest>,
+) -> Response {
+    mutate_load_exception_state(
+        state,
+        headers,
+        load_id,
+        exception_id,
+        "PATCH /api/loadboard/loads/:id/exceptions/:exception_id",
+        "load_exception_updated",
+        None,
+        None,
+        Some(request),
+    )
+    .await
 }
 
 async fn resolve_load_exception(
@@ -18457,6 +18550,7 @@ async fn resolve_load_exception(
         "POST /api/loadboard/loads/:id/exceptions/:exception_id/resolve",
         "load_exception_resolved",
         Some(request),
+        None,
         None,
     )
     .await
@@ -18477,6 +18571,7 @@ async fn escalate_load_exception(
         "load_exception_escalated",
         None,
         Some(request),
+        None,
     )
     .await
 }
@@ -18490,6 +18585,7 @@ async fn mutate_load_exception_state(
     event_type: &'static str,
     resolution: Option<LoadExceptionResolutionRequest>,
     escalation: Option<LoadExceptionEscalationRequest>,
+    update: Option<LoadExceptionUpdateRequest>,
 ) -> Response {
     let started = Instant::now();
     let user = match require_user(&state, &headers).await {
@@ -18533,6 +18629,8 @@ async fn mutate_load_exception_state(
         validate_load_exception_resolution(request)
     } else if let Some(request) = escalation {
         validate_load_exception_escalation(request)
+    } else if let Some(request) = update {
+        validate_load_exception_update(request, &before)
     } else {
         Err(api_error(
             StatusCode::BAD_REQUEST,
@@ -18548,7 +18646,49 @@ async fn mutate_load_exception_state(
         .as_str()
         .unwrap_or(before.severity.as_str())
         .to_string();
+    let state_for_update = payload["state"].as_str().unwrap_or(before.state.as_str());
     let event_id = Uuid::new_v4();
+    let duplicate_key = load_exception_duplicate_key(&payload);
+    if event_type != "load_exception_resolved" {
+        match active_load_exception_duplicate(
+            db,
+            load_id,
+            company_name,
+            Some(exception_id),
+            &duplicate_key,
+        )
+        .await
+        {
+            Ok(Some(_)) => {
+                let _ = write_search_audit(
+                    db,
+                    load_route_audit_event(
+                        &user,
+                        &headers,
+                        route,
+                        "load_exception_duplicate_detected",
+                        Some(load_id),
+                        0,
+                        started,
+                        false,
+                        serde_json::json!({
+                            "duplicate_key": duplicate_key,
+                            "exception_id": exception_id
+                        }),
+                    ),
+                )
+                .await;
+                return api_error(StatusCode::CONFLICT, "duplicate_active_load_exception");
+            }
+            Ok(None) => {}
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "load_exception_duplicate_check_failed",
+                )
+            }
+        }
+    }
 
     let mut tx = match db.begin().await {
         Ok(tx) => tx,
@@ -18560,7 +18700,8 @@ async fn mutate_load_exception_state(
             update load_exceptions
             set state = 'resolved',
                 resolution_note = $4,
-                updated_by = $5,
+                audit_reference = coalesce($5, audit_reference),
+                updated_by = $6,
                 updated_at = now()
             where id = $1 and load_id = $2 and company_name = $3
             "#,
@@ -18569,6 +18710,54 @@ async fn mutate_load_exception_state(
         .bind(load_id)
         .bind(company_name)
         .bind(payload["resolution_note"].as_str())
+        .bind(payload["audit_reference"].as_str())
+        .bind(user.id)
+        .execute(&mut *tx)
+        .await
+    } else if event_type == "load_exception_updated" {
+        sqlx::query(
+            r#"
+            update load_exceptions
+            set reason_code = $4,
+                reason_label = $5,
+                state = $6,
+                severity = $7,
+                owner = $8,
+                due_at = $9::timestamptz,
+                root_cause = $10,
+                blocking_state = $11,
+                next_action = $12,
+                sla_at = $13::timestamptz,
+                audit_reference = $14,
+                note = $15,
+                updated_by = $16,
+                updated_at = now()
+            where id = $1 and load_id = $2 and company_name = $3
+            "#,
+        )
+        .bind(exception_id)
+        .bind(load_id)
+        .bind(company_name)
+        .bind(
+            payload["reason_code"]
+                .as_str()
+                .unwrap_or(before.reason_code.as_str()),
+        )
+        .bind(load_exception_reason_label(
+            payload["reason_code"]
+                .as_str()
+                .unwrap_or(before.reason_code.as_str()),
+        ))
+        .bind(state_for_update)
+        .bind(&severity)
+        .bind(payload["owner"].as_str())
+        .bind(payload["due_at"].as_str())
+        .bind(payload["root_cause"].as_str())
+        .bind(payload["blocking_state"].as_str())
+        .bind(payload["next_action"].as_str())
+        .bind(payload["sla_at"].as_str())
+        .bind(payload["audit_reference"].as_str())
+        .bind(payload["note"].as_str())
         .bind(user.id)
         .execute(&mut *tx)
         .await
@@ -18580,8 +18769,11 @@ async fn mutate_load_exception_state(
                 severity = $4,
                 owner = coalesce($5, owner),
                 due_at = coalesce($6::timestamptz, due_at),
-                note = coalesce($7, note),
-                updated_by = $8,
+                next_action = coalesce($7, next_action),
+                sla_at = coalesce($8::timestamptz, sla_at),
+                audit_reference = coalesce($9, audit_reference),
+                note = coalesce($10, note),
+                updated_by = $11,
                 updated_at = now()
             where id = $1 and load_id = $2 and company_name = $3
             "#,
@@ -18592,6 +18784,9 @@ async fn mutate_load_exception_state(
         .bind(&severity)
         .bind(payload["owner"].as_str())
         .bind(payload["due_at"].as_str())
+        .bind(payload["next_action"].as_str())
+        .bind(payload["sla_at"].as_str())
+        .bind(payload["audit_reference"].as_str())
         .bind(payload["note"].as_str())
         .bind(user.id)
         .execute(&mut *tx)
@@ -18619,6 +18814,11 @@ async fn mutate_load_exception_state(
                 "severity": before.severity,
                 "owner": before.owner,
                 "due_at": before.due_at.map(|value| value.to_rfc3339()),
+                "root_cause": before.root_cause,
+                "blocking_state": before.blocking_state,
+                "next_action": before.next_action,
+                "sla_at": before.sla_at.map(|value| value.to_rfc3339()),
+                "audit_reference": before.audit_reference,
                 "resolution_note": before.resolution_note
             }),
             payload,
@@ -28394,6 +28594,12 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
             legacy_permissions: &[SEARCH_LOADS],
         },
         LoadsPermissionPolicyRoute {
+            route: "PATCH /api/loadboard/loads/:id/exceptions/:exception_id",
+            action: "update",
+            permission: LOADS_UPDATE,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
             route: "POST /api/loadboard/loads/:id/exceptions/:exception_id/resolve",
             action: "update",
             permission: LOADS_UPDATE,
@@ -32263,6 +32469,7 @@ async fn load_exception_for_company(
     sqlx::query_as::<_, LoadExceptionRecord>(
         r#"
         select id, reason_code, reason_label, owner, severity, state, due_at,
+               root_cause, blocking_state, next_action, sla_at, audit_reference,
                resolution_note,
                '/loads/' || load_id::text || '/exceptions/' || id::text as route_target,
                created_at, updated_at
@@ -38957,8 +39164,11 @@ fn validate_load_exception_reason(value: Option<&str>) -> Result<String, Respons
         .to_ascii_lowercase()
         .replace([' ', '-'], "_");
     match reason.as_str() {
-        "late_pickup" | "late_delivery" | "missing_document" | "billing_hold" | "carrier_issue"
-        | "custom" => Ok(reason),
+        "late_pickup" | "late_delivery" | "missing_document" | "billing_hold" | "carrier_issue" => {
+            Ok(load_exception_legacy_reason_alias(&reason).to_string())
+        }
+        "carrier" | "customer" | "facility" | "documents" | "tracking" | "edi" | "billing"
+        | "stloads" | "compliance" | "internal_owner" | "custom" => Ok(reason),
         _ => Err(api_error(
             StatusCode::BAD_REQUEST,
             "invalid_load_exception_reason",
@@ -38980,17 +39190,58 @@ fn validate_load_exception_severity(value: Option<&str>) -> Result<String, Respo
     }
 }
 
+fn validate_load_exception_state(value: Option<&str>) -> Result<String, Response> {
+    let state = value
+        .and_then(|value| normalized_filter(Some(value)))
+        .unwrap_or_else(|| "open".to_string())
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    match state.as_str() {
+        "open" | "blocked" | "escalated" | "resolved" => Ok(state),
+        _ => Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_load_exception_state",
+        )),
+    }
+}
+
 fn validate_load_exception_request(
     request: LoadExceptionRequest,
 ) -> Result<serde_json::Value, Response> {
     let reason_code = validate_load_exception_reason(request.reason_code.as_deref())?;
     let severity = validate_load_exception_severity(request.severity.as_deref())?;
+    let blocking_state = optional_clean_tracking_text(
+        request.blocking_state.as_deref(),
+        96,
+        "invalid_load_exception_blocking_state",
+    )?;
+    let state = if blocking_state.is_some() {
+        "blocked".to_string()
+    } else {
+        "open".to_string()
+    };
     let owner = optional_clean_tracking_text(
         request.owner.as_deref(),
         160,
         "invalid_load_exception_owner",
     )?;
     let due_at = optional_load_exception_due_at(request.due_at.as_deref())?;
+    let root_cause = optional_clean_tracking_text(
+        request.root_cause.as_deref(),
+        240,
+        "invalid_load_exception_root_cause",
+    )?;
+    let next_action = optional_clean_tracking_text(
+        request.next_action.as_deref(),
+        240,
+        "invalid_load_exception_next_action",
+    )?;
+    let sla_at = optional_load_exception_due_at(request.sla_at.as_deref())?;
+    let audit_reference = optional_clean_tracking_text(
+        request.audit_reference.as_deref(),
+        120,
+        "invalid_load_exception_audit_reference",
+    )?;
     let note =
         optional_clean_tracking_text(request.note.as_deref(), 240, "invalid_load_exception_note")?;
 
@@ -39000,8 +39251,13 @@ fn validate_load_exception_request(
         "owner": owner,
         "severity": severity,
         "due_at": due_at,
+        "root_cause": root_cause,
+        "blocking_state": blocking_state,
+        "next_action": next_action,
+        "sla_at": sla_at,
+        "audit_reference": audit_reference,
         "note": note,
-        "state": "open"
+        "state": state
     }))
 }
 
@@ -39012,9 +39268,15 @@ fn validate_load_exception_resolution(
         request.resolution_note.as_deref(),
         "missing_load_exception_resolution",
     )?;
+    let audit_reference = optional_clean_tracking_text(
+        request.audit_reference.as_deref(),
+        120,
+        "invalid_load_exception_audit_reference",
+    )?;
     Ok(serde_json::json!({
         "state": "resolved",
-        "resolution_note": resolution_note
+        "resolution_note": resolution_note,
+        "audit_reference": audit_reference
     }))
 }
 
@@ -39028,6 +39290,17 @@ fn validate_load_exception_escalation(
         "invalid_load_exception_owner",
     )?;
     let due_at = optional_load_exception_due_at(request.due_at.as_deref())?;
+    let next_action = optional_clean_tracking_text(
+        request.next_action.as_deref(),
+        240,
+        "invalid_load_exception_next_action",
+    )?;
+    let sla_at = optional_load_exception_due_at(request.sla_at.as_deref())?;
+    let audit_reference = optional_clean_tracking_text(
+        request.audit_reference.as_deref(),
+        120,
+        "invalid_load_exception_audit_reference",
+    )?;
     let note = optional_clean_tracking_text(
         request.note.as_deref(),
         240,
@@ -39039,6 +39312,96 @@ fn validate_load_exception_escalation(
         "severity": severity,
         "owner": owner,
         "due_at": due_at,
+        "next_action": next_action,
+        "sla_at": sla_at,
+        "audit_reference": audit_reference,
+        "note": note
+    }))
+}
+
+fn validate_load_exception_update(
+    request: LoadExceptionUpdateRequest,
+    before: &LoadExceptionRecord,
+) -> Result<serde_json::Value, Response> {
+    let reason_code = request
+        .reason_code
+        .as_deref()
+        .map(Some)
+        .map(validate_load_exception_reason)
+        .transpose()?
+        .unwrap_or_else(|| before.reason_code.clone());
+    let severity = request
+        .severity
+        .as_deref()
+        .map(Some)
+        .map(validate_load_exception_severity)
+        .transpose()?
+        .unwrap_or_else(|| before.severity.clone());
+    let state = request
+        .state
+        .as_deref()
+        .map(Some)
+        .map(validate_load_exception_state)
+        .transpose()?
+        .unwrap_or_else(|| before.state.clone());
+    let owner = optional_clean_tracking_text(
+        request.owner.as_deref().or(before.owner.as_deref()),
+        160,
+        "invalid_load_exception_owner",
+    )?;
+    let before_due_at = before.due_at.as_ref().map(DateTime::<Utc>::to_rfc3339);
+    let due_at =
+        optional_load_exception_due_at(request.due_at.as_deref().or(before_due_at.as_deref()))?;
+    let root_cause = optional_clean_tracking_text(
+        request
+            .root_cause
+            .as_deref()
+            .or(before.root_cause.as_deref()),
+        240,
+        "invalid_load_exception_root_cause",
+    )?;
+    let blocking_state = optional_clean_tracking_text(
+        request
+            .blocking_state
+            .as_deref()
+            .or(before.blocking_state.as_deref()),
+        96,
+        "invalid_load_exception_blocking_state",
+    )?;
+    let next_action = optional_clean_tracking_text(
+        request
+            .next_action
+            .as_deref()
+            .or(before.next_action.as_deref()),
+        240,
+        "invalid_load_exception_next_action",
+    )?;
+    let before_sla_at = before.sla_at.as_ref().map(DateTime::<Utc>::to_rfc3339);
+    let sla_at =
+        optional_load_exception_due_at(request.sla_at.as_deref().or(before_sla_at.as_deref()))?;
+    let audit_reference = optional_clean_tracking_text(
+        request
+            .audit_reference
+            .as_deref()
+            .or(before.audit_reference.as_deref()),
+        120,
+        "invalid_load_exception_audit_reference",
+    )?;
+    let note =
+        optional_clean_tracking_text(request.note.as_deref(), 240, "invalid_load_exception_note")?;
+
+    Ok(serde_json::json!({
+        "reason_code": reason_code,
+        "reason_label": load_exception_reason_label(&reason_code),
+        "owner": owner,
+        "severity": severity,
+        "state": state,
+        "due_at": due_at,
+        "root_cause": root_cause,
+        "blocking_state": blocking_state,
+        "next_action": next_action,
+        "sla_at": sla_at,
+        "audit_reference": audit_reference,
         "note": note
     }))
 }
@@ -39052,15 +39415,74 @@ fn optional_load_exception_due_at(value: Option<&str>) -> Result<Option<String>,
         .map_err(|_| api_error(StatusCode::BAD_REQUEST, "invalid_load_exception_due_at"))
 }
 
+fn load_exception_legacy_reason_alias(reason_code: &str) -> &str {
+    match reason_code {
+        "late_pickup" | "late_delivery" | "carrier_issue" => "carrier",
+        "missing_document" => "documents",
+        "billing_hold" => "billing",
+        _ => reason_code,
+    }
+}
+
 fn load_exception_reason_label(reason_code: &str) -> &'static str {
     match reason_code {
-        "late_pickup" => "Late pickup",
-        "late_delivery" => "Late delivery",
-        "missing_document" => "Missing document",
-        "billing_hold" => "Billing hold",
-        "carrier_issue" => "Carrier issue",
+        "carrier" => "Carrier",
+        "customer" => "Customer",
+        "facility" => "Facility",
+        "documents" => "Documents",
+        "tracking" => "Tracking",
+        "edi" => "EDI",
+        "billing" => "Billing",
+        "stloads" => "STLoads",
+        "compliance" => "Compliance",
+        "internal_owner" => "Internal owner",
         _ => "Custom",
     }
+}
+
+fn load_exception_duplicate_key(payload: &serde_json::Value) -> String {
+    let text = |key: &str| {
+        payload
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase()
+    };
+    [
+        text("reason_code"),
+        text("blocking_state"),
+        text("root_cause"),
+        text("next_action"),
+    ]
+    .join("|")
+}
+
+async fn active_load_exception_duplicate(
+    db: &PgPool,
+    load_id: Uuid,
+    company_name: &str,
+    exclude_exception_id: Option<Uuid>,
+    duplicate_key: &str,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar::<_, Uuid>(
+        r#"
+        select id
+        from load_exceptions
+        where load_id = $1
+          and company_name = $2
+          and state in ('open', 'blocked', 'escalated')
+          and ($3::uuid is null or id <> $3)
+          and lower(coalesce(reason_code, '') || '|' || coalesce(blocking_state, '') || '|' || coalesce(root_cause, '') || '|' || coalesce(next_action, '')) = $4
+        limit 1
+        "#,
+    )
+    .bind(load_id)
+    .bind(company_name)
+    .bind(exclude_exception_id)
+    .bind(duplicate_key)
+    .fetch_optional(db)
+    .await
 }
 
 fn load_exception_audit_data(
@@ -47748,33 +48170,58 @@ mod tests {
             "struct LoadExceptionRequest",
             "struct LoadExceptionResolutionRequest",
             "struct LoadExceptionEscalationRequest",
+            "struct LoadExceptionUpdateRequest",
             "struct LoadExceptionRecord",
             "\"/loads/:id/exceptions\"",
             "get(get_load_exceptions).post(create_load_exception)",
+            "\"/loads/:id/exceptions/:exception_id\"",
+            "patch(update_load_exception)",
             "\"/loads/:id/exceptions/:exception_id/resolve\"",
             "post(resolve_load_exception)",
             "\"/loads/:id/exceptions/:exception_id/escalate\"",
             "post(escalate_load_exception)",
-            "late_pickup",
-            "late_delivery",
-            "missing_document",
-            "billing_hold",
-            "carrier_issue",
+            "carrier",
+            "customer",
+            "facility",
+            "documents",
+            "tracking",
+            "edi",
+            "billing",
+            "stloads",
+            "compliance",
+            "internal_owner",
+            "root_cause",
+            "blocking_state",
+            "next_action",
+            "sla_at",
+            "audit_reference",
             "custom",
             "low",
             "medium",
             "high",
             "critical",
+            "blocked",
+            "duplicate_active_load_exception",
             "load_exception_opened",
+            "load_exception_updated",
             "load_exception_resolved",
             "load_exception_escalated",
+            "load_exception_duplicate_detected",
             "validate_load_exception_reason",
             "validate_load_exception_severity",
+            "validate_load_exception_state",
             "validate_load_exception_request",
+            "validate_load_exception_update",
             "exception_event.exception_state",
             "exception_event.exception_severity",
+            "load_exception_dashboard_state",
+            "load_exception_search_text",
+            "load_exception_task_state",
+            "Exception Type",
+            "Exception Root Cause",
             "load_exception_audit_failed",
             "load_exceptions",
+            "0364_load_exception_workflow_expansion.sql",
         ] {
             assert!(
                 source.contains(expected),
@@ -47787,10 +48234,13 @@ mod tests {
             "Loads exception management workflow",
             "GET /api/loadboard/loads/:id/exceptions",
             "POST /api/loadboard/loads/:id/exceptions",
+            "PATCH /api/loadboard/loads/:id/exceptions/:exception_id",
             "POST /api/loadboard/loads/:id/exceptions/:exception_id/resolve",
             "POST /api/loadboard/loads/:id/exceptions/:exception_id/escalate",
-            "late pickup, late delivery, missing document, billing hold, carrier issue, and custom",
-            "owner, severity, due time, and resolution note",
+            "carrier, customer, facility, documents, tracking, EDI, billing, STLoads, compliance, internal owner, and custom",
+            "severity, owner, root cause, blocking state, next action, SLA, escalation, resolution, and audit evidence",
+            "duplicate active exception",
+            "Loads rows, inspector, detail, Command Center, Dashboard, Search, tasks, and exports",
         ] {
             assert!(
                 route_docs.contains(expected),
@@ -47802,22 +48252,32 @@ mod tests {
     #[test]
     fn load_exception_validation_preserves_owner_severity_due_and_resolution() {
         let opened = validate_load_exception_request(LoadExceptionRequest {
-            reason_code: Some("late pickup".to_string()),
+            reason_code: Some("carrier".to_string()),
             owner: Some("ops@saber.test".to_string()),
             severity: Some("critical".to_string()),
             due_at: Some("2026-05-24T12:00:00Z".to_string()),
+            root_cause: Some("Driver unavailable".to_string()),
+            blocking_state: Some("dispatch_blocked".to_string()),
+            next_action: Some("Recover carrier".to_string()),
+            sla_at: Some("2026-05-24T13:00:00Z".to_string()),
+            audit_reference: Some("AUD-EX-1".to_string()),
             note: Some("Carrier missed appointment".to_string()),
         })
         .expect("valid exception");
-        assert_eq!(opened["reason_code"], "late_pickup");
+        assert_eq!(opened["reason_code"], "carrier");
         assert_eq!(opened["owner"], "ops@saber.test");
         assert_eq!(opened["severity"], "critical");
         assert_eq!(opened["due_at"], "2026-05-24T12:00:00+00:00");
+        assert_eq!(opened["blocking_state"], "dispatch_blocked");
+        assert_eq!(opened["sla_at"], "2026-05-24T13:00:00+00:00");
 
         let escalation = validate_load_exception_escalation(LoadExceptionEscalationRequest {
             severity: Some("high".to_string()),
             owner: Some("lead@saber.test".to_string()),
             due_at: Some("2026-05-24T14:00:00Z".to_string()),
+            next_action: Some("Manager call".to_string()),
+            sla_at: Some("2026-05-24T15:00:00Z".to_string()),
+            audit_reference: Some("AUD-EX-2".to_string()),
             note: Some("Escalated to lead".to_string()),
         })
         .expect("valid escalation");
@@ -47826,6 +48286,7 @@ mod tests {
 
         let resolution = validate_load_exception_resolution(LoadExceptionResolutionRequest {
             resolution_note: Some("Recovered appointment".to_string()),
+            audit_reference: Some("AUD-EX-3".to_string()),
         })
         .expect("valid resolution");
         assert_eq!(resolution["resolution_note"], "Recovered appointment");
@@ -47835,12 +48296,18 @@ mod tests {
             owner: None,
             severity: Some("high".to_string()),
             due_at: None,
+            root_cause: None,
+            blocking_state: None,
+            next_action: None,
+            sla_at: None,
+            audit_reference: None,
             note: None,
         })
         .is_err());
         assert!(
             validate_load_exception_resolution(LoadExceptionResolutionRequest {
                 resolution_note: None,
+                audit_reference: None,
             })
             .is_err()
         );

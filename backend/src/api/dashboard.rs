@@ -8060,7 +8060,7 @@ async fn dashboard_forecast_panel_for_window(
                 from tasks
                 where company_name = $1
                   and due_at between now() and now() + ($2::int * interval '1 hour')
-                  and (lower(coalesce(task_type, '')) like '%document%' or lower(coalesce(condition_key, '')) like '%document%')
+                  and (lower(coalesce(task_type, '')) like '%document%' or lower(title) like '%document%')
                   and coalesce(status, '') not in ('done', 'closed', 'cancelled')
             ) as document_deadlines,
             (
@@ -8068,7 +8068,12 @@ async fn dashboard_forecast_panel_for_window(
                 from tasks
                 where company_name = $1
                   and due_at between now() and now() + ($2::int * interval '1 hour')
-                  and (lower(coalesce(task_type, '')) like '%tracking%' or lower(coalesce(condition_key, '')) like '%tracking%' or lower(coalesce(condition_key, '')) like '%stale%')
+                  and (
+                      lower(coalesce(task_type, '')) like '%tracking%'
+                      or lower(coalesce(source, '')) like '%tracking%'
+                      or lower(title) like '%tracking%'
+                      or lower(title) like '%stale%'
+                  )
                   and coalesce(status, '') not in ('done', 'closed', 'cancelled')
             ) as tracking_checkins,
             (
@@ -8076,7 +8081,7 @@ async fn dashboard_forecast_panel_for_window(
                 from tasks
                 where company_name = $1
                   and due_at between now() and now() + ($2::int * interval '1 hour')
-                  and (lower(title) like '%customer escalation%' or lower(coalesce(condition_key, '')) like '%customer_escalation%')
+                  and (lower(title) like '%customer escalation%' or lower(coalesce(queue, '')) like '%customer%')
                   and coalesce(status, '') not in ('done', 'closed', 'cancelled')
             ) as customer_escalations,
             null::bigint as overnight_handoffs,
@@ -8162,7 +8167,7 @@ async fn dashboard_forecast_operating_panel_for_window(
                 from tasks
                 where company_name = $1
                   and due_at >= $2 and due_at < $3
-                  and (lower(coalesce(task_type, '')) like '%document%' or lower(coalesce(condition_key, '')) like '%document%')
+                  and (lower(coalesce(task_type, '')) like '%document%' or lower(title) like '%document%')
                   and coalesce(status, '') not in ('done', 'closed', 'cancelled')
             ) as document_deadlines,
             (
@@ -8170,7 +8175,12 @@ async fn dashboard_forecast_operating_panel_for_window(
                 from tasks
                 where company_name = $1
                   and due_at >= $2 and due_at < $3
-                  and (lower(coalesce(task_type, '')) like '%tracking%' or lower(coalesce(condition_key, '')) like '%tracking%' or lower(coalesce(condition_key, '')) like '%stale%')
+                  and (
+                      lower(coalesce(task_type, '')) like '%tracking%'
+                      or lower(coalesce(source, '')) like '%tracking%'
+                      or lower(title) like '%tracking%'
+                      or lower(title) like '%stale%'
+                  )
                   and coalesce(status, '') not in ('done', 'closed', 'cancelled')
             ) as tracking_checkins,
             (
@@ -8178,7 +8188,7 @@ async fn dashboard_forecast_operating_panel_for_window(
                 from tasks
                 where company_name = $1
                   and due_at >= $2 and due_at < $3
-                  and (lower(title) like '%customer escalation%' or lower(coalesce(condition_key, '')) like '%customer_escalation%')
+                  and (lower(title) like '%customer escalation%' or lower(coalesce(queue, '')) like '%customer%')
                   and coalesce(status, '') not in ('done', 'closed', 'cancelled')
             ) as customer_escalations,
             (
@@ -8447,16 +8457,16 @@ async fn dashboard_alert_rule_count(
             "select count(*) from tasks where company_name = $1 and assigned_user_id is null and coalesce(status, '') not in ('done', 'closed', 'cancelled')"
         }
         "late_risk" => {
-            "select count(*) from tasks where company_name = $1 and entity_type in ('load', 'exception') and (lower(title) like '%late%' or lower(condition_key) like '%late%') and coalesce(status, '') not in ('done', 'closed', 'cancelled')"
+            "select count(*) from tasks where company_name = $1 and entity_type in ('load', 'exception') and lower(title) like '%late%' and coalesce(status, '') not in ('done', 'closed', 'cancelled')"
         }
         "document_missing" => {
-            "select count(*) from tasks where company_name = $1 and (lower(task_type) like '%document%' or lower(condition_key) like '%document%') and coalesce(status, '') not in ('done', 'closed', 'cancelled')"
+            "select count(*) from tasks where company_name = $1 and (lower(task_type) like '%document%' or lower(title) like '%document%') and coalesce(status, '') not in ('done', 'closed', 'cancelled')"
         }
         "edi_failed" => {
-            "select count(*) from tasks where company_name = $1 and (lower(source) like '%edi%' or lower(condition_key) like '%edi%') and (lower(title) like '%fail%' or lower(status) like '%fail%')"
+            "select count(*) from tasks where company_name = $1 and lower(source) like '%edi%' and (lower(title) like '%fail%' or lower(status) like '%fail%')"
         }
         "tracking_stale" => {
-            "select count(*) from tasks where company_name = $1 and (lower(task_type) like '%tracking%' or lower(condition_key) like '%stale%') and coalesce(status, '') not in ('done', 'closed', 'cancelled')"
+            "select count(*) from tasks where company_name = $1 and (lower(task_type) like '%tracking%' or lower(source) like '%tracking%' or lower(title) like '%stale%') and coalesce(status, '') not in ('done', 'closed', 'cancelled')"
         }
         "billing_ready" => {
             "select count(*) from tasks where company_name = $1 and (lower(task_type) like '%billing%' or lower(queue) like '%billing%') and lower(coalesce(status, '')) in ('ready', 'open')"
@@ -15637,6 +15647,30 @@ mod tests {
         assert!(route_docs.contains("dashboard_today_tomorrow_operating_view"));
         assert!(route_docs.contains("GET /api/dashboard/forecast"));
         assert!(route_docs.contains("GET /api/dashboard/export?section=forecast"));
+    }
+
+    #[test]
+    fn dashboard_forecast_queries_do_not_require_task_condition_key_column() {
+        let source = include_str!("dashboard.rs");
+        let forecast_query = source
+            .split("async fn dashboard_forecast_panel_for_window")
+            .nth(1)
+            .and_then(|body| body.split("fn dashboard_forecast_empty_panel").next())
+            .expect("forecast query source");
+
+        assert!(
+            !forecast_query.contains("condition_key"),
+            "dashboard forecast must stay compatible with production tasks schema without condition_key"
+        );
+        let runtime_source = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("dashboard runtime source");
+        assert!(
+            !runtime_source.contains("lower(condition_key)")
+                && !runtime_source.contains("coalesce(condition_key"),
+            "dashboard runtime SQL must not require the non-production tasks.condition_key column"
+        );
     }
 
     #[test]
