@@ -531,6 +531,27 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_contract_reconciliation_migration_repairs_partial_tables() {
+        let migration = include_str!("../migrations/0363_dashboard_contract_reconciliation.sql")
+            .to_ascii_lowercase();
+
+        for required in [
+            "alter table dashboard_escalations add column if not exists resolved_at",
+            "alter table dashboard_shift_handoffs add column if not exists next_shift_owner_email",
+            "alter table dashboard_alert_rules add column if not exists next_run_at",
+            "alter table dashboard_action_outcomes add column if not exists audit_reference",
+            "alter table dashboard_pinned_critical_work add column if not exists removed_at",
+            "alter table dashboard_exception_root_causes add column if not exists superseded_at",
+            "alter table dashboard_manager_notes add column if not exists redacted",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing Dashboard reconciliation migration repair {required}"
+            );
+        }
+    }
+
+    #[test]
     fn dashboard_operational_migration_is_tenant_safe_and_idempotent() {
         let migration = include_str!("../migrations/0019_dashboard_operational_tables.sql")
             .to_ascii_lowercase();
