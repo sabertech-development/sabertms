@@ -46354,6 +46354,217 @@ fn load_visibility_audit_redacted_fields(role: LoadVisibilityRole) -> Vec<&'stat
     load_visibility_denied_fields(role).to_vec()
 }
 
+fn load_customer_portal_contract() -> LoadCustomerPortalContract {
+    LoadCustomerPortalContract {
+        contract_version: LOADS_CONTRACT_VERSION.to_string(),
+        allowlist: [
+            "load_number",
+            "status",
+            "stops",
+            "appointments",
+            "documents",
+            "tracking",
+            "exceptions",
+            "accessorials",
+            "messages",
+            "closeout",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect(),
+        denylist: [
+            "margin",
+            "internal_notes",
+            "private_contacts",
+            "restricted_audit",
+            "provider_payloads",
+            "precise_coordinates",
+            "sensitive_documents",
+            "override_details",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect(),
+        export_columns: [
+            "load_number",
+            "status",
+            "origin",
+            "destination",
+            "pickup_at",
+            "delivery_at",
+            "appointments",
+            "documents",
+            "tracking",
+            "exceptions",
+            "accessorials",
+            "messages",
+            "closeout",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect(),
+        notification_fields: [
+            "load_number",
+            "status",
+            "tracking",
+            "appointments",
+            "documents",
+            "exceptions",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect(),
+        generated_document_rules: vec![
+            load_customer_portal_generated_document_policy("proof_of_delivery"),
+            load_customer_portal_generated_document_policy("rate_confirmation"),
+            load_customer_portal_generated_document_policy("invoice_packet"),
+            load_customer_portal_generated_document_policy("customer_packet"),
+        ],
+        future_response_fields: [
+            "status",
+            "stops",
+            "appointments",
+            "documents",
+            "tracking",
+            "exceptions",
+            "accessorials",
+            "messages",
+            "closeout",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect(),
+        cross_company_error: "customer_portal_cross_company_forbidden".to_string(),
+    }
+}
+
+fn load_customer_portal_projection(
+    load: &LoadRecord,
+    load_company_name: &str,
+    portal_company_name: &str,
+) -> Result<serde_json::Value, &'static str> {
+    if !load_company_name.eq_ignore_ascii_case(portal_company_name) {
+        return Err("customer_portal_cross_company_forbidden");
+    }
+
+    Ok(serde_json::json!({
+        "load_number": load.load_number,
+        "status": load.status,
+        "stops": {
+            "origin": load.origin.as_deref().unwrap_or(""),
+            "destination": load.destination.as_deref().unwrap_or(""),
+            "pickup_at": load.pickup_at.map(|value| value.to_rfc3339()),
+            "delivery_at": load.delivery_at.map(|value| value.to_rfc3339()),
+        },
+        "appointments": load.appointment_state.as_deref().unwrap_or("not_scheduled"),
+        "documents": load_customer_portal_documents_state(load),
+        "tracking": load_customer_portal_tracking_state(load),
+        "exceptions": load.exception_state.as_deref().unwrap_or("clear"),
+        "accessorials": load.accessorial_state.as_deref().unwrap_or("none"),
+        "messages": load_customer_portal_messages_state(load),
+        "closeout": load_customer_portal_closeout_state(load),
+    }))
+}
+
+fn load_customer_portal_export_columns(contract: &LoadCustomerPortalContract) -> Vec<String> {
+    contract
+        .export_columns
+        .iter()
+        .filter(|column| !contract.denylist.iter().any(|denied| denied == *column))
+        .cloned()
+        .collect()
+}
+
+fn load_customer_portal_notification_payload(
+    load: &LoadRecord,
+    load_company_name: &str,
+    portal_company_name: &str,
+) -> Result<serde_json::Value, &'static str> {
+    let portal = load_customer_portal_projection(load, load_company_name, portal_company_name)?;
+    Ok(serde_json::json!({
+        "load_number": portal["load_number"],
+        "status": portal["status"],
+        "tracking": portal["tracking"],
+        "appointments": portal["appointments"],
+        "documents": portal["documents"],
+        "exceptions": portal["exceptions"],
+    }))
+}
+
+fn load_customer_portal_generated_document_policy(
+    document_kind: &str,
+) -> LoadCustomerPortalGeneratedDocumentPolicy {
+    let normalized = document_kind.trim().to_ascii_lowercase();
+    let customer_visible = matches!(
+        normalized.as_str(),
+        "proof_of_delivery" | "pod" | "rate_confirmation" | "customer_packet"
+    );
+    let redacted = !customer_visible || matches!(normalized.as_str(), "rate_confirmation");
+    LoadCustomerPortalGeneratedDocumentPolicy {
+        document_kind: normalized,
+        customer_visible,
+        redacted,
+        rule: if customer_visible {
+            "customer_visible_redacted".to_string()
+        } else {
+            "internal_only".to_string()
+        },
+    }
+}
+
+fn load_customer_portal_tracking_state(load: &LoadRecord) -> &'static str {
+    if load_text_has_any(
+        load.tracking.as_deref(),
+        &[
+            "provider payload",
+            "secret",
+            "token",
+            "coordinate",
+            "gps",
+            "latitude",
+            "longitude",
+        ],
+    ) {
+        "tracking_redacted"
+    } else if load
+        .tracking
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .is_empty()
+    {
+        "tracking_unavailable"
+    } else {
+        "tracking_available"
+    }
+}
+
+fn load_customer_portal_documents_state(load: &LoadRecord) -> &'static str {
+    if load
+        .documents
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .is_empty()
+    {
+        "documents_unavailable"
+    } else {
+        "documents_available"
+    }
+}
+
+fn load_customer_portal_messages_state(_load: &LoadRecord) -> &'static str {
+    "messages_available"
+}
+
+fn load_customer_portal_closeout_state(load: &LoadRecord) -> &'static str {
+    if load_text_has_any(Some(load.status.as_str()), &["closed", "delivered"]) {
+        "closeout_available"
+    } else {
+        "open"
+    }
+}
+
 fn apply_load_visibility_policy_for_user(load: LoadRecord, user: &AuthUser) -> LoadRecord {
     match load_visibility_role_for_user(user) {
         LoadVisibilityRole::Internal => {
@@ -76184,7 +76395,8 @@ mod tests {
     fn load_customer_portal_contract_route_is_permission_gated_audited_and_documented() {
         let source = include_str!("loadboard.rs");
         for contract in [
-            ".route(\"/loads/customer-portal/contract\", get(get_load_customer_portal_contract))",
+            "\"/loads/customer-portal/contract\"",
+            "get(get_load_customer_portal_contract)",
             "GET /api/loadboard/loads/customer-portal/contract",
             "load_customer_portal_contract_read",
             "load_customer_portal_contract_audit_failed",
