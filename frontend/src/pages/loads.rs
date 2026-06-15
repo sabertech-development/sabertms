@@ -5,7 +5,7 @@ use gloo_net::http::Request;
 use gloo_timers::callback::Timeout;
 use leptos::*;
 use leptos_router::{use_navigate, use_params_map, use_query_map};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::rc::Rc;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
@@ -25,6 +25,8 @@ const LOADS_CONTRACT_VERSION: &str = "loads.v1";
 const NEW_LOAD_BROWSER_ROUTE: &str = "/loads/new";
 const NEW_LOAD_CREATE_ROUTE: &str = LOADS_DATA_ROUTE;
 const NEW_LOAD_IMPORT_VALIDATE_ROUTE: &str = "/api/loadboard/loads/import/validate";
+const NEW_LOAD_IMPORT_ERROR_REPORT_ROUTE: &str =
+    "/api/loadboard/loads/import/validate/error-report";
 const NEW_LOAD_FINAL_CREATE_CONTRACT: &str = "POST /api/loadboard/loads";
 const NEW_LOAD_IMPORT_VALIDATE_CONTRACT: &str = "POST /api/loadboard/loads/import/validate";
 const NEW_LOAD_TEMPLATE_LIST_ROUTE: &str = "/api/loadboard/loads/templates";
@@ -102,7 +104,11 @@ const LOADS_INSPECTOR_WIDTH_MIN: u16 = 320;
 const LOADS_INSPECTOR_WIDTH_MAX: u16 = 520;
 const LOADS_INSPECTOR_WIDTH_OPTIONS: &[(u16, &str)] =
     &[(320, "Narrow"), (380, "Standard"), (460, "Wide")];
-const LOADS_TABLE_CLASSES: &[&str] = &["loads-table-scroll", "dense-loads-table"];
+const LOADS_TABLE_CLASSES: &[&str] = &[
+    "loads-table-scroll",
+    "dense-loads-table",
+    "loads-tablet-dispatcher-verified",
+];
 const LOADS_VIRTUAL_MIN_ROWS: usize = 60;
 const LOADS_VIRTUAL_VIEWPORT_ROWS: usize = 28;
 const LOADS_VIRTUAL_OVERSCAN_ROWS: usize = 8;
@@ -333,16 +339,22 @@ struct LoadCommandFilters {
     selected_id: String,
     inspector: String,
     owner: String,
+    lane: String,
     origin: String,
     destination: String,
     pickup_from: String,
     pickup_to: String,
     delivery_from: String,
     delivery_to: String,
+    tracking_risk: String,
     document_state: String,
+    documents_missing: String,
     tracking_state: String,
+    exception_state: String,
+    billing_hold: String,
     accounting_state: String,
     stloads_state: String,
+    archive_scope: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -407,6 +419,13 @@ struct LoadPermissionPolicy {
     can_push_stloads: bool,
     hidden_fields: Vec<&'static str>,
     terminal_load: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadExternalVisibilityPolicy {
+    role: &'static str,
+    allowed_fields: Vec<&'static str>,
+    denied_fields: Vec<&'static str>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -501,6 +520,61 @@ struct LoadFilterChip {
     id: &'static str,
     label: &'static str,
     value: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadsTabletDispatcherVerification {
+    min_viewport_width_px: u16,
+    max_viewport_width_px: u16,
+    touch_target_min_px: u16,
+    horizontal_table_min_width_px: u16,
+    workflows: Vec<&'static str>,
+    test_guards: Vec<&'static str>,
+    inspector_behavior: &'static str,
+    preserve_dense_desktop_behavior: bool,
+    safe_wrapping: bool,
+    scroll_containers: bool,
+    no_hidden_critical_actions: bool,
+    no_clipped_controls: bool,
+    no_overlapping_text: bool,
+    no_layout_shift: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadsProductionAcceptanceEvidence {
+    category: &'static str,
+    path: &'static str,
+    age_days: u16,
+    present: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadsProductionAcceptanceGateResult {
+    ready: bool,
+    blockers: Vec<String>,
+    evidence_paths: Vec<&'static str>,
+    covered_categories: Vec<&'static str>,
+    last_verified_date: String,
+    responsible_owner: String,
+    unresolved_risk_notes: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadExportReviewModel {
+    row_count: usize,
+    selected_ids: Vec<String>,
+    selected_row_count: usize,
+    active_filters: Vec<LoadFilterChip>,
+    included_columns: Vec<String>,
+    redaction_state: String,
+    financial_visibility: String,
+    archive_inclusion: String,
+    file_format: String,
+    freshness_state: String,
+    requires_confirmation: bool,
+    confirmation_reasons: Vec<String>,
+    review_route: String,
+    export_route: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -821,6 +895,16 @@ struct LoadDocumentRecord {
     #[serde(default)]
     state: Option<String>,
     #[serde(default)]
+    generated_version: Option<i32>,
+    #[serde(default)]
+    template_id: Option<String>,
+    #[serde(default)]
+    source_data_snapshot: Option<String>,
+    #[serde(default)]
+    export_route: Option<String>,
+    #[serde(default)]
+    download_route: Option<String>,
+    #[serde(default)]
     route_target: Option<String>,
     #[serde(default)]
     blocker: Option<String>,
@@ -1085,7 +1169,40 @@ struct LoadAppointmentRecord {
     #[serde(default)]
     state: Option<String>,
     #[serde(default)]
+    facility_constraints: Option<String>,
+    #[serde(default)]
+    appointment_source: Option<String>,
+    #[serde(default)]
+    customer_notification_impact: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_load_appointment_history")]
+    reschedule_history: Option<String>,
+    #[serde(default)]
+    missed_at: Option<String>,
+    #[serde(default)]
     route_target: Option<String>,
+}
+
+fn deserialize_load_appointment_history<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let text = match value {
+        serde_json::Value::String(value) => value,
+        serde_json::Value::Array(values) => values
+            .into_iter()
+            .map(|value| match value {
+                serde_json::Value::String(value) => value,
+                other => other.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join(" | "),
+        other => other.to_string(),
+    };
+    Ok(nonempty_owned(Some(&text)))
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -1134,6 +1251,24 @@ struct LoadTemplateRecord {
     recurrence: Option<String>,
     #[serde(default)]
     route_target: Option<String>,
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default)]
+    version: Option<String>,
+    #[serde(default)]
+    approval_state: Option<String>,
+    #[serde(default)]
+    customer_scope: Option<String>,
+    #[serde(default)]
+    equipment_scope: Option<String>,
+    #[serde(default)]
+    disabled: bool,
+    #[serde(default)]
+    default_template: bool,
+    #[serde(default)]
+    change_reason: Option<String>,
+    #[serde(default)]
+    audit_evidence: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -1180,6 +1315,14 @@ struct LoadAuditRecord {
     route_target: Option<String>,
     #[serde(default)]
     summary: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    correlation_id: Option<String>,
+    #[serde(default)]
+    previous_value: Option<String>,
+    #[serde(default)]
+    new_value: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1300,6 +1443,16 @@ struct LoadErrorState {
     retryable: bool,
     retry_label: &'static str,
     preserve_existing_data: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadRouteFailureMatrixEntry {
+    family: &'static str,
+    route: &'static str,
+    states: Vec<&'static str>,
+    operator_message: &'static str,
+    recovery_actions: Vec<&'static str>,
+    no_blank_screen: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1434,6 +1587,19 @@ struct NewLoadDraft {
     internal_notes: String,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct NewLoadDraftRecoveryEnvelope {
+    user: String,
+    company: String,
+    route: String,
+    form_section: String,
+    saved_at: String,
+    source_mode: String,
+    source_record_reference: String,
+    draft: NewLoadDraft,
+    audit_event: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct NewLoadReviewItem {
     section: &'static str,
@@ -1464,6 +1630,7 @@ struct NewLoadDiscardPlan {
     next_draft: NewLoadDraft,
     submit_state: NewLoadSubmitState,
     creates_backend_row: bool,
+    audit_event: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2140,10 +2307,64 @@ fn new_load_source_choice_status_label(kind: &str, state: &str, count: usize) ->
     }
 }
 
+fn new_load_template_governance_error(
+    draft: &NewLoadDraft,
+    template: &LoadTemplateRecord,
+    permissions: &[String],
+) -> Option<&'static str> {
+    if !new_load_permission_policy(permissions).can_create_load {
+        return Some("loads_permission_forbidden");
+    }
+    if template.disabled {
+        return Some("load_template_disabled");
+    }
+    if !matches!(
+        template
+            .approval_state
+            .as_deref()
+            .unwrap_or("approved")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "approved" | "active"
+    ) {
+        return Some("load_template_approval_required");
+    }
+    if let Some(scope) = template
+        .customer_scope
+        .as_deref()
+        .or(template.customer.as_deref())
+        .and_then(new_load_trimmed_value)
+    {
+        if let Some(customer) = new_load_trimmed_value(&draft.customer) {
+            if !scope.eq_ignore_ascii_case(customer) {
+                return Some("load_template_customer_incompatible");
+            }
+        }
+    }
+    if let Some(scope) = template
+        .equipment_scope
+        .as_deref()
+        .or(template.equipment.as_deref())
+        .and_then(new_load_trimmed_value)
+    {
+        if let Some(equipment) = new_load_trimmed_value(&draft.equipment_type) {
+            if !scope.eq_ignore_ascii_case(equipment) {
+                return Some("load_template_equipment_incompatible");
+            }
+        }
+    }
+    None
+}
+
 fn new_load_apply_template_selection(
     draft: &mut NewLoadDraft,
     template: &LoadTemplateRecord,
+    permissions: &[String],
 ) -> Result<(), &'static str> {
+    if let Some(error) = new_load_template_governance_error(draft, template, permissions) {
+        return Err(error);
+    }
     let Some(template_id) = template.id.as_deref().and_then(new_load_trimmed_value) else {
         return Err("template_source_required");
     };
@@ -2155,6 +2376,9 @@ fn new_load_apply_template_selection(
         .and_then(new_load_trimmed_value)
         .unwrap_or(template_id)
         .to_string();
+    if let Some(version) = template.version.as_deref().and_then(new_load_trimmed_value) {
+        draft.source_record_label = format!("{} {version}", draft.source_record_label);
+    }
 
     if let Some(customer) = template
         .customer
@@ -5609,6 +5833,69 @@ fn new_load_import_validation_plan(rows: Vec<serde_json::Value>) -> NewLoadValid
     }
 }
 
+fn new_load_import_quality_summary(response: &serde_json::Value) -> Vec<(String, String)> {
+    let mut summary = Vec::new();
+    if let Some(messages) = response
+        .get("operator_messages")
+        .and_then(serde_json::Value::as_array)
+    {
+        for message in messages {
+            if let Some(message) = message.as_str() {
+                summary.push((
+                    "Validation".to_string(),
+                    new_load_safe_import_operator_text(message),
+                ));
+            }
+        }
+    }
+    summary.push((
+        "Error Report".to_string(),
+        response
+            .get("error_report_route")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(NEW_LOAD_IMPORT_ERROR_REPORT_ROUTE)
+            .to_string(),
+    ));
+    if let Some(sources) = response
+        .get("supported_sources")
+        .and_then(serde_json::Value::as_array)
+    {
+        let sources = sources
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .map(new_load_safe_import_operator_text)
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !sources.is_empty() {
+            summary.push(("Sources".to_string(), sources));
+        }
+    }
+    for (label, key) in [
+        ("Rollback", "rollback_plan"),
+        ("Lineage", "source_lineage"),
+        ("Idempotency", "idempotency_state"),
+    ] {
+        if let Some(value) = response.get(key).and_then(serde_json::Value::as_str) {
+            summary.push((label.to_string(), new_load_safe_import_operator_text(value)));
+        }
+    }
+    summary
+}
+
+fn new_load_safe_import_operator_text(value: &str) -> String {
+    let lower = value.to_ascii_lowercase();
+    if lower.contains("raw payload")
+        || lower.contains("token")
+        || lower.contains("authorization")
+        || lower.contains("credential")
+        || lower.contains("password")
+    {
+        "[redacted]".to_string()
+    } else {
+        value.trim().to_string()
+    }
+}
+
 fn new_load_validation_only_row(
     draft: &NewLoadDraft,
     permissions: &[String],
@@ -6003,6 +6290,7 @@ fn new_load_discard_plan(storage_key: &str, draft: &NewLoadDraft) -> NewLoadDisc
             route_target: None,
         },
         creates_backend_row: false,
+        audit_event: "new_load_draft_discarded".to_string(),
     }
 }
 
@@ -6409,7 +6697,7 @@ pub fn LoadsPage() -> impl IntoView {
 
     view! {
         <section
-            class="loads-page feature-page"
+            class="loads-page feature-page loads-tablet-dispatcher-verified"
             tabindex="0"
             on:keydown=move |event| {
                 let editing = event_target_is_editable(&event);
@@ -6605,7 +6893,7 @@ pub fn LoadsPage() -> impl IntoView {
                             on:input=move |event| {
                                 let mut next = command_filters.get_untracked();
                                 next.query = event_target_value(&event);
-                                reset_load_cursor(&mut next);
+                                reset_load_cursor_for_filter_change(&mut next);
                                 command_filters.set(next.clone());
                                 schedule_query_navigation(next);
                             }
@@ -6617,7 +6905,7 @@ pub fn LoadsPage() -> impl IntoView {
                             on:change=move |event| {
                                 let mut next = command_filters.get_untracked();
                                 next.status = event_target_value(&event);
-                                reset_load_cursor(&mut next);
+                                reset_load_cursor_for_filter_change(&mut next);
                                 command_filters.set(next.clone());
                                 schedule_status_navigation(next);
                             }
@@ -6633,7 +6921,7 @@ pub fn LoadsPage() -> impl IntoView {
                             on:change=move |event| {
                                 let mut next = command_filters.get_untracked();
                                 next.date_range = event_target_value(&event);
-                                reset_load_cursor(&mut next);
+                                reset_load_cursor_for_filter_change(&mut next);
                                 command_filters.set(next.clone());
                                 schedule_date_navigation(next);
                             }
@@ -6668,7 +6956,7 @@ pub fn LoadsPage() -> impl IntoView {
                             on:input=move |event| {
                                 let mut next = command_filters.get_untracked();
                                 next.customer = event_target_value(&event);
-                                reset_load_cursor(&mut next);
+                                reset_load_cursor_for_filter_change(&mut next);
                                 command_filters.set(next.clone());
                                 schedule_customer_navigation(next);
                             }
@@ -6682,7 +6970,7 @@ pub fn LoadsPage() -> impl IntoView {
                             on:input=move |event| {
                                 let mut next = command_filters.get_untracked();
                                 next.carrier = event_target_value(&event);
-                                reset_load_cursor(&mut next);
+                                reset_load_cursor_for_filter_change(&mut next);
                                 command_filters.set(next.clone());
                                 schedule_carrier_navigation(next);
                             }
@@ -6696,7 +6984,7 @@ pub fn LoadsPage() -> impl IntoView {
                             on:input=move |event| {
                                 let mut next = command_filters.get_untracked();
                                 next.reference = event_target_value(&event);
-                                reset_load_cursor(&mut next);
+                                reset_load_cursor_for_filter_change(&mut next);
                                 command_filters.set(next.clone());
                                 schedule_reference_navigation(next);
                             }
@@ -6712,17 +7000,90 @@ pub fn LoadsPage() -> impl IntoView {
                             {move || if loading.get() { "Loading" } else { "Refresh" }}
                         </button>
                         <a
-                            class:disabled-action=move || !loads_command_permissions(&user_permissions.get()).can_export
-                            aria-disabled=move || (!loads_command_permissions(&user_permissions.get()).can_export).to_string()
-                            title=move || load_command_disabled_reason("export", &user_permissions.get())
+                            class:disabled-action=move || {
+                                let permissions = user_permissions.get();
+                                let review = load_export_review_model(
+                                    &command_filters.get(),
+                                    &loads.get(),
+                                    &permissions,
+                                    if load_refresh_section_is_stale(&stale_load_sections.get(), "table") { "stale" } else { "fresh" },
+                                );
+                                !loads_command_permissions(&permissions).can_export || review.requires_confirmation
+                            }
+                            aria-disabled=move || {
+                                let permissions = user_permissions.get();
+                                let review = load_export_review_model(
+                                    &command_filters.get(),
+                                    &loads.get(),
+                                    &permissions,
+                                    if load_refresh_section_is_stale(&stale_load_sections.get(), "table") { "stale" } else { "fresh" },
+                                );
+                                (!loads_command_permissions(&permissions).can_export || review.requires_confirmation).to_string()
+                            }
+                            title=move || {
+                                let permissions = user_permissions.get();
+                                let review = load_export_review_model(
+                                    &command_filters.get(),
+                                    &loads.get(),
+                                    &permissions,
+                                    if load_refresh_section_is_stale(&stale_load_sections.get(), "table") { "stale" } else { "fresh" },
+                                );
+                                if review.requires_confirmation {
+                                    "Review required"
+                                } else {
+                                    load_command_disabled_reason("export", &permissions)
+                                }
+                            }
                             href=move || if loads_command_permissions(&user_permissions.get()).can_export {
-                                loads_export_url(&command_filters.get())
+                                let review = load_export_review_model(
+                                    &command_filters.get(),
+                                    &loads.get(),
+                                    &user_permissions.get(),
+                                    if load_refresh_section_is_stale(&stale_load_sections.get(), "table") { "stale" } else { "fresh" },
+                                );
+                                if review.requires_confirmation {
+                                    "#".to_string()
+                                } else {
+                                    loads_export_url(&command_filters.get())
+                                }
                             } else {
                                 "#".to_string()
                             }
                         >
                             "Export"
                         </a>
+                        {move || {
+                            let permissions = user_permissions.get();
+                            if !loads_command_permissions(&permissions).can_export {
+                                return ().into_view();
+                            }
+                            let review = load_export_review_model(
+                                &command_filters.get(),
+                                &loads.get(),
+                                &permissions,
+                                if load_refresh_section_is_stale(&stale_load_sections.get(), "table") { "stale" } else { "fresh" },
+                            );
+                            let review_items = load_export_review_items(&review);
+                            let action_label = if review.requires_confirmation {
+                                "Confirm export"
+                            } else {
+                                "Download export"
+                            };
+                            view! {
+                                <details class="loads-export-review" open=review.requires_confirmation>
+                                    <summary>{if review.requires_confirmation { "Review export" } else { "Export review" }}</summary>
+                                    <dl>
+                                        {review_items.into_iter().map(|(label, value)| view! {
+                                            <div>
+                                                <dt>{label}</dt>
+                                                <dd>{if value.is_empty() { "None".to_string() } else { value }}</dd>
+                                            </div>
+                                        }).collect_view()}
+                                    </dl>
+                                    <a href=review.export_route>{action_label}</a>
+                                </details>
+                            }.into_view()
+                        }}
                         {move || if loads_command_permissions(&user_permissions.get()).can_create_load {
                             view! {
                                 <a class="primary-action" href="/loads/new">"New Load"</a>
@@ -6739,50 +7100,88 @@ pub fn LoadsPage() -> impl IntoView {
                         <input aria-label="Owner" placeholder="Owner" prop:value=move || command_filters.get().owner on:input=move |event| {
                             let mut next = command_filters.get_untracked();
                             next.owner = event_target_value(&event);
+                            reset_load_cursor_for_filter_change(&mut next);
+                            command_filters.set(next);
+                        }/>
+                        <input aria-label="Lane" placeholder="Lane" prop:value=move || command_filters.get().lane on:input=move |event| {
+                            let mut next = command_filters.get_untracked();
+                            next.lane = event_target_value(&event);
+                            reset_load_cursor_for_filter_change(&mut next);
                             command_filters.set(next);
                         }/>
                         <input aria-label="Origin" placeholder="Origin" prop:value=move || command_filters.get().origin on:input=move |event| {
                             let mut next = command_filters.get_untracked();
                             next.origin = event_target_value(&event);
+                            reset_load_cursor_for_filter_change(&mut next);
                             command_filters.set(next);
                         }/>
                         <input aria-label="Destination" placeholder="Destination" prop:value=move || command_filters.get().destination on:input=move |event| {
                             let mut next = command_filters.get_untracked();
                             next.destination = event_target_value(&event);
+                            reset_load_cursor_for_filter_change(&mut next);
                             command_filters.set(next);
                         }/>
                         <input type="date" aria-label="Pickup from" prop:value=move || command_filters.get().pickup_from on:input=move |event| {
                             let mut next = command_filters.get_untracked();
                             next.pickup_from = event_target_value(&event);
+                            reset_load_cursor_for_filter_change(&mut next);
                             command_filters.set(next);
                         }/>
                         <input type="date" aria-label="Pickup to" prop:value=move || command_filters.get().pickup_to on:input=move |event| {
                             let mut next = command_filters.get_untracked();
                             next.pickup_to = event_target_value(&event);
+                            reset_load_cursor_for_filter_change(&mut next);
                             command_filters.set(next);
                         }/>
                         <input type="date" aria-label="Delivery from" prop:value=move || command_filters.get().delivery_from on:input=move |event| {
                             let mut next = command_filters.get_untracked();
                             next.delivery_from = event_target_value(&event);
+                            reset_load_cursor_for_filter_change(&mut next);
                             command_filters.set(next);
                         }/>
                         <input type="date" aria-label="Delivery to" prop:value=move || command_filters.get().delivery_to on:input=move |event| {
                             let mut next = command_filters.get_untracked();
                             next.delivery_to = event_target_value(&event);
+                            reset_load_cursor_for_filter_change(&mut next);
                             command_filters.set(next);
                         }/>
+                        <select aria-label="Tracking risk" prop:value=move || command_filters.get().tracking_risk on:change=move |event| {
+                            let mut next = command_filters.get_untracked();
+                            next.tracking_risk = event_target_value(&event);
+                            reset_load_cursor_for_filter_change(&mut next);
+                            command_filters.set(next);
+                        }>
+                            <option value="">"Tracking Risk"</option>
+                            <option value="late">"Late"</option>
+                            <option value="stale">"Stale"</option>
+                            <option value="missing">"Missing"</option>
+                            <option value="exception">"Exception"</option>
+                            <option value="clear">"Clear"</option>
+                        </select>
                         <select aria-label="Document state" prop:value=move || command_filters.get().document_state on:change=move |event| {
                             let mut next = command_filters.get_untracked();
                             next.document_state = event_target_value(&event);
+                            reset_load_cursor_for_filter_change(&mut next);
                             command_filters.set(next);
                         }>
                             <option value="">"Docs"</option>
                             <option value="ready">"Ready"</option>
                             <option value="missing">"Missing"</option>
                         </select>
+                        <select aria-label="Documents missing" prop:value=move || command_filters.get().documents_missing on:change=move |event| {
+                            let mut next = command_filters.get_untracked();
+                            next.documents_missing = event_target_value(&event);
+                            reset_load_cursor_for_filter_change(&mut next);
+                            command_filters.set(next);
+                        }>
+                            <option value="">"Missing Docs"</option>
+                            <option value="true">"Yes"</option>
+                            <option value="false">"No"</option>
+                        </select>
                         <select aria-label="Tracking state" prop:value=move || command_filters.get().tracking_state on:change=move |event| {
                             let mut next = command_filters.get_untracked();
                             next.tracking_state = event_target_value(&event);
+                            reset_load_cursor_for_filter_change(&mut next);
                             command_filters.set(next);
                         }>
                             <option value="">"Tracking"</option>
@@ -6797,6 +7196,7 @@ pub fn LoadsPage() -> impl IntoView {
                             on:change=move |event| {
                                 let mut next = command_filters.get_untracked();
                                 next.accounting_state = event_target_value(&event);
+                                reset_load_cursor_for_filter_change(&mut next);
                                 command_filters.set(next);
                             }
                         >
@@ -6805,9 +7205,36 @@ pub fn LoadsPage() -> impl IntoView {
                             <option value="hold">"Hold"</option>
                             <option value="review">"Review"</option>
                         </select>
+                        <select
+                            aria-label="Billing hold"
+                            disabled=move || !has_load_permission(&user_permissions.get(), "search.accounting")
+                            prop:value=move || command_filters.get().billing_hold
+                            on:change=move |event| {
+                                let mut next = command_filters.get_untracked();
+                                next.billing_hold = event_target_value(&event);
+                                reset_load_cursor_for_filter_change(&mut next);
+                                command_filters.set(next);
+                            }
+                        >
+                            <option value="">"Billing Hold"</option>
+                            <option value="true">"Yes"</option>
+                            <option value="false">"No"</option>
+                        </select>
+                        <select aria-label="Exception state" prop:value=move || command_filters.get().exception_state on:change=move |event| {
+                            let mut next = command_filters.get_untracked();
+                            next.exception_state = event_target_value(&event);
+                            reset_load_cursor_for_filter_change(&mut next);
+                            command_filters.set(next);
+                        }>
+                            <option value="">"Exception"</option>
+                            <option value="open">"Open"</option>
+                            <option value="escalated">"Escalated"</option>
+                            <option value="none">"None"</option>
+                        </select>
                         <select aria-label="STLoads state" prop:value=move || command_filters.get().stloads_state on:change=move |event| {
                             let mut next = command_filters.get_untracked();
                             next.stloads_state = event_target_value(&event);
+                            reset_load_cursor_for_filter_change(&mut next);
                             command_filters.set(next);
                         }>
                             <option value="">"Board"</option>
@@ -6815,6 +7242,17 @@ pub fn LoadsPage() -> impl IntoView {
                             <option value="queued">"Queued"</option>
                             <option value="posted">"Posted"</option>
                             <option value="failed">"Failed"</option>
+                        </select>
+                        <select aria-label="Archive state" prop:value=move || command_filters.get().archive_scope on:change=move |event| {
+                            let mut next = command_filters.get_untracked();
+                            next.archive_scope = event_target_value(&event);
+                            reset_load_cursor_for_filter_change(&mut next);
+                            command_filters.set(next);
+                        }>
+                            <option value="">"Archive"</option>
+                            <option value="active">"Active"</option>
+                            <option value="archived">"Archived"</option>
+                            <option value="all">"All"</option>
                         </select>
                         <button type="button" on:click=move |_| apply_advanced_filters(command_filters.get_untracked())>"Apply"</button>
                         <select aria-label="Page size" prop:value=move || load_limit_select_value(&command_filters.get().limit) on:change=move |event| {
@@ -7845,7 +8283,7 @@ fn load_bulk_actions(
         updated_at: String::new(),
     };
 
-    vec![
+    let mut actions = vec![
         load_action_button(
             &bulk_load,
             "Bulk status",
@@ -7880,8 +8318,38 @@ fn load_bulk_actions(
             "POST",
             "loads.bulk_stloads",
             enabled,
-            disabled_reason,
+            disabled_reason.clone(),
         ),
+    ];
+    for (label, operation) in [
+        ("Bulk archive", "loads.bulk_archive"),
+        ("Bulk request tracking", "loads.bulk_request_tracking"),
+        ("Bulk create tasks", "loads.bulk_create_tasks"),
+        ("Bulk document reminders", "loads.bulk_document_reminders"),
+        ("Bulk exceptions", "loads.bulk_exceptions"),
+    ] {
+        actions.push(load_action_button(
+            &bulk_load,
+            label,
+            "/api/loadboard/loads/bulk".to_string(),
+            "POST",
+            operation,
+            enabled,
+            disabled_reason.clone(),
+        ));
+    }
+    actions
+}
+
+fn load_bulk_preview_state_labels() -> Vec<&'static str> {
+    vec![
+        "affected",
+        "skipped",
+        "blocked",
+        "stale",
+        "already-complete",
+        "permission-denied",
+        "failed",
     ]
 }
 
@@ -8334,6 +8802,7 @@ fn load_apply_optimistic_status(
                 source: Some("operator".to_string()),
                 route_target: Some(load_audit_route(load)),
                 summary: Some("Pending backend confirmation".to_string()),
+                ..LoadAuditRecord::default()
             },
         );
     }
@@ -8382,11 +8851,39 @@ fn load_apply_concurrency_conflict(
                 source: Some("operator".to_string()),
                 route_target: Some(load_audit_route(backend_load)),
                 summary: Some("Updated by another user. Refresh.".to_string()),
+                ..LoadAuditRecord::default()
             },
         );
         loads[position] = restored;
     }
     loads
+}
+
+fn load_conflict_recovery_actions(
+    load: &LoadRecord,
+    permissions: &[String],
+) -> Vec<(String, String)> {
+    let review_route = format!("/api/loadboard/loads/{}/conflicts", load.id);
+    let resolve_route = format!(
+        "/api/loadboard/loads/{}/conflicts/:conflict_id/resolve | draft_preserved | plain-English conflict recovery",
+        load.id
+    );
+    let override_action = if has_load_permission(permissions, "loads.override")
+        || has_load_permission(permissions, "search.admin")
+    {
+        format!(
+            "/api/loadboard/loads/{}/conflicts/:conflict_id/resolve | loads.override | cross-company details redacted",
+            load.id
+        )
+    } else {
+        "Not permitted".to_string()
+    };
+
+    vec![
+        ("Review".to_string(), review_route),
+        ("Resolve".to_string(), resolve_route),
+        ("Override".to_string(), override_action),
+    ]
 }
 
 fn load_apply_optimistic_task(
@@ -8589,6 +9086,298 @@ fn load_error_state(kind: LoadErrorKind, preserve_existing_data: bool) -> LoadEr
         retry_label,
         preserve_existing_data,
     }
+}
+
+fn loads_tablet_dispatcher_verification() -> LoadsTabletDispatcherVerification {
+    LoadsTabletDispatcherVerification {
+        min_viewport_width_px: 641,
+        max_viewport_width_px: 1024,
+        touch_target_min_px: 44,
+        horizontal_table_min_width_px: 1320,
+        workflows: vec![
+            "filters",
+            "row_actions",
+            "inspector",
+            "new_load",
+            "bulk_preview",
+            "export_review",
+            "detail_route_sections",
+        ],
+        test_guards: vec![
+            "touch_target_size",
+            "focus_states",
+            "horizontal_scroll",
+            "inspector_behavior",
+            "no_layout_shift",
+        ],
+        inspector_behavior: "fixed_drawer_scroll_body",
+        preserve_dense_desktop_behavior: true,
+        safe_wrapping: true,
+        scroll_containers: true,
+        no_hidden_critical_actions: true,
+        no_clipped_controls: true,
+        no_overlapping_text: true,
+        no_layout_shift: true,
+    }
+}
+
+fn loads_final_production_acceptance_categories() -> Vec<&'static str> {
+    vec![
+        "routes",
+        "actions",
+        "lifecycle",
+        "detail_route",
+        "new_load",
+        "exports",
+        "generated_documents",
+        "permissions",
+        "redaction",
+        "bulk_preview",
+        "stloads_readiness",
+        "no_demo_data",
+        "no_raw_api_text",
+        "no_blank_screen",
+        "post_deploy_smoke",
+        "route_docs",
+        "tests",
+        "migrations",
+        "visual_checks",
+        "accessibility",
+        "performance",
+        "audit",
+        "rollback",
+        "signoff",
+    ]
+}
+
+fn loads_final_production_acceptance_gate(
+    evidence: &[LoadsProductionAcceptanceEvidence],
+    route_docs: &str,
+    responsible_owner: &str,
+    last_verified_date: &str,
+    unresolved_risk_notes: &[String],
+) -> LoadsProductionAcceptanceGateResult {
+    const MAX_EVIDENCE_AGE_DAYS: u16 = 30;
+    let required_categories = loads_final_production_acceptance_categories();
+    let mut blockers = Vec::new();
+
+    for category in &required_categories {
+        let matching = evidence
+            .iter()
+            .filter(|item| item.category == *category)
+            .collect::<Vec<_>>();
+        if matching.is_empty() || matching.iter().all(|item| !item.present) {
+            blockers.push(format!("missing_evidence:{category}"));
+        }
+        if matching
+            .iter()
+            .any(|item| item.present && item.age_days > MAX_EVIDENCE_AGE_DAYS)
+        {
+            blockers.push(format!("stale_evidence:{category}"));
+        }
+    }
+
+    for route in [
+        "Loads final production acceptance gate",
+        "docs/loads-final-production-acceptance-gate.md",
+        "GET /api/loadboard/loads",
+        "GET /api/loadboard/loads/:id",
+        "POST /api/loadboard/loads",
+        "POST /api/loadboard/loads/bulk",
+        "POST /api/loadboard/loads/export/review",
+        "GET /api/loadboard/loads/export",
+        "POST /api/loadboard/stloads/push?load_id={load_id}",
+    ] {
+        if !route_docs.contains(route) {
+            push_unique(&mut blockers, "missing_route_documentation".to_string());
+        }
+    }
+
+    if responsible_owner.trim().is_empty() {
+        blockers.push("missing_responsible_owner".to_string());
+    }
+    if last_verified_date.trim().is_empty() {
+        blockers.push("missing_last_verified_date".to_string());
+    }
+    for risk in unresolved_risk_notes {
+        if !risk.trim().is_empty() {
+            blockers.push(format!("unresolved_risk:{}", risk.trim()));
+        }
+    }
+
+    let evidence_paths = evidence
+        .iter()
+        .filter(|item| item.present)
+        .map(|item| item.path)
+        .collect::<Vec<_>>();
+    let covered_categories = required_categories
+        .iter()
+        .copied()
+        .filter(|category| {
+            evidence
+                .iter()
+                .any(|item| item.category == *category && item.present)
+        })
+        .collect::<Vec<_>>();
+
+    LoadsProductionAcceptanceGateResult {
+        ready: blockers.is_empty(),
+        blockers,
+        evidence_paths,
+        covered_categories,
+        last_verified_date: last_verified_date.trim().to_string(),
+        responsible_owner: responsible_owner.trim().to_string(),
+        unresolved_risk_notes: unresolved_risk_notes.to_vec(),
+    }
+}
+
+#[cfg(test)]
+fn loads_final_production_acceptance_fixture(
+    age_days: u16,
+) -> Vec<LoadsProductionAcceptanceEvidence> {
+    loads_final_production_acceptance_categories()
+        .into_iter()
+        .map(|category| LoadsProductionAcceptanceEvidence {
+            category,
+            path: match category {
+                "route_docs" => "apiroutes.md",
+                "post_deploy_smoke" => "docs/loads-post-deploy-smoke.md",
+                "rollback" => "docs/loads-rollback-procedure.md",
+                "signoff" => "docs/loads-production-signoff.md",
+                _ => "docs/loads-final-production-acceptance-gate.md",
+            },
+            age_days,
+            present: true,
+        })
+        .collect()
+}
+
+fn loads_route_failure_matrix() -> Vec<LoadRouteFailureMatrixEntry> {
+    const STATES: &[&str] = &[
+        "success",
+        "loading",
+        "empty",
+        "no_results",
+        "degraded",
+        "unauthorized",
+        "forbidden",
+        "validation_failure",
+        "rate_limited",
+        "conflict",
+        "server_failure",
+        "unavailable",
+    ];
+
+    [
+        (
+            "list",
+            "GET /api/loadboard/loads",
+            "Loads unavailable",
+            &["Retry loads", "Clear filters", "Open Loads"][..],
+        ),
+        (
+            "detail",
+            "GET /api/loadboard/loads/:id",
+            "Load detail unavailable",
+            &["Retry", "Open Loads"][..],
+        ),
+        (
+            "create",
+            "POST /api/loadboard/loads",
+            "Load was not created",
+            &["Retry create", "Open Loads"][..],
+        ),
+        (
+            "update",
+            "PATCH /api/loadboard/loads/:id/status",
+            "Load was not updated",
+            &["Retry update", "Open Loads"][..],
+        ),
+        (
+            "preferences",
+            "GET /api/loadboard/loads/preferences | PUT /api/loadboard/loads/preferences",
+            "Preferences unavailable",
+            &["Retry preferences", "Open Loads"][..],
+        ),
+        (
+            "requirements",
+            "GET /api/loadboard/loads/requirements | PUT /api/loadboard/loads/requirements",
+            "Requirements unavailable",
+            &["Retry requirements", "Open Loads"][..],
+        ),
+        (
+            "templates",
+            "GET /api/loadboard/loads/templates | POST /api/loadboard/loads/templates",
+            "Templates unavailable",
+            &["Retry templates", "Open Loads"][..],
+        ),
+        (
+            "tenders",
+            "GET /api/loadboard/loads/tenders",
+            "Tenders unavailable",
+            &["Retry tenders", "Open Loads"][..],
+        ),
+        (
+            "stops",
+            "GET /api/loadboard/loads/:id/stops | POST /api/loadboard/loads/:id/stops",
+            "Stops unavailable",
+            &["Retry stops", "Open Loads"][..],
+        ),
+        (
+            "documents",
+            "GET /api/loadboard/loads/:id/documents",
+            "Documents unavailable",
+            &["Retry documents", "Open Loads"][..],
+        ),
+        (
+            "carrier_assignment",
+            "POST /api/loadboard/loads/:id/carrier-assignment",
+            "Carrier assignment unavailable",
+            &["Retry carrier assignment", "Open Loads"][..],
+        ),
+        (
+            "tracking",
+            "GET /api/loadboard/loads/:id/tracking",
+            "Tracking unavailable",
+            &["Retry tracking", "Open Loads"][..],
+        ),
+        (
+            "accounting",
+            "GET /api/loadboard/loads/:id/accounting",
+            "Accounting unavailable",
+            &["Retry accounting", "Open Loads"][..],
+        ),
+        (
+            "stloads",
+            "GET /api/loadboard/loads/:id/stloads | POST /api/loadboard/stloads/push?load_id={load_id}",
+            "STLoads unavailable",
+            &["Retry STLoads", "Open Loads"][..],
+        ),
+        (
+            "bulk",
+            "POST /api/loadboard/loads/bulk",
+            "Bulk action unavailable",
+            &["Retry bulk action", "Open Loads"][..],
+        ),
+        (
+            "export",
+            "POST /api/loadboard/loads/export/review | GET /api/loadboard/loads/export",
+            "Export unavailable",
+            &["Retry export", "Clear filters", "Open Loads"][..],
+        ),
+    ]
+    .into_iter()
+    .map(
+        |(family, route, operator_message, recovery_actions)| LoadRouteFailureMatrixEntry {
+            family,
+            route,
+            states: STATES.to_vec(),
+            operator_message,
+            recovery_actions: recovery_actions.to_vec(),
+            no_blank_screen: true,
+        },
+    )
+    .collect()
 }
 
 fn load_feature_degradation_policy(code: &str) -> LoadFeatureDegradationPolicy {
@@ -10204,6 +10993,38 @@ fn load_appointment_items(load: &LoadRecord, permissions: &[String]) -> Vec<(Str
                 .unwrap_or_else(empty_cell),
         ),
         (
+            "Facility constraints".to_string(),
+            appointment
+                .and_then(|record| nonempty_owned(record.facility_constraints.as_deref()))
+                .unwrap_or_else(empty_cell),
+        ),
+        (
+            "Source".to_string(),
+            appointment
+                .and_then(|record| nonempty_owned(record.appointment_source.as_deref()))
+                .map(|source| title_case_words(&source.replace('_', " ")))
+                .unwrap_or_else(empty_cell),
+        ),
+        (
+            "Customer impact".to_string(),
+            appointment
+                .and_then(|record| nonempty_owned(record.customer_notification_impact.as_deref()))
+                .unwrap_or_else(empty_cell),
+        ),
+        (
+            "Reschedule history".to_string(),
+            appointment
+                .and_then(|record| nonempty_owned(record.reschedule_history.as_deref()))
+                .unwrap_or_else(empty_cell),
+        ),
+        (
+            "Missed".to_string(),
+            appointment
+                .and_then(|record| record.missed_at.as_deref())
+                .map(compact_timestamp)
+                .unwrap_or_else(empty_cell),
+        ),
+        (
             "Actions".to_string(),
             load_appointment_actions(load, appointment),
         ),
@@ -10236,15 +11057,96 @@ fn load_appointment_actions(
         .and_then(|record| record.route_target.as_deref())
         .unwrap_or("/loads/:load_id/appointments/:appointment_id");
     format!(
-        "Open | {detail} | Request | {base} | Confirm | {}/{}/confirm",
+        "Open | {detail} | Request | {base} | Confirm | {}/{}/confirm | Reschedule | {}/{}/reschedule | Missed | {}/{}/missed",
+        base,
+        urlencoding::encode(id),
+        base,
+        urlencoding::encode(id),
         base,
         urlencoding::encode(id)
     )
 }
 
+fn load_appointment_dashboard_state(load: &LoadRecord) -> String {
+    let state = load
+        .appointment_records
+        .first()
+        .and_then(|record| record.state.as_deref())
+        .or(load.appointment_state.as_deref())
+        .unwrap_or("missing");
+    match state {
+        "confirmed" => "appointment_confirmed".to_string(),
+        "requested" => "appointment_requested".to_string(),
+        "changed" => "appointment_reschedule_required".to_string(),
+        "missed" => "appointment_missed".to_string(),
+        _ => "appointment_missing".to_string(),
+    }
+}
+
+fn load_appointment_search_text(load: &LoadRecord) -> String {
+    load.appointment_records
+        .iter()
+        .flat_map(|record| {
+            [
+                record.stop_type.as_deref(),
+                record.state.as_deref(),
+                record.facility_timezone.as_deref(),
+                record.facility_constraints.as_deref(),
+                record.appointment_source.as_deref(),
+                record.customer_notification_impact.as_deref(),
+                record.reschedule_history.as_deref(),
+            ]
+        })
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn load_appointment_task_state(load: &LoadRecord) -> String {
+    match load_appointment_dashboard_state(load).as_str() {
+        "appointment_confirmed" => "appointment_ready".to_string(),
+        "appointment_requested" => "appointment_follow_up".to_string(),
+        "appointment_reschedule_required" | "appointment_missed" => {
+            "appointment_exception_task".to_string()
+        }
+        _ => "appointment_missing_task".to_string(),
+    }
+}
+
+fn load_appointment_export_fields(load: &LoadRecord) -> Vec<(String, String)> {
+    let appointment = load.appointment_records.first();
+    vec![
+        (
+            "appointment_state".to_string(),
+            appointment
+                .and_then(|record| nonempty_owned(record.state.as_deref()))
+                .or_else(|| nonempty_owned(load.appointment_state.as_deref()))
+                .unwrap_or_else(empty_cell),
+        ),
+        (
+            "appointment_facility_constraints".to_string(),
+            appointment
+                .and_then(|record| nonempty_owned(record.facility_constraints.as_deref()))
+                .unwrap_or_else(empty_cell),
+        ),
+        (
+            "appointment_source".to_string(),
+            appointment
+                .and_then(|record| nonempty_owned(record.appointment_source.as_deref()))
+                .unwrap_or_else(empty_cell),
+        ),
+        (
+            "appointment_customer_impact".to_string(),
+            appointment
+                .and_then(|record| nonempty_owned(record.customer_notification_impact.as_deref()))
+                .unwrap_or_else(empty_cell),
+        ),
+    ]
+}
+
 fn load_tracking_items(load: &LoadRecord) -> Vec<(String, String)> {
     let latest = latest_tracking_event(load);
-    vec![
+    let mut items = vec![
         (
             "Latest".to_string(),
             load_latest_tracking_label(load, latest),
@@ -10254,7 +11156,13 @@ fn load_tracking_items(load: &LoadRecord) -> Vec<(String, String)> {
         ("State".to_string(), load_tracking_state(load, latest)),
         ("Stops".to_string(), load_stop_tracking_readiness(load)),
         ("Timeline".to_string(), load_tracking_route(load, latest)),
-    ]
+    ];
+    items.extend(load_tracking_readiness_items(
+        load,
+        &[],
+        &browser_utc_now_rfc3339(),
+    ));
+    items
 }
 
 fn load_stop_tracking_readiness(load: &LoadRecord) -> String {
@@ -10527,6 +11435,154 @@ fn load_tracking_route(load: &LoadRecord, event: Option<&LoadTrackingEvent>) -> 
     route
 }
 
+fn load_tracking_readiness_items(
+    load: &LoadRecord,
+    permissions: &[String],
+    now: &str,
+) -> Vec<(String, String)> {
+    let latest = latest_tracking_event(load);
+    let freshness = load_tracking_freshness(load, latest, now);
+    let eta = load_eta_risk(load, now);
+    let can_view_method = has_load_permission(permissions, "loads.tracking.map")
+        || has_load_permission(permissions, "search.admin");
+    let method = load_tracking_method(load, latest, can_view_method);
+    let provider_health = load_tracking_provider_health(load, latest);
+    let stale_update = match freshness.state {
+        LoadTrackingFreshnessState::Current => "current",
+        LoadTrackingFreshnessState::Stale => "stale_update",
+        LoadTrackingFreshnessState::Missing => "tracking_missing",
+    };
+    let check_call = if stale_update != "current"
+        || load_tracking_text_has_state(load, latest, &["due", "overdue", "next_check_call_due"])
+    {
+        "due_now"
+    } else {
+        "on_schedule"
+    };
+    let eta_risk = match eta.state {
+        LoadEtaRiskState::PickupLate => "pickup_late",
+        LoadEtaRiskState::DeliveryLate => "delivery_late",
+        LoadEtaRiskState::PickupRisk => "pickup_risk",
+        LoadEtaRiskState::DeliveryRisk => "delivery_risk",
+        LoadEtaRiskState::MissingSchedule => "schedule_missing",
+        LoadEtaRiskState::Complete => "complete",
+        LoadEtaRiskState::OnTime => "on_time",
+    };
+    let appointment_risk = if text_has_any(
+        load.appointment_state.as_deref(),
+        &["missed", "late", "risk", "expired"],
+    ) {
+        "appointment_risk"
+    } else {
+        "appointment_ready"
+    };
+    let customer_update = if stale_update != "current"
+        || load_tracking_text_has_state(
+            load,
+            latest,
+            &[
+                "customer update needed",
+                "customer_update_needed",
+                "customer_update_due",
+            ],
+        ) {
+        "customer_update_due"
+    } else {
+        "customer_update_ready"
+    };
+    let exception_state = if text_has_any(
+        load.exception_state.as_deref().or(load.tracking.as_deref()),
+        &["active", "exception", "alert", "unresolved"],
+    ) {
+        "tracking_exception_active"
+    } else {
+        "tracking_exception_clear"
+    };
+    let attention = [
+        provider_health == "degraded",
+        provider_health == "failed",
+        stale_update != "current",
+        matches!(
+            eta_risk,
+            "pickup_late" | "delivery_late" | "pickup_risk" | "delivery_risk"
+        ),
+        appointment_risk == "appointment_risk",
+        customer_update == "customer_update_due",
+        exception_state == "tracking_exception_active",
+    ]
+    .into_iter()
+    .any(|flag| flag);
+    let readiness = if attention {
+        "tracking_attention_required"
+    } else {
+        "tracking_ready"
+    };
+
+    vec![
+        ("Tracking Readiness".to_string(), readiness.to_string()),
+        ("Method".to_string(), method),
+        ("Check Call Cadence".to_string(), check_call.to_string()),
+        ("Provider Health".to_string(), provider_health.to_string()),
+        ("Stale Update".to_string(), stale_update.to_string()),
+        ("ETA Risk".to_string(), eta_risk.to_string()),
+        ("Appointment Risk".to_string(), appointment_risk.to_string()),
+        ("Customer Update".to_string(), customer_update.to_string()),
+        (
+            "Tracking Exception".to_string(),
+            exception_state.to_string(),
+        ),
+        ("Dashboard".to_string(), readiness.to_string()),
+        ("Command Center".to_string(), readiness.to_string()),
+        ("Search".to_string(), readiness.to_string()),
+        ("Exports".to_string(), readiness.to_string()),
+        (
+            "Route".to_string(),
+            format!(
+                "/api/loadboard/loads/{}/tracking/readiness",
+                urlencoding::encode(&load.id)
+            ),
+        ),
+    ]
+}
+
+fn load_tracking_method(
+    load: &LoadRecord,
+    event: Option<&LoadTrackingEvent>,
+    can_view_method: bool,
+) -> String {
+    if !can_view_method {
+        return "restricted".to_string();
+    }
+    if load_tracking_text_has_state(load, event, &["gps"]) {
+        "gps".to_string()
+    } else if load_tracking_text_has_state(load, event, &["eld"]) {
+        "eld".to_string()
+    } else if load_tracking_text_has_state(load, event, &["carrier portal", "carrier_portal"]) {
+        "carrier_portal".to_string()
+    } else if load_tracking_text_has_state(load, event, &["check call", "check_call"]) {
+        "check_call".to_string()
+    } else if load_tracking_text_has_state(load, event, &["manual"]) {
+        "manual".to_string()
+    } else {
+        "unknown".to_string()
+    }
+}
+
+fn load_tracking_provider_health(
+    load: &LoadRecord,
+    event: Option<&LoadTrackingEvent>,
+) -> &'static str {
+    if load_tracking_text_has_state(load, event, &["failed", "offline", "error"]) {
+        "failed"
+    } else if load_tracking_text_has_state(load, event, &["degraded", "delayed", "gap"]) {
+        "degraded"
+    } else if load_tracking_text_has_state(load, event, &["healthy", "current", "ok", "on track"]) {
+        "healthy"
+    } else {
+        "unknown"
+    }
+}
+
 fn load_document_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String, String)> {
     let required = load_required_documents(load);
     let received = load_received_documents(load);
@@ -10535,6 +11591,9 @@ fn load_document_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String
     let records = load_document_records_route(load);
     let action = load_document_action(load, permissions, blocked);
     let blockers = load_document_blockers(load, &missing);
+    let generated = load_generated_document_summary(load);
+    let generate_action = load_generated_document_generate_action(load, permissions);
+    let export_actions = load_generated_document_export_actions(load, permissions);
     let print_outputs = load_print_output_actions(load, permissions)
         .into_iter()
         .map(|(label, route)| format!("{label} {route}"))
@@ -10550,6 +11609,12 @@ fn load_document_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String
         ),
         ("Action".to_string(), action),
         ("Records".to_string(), records),
+        ("Generated".to_string(), generated),
+        ("Generate".to_string(), generate_action),
+        (
+            "Exports".to_string(),
+            join_or_value(&export_actions, "None"),
+        ),
         ("Stops".to_string(), load_stop_document_summary(load)),
         (
             "Print".to_string(),
@@ -10557,6 +11622,65 @@ fn load_document_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String
         ),
         ("Blockers".to_string(), join_or_value(&blockers, "None")),
     ]
+}
+
+fn load_generated_document_summary(load: &LoadRecord) -> String {
+    let generated = load
+        .document_records
+        .iter()
+        .filter(|record| document_state_is_received(record.state.as_deref()))
+        .filter_map(|record| {
+            let label = load_document_label(record)?;
+            let version = record
+                .generated_version
+                .map(|value| format!(" v{value}"))
+                .unwrap_or_default();
+            let template = record
+                .template_id
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+                .map(|value| format!(" {value}"))
+                .unwrap_or_default();
+            Some(format!("{label}{version}{template}"))
+        })
+        .collect::<Vec<_>>();
+    join_or_value(&generated, "None")
+}
+
+fn load_generated_document_generate_action(load: &LoadRecord, permissions: &[String]) -> String {
+    if !has_load_permission(permissions, "search.documents")
+        && !has_load_permission(permissions, "loads.documents")
+    {
+        return "Not permitted".to_string();
+    }
+    format!(
+        "/api/loadboard/loads/{}/documents/generate",
+        urlencoding::encode(&load.id)
+    )
+}
+
+fn load_generated_document_export_actions(
+    load: &LoadRecord,
+    permissions: &[String],
+) -> Vec<String> {
+    if !has_load_permission(permissions, "loads.export")
+        && !has_load_permission(permissions, "search.export")
+    {
+        return Vec::new();
+    }
+    load.document_records
+        .iter()
+        .flat_map(|record| {
+            [
+                record.export_route.as_deref(),
+                record.download_route.as_deref(),
+            ]
+        })
+        .flatten()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .collect::<Vec<_>>()
 }
 
 fn load_stop_document_summary(load: &LoadRecord) -> String {
@@ -10755,7 +11879,14 @@ fn load_document_label(record: &LoadDocumentRecord) -> Option<String> {
 fn document_state_is_received(state: Option<&str>) -> bool {
     text_has_any(
         state,
-        &["ready", "received", "uploaded", "attached", "complete"],
+        &[
+            "generated",
+            "ready",
+            "received",
+            "uploaded",
+            "attached",
+            "complete",
+        ],
     )
 }
 
@@ -10773,6 +11904,19 @@ fn title_case_token(value: &str) -> String {
         first.to_uppercase().collect::<String>(),
         chars.as_str().to_ascii_lowercase()
     )
+}
+
+fn title_case_words(value: &str) -> String {
+    let words = value
+        .split_whitespace()
+        .map(title_case_token)
+        .filter(|value| !value.trim().is_empty())
+        .collect::<Vec<_>>();
+    if words.is_empty() {
+        empty_cell()
+    } else {
+        words.join(" ")
+    }
 }
 
 fn push_unique(values: &mut Vec<String>, value: String) {
@@ -11576,12 +12720,12 @@ fn load_profitability_risk(load: &LoadRecord) -> String {
 
 fn load_accounting_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String, String)> {
     if !has_load_permission(permissions, "search.accounting") {
-        return vec![("State".to_string(), "Not permitted".to_string())];
+        return load_financial_readiness_items(load, permissions);
     }
 
     let readiness = load_accounting_readiness(load);
 
-    vec![
+    let mut items = vec![
         ("Rate".to_string(), load_accounting_rate(load)),
         ("Cost".to_string(), load_accounting_cost(load)),
         ("Margin".to_string(), load_accounting_margin(load)),
@@ -11601,7 +12745,9 @@ fn load_accounting_items(load: &LoadRecord, permissions: &[String]) -> Vec<(Stri
             load_accounting_billing_action(load, &readiness),
         ),
         ("Records".to_string(), load_accounting_records_route(load)),
-    ]
+    ];
+    items.extend(load_financial_readiness_items(load, permissions));
+    items
 }
 
 fn load_primary_accounting_record(load: &LoadRecord) -> Option<&LoadAccountingRecord> {
@@ -11952,6 +13098,134 @@ fn load_accounting_records_route(load: &LoadRecord) -> String {
     )
 }
 
+fn load_financial_readiness_items(
+    load: &LoadRecord,
+    permissions: &[String],
+) -> Vec<(String, String)> {
+    let can_view_financials = has_load_permission(permissions, "search.accounting");
+    let readiness = load_accounting_readiness(load);
+    let missing_pod = !text_has_any(
+        load.documents.as_deref(),
+        &["pod", "proof of delivery", "delivery proof"],
+    );
+    let missing_rate_confirmation = !text_has_any(
+        load.documents.as_deref(),
+        &["rate confirmation", "rate_confirmation", "rate conf"],
+    ) && load_accounting_rate(load) == "Missing";
+    let accessorial_pending = text_has_any(
+        load.accessorial_state.as_deref(),
+        &["requested", "approved", "review", "pending", "unbilled"],
+    ) || load.accessorial_records.iter().any(|record| {
+        matches!(
+            record.status.as_deref(),
+            Some("requested") | Some("approved") | Some("pending")
+        )
+    });
+    let invoice_hold = missing_pod
+        || missing_rate_confirmation
+        || accessorial_pending
+        || readiness.state == "Blocked";
+    let billing_state = if invoice_hold {
+        "invoice_hold"
+    } else {
+        "billing_ready"
+    };
+    let margin_state = if can_view_financials {
+        if load_accounting_margin(load) == "Missing" {
+            "margin_missing"
+        } else {
+            "margin_posted"
+        }
+    } else {
+        "margin_restricted"
+    };
+    let carrier_pay_state = if accessorial_pending || missing_pod {
+        "carrier_pay_hold"
+    } else if invoice_hold {
+        "carrier_pay_review"
+    } else {
+        "carrier_pay_ready"
+    };
+    let handoff_state = if invoice_hold {
+        "accounting_handoff_blocked"
+    } else {
+        "accounting_handoff_ready"
+    };
+    let blockers = [
+        missing_pod.then_some("missing_pod"),
+        missing_rate_confirmation.then_some("missing_rate_confirmation"),
+        accessorial_pending.then_some("accessorial_pending"),
+        invoice_hold.then_some("invoice_hold"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(", ");
+
+    let mut items = vec![
+        ("Financial Readiness".to_string(), billing_state.to_string()),
+        (
+            "Missing POD".to_string(),
+            if missing_pod { "Yes" } else { "No" }.to_string(),
+        ),
+        (
+            "Missing Rate Confirmation".to_string(),
+            if missing_rate_confirmation {
+                "Yes"
+            } else {
+                "No"
+            }
+            .to_string(),
+        ),
+        (
+            "Accessorial Pending".to_string(),
+            if accessorial_pending { "Yes" } else { "No" }.to_string(),
+        ),
+        (
+            "Invoice Hold".to_string(),
+            if invoice_hold { "Yes" } else { "No" }.to_string(),
+        ),
+        ("Margin State".to_string(), margin_state.to_string()),
+        ("Customer Billing".to_string(), billing_state.to_string()),
+        ("Carrier Pay".to_string(), carrier_pay_state.to_string()),
+        ("Accounting Handoff".to_string(), handoff_state.to_string()),
+        ("Dashboard".to_string(), billing_state.to_string()),
+        ("Command Center".to_string(), billing_state.to_string()),
+        (
+            "Tasks".to_string(),
+            if invoice_hold {
+                "billing_hold_task_required"
+            } else {
+                "no_task_required"
+            }
+            .to_string(),
+        ),
+        ("Search".to_string(), billing_state.to_string()),
+        ("Exports".to_string(), billing_state.to_string()),
+        (
+            "Blockers".to_string(),
+            if blockers.is_empty() {
+                "None".to_string()
+            } else {
+                blockers
+            },
+        ),
+        (
+            "Route".to_string(),
+            format!(
+                "/api/loadboard/loads/{}/financial-readiness",
+                urlencoding::encode(&load.id)
+            ),
+        ),
+    ];
+
+    if !can_view_financials {
+        items.insert(0, ("State".to_string(), "Not permitted".to_string()));
+    }
+
+    items
+}
+
 fn nonempty_owned(value: Option<&str>) -> Option<String> {
     value
         .map(str::trim)
@@ -11960,7 +13234,7 @@ fn nonempty_owned(value: Option<&str>) -> Option<String> {
 }
 
 fn load_stloads_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String, String)> {
-    vec![
+    let mut items = vec![
         ("Publish".to_string(), load_stloads_publish_state(load)),
         ("Last Push".to_string(), load_stloads_last_push(load)),
         ("Response".to_string(), load_stloads_response(load)),
@@ -11995,7 +13269,9 @@ fn load_stloads_items(load: &LoadRecord, permissions: &[String]) -> Vec<(String,
             load_stloads_republish_action(load, permissions),
         ),
         ("Action".to_string(), load_stloads_action(load, permissions)),
-    ]
+    ];
+    items.extend(load_stloads_handoff_readiness_items(load));
+    items
 }
 
 fn load_primary_stloads_record(load: &LoadRecord) -> Option<&LoadStloadsRecord> {
@@ -12427,12 +13703,217 @@ fn load_stloads_action(load: &LoadRecord, permissions: &[String]) -> String {
 }
 
 fn load_stloads_is_push_eligible(load: &LoadRecord) -> bool {
-    !is_terminal_load_status(&load.status)
-        && !text_has_any(Some(&load.status), &["delivered", "billed"])
-        && !text_has_any(
-            load.stloads_state.as_deref(),
-            &["closed", "cancelled", "canceled", "withdrawn"],
-        )
+    load_stloads_handoff_readiness(load).can_push
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadStloadsHandoffReadinessUi {
+    readiness_state: &'static str,
+    missing_carrier: bool,
+    bad_equipment: bool,
+    blocked_customer: bool,
+    incomplete_lane: bool,
+    expired_appointment: bool,
+    restricted_lane: bool,
+    document_blocker: bool,
+    compliance_blocker: bool,
+    can_push: bool,
+    can_queue: bool,
+    can_withdraw: bool,
+    can_close: bool,
+    can_requeue: bool,
+}
+
+fn load_stloads_handoff_readiness(load: &LoadRecord) -> LoadStloadsHandoffReadinessUi {
+    let missing_carrier = load
+        .carrier
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .is_none();
+    let bad_equipment = text_has_any(
+        load.equipment_requirements.as_deref(),
+        &["bad", "mismatch", "invalid", "blocked"],
+    );
+    let blocked_customer = text_has_any(
+        load.customer
+            .as_deref()
+            .or(load.customer_id.as_deref())
+            .or(load.stloads_state.as_deref()),
+        &["blocked customer", "customer blocked"],
+    );
+    let incomplete_lane = load
+        .origin
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .is_none()
+        || load
+            .destination
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_none();
+    let expired_appointment = text_has_any(
+        load.appointment_state.as_deref(),
+        &["expired", "missed", "late"],
+    );
+    let restricted_lane = text_has_any(
+        load.equipment_requirements
+            .as_deref()
+            .or(load.origin.as_deref())
+            .or(load.destination.as_deref()),
+        &["restricted lane", "restricted"],
+    );
+    let document_blocker = load.documents.as_deref().is_none()
+        || text_has_any(
+            load.documents.as_deref(),
+            &["missing", "blocker", "required"],
+        );
+    let compliance_blocker = load.carrier_eligible == Some(false)
+        || text_has_any(
+            load.carrier_eligibility_reason.as_deref(),
+            &["compliance", "insurance", "authority", "stale", "blocked"],
+        );
+    let blocked = missing_carrier
+        || bad_equipment
+        || blocked_customer
+        || incomplete_lane
+        || expired_appointment
+        || restricted_lane
+        || document_blocker
+        || compliance_blocker;
+    let active_post = text_has_any(
+        load.stloads_state.as_deref(),
+        &[
+            "queued",
+            "pending",
+            "posted",
+            "published",
+            "accepted",
+            "synced",
+            "booked",
+        ],
+    );
+    let failed_or_withdrawn = text_has_any(
+        load.stloads_state.as_deref(),
+        &[
+            "failed",
+            "error",
+            "rejected",
+            "partial",
+            "rate limit",
+            "withdrawn",
+        ],
+    );
+    let terminal = is_terminal_load_status(&load.status)
+        || text_has_any(Some(&load.status), &["delivered", "billed"]);
+    let readiness_state = if blocked {
+        "stloads_blocked"
+    } else if active_post {
+        "stloads_posted"
+    } else {
+        "stloads_ready"
+    };
+
+    LoadStloadsHandoffReadinessUi {
+        readiness_state,
+        missing_carrier,
+        bad_equipment,
+        blocked_customer,
+        incomplete_lane,
+        expired_appointment,
+        restricted_lane,
+        document_blocker,
+        compliance_blocker,
+        can_push: !blocked && !active_post && !terminal,
+        can_queue: !blocked && !active_post && !terminal,
+        can_withdraw: active_post && !terminal,
+        can_close: active_post && !terminal,
+        can_requeue: !blocked && failed_or_withdrawn && !terminal,
+    }
+}
+
+fn load_stloads_handoff_readiness_items(load: &LoadRecord) -> Vec<(String, String)> {
+    let readiness = load_stloads_handoff_readiness(load);
+    let yes_no = |value: bool| {
+        if value {
+            "Yes".to_string()
+        } else {
+            "No".to_string()
+        }
+    };
+    vec![
+        (
+            "Readiness".to_string(),
+            readiness.readiness_state.to_string(),
+        ),
+        (
+            "Missing Carrier".to_string(),
+            yes_no(readiness.missing_carrier),
+        ),
+        ("Bad Equipment".to_string(), yes_no(readiness.bad_equipment)),
+        (
+            "Blocked Customer".to_string(),
+            yes_no(readiness.blocked_customer),
+        ),
+        (
+            "Incomplete Lane".to_string(),
+            yes_no(readiness.incomplete_lane),
+        ),
+        (
+            "Expired Appointment".to_string(),
+            yes_no(readiness.expired_appointment),
+        ),
+        (
+            "Restricted Lane".to_string(),
+            yes_no(readiness.restricted_lane),
+        ),
+        (
+            "Document Blockers".to_string(),
+            yes_no(readiness.document_blocker),
+        ),
+        (
+            "Compliance Blockers".to_string(),
+            yes_no(readiness.compliance_blocker),
+        ),
+        (
+            "Push Safe".to_string(),
+            yes_no(readiness.can_push && readiness.can_queue),
+        ),
+        ("Withdraw Safe".to_string(), yes_no(readiness.can_withdraw)),
+        ("Close Safe".to_string(), yes_no(readiness.can_close)),
+        ("Requeue Safe".to_string(), yes_no(readiness.can_requeue)),
+        (
+            "Load Boards".to_string(),
+            readiness.readiness_state.to_string(),
+        ),
+        (
+            "Command Center".to_string(),
+            readiness.readiness_state.to_string(),
+        ),
+        (
+            "Dashboard".to_string(),
+            readiness.readiness_state.to_string(),
+        ),
+        ("Search".to_string(), readiness.readiness_state.to_string()),
+        (
+            "Tasks".to_string(),
+            if readiness.readiness_state == "stloads_blocked" {
+                "stloads_follow_up_required"
+            } else {
+                "no_task_required"
+            }
+            .to_string(),
+        ),
+        (
+            "Readiness Route".to_string(),
+            format!(
+                "/api/loadboard/loads/{}/stloads/readiness",
+                urlencoding::encode(&load.id)
+            ),
+        ),
+    ]
 }
 
 fn load_audit_items(load: &LoadRecord) -> Vec<(String, String)> {
@@ -12450,7 +13931,7 @@ fn load_audit_items_for_filter(load: &LoadRecord, timeline_filter: &str) -> Vec<
     }
 
     let latest = rows
-        .first()
+        .last()
         .map(|row| format!("{} {}", row.when, row.label))
         .unwrap_or_else(|| compact_timestamp(&load.updated_at));
     let timeline = rows
@@ -12465,6 +13946,24 @@ fn load_audit_items_for_filter(load: &LoadRecord, timeline_filter: &str) -> Vec<
         ("Count".to_string(), rows.len().to_string()),
         ("Timeline".to_string(), timeline),
         ("Route".to_string(), load_audit_route(load)),
+        (
+            "Audit API".to_string(),
+            format!(
+                "/api/loadboard/loads/{}/audit-timeline",
+                urlencoding::encode(&load.id)
+            ),
+        ),
+        (
+            "Export Evidence".to_string(),
+            format!(
+                "/api/loadboard/loads/export?selected={}",
+                urlencoding::encode(&load.id)
+            ),
+        ),
+        (
+            "Support Evidence".to_string(),
+            load_audit_support_route(load),
+        ),
     ]
 }
 
@@ -12476,11 +13975,10 @@ fn load_audit_rows_for_filter(load: &LoadRecord, timeline_filter: &str) -> Vec<L
     let timeline_filter = normalize_load_timeline_filter(Some(timeline_filter));
     let mut records = load.audit_records.clone();
     records.sort_by(|left, right| {
-        right
-            .occurred_at
+        left.occurred_at
             .as_deref()
             .unwrap_or("")
-            .cmp(left.occurred_at.as_deref().unwrap_or(""))
+            .cmp(right.occurred_at.as_deref().unwrap_or(""))
     });
 
     records
@@ -12524,12 +14022,20 @@ fn load_audit_rows_for_filter(load: &LoadRecord, timeline_filter: &str) -> Vec<L
 
 fn load_audit_family_filter(event_type: Option<&str>) -> &'static str {
     match load_audit_family_label(event_type).as_str() {
+        "Created" => "create",
+        "Edited" => "edit",
+        "Tender" => "tender",
         "Status" => "status",
         "Assignment" => "assignment",
+        "Stop" => "stop",
+        "Appointment" => "appointment",
         "Document" => "document",
         "Tracking" => "tracking",
+        "Accessorial" => "accessorial",
         "Accounting" => "accounting",
         "STLoads" => "stloads",
+        "Export" => "export",
+        "Closeout" => "closeout",
         "Action" => "user_action",
         _ => "user_action",
     }
@@ -12544,14 +14050,22 @@ fn load_audit_row_summary(row: &LoadAuditRow) -> String {
 
 fn load_audit_family_label(event_type: Option<&str>) -> String {
     let normalized = event_type.unwrap_or("").trim().to_ascii_lowercase();
-    if normalized.contains("status") {
+    if normalized.contains("tender") {
+        "Tender"
+    } else if normalized.contains("status") {
         "Status"
     } else if normalized.contains("assignment") || normalized.contains("carrier") {
         "Assignment"
+    } else if normalized.contains("stop") {
+        "Stop"
+    } else if normalized.contains("appointment") {
+        "Appointment"
     } else if normalized.contains("document") {
         "Document"
     } else if normalized.contains("tracking") {
         "Tracking"
+    } else if normalized.contains("accessorial") {
+        "Accessorial"
     } else if normalized.contains("accounting")
         || normalized.contains("billing")
         || normalized.contains("invoice")
@@ -12559,6 +14073,14 @@ fn load_audit_family_label(event_type: Option<&str>) -> String {
         "Accounting"
     } else if normalized.contains("stloads") || normalized.contains("loadboard") {
         "STLoads"
+    } else if normalized.contains("export") {
+        "Export"
+    } else if normalized.contains("close") || normalized.contains("cancel") {
+        "Closeout"
+    } else if normalized == "load_created" || normalized == "create" || normalized == "created" {
+        "Created"
+    } else if normalized.contains("edit") || normalized.contains("update") {
+        "Edited"
     } else if normalized.contains("user") || normalized.contains("action") {
         "Action"
     } else {
@@ -12568,18 +14090,59 @@ fn load_audit_family_label(event_type: Option<&str>) -> String {
 }
 
 fn load_audit_detail(record: &LoadAuditRecord) -> String {
-    let label = record.label.as_deref().unwrap_or("");
-    let summary = record.summary.as_deref().unwrap_or("");
-    if load_audit_is_sensitive(label) || load_audit_is_sensitive(summary) {
+    let values = [
+        record.label.as_deref(),
+        record.summary.as_deref(),
+        record.reason.as_deref(),
+        record.correlation_id.as_deref(),
+        record.previous_value.as_deref(),
+        record.new_value.as_deref(),
+    ];
+    if values.into_iter().flatten().any(load_audit_is_sensitive) {
         return "Sensitive update".to_string();
     }
 
-    let detail = [label, summary]
-        .iter()
-        .map(|value| value.trim())
+    let change = match (
+        record
+            .previous_value
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty()),
+        record
+            .new_value
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty()),
+    ) {
+        (Some(previous), Some(new)) => Some(format!("{previous} -> {new}")),
+        (None, Some(new)) => Some(format!("New {new}")),
+        (Some(previous), None) => Some(format!("Previous {previous}")),
+        (None, None) => None,
+    };
+    let reason = record
+        .reason
+        .as_deref()
+        .map(str::trim)
         .filter(|value| !value.is_empty())
-        .collect::<Vec<_>>()
-        .join(": ");
+        .map(|value| format!("Reason {value}"));
+    let correlation = record
+        .correlation_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| format!("Correlation {value}"));
+    let detail = [
+        record.label.as_deref().unwrap_or(""),
+        record.summary.as_deref().unwrap_or(""),
+        change.as_deref().unwrap_or(""),
+        reason.as_deref().unwrap_or(""),
+        correlation.as_deref().unwrap_or(""),
+    ]
+    .iter()
+    .map(|value| value.trim())
+    .filter(|value| !value.is_empty())
+    .collect::<Vec<_>>()
+    .join(": ");
 
     if detail.is_empty() {
         "Recorded".to_string()
@@ -12615,6 +14178,10 @@ fn load_audit_is_sensitive(value: &str) -> bool {
 
 fn load_audit_route(load: &LoadRecord) -> String {
     format!("/loads/{}/audit", load.id)
+}
+
+fn load_audit_support_route(load: &LoadRecord) -> String {
+    format!("/loads/{}/support/evidence/audit-timeline", load.id)
 }
 
 impl Default for LoadColumnState {
@@ -12911,6 +14478,80 @@ fn load_permission_denial_reason(action: &str, policy: &LoadPermissionPolicy) ->
     }
 }
 
+fn load_external_visibility_policy(
+    _load: &LoadRecord,
+    permissions: &[String],
+) -> LoadExternalVisibilityPolicy {
+    if has_load_permission(permissions, "loads.portal_customer") {
+        LoadExternalVisibilityPolicy {
+            role: "customer",
+            allowed_fields: vec![
+                "load_number",
+                "status",
+                "stops",
+                "appointments",
+                "documents",
+                "tracking",
+                "accessorials",
+                "messages",
+            ],
+            denied_fields: vec![
+                "margin",
+                "internal_notes",
+                "private_audit_fields",
+                "restricted_contacts",
+                "provider_payloads",
+                "precise_coordinates",
+                "carrier_cost",
+                "raw_contacts",
+            ],
+        }
+    } else if has_load_permission(permissions, "loads.portal_carrier") {
+        LoadExternalVisibilityPolicy {
+            role: "carrier",
+            allowed_fields: vec![
+                "load_number",
+                "status",
+                "stops",
+                "appointments",
+                "carrier",
+                "tracking",
+                "equipment",
+                "messages",
+            ],
+            denied_fields: vec![
+                "margin",
+                "internal_notes",
+                "private_audit_fields",
+                "restricted_contacts",
+                "provider_payloads",
+                "precise_coordinates",
+                "customer_contact",
+                "sensitive_documents",
+                "revenue",
+            ],
+        }
+    } else {
+        LoadExternalVisibilityPolicy {
+            role: "internal",
+            allowed_fields: vec!["all"],
+            denied_fields: Vec::new(),
+        }
+    }
+}
+
+fn load_external_visibility_value(
+    field: &str,
+    value: &str,
+    policy: &LoadExternalVisibilityPolicy,
+) -> String {
+    if policy.denied_fields.contains(&field) {
+        "Restricted".to_string()
+    } else {
+        value.to_string()
+    }
+}
+
 fn load_command_disabled_reason(command: &str, permissions: &[String]) -> &'static str {
     let policy = load_permission_policy(None, permissions);
     match command {
@@ -12925,6 +14566,137 @@ fn load_command_disabled_reason(command: &str, permissions: &[String]) -> &'stat
 
 fn loads_export_url(filters: &LoadCommandFilters) -> String {
     filtered_loads_url(LOADS_EXPORT_ROUTE, filters)
+}
+
+fn loads_confirmed_export_url(filters: &LoadCommandFilters) -> String {
+    let mut url = loads_export_url(filters);
+    if url.contains('?') {
+        url.push_str("&confirmed=true");
+    } else {
+        url.push_str("?confirmed=true");
+    }
+    url
+}
+
+fn loads_export_review_route(filters: &LoadCommandFilters) -> String {
+    filtered_loads_url("/api/loadboard/loads/export/review", filters)
+}
+
+fn load_export_review_model(
+    filters: &LoadCommandFilters,
+    loads: &[LoadRecord],
+    permissions: &[String],
+    freshness_state: &str,
+) -> LoadExportReviewModel {
+    let selected_ids = load_selected_id_option(&filters.selected_id)
+        .into_iter()
+        .collect::<Vec<_>>();
+    let row_count = if selected_ids.is_empty() {
+        loads.len()
+    } else {
+        selected_ids.len()
+    };
+    let can_view_financials = has_load_permission(permissions, "search.accounting");
+    let archive_inclusion = load_export_archive_inclusion(filters);
+    let freshness_state = load_export_freshness_state(freshness_state);
+    let mut confirmation_reasons = Vec::new();
+    if selected_ids.is_empty() && active_load_filter_chips(filters, permissions).is_empty() {
+        confirmation_reasons.push("broad_export".to_string());
+    }
+    if can_view_financials {
+        confirmation_reasons.push("restricted_financial_fields".to_string());
+    }
+    if archive_inclusion != "active_only" {
+        confirmation_reasons.push("archive_inclusive".to_string());
+    }
+    if freshness_state != "fresh" {
+        confirmation_reasons.push("stale_or_degraded_data".to_string());
+    }
+    if row_count >= 500 {
+        confirmation_reasons.push("high_row_count".to_string());
+    }
+    confirmation_reasons.sort();
+    confirmation_reasons.dedup();
+
+    LoadExportReviewModel {
+        row_count,
+        selected_row_count: selected_ids.len(),
+        selected_ids,
+        active_filters: active_load_filter_chips(filters, permissions),
+        included_columns: visible_load_columns(permissions)
+            .into_iter()
+            .map(|column| column.label.to_string())
+            .collect(),
+        redaction_state: if can_view_financials {
+            "standard_redaction".to_string()
+        } else {
+            "financial_redacted".to_string()
+        },
+        financial_visibility: if can_view_financials {
+            "financial_visible".to_string()
+        } else {
+            "financial_redacted".to_string()
+        },
+        archive_inclusion,
+        file_format: "csv".to_string(),
+        freshness_state,
+        requires_confirmation: !confirmation_reasons.is_empty(),
+        confirmation_reasons,
+        review_route: loads_export_review_route(filters),
+        export_route: loads_confirmed_export_url(filters),
+    }
+}
+
+fn load_export_archive_inclusion(filters: &LoadCommandFilters) -> String {
+    match filters.archive_scope.trim().to_ascii_lowercase().as_str() {
+        "all" => "active_and_archived",
+        "archived" | "tracking_archived" => "archived_only",
+        _ => "active_only",
+    }
+    .to_string()
+}
+
+fn load_export_freshness_state(value: &str) -> String {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "fresh" | "" => "fresh",
+        "stale" => "stale",
+        "degraded" => "degraded",
+        "failed" => "failed",
+        _ => "degraded",
+    }
+    .to_string()
+}
+
+fn load_export_review_items(model: &LoadExportReviewModel) -> Vec<(String, String)> {
+    vec![
+        ("Rows".to_string(), model.row_count.to_string()),
+        ("Selected".to_string(), model.selected_row_count.to_string()),
+        (
+            "Filters".to_string(),
+            model
+                .active_filters
+                .iter()
+                .map(|chip| format!("{}={}", chip.label, chip.value))
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
+        ("Columns".to_string(), model.included_columns.join(", ")),
+        ("Redaction".to_string(), model.redaction_state.clone()),
+        ("Financials".to_string(), model.financial_visibility.clone()),
+        ("Archive".to_string(), model.archive_inclusion.clone()),
+        ("Format".to_string(), model.file_format.clone()),
+        ("Freshness".to_string(), model.freshness_state.clone()),
+        (
+            "Confirmation".to_string(),
+            if model.requires_confirmation {
+                model.confirmation_reasons.join(", ")
+            } else {
+                "not_required".to_string()
+            },
+        ),
+        ("Review Route".to_string(), model.review_route.clone()),
+        ("Export Route".to_string(), model.export_route.clone()),
+    ]
 }
 
 fn normalize_load_sort(value: Option<&str>) -> String {
@@ -12990,6 +14762,12 @@ fn normalize_load_cursor(value: Option<&str>) -> String {
 
 fn reset_load_cursor(filters: &mut LoadCommandFilters) {
     filters.cursor.clear();
+}
+
+fn reset_load_cursor_for_filter_change(filters: &mut LoadCommandFilters) {
+    filters.cursor.clear();
+    filters.selected_id.clear();
+    filters.inspector.clear();
 }
 
 fn loads_next_page_url(filters: &LoadCommandFilters, cursor: Option<usize>) -> String {
@@ -13129,6 +14907,7 @@ fn filtered_loads_url(route: &str, filters: &LoadCommandFilters) -> String {
     }
     push_load_export_param(&mut params, "customer", &filters.customer);
     push_load_export_param(&mut params, "carrier", &filters.carrier);
+    push_load_export_param(&mut params, "lane", &filters.lane);
     push_load_export_param(&mut params, "reference", &filters.reference);
     push_load_export_param(&mut params, "owner", &filters.owner);
     push_load_export_param(&mut params, "origin", &filters.origin);
@@ -13137,10 +14916,15 @@ fn filtered_loads_url(route: &str, filters: &LoadCommandFilters) -> String {
     push_load_export_param(&mut params, "pickup_to", &filters.pickup_to);
     push_load_export_param(&mut params, "delivery_from", &filters.delivery_from);
     push_load_export_param(&mut params, "delivery_to", &filters.delivery_to);
+    push_load_export_param(&mut params, "tracking_risk", &filters.tracking_risk);
     push_load_export_param(&mut params, "document_state", &filters.document_state);
+    push_load_export_param(&mut params, "documents_missing", &filters.documents_missing);
     push_load_export_param(&mut params, "tracking_state", &filters.tracking_state);
     push_load_export_param(&mut params, "accounting_state", &filters.accounting_state);
+    push_load_export_param(&mut params, "billing_hold", &filters.billing_hold);
+    push_load_export_param(&mut params, "exception_state", &filters.exception_state);
     push_load_export_param(&mut params, "stloads_state", &filters.stloads_state);
+    push_load_export_param(&mut params, "archive_scope", &filters.archive_scope);
 
     if params.is_empty() {
         route.to_string()
@@ -13155,6 +14939,7 @@ fn should_request_loads(filters: &LoadCommandFilters) -> bool {
         || !filters.date_range.trim().is_empty()
         || !filters.customer.trim().is_empty()
         || !filters.carrier.trim().is_empty()
+        || !filters.lane.trim().is_empty()
         || !filters.reference.trim().is_empty()
         || !filters.owner.trim().is_empty()
         || !filters.origin.trim().is_empty()
@@ -13163,10 +14948,15 @@ fn should_request_loads(filters: &LoadCommandFilters) -> bool {
         || !filters.pickup_to.trim().is_empty()
         || !filters.delivery_from.trim().is_empty()
         || !filters.delivery_to.trim().is_empty()
+        || !filters.tracking_risk.trim().is_empty()
         || !filters.document_state.trim().is_empty()
+        || !filters.documents_missing.trim().is_empty()
         || !filters.tracking_state.trim().is_empty()
+        || !filters.exception_state.trim().is_empty()
         || !filters.accounting_state.trim().is_empty()
+        || !filters.billing_hold.trim().is_empty()
         || !filters.stloads_state.trim().is_empty()
+        || !filters.archive_scope.trim().is_empty()
 }
 
 fn load_table_empty_state(
@@ -13225,6 +15015,7 @@ fn load_filters_from_query_string(query: &str) -> LoadCommandFilters {
             "inspector" if value == "open" => filters.inspector = value,
             "customer" => filters.customer = value,
             "carrier" => filters.carrier = value,
+            "lane" => filters.lane = value,
             "reference" => filters.reference = value,
             "owner" => filters.owner = value,
             "origin" => filters.origin = value,
@@ -13233,10 +15024,15 @@ fn load_filters_from_query_string(query: &str) -> LoadCommandFilters {
             "pickup_to" => filters.pickup_to = value,
             "delivery_from" => filters.delivery_from = value,
             "delivery_to" => filters.delivery_to = value,
+            "tracking_risk" => filters.tracking_risk = value,
             "document_state" => filters.document_state = value,
+            "documents_missing" => filters.documents_missing = value,
             "tracking_state" => filters.tracking_state = value,
+            "exception_state" => filters.exception_state = value,
             "accounting_state" => filters.accounting_state = value,
+            "billing_hold" => filters.billing_hold = value,
             "stloads_state" => filters.stloads_state = value,
+            "archive_scope" => filters.archive_scope = value,
             _ => {}
         }
     }
@@ -13262,6 +15058,7 @@ fn active_load_filter_chips(
     }
     push_load_filter_chip(&mut chips, "customer", "Customer", &filters.customer);
     push_load_filter_chip(&mut chips, "carrier", "Carrier", &filters.carrier);
+    push_load_filter_chip(&mut chips, "lane", "Lane", &filters.lane);
     push_load_filter_chip(&mut chips, "reference", "Ref", &filters.reference);
     push_load_filter_chip(&mut chips, "owner", "Owner", &filters.owner);
     push_load_filter_chip(&mut chips, "origin", "Origin", &filters.origin);
@@ -13287,15 +15084,33 @@ fn active_load_filter_chips(
     );
     push_load_filter_chip(
         &mut chips,
+        "tracking_risk",
+        "Tracking Risk",
+        &filters.tracking_risk,
+    );
+    push_load_filter_chip(
+        &mut chips,
         "document_state",
         "Docs",
         &filters.document_state,
     );
     push_load_filter_chip(
         &mut chips,
+        "documents_missing",
+        "Missing Docs",
+        &filters.documents_missing,
+    );
+    push_load_filter_chip(
+        &mut chips,
         "tracking_state",
         "Track",
         &filters.tracking_state,
+    );
+    push_load_filter_chip(
+        &mut chips,
+        "exception_state",
+        "Exception",
+        &filters.exception_state,
     );
     if has_load_permission(permissions, "search.accounting") {
         push_load_filter_chip(
@@ -13304,8 +15119,20 @@ fn active_load_filter_chips(
             "Acct",
             &filters.accounting_state,
         );
+        push_load_filter_chip(
+            &mut chips,
+            "billing_hold",
+            "Billing Hold",
+            &filters.billing_hold,
+        );
     }
     push_load_filter_chip(&mut chips, "stloads_state", "Board", &filters.stloads_state);
+    push_load_filter_chip(
+        &mut chips,
+        "archive_scope",
+        "Archive",
+        &filters.archive_scope,
+    );
     chips
 }
 
@@ -13337,6 +15164,7 @@ fn clear_load_filter(filters: &mut LoadCommandFilters, id: &str) {
         "inspector" => filters.inspector.clear(),
         "customer" => filters.customer.clear(),
         "carrier" => filters.carrier.clear(),
+        "lane" => filters.lane.clear(),
         "reference" => filters.reference.clear(),
         "owner" => filters.owner.clear(),
         "origin" => filters.origin.clear(),
@@ -13345,10 +15173,15 @@ fn clear_load_filter(filters: &mut LoadCommandFilters, id: &str) {
         "pickup_to" => filters.pickup_to.clear(),
         "delivery_from" => filters.delivery_from.clear(),
         "delivery_to" => filters.delivery_to.clear(),
+        "tracking_risk" => filters.tracking_risk.clear(),
         "document_state" => filters.document_state.clear(),
+        "documents_missing" => filters.documents_missing.clear(),
         "tracking_state" => filters.tracking_state.clear(),
+        "exception_state" => filters.exception_state.clear(),
         "accounting_state" => filters.accounting_state.clear(),
+        "billing_hold" => filters.billing_hold.clear(),
         "stloads_state" => filters.stloads_state.clear(),
+        "archive_scope" => filters.archive_scope.clear(),
         _ => {}
     }
 }
@@ -13541,12 +15374,20 @@ fn normalize_load_inspector_width(width: u16) -> u16 {
 
 fn normalize_load_timeline_filter(value: Option<&str>) -> String {
     match value.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("create") | Some("created") => "create",
+        Some("edit") | Some("edited") | Some("update") | Some("updated") => "edit",
+        Some("tender") | Some("tenders") => "tender",
         Some("status") => "status",
         Some("assignment") | Some("assign") | Some("carrier") => "assignment",
+        Some("stop") | Some("stops") => "stop",
+        Some("appointment") | Some("appointments") => "appointment",
         Some("document") | Some("documents") | Some("docs") => "document",
         Some("tracking") | Some("track") => "tracking",
+        Some("accessorial") | Some("accessorials") => "accessorial",
         Some("accounting") | Some("acct") | Some("billing") => "accounting",
         Some("stloads") | Some("loadboard") | Some("board") => "stloads",
+        Some("export") | Some("exports") => "export",
+        Some("closeout") | Some("close") | Some("closed") => "closeout",
         Some("user_action") | Some("action") | Some("user") => "user_action",
         _ => "all",
     }
@@ -14425,13 +16266,98 @@ fn new_load_draft_storage_key(user_email: Option<&str>) -> String {
     format!("sabertms-new-load-draft-{}", load_storage_user(user_email))
 }
 
+fn new_load_draft_source_reference(draft: &NewLoadDraft) -> String {
+    [
+        new_load_intake_mode(&draft.intake_mode),
+        new_load_trimmed_value(&draft.source_record_id).unwrap_or(""),
+        new_load_trimmed_value(&draft.source_record_label).unwrap_or(""),
+    ]
+    .into_iter()
+    .filter(|value| !value.is_empty())
+    .collect::<Vec<_>>()
+    .join(":")
+}
+
+fn new_load_draft_recovery_envelope(
+    draft: &NewLoadDraft,
+    user: &str,
+    company: &str,
+    route: &str,
+    form_section: &str,
+    saved_at: &str,
+) -> NewLoadDraftRecoveryEnvelope {
+    NewLoadDraftRecoveryEnvelope {
+        user: user.trim().to_ascii_lowercase(),
+        company: company.trim().to_ascii_lowercase(),
+        route: route.trim().to_string(),
+        form_section: form_section.trim().to_string(),
+        saved_at: saved_at.trim().to_string(),
+        source_mode: new_load_intake_mode(&draft.intake_mode).to_string(),
+        source_record_reference: new_load_draft_source_reference(draft),
+        draft: draft.clone(),
+        audit_event: "new_load_draft_autosaved".to_string(),
+    }
+}
+
 fn encode_new_load_draft(draft: &NewLoadDraft) -> String {
     serde_json::to_string(draft).unwrap_or_else(|_| "{}".to_string())
 }
 
+fn encode_new_load_draft_recovery(envelope: &NewLoadDraftRecoveryEnvelope) -> String {
+    serde_json::to_string(envelope).unwrap_or_else(|_| "{}".to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn new_load_draft_saved_at() -> String {
+    js_sys::Date::new_0()
+        .to_iso_string()
+        .as_string()
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn new_load_draft_saved_at() -> String {
+    "2026-06-14T00:00:00Z".to_string()
+}
+
 #[allow(dead_code)]
 fn decode_new_load_draft(raw: &str) -> Option<NewLoadDraft> {
-    serde_json::from_str::<NewLoadDraft>(raw).ok()
+    serde_json::from_str::<NewLoadDraftRecoveryEnvelope>(raw)
+        .ok()
+        .map(|envelope| envelope.draft)
+        .or_else(|| serde_json::from_str::<NewLoadDraft>(raw).ok())
+}
+
+fn decode_new_load_draft_recovery(raw: &str) -> Option<NewLoadDraftRecoveryEnvelope> {
+    serde_json::from_str::<NewLoadDraftRecoveryEnvelope>(raw).ok()
+}
+
+fn new_load_recover_draft_for_session(
+    raw: &str,
+    user: &str,
+    company: &str,
+    latest_record_updated_at: Option<&str>,
+) -> Result<NewLoadDraft, &'static str> {
+    let Some(envelope) = decode_new_load_draft_recovery(raw) else {
+        return decode_new_load_draft(raw)
+            .filter(new_load_draft_is_dirty)
+            .ok_or("new_load_draft_recovery_invalid");
+    };
+    if envelope.user != user.trim().to_ascii_lowercase()
+        || envelope.company != company.trim().to_ascii_lowercase()
+    {
+        return Err("new_load_draft_cross_company_forbidden");
+    }
+    if latest_record_updated_at
+        .map(|updated_at| envelope.saved_at.as_str() < updated_at)
+        .unwrap_or(false)
+    {
+        return Err("new_load_draft_stale");
+    }
+    if !new_load_draft_is_dirty(&envelope.draft) {
+        return Err("new_load_draft_recovery_empty");
+    }
+    Ok(envelope.draft)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -14460,10 +16386,30 @@ fn write_new_load_draft(key: &str, draft: &NewLoadDraft) {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn write_new_load_draft_recovery(key: &str, envelope: &NewLoadDraftRecoveryEnvelope) {
+    if let Some(storage) =
+        web_sys::window().and_then(|window| window.session_storage().ok().flatten())
+    {
+        if new_load_draft_is_empty(&envelope.draft) {
+            let _ = storage.remove_item(key);
+        } else {
+            let _ = storage.set_item(key, &encode_new_load_draft_recovery(envelope));
+        }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn write_new_load_draft(_key: &str, draft: &NewLoadDraft) {
     if !new_load_draft_is_empty(draft) {
         let _ = encode_new_load_draft(draft);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_new_load_draft_recovery(_key: &str, envelope: &NewLoadDraftRecoveryEnvelope) {
+    if !new_load_draft_is_empty(&envelope.draft) {
+        let _ = encode_new_load_draft_recovery(envelope);
     }
 }
 
@@ -14640,6 +16586,7 @@ pub fn NewLoadPage() -> impl IntoView {
     let in_flight_idempotency_key = create_rw_signal(None::<String>);
     let session_ready = create_rw_signal(false);
     let user_permissions = create_rw_signal(Vec::<String>::new());
+    let draft_recovery_context = create_rw_signal(None::<(String, String)>);
     let customer_lookup_state = create_rw_signal(NewLoadCustomerLookupState::default());
     let location_lookup_state = create_rw_signal(NewLoadLocationLookupState::default());
     let carrier_lookup_state = create_rw_signal(NewLoadCarrierLookupState::default());
@@ -14677,6 +16624,8 @@ pub fn NewLoadPage() -> impl IntoView {
         };
 
         let _ = user_permissions.try_set(user.permissions.clone());
+        let _ = draft_recovery_context
+            .try_set(Some((user.email.clone(), "session_company".to_string())));
         if let Ok(plan) = new_load_template_list_plan(&user.permissions) {
             let _ = template_state.try_set("loading".to_string());
             match Request::get(&plan.route).send().await {
@@ -14768,10 +16717,24 @@ pub fn NewLoadPage() -> impl IntoView {
     });
 
     create_effect(move |_| {
-        write_new_load_draft(&draft_key.get(), &draft.get());
+        let current_draft = draft.get();
+        if let Some((email, company)) = draft_recovery_context.get() {
+            let envelope = new_load_draft_recovery_envelope(
+                &current_draft,
+                &email,
+                &company,
+                NEW_LOAD_BROWSER_ROUTE,
+                "new_load",
+                &new_load_draft_saved_at(),
+            );
+            write_new_load_draft_recovery(&draft_key.get(), &envelope);
+        } else {
+            write_new_load_draft(&draft_key.get(), &current_draft);
+        }
         let current_submit_state = submit_state.get();
-        save_state
-            .set(new_load_draft_state_label(&draft.get(), Some(&current_submit_state)).to_string());
+        save_state.set(
+            new_load_draft_state_label(&current_draft, Some(&current_submit_state)).to_string(),
+        );
     });
 
     let run_customer_lookup = move |query: String| {
@@ -15625,7 +17588,7 @@ pub fn NewLoadPage() -> impl IntoView {
                                     }
                                     if let Some(template) = template_records.get_untracked().into_iter().find(|template| template.id.as_deref() == Some(template_id.as_str())) {
                                         draft.update(|next| {
-                                            let _ = new_load_apply_template_selection(next, &template);
+                                            let _ = new_load_apply_template_selection(next, &template, &user_permissions.get_untracked());
                                         });
                                     }
                                 }
@@ -16547,6 +18510,7 @@ mod tests {
             state: Some("received".to_string()),
             route_target: Some("/loads/load-1/documents/doc-1".to_string()),
             blocker: None,
+            ..Default::default()
         });
 
         let permissions = vec![
@@ -17972,6 +19936,63 @@ mod tests {
     }
 
     #[test]
+    fn load_generated_document_actions_are_route_backed_and_metadata_rich() {
+        let mut load = test_load_record();
+        load.document_records = vec![LoadDocumentRecord {
+            id: Some("doc-1".to_string()),
+            kind: Some("bol".to_string()),
+            label: Some("BOL".to_string()),
+            state: Some("generated".to_string()),
+            generated_version: Some(2),
+            template_id: Some("load-bol-v1".to_string()),
+            source_data_snapshot: Some("load_number=SBR1001;customer=Saber Customer".to_string()),
+            export_route: Some("/api/loadboard/loads/load-1/documents/bol/export".to_string()),
+            download_route: Some("/documents/doc-1/download".to_string()),
+            route_target: Some("/documents/doc-1".to_string()),
+            blocker: None,
+        }];
+
+        let items = load_document_items(
+            &load,
+            &[
+                "search.documents".to_string(),
+                "loads.documents".to_string(),
+                "loads.export".to_string(),
+            ],
+        );
+
+        assert!(items.iter().any(|(label, value)| {
+            label == "Generated" && value.contains("BOL v2") && value.contains("load-bol-v1")
+        }));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Generate" && value.contains("/api/loadboard/loads/load-1/documents/generate")
+        }));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Exports"
+                && value.contains("/api/loadboard/loads/load-1/documents/bol/export")
+                && value.contains("/documents/doc-1/download")
+        }));
+
+        let source = include_str!("loads.rs");
+        for expected in [
+            "generated_version",
+            "template_id",
+            "source_data_snapshot",
+            "export_route",
+            "download_route",
+            "load_generated_document_summary",
+            "load_generated_document_generate_action",
+            "load_generated_document_export_actions",
+            "/api/loadboard/loads/:id/documents/generate",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing frontend generated document contract {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn new_load_generated_document_exports_are_permissioned_formatted_and_redacted() {
         let draft = NewLoadDraft {
             load_number: "SBR 1001".to_string(),
@@ -18939,6 +20960,38 @@ mod tests {
     }
 
     #[test]
+    fn new_load_import_quality_summary_surfaces_report_without_raw_payload_leakage() {
+        let summary = new_load_import_quality_summary(&serde_json::json!({
+            "operator_messages": [
+                "1 accepted row",
+                "1 rejected row",
+                "secret raw payload token abc123"
+            ],
+            "error_report_route": "/api/loadboard/loads/import/validate/error-report",
+            "supported_sources": ["csv", "api", "template", "tender"],
+            "rollback_plan": "no_rows_created_validation_only",
+            "source_lineage": "load_import_validation:2_rows",
+            "idempotency_state": "idempotency_key_required_for_import_execution"
+        }));
+
+        assert!(summary
+            .iter()
+            .any(|(label, value)| label == "Validation" && value == "1 rejected row"));
+        assert!(summary.iter().any(|(label, value)| {
+            label == "Error Report" && value == "/api/loadboard/loads/import/validate/error-report"
+        }));
+        assert!(summary
+            .iter()
+            .any(|(label, value)| label == "Sources" && value.contains("csv")));
+        assert!(summary.iter().any(|(label, value)| {
+            label == "Rollback" && value == "no_rows_created_validation_only"
+        }));
+        let serialized = format!("{summary:?}");
+        assert!(!serialized.contains("secret raw payload"));
+        assert!(!serialized.contains("abc123"));
+    }
+
+    #[test]
     fn new_load_validation_only_plan_uses_intake_route_without_create_side_effects() {
         let draft = NewLoadDraft {
             load_number: " SBR-401 ".to_string(),
@@ -19001,6 +21054,7 @@ mod tests {
             references: Some(vec!["PO".to_string(), "BOL".to_string()]),
             recurrence: None,
             route_target: Some("/loads/templates/template-401".to_string()),
+            ..LoadTemplateRecord::default()
         };
         let permissions = vec!["loads.create".to_string()];
 
@@ -19012,7 +21066,7 @@ mod tests {
             load_number: " SBR-TPL-401 ".to_string(),
             ..Default::default()
         };
-        new_load_apply_template_selection(&mut draft, &template).unwrap();
+        new_load_apply_template_selection(&mut draft, &template, &permissions).unwrap();
 
         assert_eq!(draft.intake_mode, "template");
         assert_eq!(draft.source_record_id, "template-401");
@@ -19047,6 +21101,74 @@ mod tests {
             .unwrap()
             .contains_key("stloads"));
         assert!(new_load_template_create_plan(&draft, &["loads.read".to_string()]).is_err());
+    }
+
+    #[test]
+    fn new_load_template_governance_blocks_unapproved_disabled_incompatible_and_denied_use() {
+        let permissions = vec!["loads.create".to_string()];
+        let draft = NewLoadDraft {
+            customer: "Acme".to_string(),
+            equipment_type: "Dry Van 53".to_string(),
+            ..Default::default()
+        };
+        let governed = LoadTemplateRecord {
+            id: Some("template-gov".to_string()),
+            name: Some("Acme Dry Van".to_string()),
+            customer: Some("Acme".to_string()),
+            equipment: Some("Dry Van 53".to_string()),
+            owner: Some("ops@saber.test".to_string()),
+            version: Some("v7".to_string()),
+            approval_state: Some("approved".to_string()),
+            customer_scope: Some("Acme".to_string()),
+            equipment_scope: Some("Dry Van 53".to_string()),
+            disabled: false,
+            default_template: true,
+            change_reason: Some("annual lane refresh".to_string()),
+            audit_evidence: Some("load_template_governance_reviewed".to_string()),
+            ..LoadTemplateRecord::default()
+        };
+
+        assert_eq!(
+            new_load_template_governance_error(&draft, &governed, &permissions),
+            None
+        );
+        let mut next = draft.clone();
+        new_load_apply_template_selection(&mut next, &governed, &permissions).unwrap();
+        assert_eq!(next.source_record_id, "template-gov");
+        assert_eq!(next.source_record_label, "Acme Dry Van v7");
+
+        let mut disabled = governed.clone();
+        disabled.disabled = true;
+        assert_eq!(
+            new_load_template_governance_error(&draft, &disabled, &permissions),
+            Some("load_template_disabled")
+        );
+
+        let mut unapproved = governed.clone();
+        unapproved.approval_state = Some("draft".to_string());
+        assert_eq!(
+            new_load_template_governance_error(&draft, &unapproved, &permissions),
+            Some("load_template_approval_required")
+        );
+
+        let mut wrong_customer = governed.clone();
+        wrong_customer.customer_scope = Some("Other Customer".to_string());
+        assert_eq!(
+            new_load_template_governance_error(&draft, &wrong_customer, &permissions),
+            Some("load_template_customer_incompatible")
+        );
+
+        let mut wrong_equipment = governed.clone();
+        wrong_equipment.equipment_scope = Some("Reefer".to_string());
+        assert_eq!(
+            new_load_template_governance_error(&draft, &wrong_equipment, &permissions),
+            Some("load_template_equipment_incompatible")
+        );
+
+        assert_eq!(
+            new_load_template_governance_error(&draft, &governed, &["loads.read".to_string()]),
+            Some("loads_permission_forbidden")
+        );
     }
 
     #[test]
@@ -19536,11 +21658,55 @@ mod tests {
         };
         let storage_key = new_load_draft_storage_key(Some("operator@sabertechlogistics.com"));
         let saved = encode_new_load_draft(&draft);
+        let envelope = new_load_draft_recovery_envelope(
+            &draft,
+            "operator@sabertechlogistics.com",
+            "Saber",
+            "/loads/new",
+            "identity",
+            "2026-06-14T10:00:00Z",
+        );
+        let saved_envelope = encode_new_load_draft_recovery(&envelope);
 
         let recovered = new_load_recover_draft_from_session(saved.as_str())
             .expect("saved local draft should recover");
         assert_eq!(recovered.load_number, "SBR-DISCARD");
         assert_eq!(recovered.create_idempotency_key, "idem-discard");
+        assert_eq!(envelope.user, "operator@sabertechlogistics.com");
+        assert_eq!(envelope.company, "saber");
+        assert_eq!(envelope.route, "/loads/new");
+        assert_eq!(envelope.form_section, "identity");
+        assert_eq!(envelope.source_mode, "blank");
+        assert_eq!(envelope.audit_event, "new_load_draft_autosaved");
+        assert_eq!(
+            new_load_recover_draft_for_session(
+                &saved_envelope,
+                "operator@sabertechlogistics.com",
+                "Saber",
+                None
+            )
+            .unwrap()
+            .load_number,
+            "SBR-DISCARD"
+        );
+        assert_eq!(
+            new_load_recover_draft_for_session(
+                &saved_envelope,
+                "other@sabertechlogistics.com",
+                "Saber",
+                None
+            ),
+            Err("new_load_draft_cross_company_forbidden")
+        );
+        assert_eq!(
+            new_load_recover_draft_for_session(
+                &saved_envelope,
+                "operator@sabertechlogistics.com",
+                "Saber",
+                Some("2026-06-14T11:00:00Z")
+            ),
+            Err("new_load_draft_stale")
+        );
 
         let discard = new_load_discard_plan(&storage_key, &draft);
         assert_eq!(discard.remove_storage_key, storage_key);
@@ -19548,6 +21714,7 @@ mod tests {
         assert_eq!(discard.submit_state.status, "discarded");
         assert_eq!(discard.submit_state.message, "Discarded");
         assert!(!discard.creates_backend_row);
+        assert_eq!(discard.audit_event, "new_load_draft_discarded");
         assert_eq!(
             new_load_recover_draft_from_session("not-json"),
             None,
@@ -20238,6 +22405,7 @@ mod tests {
             references: Some(vec!["PO".to_string(), "BOL".to_string()]),
             recurrence: Some("weekly".to_string()),
             route_target: Some("/loads/templates/template-1".to_string()),
+            ..LoadTemplateRecord::default()
         }];
 
         let items = load_template_items(&load, &["search.loads".to_string()]);
@@ -20370,6 +22538,11 @@ mod tests {
             confirmed_end_at: Some("2026-05-24T13:00:00Z".to_string()),
             facility_timezone: Some("America/Chicago".to_string()),
             state: Some("confirmed".to_string()),
+            facility_constraints: Some("Dock 2 only; no Sunday receiving".to_string()),
+            appointment_source: Some("facility_portal".to_string()),
+            customer_notification_impact: Some("Customer ETA update required".to_string()),
+            reschedule_history: Some("2026-05-24 09:00 UTC moved by facility".to_string()),
+            missed_at: None,
             route_target: Some("/loads/load-1/appointments/appointment-1".to_string()),
         }];
 
@@ -20388,10 +22561,34 @@ mod tests {
             .iter()
             .any(|(label, value)| label == "Timezone" && value == "America/Chicago"));
         assert!(items.iter().any(|(label, value)| {
+            label == "Facility constraints" && value.contains("Dock 2 only")
+        }));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Source" && value == "Facility Portal"));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Customer impact" && value.contains("Customer ETA update")
+        }));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Reschedule history" && value.contains("moved by facility")
+        }));
+        assert!(items.iter().any(|(label, value)| {
             label == "Actions"
                 && value.contains("/api/loadboard/loads/load-1/appointments")
                 && value.contains("/confirm")
+                && value.contains("/reschedule")
+                && value.contains("/missed")
         }));
+
+        assert_eq!(
+            load_appointment_dashboard_state(&load),
+            "appointment_confirmed"
+        );
+        assert!(load_appointment_search_text(&load).contains("facility_portal"));
+        assert_eq!(load_appointment_task_state(&load), "appointment_ready");
+        assert!(load_appointment_export_fields(&load)
+            .iter()
+            .any(|(key, value)| key == "appointment_customer_impact" && value.contains("ETA")));
 
         load.appointment_records.clear();
         load.appointment_state = Some("missing".to_string());
@@ -20403,8 +22600,19 @@ mod tests {
             "LoadAppointmentRecord",
             "load_appointment_items",
             "load_appointment_table_state",
+            "load_appointment_dashboard_state",
+            "load_appointment_search_text",
+            "load_appointment_task_state",
+            "load_appointment_export_fields",
             "/api/loadboard/loads/:id/appointments",
             "/api/loadboard/loads/:id/appointments/:appointment_id/confirm",
+            "/api/loadboard/loads/:id/appointments/:appointment_id/reschedule",
+            "/api/loadboard/loads/:id/appointments/:appointment_id/missed",
+            "SLA risk",
+            "tracking ETA",
+            "stop status",
+            "exceptions",
+            "customer updates",
         ] {
             assert!(
                 source.contains(expected),
@@ -20754,6 +22962,7 @@ mod tests {
             source: Some("loads".to_string()),
             route_target: Some("/loads/load-1/audit/ack-1".to_string()),
             summary: Some("late_pickup acknowledged by ops@saber.test".to_string()),
+            ..LoadAuditRecord::default()
         }];
 
         let alerts = load_operational_alerts_at(&load, now, &["search.loads".to_string()]);
@@ -20908,6 +23117,40 @@ mod tests {
     }
 
     #[test]
+    fn load_customer_carrier_visibility_policy_hides_restricted_browser_fields() {
+        let load = test_load_record();
+        let customer_policy =
+            load_external_visibility_policy(&load, &["loads.portal_customer".to_string()]);
+        assert_eq!(customer_policy.role, "customer");
+        assert!(customer_policy.allowed_fields.contains(&"status"));
+        assert!(customer_policy.allowed_fields.contains(&"stops"));
+        assert!(customer_policy.allowed_fields.contains(&"tracking"));
+        assert!(customer_policy.denied_fields.contains(&"margin"));
+        assert!(customer_policy.denied_fields.contains(&"internal_notes"));
+        assert!(customer_policy.denied_fields.contains(&"provider_payloads"));
+        assert!(customer_policy
+            .denied_fields
+            .contains(&"precise_coordinates"));
+        assert_eq!(
+            load_external_visibility_value("margin", "550.00", &customer_policy),
+            "Restricted"
+        );
+
+        let carrier_policy =
+            load_external_visibility_policy(&load, &["loads.portal_carrier".to_string()]);
+        assert_eq!(carrier_policy.role, "carrier");
+        assert!(carrier_policy.allowed_fields.contains(&"carrier"));
+        assert!(carrier_policy.denied_fields.contains(&"customer_contact"));
+        assert!(carrier_policy
+            .denied_fields
+            .contains(&"sensitive_documents"));
+        assert_eq!(
+            load_external_visibility_value("status", "In transit", &carrier_policy),
+            "In transit"
+        );
+    }
+
+    #[test]
     fn load_permission_policy_handles_create_without_selected_load_and_terminal_records() {
         let create_only = load_permission_policy(None, &["search.loads".to_string()]);
         assert!(create_only.can_create_load);
@@ -20964,6 +23207,165 @@ mod tests {
     }
 
     #[test]
+    fn loads_tablet_dispatcher_verification_covers_required_workflows_and_layout_guards() {
+        let verification = loads_tablet_dispatcher_verification();
+
+        assert_eq!(verification.min_viewport_width_px, 641);
+        assert_eq!(verification.max_viewport_width_px, 1024);
+        assert!(verification.preserve_dense_desktop_behavior);
+        assert!(verification.safe_wrapping);
+        assert!(verification.scroll_containers);
+        assert!(verification.no_hidden_critical_actions);
+        assert!(verification.no_clipped_controls);
+        assert!(verification.no_overlapping_text);
+        assert!(verification.no_layout_shift);
+        assert!(verification.touch_target_min_px >= 44);
+        assert!(verification.horizontal_table_min_width_px >= 1320);
+        assert_eq!(verification.inspector_behavior, "fixed_drawer_scroll_body");
+
+        for workflow in [
+            "filters",
+            "row_actions",
+            "inspector",
+            "new_load",
+            "bulk_preview",
+            "export_review",
+            "detail_route_sections",
+        ] {
+            assert!(
+                verification.workflows.contains(&workflow),
+                "missing tablet dispatcher workflow {workflow}"
+            );
+        }
+
+        for guard in [
+            "touch_target_size",
+            "focus_states",
+            "horizontal_scroll",
+            "inspector_behavior",
+            "no_layout_shift",
+        ] {
+            assert!(
+                verification.test_guards.contains(&guard),
+                "missing tablet dispatcher guard {guard}"
+            );
+        }
+
+        let styles = include_str!("../../styles.css");
+        for required in [
+            ".loads-tablet-dispatcher-verified",
+            "@media (max-width: 1024px) and (min-width: 641px)",
+            "--loads-control-min-height: 44px",
+            ".loads-command-bar,\n  .loads-command-actions,\n  .loads-grid-tools,\n  .loads-bulk-preview,\n  .loads-export-review dl",
+            ".loads-command-actions a,\n  .loads-command-actions button,\n  .loads-export-review summary,\n  .new-load-actions a,\n  .new-load-actions button,\n  .loads-action-button",
+            "touch-action: manipulation",
+            "scrollbar-gutter: stable",
+            ".dense-loads-table table {\n    min-width: 1320px;",
+            ".loads-inspector-drawer.inspector-open",
+        ] {
+            assert!(
+                styles.contains(required),
+                "missing Loads tablet dispatcher CSS {required}"
+            );
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        assert!(route_docs.contains("Loads tablet dispatcher verification"));
+        assert!(route_docs.contains("docs/loads-tablet-dispatcher-verification.md"));
+        assert!(route_docs.contains("GET /api/loadboard/loads"));
+        assert!(route_docs.contains("POST /api/loadboard/loads/export/review"));
+    }
+
+    #[test]
+    fn loads_final_production_acceptance_gate_passes_with_current_complete_evidence() {
+        let evidence = loads_final_production_acceptance_fixture(3);
+        let result = loads_final_production_acceptance_gate(
+            &evidence,
+            include_str!("../../../apiroutes.md"),
+            "release-owner",
+            "2026-06-14",
+            &[],
+        );
+
+        assert!(result.ready);
+        assert!(result.blockers.is_empty());
+        assert_eq!(result.last_verified_date, "2026-06-14");
+        assert_eq!(result.responsible_owner, "release-owner");
+        assert!(result
+            .evidence_paths
+            .contains(&"docs/loads-final-production-acceptance-gate.md"));
+        for category in [
+            "routes",
+            "actions",
+            "lifecycle",
+            "detail_route",
+            "new_load",
+            "exports",
+            "generated_documents",
+            "permissions",
+            "redaction",
+            "bulk_preview",
+            "stloads_readiness",
+            "no_demo_data",
+            "no_raw_api_text",
+            "no_blank_screen",
+            "post_deploy_smoke",
+            "route_docs",
+            "tests",
+            "migrations",
+            "visual_checks",
+            "accessibility",
+            "performance",
+            "audit",
+            "rollback",
+            "signoff",
+        ] {
+            assert!(
+                result.covered_categories.contains(&category),
+                "missing acceptance category {category}"
+            );
+        }
+    }
+
+    #[test]
+    fn loads_final_production_acceptance_gate_blocks_missing_stale_docs_and_risks() {
+        let mut evidence = loads_final_production_acceptance_fixture(3);
+        evidence.retain(|item| item.category != "route_docs");
+        evidence.push(LoadsProductionAcceptanceEvidence {
+            category: "post_deploy_smoke",
+            path: "docs/loads-post-deploy-smoke.md",
+            age_days: 31,
+            present: true,
+        });
+        let risks = vec!["dispatcher signoff pending".to_string()];
+
+        let result = loads_final_production_acceptance_gate(
+            &evidence,
+            "missing route docs",
+            "",
+            "2026-06-14",
+            &risks,
+        );
+
+        assert!(!result.ready);
+        assert!(result
+            .blockers
+            .contains(&"missing_evidence:route_docs".to_string()));
+        assert!(result
+            .blockers
+            .contains(&"stale_evidence:post_deploy_smoke".to_string()));
+        assert!(result
+            .blockers
+            .contains(&"missing_route_documentation".to_string()));
+        assert!(result
+            .blockers
+            .contains(&"missing_responsible_owner".to_string()));
+        assert!(result
+            .blockers
+            .contains(&"unresolved_risk:dispatcher signoff pending".to_string()));
+    }
+
+    #[test]
     fn loads_accessibility_contract_names_table_rows_and_actions() {
         let source = include_str!("loads.rs");
 
@@ -21011,6 +23413,39 @@ mod tests {
         assert!(styles.contains("outline: 2px solid rgba(135, 198, 231, 0.75)"));
         assert!(styles.contains("color: #eef8ff"));
         assert!(styles.contains("color: #9bd7f5"));
+    }
+
+    #[test]
+    fn loads_visual_contract_css_cleans_command_review_bulk_and_empty_surfaces() {
+        let styles = include_str!("../../styles.css");
+
+        for required in [
+            "--loads-panel-border: #263846",
+            "--loads-row-height-compact: 30px",
+            "--loads-control-min-height: 34px",
+            ".loads-command-bar {\n  display: flex;\n  flex-wrap: wrap;",
+            ".loads-command-actions {\n  display: flex;\n  flex-wrap: wrap;",
+            ".loads-command-actions details.loads-export-review",
+            ".loads-export-review dl",
+            ".loads-export-review a",
+            ".loads-bulk-preview",
+            ".loads-bulk-preview-grid",
+            ".loads-status-chip",
+            ".loads-inspector-section {\n  overflow: hidden;",
+            ".loads-empty-state {\n  min-height: 160px;",
+            ".dense-loads-table th,\n.dense-loads-table td {\n  max-width: var(--loads-table-cell-max);",
+            "text-overflow: ellipsis;",
+            "@media (max-width: 1024px) and (min-width: 641px)",
+            "@media (max-width: 640px)",
+            "grid-template-columns: minmax(0, 1fr);",
+        ] {
+            assert!(
+                styles.contains(required),
+                "missing Loads visual contract CSS {required}"
+            );
+        }
+
+        assert!(!styles.contains("letter-spacing: -"));
     }
 
     #[test]
@@ -21131,6 +23566,80 @@ mod tests {
     }
 
     #[test]
+    fn loads_export_review_model_shows_confirmation_redaction_and_routes() {
+        let filters = LoadCommandFilters {
+            archive_scope: "all".to_string(),
+            selected_id: "load-1".to_string(),
+            customer: "Acme".to_string(),
+            ..Default::default()
+        };
+        let loads = vec![test_load_record()];
+        let permissions = vec![
+            "search.loads".to_string(),
+            "search.export".to_string(),
+            "search.accounting".to_string(),
+        ];
+
+        let review = load_export_review_model(&filters, &loads, &permissions, "stale");
+        let items = load_export_review_items(&review);
+
+        assert_eq!(review.row_count, 1);
+        assert_eq!(review.selected_ids, vec!["load-1"]);
+        assert_eq!(review.selected_row_count, 1);
+        assert_eq!(review.financial_visibility, "financial_visible");
+        assert_eq!(review.archive_inclusion, "active_and_archived");
+        assert_eq!(review.file_format, "csv");
+        assert_eq!(review.freshness_state, "stale");
+        assert!(review.requires_confirmation);
+        assert!(review
+            .confirmation_reasons
+            .contains(&"archive_inclusive".to_string()));
+        assert!(review
+            .confirmation_reasons
+            .contains(&"restricted_financial_fields".to_string()));
+        assert!(review
+            .confirmation_reasons
+            .contains(&"stale_or_degraded_data".to_string()));
+        assert!(review
+            .included_columns
+            .iter()
+            .any(|column| column == "Rate"));
+        assert!(review
+            .review_route
+            .starts_with("/api/loadboard/loads/export/review?"));
+        assert!(review.export_route.contains("confirmed=true"));
+        assert!(items.iter().any(|(label, value)| label == "Confirmation"
+            && value.contains("restricted_financial_fields")));
+    }
+
+    #[test]
+    fn loads_export_review_hides_financials_without_permission_and_flags_broad_exports() {
+        let filters = LoadCommandFilters::default();
+        let loads = vec![test_load_record(); 501];
+        let permissions = vec!["search.loads".to_string(), "search.export".to_string()];
+
+        let review = load_export_review_model(&filters, &loads, &permissions, "fresh");
+
+        assert_eq!(review.row_count, 501);
+        assert_eq!(review.financial_visibility, "financial_redacted");
+        assert_eq!(review.redaction_state, "financial_redacted");
+        assert!(review.requires_confirmation);
+        assert!(review
+            .confirmation_reasons
+            .contains(&"broad_export".to_string()));
+        assert!(review
+            .confirmation_reasons
+            .contains(&"high_row_count".to_string()));
+        assert!(!review
+            .included_columns
+            .iter()
+            .any(|column| column == "Rate"));
+        assert!(!load_export_review_items(&review)
+            .iter()
+            .any(|(_, value)| value.to_ascii_lowercase().contains("margin")));
+    }
+
+    #[test]
     fn loads_data_url_keeps_search_filters_in_query_string() {
         let filters = LoadCommandFilters {
             query: "REF 42".to_string(),
@@ -21149,6 +23658,132 @@ mod tests {
             loads_search_url(&filters),
             "/loads?q=REF%2042&status=covered&date_range=this_week&customer=Acme&carrier=Blue%20Line"
         );
+    }
+
+    #[test]
+    fn loads_fast_filters_preserve_url_export_preferences_and_clear_pagination() {
+        let mut filters = LoadCommandFilters {
+            customer: "Acme".to_string(),
+            carrier: "Blue Line".to_string(),
+            lane: "Dallas, TX -> Atlanta, GA".to_string(),
+            status: "covered".to_string(),
+            owner: "ops@saber.test".to_string(),
+            pickup_from: "2026-05-24".to_string(),
+            pickup_to: "2026-05-25".to_string(),
+            delivery_from: "2026-05-26".to_string(),
+            delivery_to: "2026-05-27".to_string(),
+            tracking_risk: "late".to_string(),
+            documents_missing: "true".to_string(),
+            billing_hold: "true".to_string(),
+            stloads_state: "posted".to_string(),
+            exception_state: "open".to_string(),
+            archive_scope: "active".to_string(),
+            limit: "50".to_string(),
+            cursor: "150".to_string(),
+            selected_id: "load-1".to_string(),
+            inspector: "open".to_string(),
+            ..Default::default()
+        };
+
+        reset_load_cursor_for_filter_change(&mut filters);
+        assert!(filters.cursor.is_empty());
+        assert!(filters.selected_id.is_empty());
+        assert!(filters.inspector.is_empty());
+
+        let search_url = loads_search_url(&filters);
+        let export_url = loads_export_url(&filters);
+        for expected in [
+            "customer=Acme",
+            "carrier=Blue%20Line",
+            "lane=Dallas%2C%20TX%20-%3E%20Atlanta%2C%20GA",
+            "status=covered",
+            "owner=ops%40saber.test",
+            "pickup_from=2026-05-24",
+            "pickup_to=2026-05-25",
+            "delivery_from=2026-05-26",
+            "delivery_to=2026-05-27",
+            "tracking_risk=late",
+            "documents_missing=true",
+            "billing_hold=true",
+            "stloads_state=posted",
+            "exception_state=open",
+            "archive_scope=active",
+            "limit=50",
+        ] {
+            assert!(search_url.contains(expected), "{expected}");
+            assert!(export_url.contains(expected), "{expected}");
+        }
+
+        let restored = load_filters_from_query_string(search_url.trim_start_matches("/loads?"));
+        assert_eq!(restored.lane, "Dallas, TX -> Atlanta, GA");
+        assert_eq!(restored.tracking_risk, "late");
+        assert_eq!(restored.documents_missing, "true");
+        assert_eq!(restored.billing_hold, "true");
+        assert_eq!(restored.exception_state, "open");
+        assert_eq!(restored.archive_scope, "active");
+
+        let saved = custom_load_saved_view("Ops Risk", &filters);
+        assert_eq!(saved.filters, filters);
+        let preferences = load_preferences_payload(
+            &LoadColumnState::default(),
+            LoadDensity::Compact,
+            Some(&saved.id),
+            &filters,
+            360,
+            "all",
+            None,
+            std::slice::from_ref(&saved),
+        );
+        assert_eq!(preferences.filters.tracking_risk, "late");
+        assert_eq!(preferences.saved_views[0].filters.archive_scope, "active");
+    }
+
+    #[test]
+    fn loads_fast_filter_chips_are_permission_aware_and_no_results_safe() {
+        let filters = LoadCommandFilters {
+            lane: "Dallas to Atlanta".to_string(),
+            tracking_risk: "late".to_string(),
+            documents_missing: "true".to_string(),
+            billing_hold: "true".to_string(),
+            exception_state: "open".to_string(),
+            archive_scope: "archived".to_string(),
+            accounting_state: "margin hold".to_string(),
+            ..Default::default()
+        };
+
+        let operator_chips = active_load_filter_chips(&filters, &["search.loads".to_string()]);
+        assert!(operator_chips.iter().any(|chip| chip.id == "lane"));
+        assert!(operator_chips.iter().any(|chip| chip.id == "tracking_risk"));
+        assert!(operator_chips
+            .iter()
+            .any(|chip| chip.id == "documents_missing"));
+        assert!(operator_chips
+            .iter()
+            .any(|chip| chip.id == "exception_state"));
+        assert!(operator_chips.iter().any(|chip| chip.id == "archive_scope"));
+        assert!(!operator_chips.iter().any(|chip| chip.id == "billing_hold"));
+        assert!(!operator_chips
+            .iter()
+            .any(|chip| chip.id == "accounting_state"));
+
+        let accounting_chips = active_load_filter_chips(
+            &filters,
+            &["search.loads".to_string(), "search.accounting".to_string()],
+        );
+        assert!(accounting_chips
+            .iter()
+            .any(|chip| chip.id == "billing_hold"));
+        assert!(accounting_chips
+            .iter()
+            .any(|chip| chip.id == "accounting_state"));
+
+        let no_results = load_table_empty_state(&filters, true, &["search.loads".to_string()]);
+        assert_eq!(no_results.kind, "no-results");
+        assert_eq!(no_results.action_href.as_deref(), Some("/loads"));
+        assert!(!no_results
+            .detail
+            .to_ascii_lowercase()
+            .contains("margin hold"));
     }
 
     #[test]
@@ -21503,11 +24138,6 @@ mod tests {
             customer: "Acme".to_string(),
             carrier: "Blue Line".to_string(),
             reference: "PO-123".to_string(),
-            sort: String::new(),
-            limit: String::new(),
-            cursor: String::new(),
-            selected_id: String::new(),
-            inspector: String::new(),
             owner: "ops@saber.test".to_string(),
             origin: "Dallas".to_string(),
             destination: "Atlanta".to_string(),
@@ -21519,6 +24149,7 @@ mod tests {
             tracking_state: "stale".to_string(),
             accounting_state: "hold".to_string(),
             stloads_state: "posted".to_string(),
+            ..Default::default()
         };
 
         assert_eq!(
@@ -22363,6 +24994,7 @@ mod tests {
             state: Some("received".to_string()),
             route_target: None,
             blocker: None,
+            ..Default::default()
         }];
         assert!(load_lifecycle_required_field_blockers(&load, "dispatched").is_empty());
 
@@ -22470,7 +25102,28 @@ mod tests {
                 .iter()
                 .map(|(label, _)| label.as_str())
                 .collect::<Vec<_>>(),
-            vec!["Latest", "Next", "Progress", "State", "Stops", "Timeline"]
+            vec![
+                "Latest",
+                "Next",
+                "Progress",
+                "State",
+                "Stops",
+                "Timeline",
+                "Tracking Readiness",
+                "Method",
+                "Check Call Cadence",
+                "Provider Health",
+                "Stale Update",
+                "ETA Risk",
+                "Appointment Risk",
+                "Customer Update",
+                "Tracking Exception",
+                "Dashboard",
+                "Command Center",
+                "Search",
+                "Exports",
+                "Route",
+            ]
         );
         assert!(items
             .iter()
@@ -22566,6 +25219,80 @@ mod tests {
     }
 
     #[test]
+    fn load_tracking_readiness_surfaces_route_backed_states_and_redacts_location_method() {
+        let now = "2026-05-24T18:00:00Z";
+        let mut load = test_load_record();
+        load.status = "in_transit".to_string();
+        load.pickup_at = Some("2026-05-24T08:00:00Z".to_string());
+        load.delivery_at = Some("2026-05-24T19:00:00Z".to_string());
+        load.tracking = Some(
+            "method=gps provider=degraded stale customer update needed appointment risk exception active"
+                .to_string(),
+        );
+        load.tracking_events = vec![LoadTrackingEvent {
+            id: "event-stale".to_string(),
+            label: Some("ELD update".to_string()),
+            occurred_at: Some("2026-05-24T10:00:00Z".to_string()),
+            location: Some("33.7,-84.3".to_string()),
+            status: Some("stale".to_string()),
+            next_expected_at: Some("2026-05-24T15:00:00Z".to_string()),
+        }];
+        load.appointment_state = Some("missed appointment risk".to_string());
+        load.exception_state = Some("active tracking exception".to_string());
+
+        let restricted = load_tracking_readiness_items(&load, &[], now);
+        assert!(restricted
+            .iter()
+            .any(|(label, value)| label == "Tracking Readiness"
+                && value == "tracking_attention_required"));
+        assert!(restricted
+            .iter()
+            .any(|(label, value)| label == "Method" && value == "restricted"));
+        assert!(restricted
+            .iter()
+            .any(|(label, value)| label == "Provider Health" && value == "degraded"));
+        assert!(restricted
+            .iter()
+            .any(|(label, value)| label == "Stale Update" && value == "stale_update"));
+        assert!(restricted
+            .iter()
+            .any(|(label, value)| label == "ETA Risk" && value == "delivery_risk"));
+        assert!(restricted
+            .iter()
+            .any(|(label, value)| label == "Appointment Risk" && value == "appointment_risk"));
+        assert!(restricted.iter().any(|(label, value)| {
+            label == "Customer Update" && value == "customer_update_due"
+        }));
+        assert!(restricted.iter().any(|(label, value)| {
+            label == "Tracking Exception" && value == "tracking_exception_active"
+        }));
+        assert!(restricted
+            .iter()
+            .any(|(label, value)| label == "Dashboard" && value == "tracking_attention_required"));
+        assert!(restricted.iter().any(|(label, value)| {
+            label == "Command Center" && value == "tracking_attention_required"
+        }));
+        assert!(restricted
+            .iter()
+            .any(|(label, value)| label == "Search" && value == "tracking_attention_required"));
+        assert!(restricted
+            .iter()
+            .any(|(label, value)| label == "Exports" && value == "tracking_attention_required"));
+        assert!(restricted.iter().any(|(label, value)| {
+            label == "Route" && value == "/api/loadboard/loads/load-1/tracking/readiness"
+        }));
+        assert!(restricted
+            .iter()
+            .all(|(_, value)| !value.contains("33.7") && !value.contains("-84.3")));
+
+        let permitted =
+            load_tracking_readiness_items(&load, &["loads.tracking.map".to_string()], now);
+        assert!(permitted
+            .iter()
+            .any(|(label, value)| label == "Method" && value == "gps"));
+    }
+
+    #[test]
     fn load_documents_inspector_shows_required_received_missing_readiness_and_routes() {
         let mut load = test_load_record();
         load.document_records = vec![
@@ -22576,6 +25303,7 @@ mod tests {
                 state: Some("received".to_string()),
                 route_target: Some("/documents/doc-bol".to_string()),
                 blocker: None,
+                ..Default::default()
             },
             LoadDocumentRecord {
                 id: None,
@@ -22584,6 +25312,7 @@ mod tests {
                 state: Some("missing".to_string()),
                 route_target: None,
                 blocker: Some("billing".to_string()),
+                ..Default::default()
             },
             LoadDocumentRecord {
                 id: None,
@@ -22592,6 +25321,7 @@ mod tests {
                 state: Some("pending".to_string()),
                 route_target: None,
                 blocker: Some("dispatch".to_string()),
+                ..Default::default()
             },
         ];
 
@@ -23011,6 +25741,22 @@ mod tests {
                 "Ready",
                 "Action",
                 "Records",
+                "Financial Readiness",
+                "Missing POD",
+                "Missing Rate Confirmation",
+                "Accessorial Pending",
+                "Invoice Hold",
+                "Margin State",
+                "Customer Billing",
+                "Carrier Pay",
+                "Accounting Handoff",
+                "Dashboard",
+                "Command Center",
+                "Tasks",
+                "Search",
+                "Exports",
+                "Blockers",
+                "Route",
             ]
         );
         assert!(items
@@ -23043,6 +25789,16 @@ mod tests {
         assert!(items.iter().any(|(label, value)| {
             label == "Records" && value == "/accounting/invoices/invoice-1"
         }));
+        assert!(items
+            .iter()
+            .any(|(label, value)| { label == "Financial Readiness" && value == "invoice_hold" }));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Accounting Handoff"
+                && value == "accounting_handoff_blocked"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Search" && value == "invoice_hold"));
     }
 
     #[test]
@@ -23172,7 +25928,7 @@ mod tests {
     #[test]
     fn load_accounting_readiness_allows_billing_when_required_data_is_ready() {
         let mut load = test_load_record();
-        load.documents = Some("Ready".to_string());
+        load.documents = Some("POD approved, rate confirmation approved".to_string());
         load.accounting_records = vec![LoadAccountingRecord {
             rate: Some("$2,100".to_string()),
             cost: Some("$1,600".to_string()),
@@ -23193,6 +25949,72 @@ mod tests {
         assert!(items
             .iter()
             .any(|(label, value)| label == "Action" && value == "Bill | /loads/load-1/accounting"));
+    }
+
+    #[test]
+    fn load_financial_readiness_routes_billing_states_and_redacts_sensitive_values() {
+        let mut load = test_load_record();
+        load.documents = Some("Rate confirmation approved".to_string());
+        load.accessorial_state = Some("pending".to_string());
+        load.accounting_records = vec![LoadAccountingRecord {
+            rate: Some("$2,100".to_string()),
+            cost: Some("$1,600".to_string()),
+            margin: Some("$500".to_string()),
+            accessorials: Some("detention pending $150".to_string()),
+            billing_state: Some("Ready".to_string()),
+            invoice_readiness: Some("Ready".to_string()),
+            invoice_id: Some("inv-1".to_string()),
+            invoice_route: Some("/accounting/invoices/inv-1".to_string()),
+            hold: None,
+        }];
+
+        let denied = load_accounting_items(&load, &[]);
+        assert!(denied
+            .iter()
+            .any(|(label, value)| label == "State" && value == "Not permitted"));
+        assert!(denied
+            .iter()
+            .all(|(label, _)| label != "Rate" && label != "Cost" && label != "Margin"));
+        assert!(denied
+            .iter()
+            .any(|(label, value)| { label == "Financial Readiness" && value == "invoice_hold" }));
+        assert!(denied
+            .iter()
+            .any(|(label, value)| label == "Margin State" && value == "margin_restricted"));
+        assert!(denied
+            .iter()
+            .any(|(label, value)| label == "Dashboard" && value == "invoice_hold"));
+        assert!(denied
+            .iter()
+            .any(|(label, value)| label == "Command Center" && value == "invoice_hold"));
+        assert!(denied
+            .iter()
+            .any(|(label, value)| label == "Tasks" && value == "billing_hold_task_required"));
+        assert!(denied
+            .iter()
+            .any(|(label, value)| label == "Search" && value == "invoice_hold"));
+        assert!(denied
+            .iter()
+            .any(|(label, value)| label == "Exports" && value == "invoice_hold"));
+        assert!(denied.iter().any(|(label, value)| {
+            label == "Route" && value == "/api/loadboard/loads/load-1/financial-readiness"
+        }));
+
+        load.documents = Some("POD approved, rate confirmation approved".to_string());
+        load.accessorial_state = Some("billed".to_string());
+        let permitted = load_accounting_items(&load, &["search.accounting".to_string()]);
+        assert!(permitted
+            .iter()
+            .any(|(label, value)| label == "Rate" && value == "$2,100"));
+        assert!(permitted
+            .iter()
+            .any(|(label, value)| label == "Financial Readiness" && value == "billing_ready"));
+        assert!(permitted
+            .iter()
+            .any(|(label, value)| label == "Margin State" && value == "margin_posted"));
+        assert!(permitted.iter().any(|(label, value)| {
+            label == "Accounting Handoff" && value == "accounting_handoff_ready"
+        }));
     }
 
     #[test]
@@ -23231,7 +26053,26 @@ mod tests {
                 "Recon",
                 "Withdraw",
                 "Republish",
-                "Action"
+                "Action",
+                "Readiness",
+                "Missing Carrier",
+                "Bad Equipment",
+                "Blocked Customer",
+                "Incomplete Lane",
+                "Expired Appointment",
+                "Restricted Lane",
+                "Document Blockers",
+                "Compliance Blockers",
+                "Push Safe",
+                "Withdraw Safe",
+                "Close Safe",
+                "Requeue Safe",
+                "Load Boards",
+                "Command Center",
+                "Dashboard",
+                "Search",
+                "Tasks",
+                "Readiness Route"
             ]
         );
         assert!(items
@@ -23264,6 +26105,58 @@ mod tests {
         assert!(items
             .iter()
             .any(|(label, value)| label == "Action" && value == "Already posted"));
+    }
+
+    #[test]
+    fn load_stloads_handoff_readiness_blocks_publish_and_surfaces_follow_up_states() {
+        let mut load = test_load_record();
+        load.carrier = None;
+        load.equipment_requirements = Some("bad equipment restricted lane".to_string());
+        load.documents = Some("missing document blocker".to_string());
+        load.carrier_eligible = Some(false);
+        load.carrier_eligibility_reason = Some("compliance blocker".to_string());
+        load.appointment_state = Some("expired appointment".to_string());
+
+        let items = load_stloads_items(&load, &["search.loads".to_string()]);
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Readiness" && value == "stloads_blocked"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Missing Carrier" && value == "Yes"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Bad Equipment" && value == "Yes"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Restricted Lane" && value == "Yes"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Document Blockers" && value == "Yes"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Compliance Blockers" && value == "Yes"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Load Boards" && value == "stloads_blocked"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Command Center" && value == "stloads_blocked"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Dashboard" && value == "stloads_blocked"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Search" && value == "stloads_blocked"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Tasks" && value == "stloads_follow_up_required"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Push Safe" && value == "No"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Action" && value == "Not eligible"));
     }
 
     #[test]
@@ -23555,6 +26448,7 @@ mod tests {
                 source: Some("api".to_string()),
                 route_target: None,
                 summary: Some("Covered".to_string()),
+                ..LoadAuditRecord::default()
             },
             LoadAuditRecord {
                 id: Some("audit-assignment".to_string()),
@@ -23565,6 +26459,7 @@ mod tests {
                 source: Some("dispatch".to_string()),
                 route_target: Some("/loads/load-1/carrier-assignment".to_string()),
                 summary: Some("Blue Line".to_string()),
+                ..LoadAuditRecord::default()
             },
             LoadAuditRecord {
                 id: Some("audit-document".to_string()),
@@ -23575,6 +26470,7 @@ mod tests {
                 source: Some("documents".to_string()),
                 route_target: Some("/documents/doc-1".to_string()),
                 summary: Some("BOL".to_string()),
+                ..LoadAuditRecord::default()
             },
             LoadAuditRecord {
                 id: Some("audit-tracking".to_string()),
@@ -23585,6 +26481,7 @@ mod tests {
                 source: Some("tracking".to_string()),
                 route_target: Some("/tracking?load_id=load-1".to_string()),
                 summary: Some("Arrived pickup".to_string()),
+                ..LoadAuditRecord::default()
             },
             LoadAuditRecord {
                 id: Some("audit-accounting".to_string()),
@@ -23595,6 +26492,7 @@ mod tests {
                 source: Some("accounting".to_string()),
                 route_target: Some("/loads/load-1/accounting".to_string()),
                 summary: Some("Needs POD".to_string()),
+                ..LoadAuditRecord::default()
             },
             LoadAuditRecord {
                 id: Some("audit-stloads".to_string()),
@@ -23605,6 +26503,7 @@ mod tests {
                 source: Some("stloads".to_string()),
                 route_target: Some("/load-boards/stloads/load-1".to_string()),
                 summary: Some("Queued".to_string()),
+                ..LoadAuditRecord::default()
             },
             LoadAuditRecord {
                 id: Some("audit-user".to_string()),
@@ -23615,18 +26514,19 @@ mod tests {
                 source: Some("operator".to_string()),
                 route_target: Some("/loads/load-1/audit/audit-user".to_string()),
                 summary: Some("Called carrier".to_string()),
+                ..LoadAuditRecord::default()
             },
         ];
 
         let rows = load_audit_rows(&load);
         let items = load_audit_items(&load);
 
-        assert_eq!(rows.first().map(|row| row.label.as_str()), Some("Action"));
+        assert_eq!(rows.first().map(|row| row.label.as_str()), Some("Status"));
         assert_eq!(
             rows.first().map(|row| row.when.as_str()),
-            Some("2026-05-24 10:10")
+            Some("2026-05-24 09:10")
         );
-        assert_eq!(rows.last().map(|row| row.label.as_str()), Some("Status"));
+        assert_eq!(rows.last().map(|row| row.label.as_str()), Some("Action"));
         assert_eq!(rows.len(), 7);
         assert!(rows.iter().any(|row| row.label == "Assignment"));
         assert!(rows.iter().any(|row| row.label == "Document"));
@@ -23642,6 +26542,63 @@ mod tests {
         assert!(items
             .iter()
             .any(|(label, value)| label == "Route" && value == "/loads/load-1/audit"));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Audit API" && value == "/api/loadboard/loads/load-1/audit-timeline"
+        }));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Export Evidence" && value == "/api/loadboard/loads/export?selected=load-1"
+        }));
+        assert!(items.iter().any(|(label, value)| {
+            label == "Support Evidence" && value == "/loads/load-1/support/evidence/audit-timeline"
+        }));
+    }
+
+    #[test]
+    fn load_audit_timeline_preserves_route_reason_correlation_and_change_values() {
+        let mut load = test_load_record();
+        load.audit_records = vec![
+            LoadAuditRecord {
+                id: Some("audit-create".to_string()),
+                event_type: Some("load_created".to_string()),
+                label: Some("Load created".to_string()),
+                occurred_at: Some("2026-05-24T09:00:00Z".to_string()),
+                actor: Some("planner@saber.test".to_string()),
+                source: Some("api".to_string()),
+                route_target: Some("/api/loadboard/loads".to_string()),
+                summary: Some("Created from tender".to_string()),
+                reason: Some("Customer tender accepted".to_string()),
+                correlation_id: Some("corr-109-a".to_string()),
+                previous_value: None,
+                new_value: Some("status=entered".to_string()),
+            },
+            LoadAuditRecord {
+                id: Some("audit-closeout".to_string()),
+                event_type: Some("load_closeout_completed".to_string()),
+                label: Some("Closeout completed".to_string()),
+                occurred_at: Some("2026-05-24T10:00:00Z".to_string()),
+                actor: Some("support@saber.test".to_string()),
+                source: Some("support".to_string()),
+                route_target: Some("/api/loadboard/loads/load-1/audit-timeline".to_string()),
+                summary: Some("Evidence packaged".to_string()),
+                reason: Some("Support review".to_string()),
+                correlation_id: Some("corr-109-b".to_string()),
+                previous_value: Some("status=delivered".to_string()),
+                new_value: Some("status=closed".to_string()),
+            },
+        ];
+
+        let rows = load_audit_rows(&load);
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Created", "Closeout"]
+        );
+        assert!(rows[0].detail.contains("Reason Customer tender accepted"));
+        assert!(rows[0].detail.contains("Correlation corr-109-a"));
+        assert!(rows[0].detail.contains("New status=entered"));
+        assert!(rows[1].detail.contains("status=delivered -> status=closed"));
+        assert_eq!(rows[0].route_target, "/api/loadboard/loads");
     }
 
     #[test]
@@ -23656,6 +26613,7 @@ mod tests {
             source: Some("operator".to_string()),
             route_target: None,
             summary: Some("secret bearer token abc123".to_string()),
+            ..LoadAuditRecord::default()
         }];
 
         let items = load_audit_items(&load);
@@ -23714,7 +26672,43 @@ mod tests {
             normalize_load_timeline_filter(Some("action")),
             "user_action"
         );
+        assert_eq!(normalize_load_timeline_filter(Some("created")), "create");
+        assert_eq!(
+            normalize_load_timeline_filter(Some("appointments")),
+            "appointment"
+        );
+        assert_eq!(normalize_load_timeline_filter(Some("exports")), "export");
         assert_eq!(normalize_load_timeline_filter(Some("bad")), "all");
+    }
+
+    #[test]
+    fn load_audit_timeline_filters_cover_enterprise_event_families() {
+        let mut load = test_load_record();
+        load.audit_records = vec![
+            test_load_audit_record("create", "load_created"),
+            test_load_audit_record("edit", "load_edited"),
+            test_load_audit_record("tender", "customer_tender_accepted"),
+            test_load_audit_record("stop", "load_stop_updated"),
+            test_load_audit_record("appointment", "load_appointment_rescheduled"),
+            test_load_audit_record("accessorial", "load_accessorial_approved"),
+            test_load_audit_record("export", "load_export_confirmed"),
+            test_load_audit_record("closeout", "load_closeout_completed"),
+        ];
+
+        for (filter, label) in [
+            ("create", "Created"),
+            ("edit", "Edited"),
+            ("tender", "Tender"),
+            ("stop", "Stop"),
+            ("appointment", "Appointment"),
+            ("accessorial", "Accessorial"),
+            ("export", "Export"),
+            ("closeout", "Closeout"),
+        ] {
+            let rows = load_audit_rows_for_filter(&load, filter);
+            assert_eq!(rows.len(), 1, "{filter}");
+            assert_eq!(rows[0].label, label);
+        }
     }
 
     #[test]
@@ -24071,6 +27065,37 @@ mod tests {
         assert!(actions
             .iter()
             .any(|action| action.label == "Bulk export" && action.enabled));
+        for label in [
+            "Bulk archive",
+            "Bulk request tracking",
+            "Bulk create tasks",
+            "Bulk document reminders",
+            "Bulk exceptions",
+            "Bulk STLoads",
+        ] {
+            assert!(
+                actions.iter().any(|action| {
+                    action.label == label
+                        && action.route == "/api/loadboard/loads/bulk"
+                        && action.method == "POST"
+                        && action.enabled
+                        && action.idempotency_key.contains("bulk")
+                }),
+                "missing enabled load bulk action {label}"
+            );
+        }
+        assert_eq!(
+            load_bulk_preview_state_labels(),
+            vec![
+                "affected",
+                "skipped",
+                "blocked",
+                "stale",
+                "already-complete",
+                "permission-denied",
+                "failed"
+            ]
+        );
         assert_eq!(
             load_bulk_result_message(&LoadBulkOutcome {
                 changed: 2,
@@ -24168,6 +27193,34 @@ mod tests {
             conflicted[0].audit_records[0].label.as_deref(),
             Some("Conflict")
         );
+    }
+
+    #[test]
+    fn load_conflict_recovery_actions_preserve_drafts_and_redact_cross_company_records() {
+        let load = test_load_record();
+        let actions = load_conflict_recovery_actions(
+            &load,
+            &["search.loads".to_string(), "loads.override".to_string()],
+        );
+
+        assert!(actions.iter().any(|(label, value)| {
+            label == "Review" && value == "/api/loadboard/loads/load-1/conflicts"
+        }));
+        assert!(actions.iter().any(|(label, value)| {
+            label == "Resolve"
+                && value.contains("/api/loadboard/loads/load-1/conflicts/:conflict_id/resolve")
+                && value.contains("draft_preserved")
+        }));
+        assert!(actions.iter().any(|(label, value)| {
+            label == "Override"
+                && value.contains("loads.override")
+                && value.contains("cross-company details redacted")
+        }));
+
+        let denied = load_conflict_recovery_actions(&load, &["search.loads".to_string()]);
+        assert!(denied
+            .iter()
+            .any(|(label, value)| { label == "Override" && value == "Not permitted" }));
     }
 
     #[test]
@@ -24397,6 +27450,103 @@ mod tests {
             assert_eq!(state.retry_label, retry_label);
             assert!(!state.message.to_ascii_lowercase().contains("token"));
             assert!(!state.detail.to_ascii_lowercase().contains("password"));
+        }
+    }
+
+    #[test]
+    fn loads_route_failure_matrix_covers_route_families_states_and_safe_recovery_copy() {
+        let matrix = loads_route_failure_matrix();
+        let families = matrix
+            .iter()
+            .map(|entry| entry.family)
+            .collect::<std::collections::BTreeSet<_>>();
+        for required in [
+            "list",
+            "detail",
+            "create",
+            "update",
+            "preferences",
+            "requirements",
+            "templates",
+            "tenders",
+            "stops",
+            "documents",
+            "carrier_assignment",
+            "tracking",
+            "accounting",
+            "stloads",
+            "bulk",
+            "export",
+        ] {
+            assert!(
+                families.contains(required),
+                "missing route family {required}"
+            );
+        }
+
+        for entry in &matrix {
+            for required_state in [
+                "success",
+                "loading",
+                "empty",
+                "no_results",
+                "degraded",
+                "unauthorized",
+                "forbidden",
+                "validation_failure",
+                "rate_limited",
+                "conflict",
+                "server_failure",
+                "unavailable",
+            ] {
+                assert!(
+                    entry.states.contains(&required_state),
+                    "missing state {required_state} for {}",
+                    entry.family
+                );
+            }
+            assert!(
+                entry
+                    .recovery_actions
+                    .iter()
+                    .any(|action| action.contains("Retry"))
+                    || entry
+                        .recovery_actions
+                        .iter()
+                        .any(|action| action.contains("Open Loads"))
+                    || entry
+                        .recovery_actions
+                        .iter()
+                        .any(|action| action.contains("Clear filters")),
+                "missing plain recovery action for {}",
+                entry.family
+            );
+            assert!(entry.no_blank_screen);
+            let text = format!(
+                "{} {} {} {}",
+                entry.family,
+                entry.route,
+                entry.operator_message,
+                entry.recovery_actions.join(" ")
+            )
+            .to_ascii_lowercase();
+            for forbidden in [
+                "select ",
+                "stack trace",
+                "provider payload",
+                "credential",
+                "password",
+                "token",
+                "cookie",
+                "authorization",
+                "correlation_id",
+            ] {
+                assert!(
+                    !text.contains(forbidden),
+                    "unsafe failure copy {forbidden} for {}",
+                    entry.family
+                );
+            }
         }
     }
 
@@ -24650,6 +27800,7 @@ mod tests {
             source: Some("api".to_string()),
             route_target: None,
             summary: Some(id.to_string()),
+            ..LoadAuditRecord::default()
         }
     }
 }

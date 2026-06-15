@@ -61,6 +61,10 @@
   --dashboard-command-min-target: 38px;
   --dashboard-table-min-width: 1080px;
   --dashboard-compact-gap: 10px;
+  --loads-panel-border: #263846;
+  --loads-row-height-compact: 30px;
+  --loads-control-min-height: 34px;
+  --loads-table-cell-max: 240px;
   font-family:
     Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
     sans-serif;
@@ -11710,7 +11714,7 @@ dd {
   min-width: 0;
   max-width: 100%;
   min-height: 420px;
-  border: 1px solid #263846;
+  border: 1px solid var(--loads-panel-border);
   background: #0c1218;
   box-shadow: inset 0 1px 0 rgba(113, 168, 203, 0.08);
 }
@@ -11723,7 +11727,7 @@ dd {
   min-width: 0;
   min-height: 68px;
   padding: 12px 14px;
-  border-bottom: 1px solid #263846;
+  border-bottom: 1px solid var(--loads-panel-border);
   background: #101820;
 }
 
@@ -11791,17 +11795,19 @@ dd {
 
 .loads-command-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   padding: 10px 14px;
-  border-bottom: 1px solid #263846;
+  border-bottom: 1px solid var(--loads-panel-border);
   background: #0e151d;
 }
 
 .loads-command-filters,
 .loads-command-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   min-width: 0;
@@ -11817,7 +11823,7 @@ dd {
 
 .loads-command-bar input,
 .loads-command-bar select {
-  height: 34px;
+  height: var(--loads-control-min-height);
   border: 1px solid #334653;
   background: #101821;
   color: #dce8f0;
@@ -11852,7 +11858,7 @@ dd {
 
 .loads-command-actions button,
 .loads-command-actions a {
-  min-height: 34px;
+  min-height: var(--loads-control-min-height);
   border: 1px solid #334653;
   background: #111923;
   color: #dce8f0;
@@ -11871,6 +11877,60 @@ dd {
   border-color: #3f8dad;
   background: #1e6f8d;
   color: #f1fbff;
+}
+
+.loads-command-actions details.loads-export-review {
+  flex: 1 1 280px;
+  min-width: min(100%, 280px);
+  max-width: 520px;
+  border: 1px solid var(--loads-panel-border);
+  background: #0c141c;
+}
+
+.loads-export-review summary {
+  min-height: var(--loads-control-min-height);
+  padding: 8px 10px;
+  color: #dce8f0;
+  cursor: pointer;
+  font-size: 0.72rem;
+  font-weight: 850;
+  text-transform: uppercase;
+}
+
+.loads-export-review dl {
+  display: grid;
+  grid-template-columns: minmax(92px, 0.6fr) minmax(0, 1fr);
+  margin: 0;
+  border-top: 1px solid var(--loads-panel-border);
+}
+
+.loads-export-review dl div {
+  display: contents;
+}
+
+.loads-export-review dt,
+.loads-export-review dd {
+  min-width: 0;
+  padding: 7px 9px;
+  border-bottom: 1px solid #1f2d38;
+  overflow-wrap: anywhere;
+}
+
+.loads-export-review dt {
+  border-right: 1px solid #1f2d38;
+  color: #9fb1bf;
+}
+
+.loads-export-review dd {
+  color: #dce8f0;
+}
+
+.loads-export-review a {
+  width: 100%;
+  border: 0;
+  border-top: 1px solid #31576a;
+  background: #123349;
+  color: #eef8ff;
 }
 
 .new-load-workspace {
@@ -12697,6 +12757,14 @@ dd {
   white-space: nowrap;
 }
 
+.dense-loads-table th,
+.dense-loads-table td {
+  max-width: var(--loads-table-cell-max);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+}
+
 .loads-virtual-spacer td {
   padding: 0 !important;
   border: 0 !important;
@@ -12710,7 +12778,7 @@ dd {
 }
 
 .dense-loads-table.loads-density-compact tbody td {
-  height: 30px;
+  height: var(--loads-row-height-compact);
   padding: 5px 8px;
 }
 
@@ -12868,7 +12936,9 @@ dd {
 }
 
 .loads-empty-state {
+  min-height: 160px;
   padding: 28px 16px;
+  vertical-align: middle;
 }
 
 .loads-empty-state strong,
@@ -12903,6 +12973,46 @@ dd {
   font-weight: 900;
   text-decoration: none;
   text-transform: uppercase;
+}
+
+.loads-status-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-height: 24px;
+  padding: 3px 8px;
+  border: 1px solid #324653;
+  background: #101a22;
+  color: #dce8f0;
+  font-size: 0.68rem;
+  font-weight: 850;
+  line-height: 1.1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.loads-bulk-preview {
+  display: grid;
+  gap: 10px;
+  margin: 10px 14px;
+  padding: 10px;
+  border: 1px solid var(--loads-panel-border);
+  background: #0d151d;
+}
+
+.loads-bulk-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+
+.loads-bulk-preview-grid > * {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .loads-pagination-bar {
@@ -13044,6 +13154,7 @@ dd {
 }
 
 .loads-inspector-section {
+  overflow: hidden;
   border: 1px solid #21313d;
   background: #0d151d;
   margin-bottom: 8px;
@@ -13311,6 +13422,71 @@ dd {
 @media (max-width: 1024px) and (min-width: 641px) {
   :root {
     --dashboard-command-min-target: 44px;
+    --loads-control-min-height: 44px;
+  }
+
+  .loads-tablet-dispatcher-verified {
+    --loads-tablet-min-width: 641px;
+    --loads-tablet-max-width: 1024px;
+  }
+
+  .loads-command-bar,
+  .loads-command-actions,
+  .loads-grid-tools,
+  .loads-bulk-preview,
+  .loads-export-review dl {
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .loads-command-actions a,
+  .loads-command-actions button,
+  .loads-export-review summary,
+  .new-load-actions a,
+  .new-load-actions button,
+  .loads-action-button {
+    min-height: 44px;
+    max-width: 100%;
+    touch-action: manipulation;
+    white-space: normal;
+  }
+
+  .loads-table-scroll,
+  .loads-work-area,
+  .loads-inspector-drawer,
+  .new-load-workspace {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .loads-table-scroll {
+    overflow-x: auto;
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+  }
+
+  .dense-loads-table table {
+    min-width: 1320px;
+  }
+
+  .loads-inspector-drawer.inspector-open {
+    position: fixed;
+    inset: 12px;
+    z-index: 28;
+    height: calc(100dvh - 24px);
+    max-height: none;
+    overflow: hidden;
+  }
+
+  .loads-inspector-drawer.inspector-open .loads-inspector-shell {
+    min-height: 0;
+    height: 100%;
+    max-height: none;
+  }
+
+  .loads-inspector-drawer.inspector-open .loads-inspector-body {
+    overflow-y: auto;
   }
 
   .dashboard-page,
