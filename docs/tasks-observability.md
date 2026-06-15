@@ -35,6 +35,18 @@ Required operation names include `task_list`, `task_detail`, `task_create`, `tas
 | `tasks_unassigned_count` | Active unassigned task count by company and queue. |
 | `tasks_escalation_count` | Active escalated task count by company and queue. |
 | `tasks_bulk_action_failures_total` | Failed task bulk assign, status, priority, export, and future queue operations. |
+| `tasks_error_rate` | Task route error percentage by route, operation, company, and status class. |
+| `tasks_queue_depth` | Task queue depth by company, queue, priority, and SLA state. |
+| `tasks_notification_failures_total` | Failed task notification reads, preference writes, due-soon runs, delivery attempts, and unread/read mutations. |
+| `tasks_import_failures_total` | Failed validation and execution attempts on `POST /api/tasks/import/validate` and `POST /api/tasks/import`. |
+| `tasks_stale_updates_total` | Stale update and stale comment attempts that return `stale_task_update_conflict`. |
+| `tasks_permission_denials_total` | Permission denials for authenticated users across task list, detail, mutation, export, notification, import, and bulk routes. |
+
+Dashboard-ready metric payloads include source, scope, company, route, operation, metric, numeric value, correlation id, and `dashboard_ready=true`.
+
+## Route Failure Matrix
+
+The route failure matrix is documented in `docs/tasks-route-failure-matrix.md`. It covers route-level correlation id behavior, retryable failures, degraded section states, normal permitted-user response expectations, dashboard-ready metrics, and operator actions for task list, detail, create, update, comments, activity, export, bulk action, import, and notification routes.
 
 ## Alert thresholds
 

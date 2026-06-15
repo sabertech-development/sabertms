@@ -369,6 +369,15 @@ struct TaskCommandFilters {
     source: String,
     related_type: String,
     related: String,
+    team: String,
+    customer: String,
+    carrier: String,
+    blocker: String,
+    watcher: String,
+    created: String,
+    created_from: String,
+    created_to: String,
+    export_format: String,
     sla: String,
     escalation: String,
     sort: String,
@@ -881,7 +890,7 @@ pub fn TasksPage() -> impl IntoView {
 
     view! {
         <section
-            class="feature-page tasks-page"
+            class="feature-page tasks-page tasks-visual-contract"
             tabindex="0"
             on:keydown=move |event| {
                 let editing = event_target_is_editable(&event);
@@ -1553,6 +1562,164 @@ pub fn TasksPage() -> impl IntoView {
                                 }
                             }
                         />
+                        <input
+                            type="search"
+                            aria-label="Team"
+                            placeholder="Team"
+                            disabled=move || !tasks_command_permissions(&permissions.get()).can_filter
+                            prop:value=move || command_filters.get().team
+                            on:input={
+                                let schedule_task_navigation = schedule_task_navigation.clone();
+                                move |event| {
+                                    let mut next = command_filters.get_untracked();
+                                    next.team = event_target_value(&event);
+                                    reset_task_cursor(&mut next);
+                                    command_filters.set(next.clone());
+                                    schedule_task_navigation(next);
+                                }
+                            }
+                        />
+                        <input
+                            type="search"
+                            aria-label="Customer"
+                            placeholder="Customer"
+                            disabled=move || !tasks_command_permissions(&permissions.get()).can_filter
+                            prop:value=move || command_filters.get().customer
+                            on:input={
+                                let schedule_task_navigation = schedule_task_navigation.clone();
+                                move |event| {
+                                    let mut next = command_filters.get_untracked();
+                                    next.customer = event_target_value(&event);
+                                    reset_task_cursor(&mut next);
+                                    command_filters.set(next.clone());
+                                    schedule_task_navigation(next);
+                                }
+                            }
+                        />
+                        <input
+                            type="search"
+                            aria-label="Carrier"
+                            placeholder="Carrier"
+                            disabled=move || !tasks_command_permissions(&permissions.get()).can_filter
+                            prop:value=move || command_filters.get().carrier
+                            on:input={
+                                let schedule_task_navigation = schedule_task_navigation.clone();
+                                move |event| {
+                                    let mut next = command_filters.get_untracked();
+                                    next.carrier = event_target_value(&event);
+                                    reset_task_cursor(&mut next);
+                                    command_filters.set(next.clone());
+                                    schedule_task_navigation(next);
+                                }
+                            }
+                        />
+                        <input
+                            type="search"
+                            aria-label="Watcher"
+                            placeholder="Watcher"
+                            disabled=move || !tasks_command_permissions(&permissions.get()).can_filter
+                            prop:value=move || command_filters.get().watcher
+                            on:input={
+                                let schedule_task_navigation = schedule_task_navigation.clone();
+                                move |event| {
+                                    let mut next = command_filters.get_untracked();
+                                    next.watcher = event_target_value(&event);
+                                    reset_task_cursor(&mut next);
+                                    command_filters.set(next.clone());
+                                    schedule_task_navigation(next);
+                                }
+                            }
+                        />
+                        <select
+                            aria-label="Blocker"
+                            disabled=move || !tasks_command_permissions(&permissions.get()).can_filter
+                            prop:value=move || command_filters.get().blocker
+                            on:change={
+                                let navigate = navigate.clone();
+                                move |event| {
+                                    let mut next = command_filters.get_untracked();
+                                    next.blocker = event_target_value(&event);
+                                    reset_task_cursor(&mut next);
+                                    command_filters.set(next.clone());
+                                    navigate(&tasks_search_url(&next), Default::default());
+                                }
+                            }
+                        >
+                            <option value="">"Blocker"</option>
+                            <option value="blocked">"Blocked"</option>
+                            <option value="unblocked">"Unblocked"</option>
+                        </select>
+                        <select
+                            aria-label="Created"
+                            disabled=move || !tasks_command_permissions(&permissions.get()).can_filter
+                            prop:value=move || command_filters.get().created
+                            on:change={
+                                let navigate = navigate.clone();
+                                move |event| {
+                                    let mut next = command_filters.get_untracked();
+                                    next.created = event_target_value(&event);
+                                    reset_task_cursor(&mut next);
+                                    command_filters.set(next.clone());
+                                    navigate(&tasks_search_url(&next), Default::default());
+                                }
+                            }
+                        >
+                            <option value="">"Created"</option>
+                            <option value="today">"Today"</option>
+                            <option value="this_week">"This Week"</option>
+                            <option value="last_7_days">"Last 7 Days"</option>
+                            <option value="this_month">"This Month"</option>
+                        </select>
+                        <input
+                            type="datetime-local"
+                            aria-label="Created from"
+                            disabled=move || !tasks_command_permissions(&permissions.get()).can_filter
+                            prop:value=move || command_filters.get().created_from
+                            on:input={
+                                let schedule_task_navigation = schedule_task_navigation.clone();
+                                move |event| {
+                                    let mut next = command_filters.get_untracked();
+                                    next.created_from = event_target_value(&event);
+                                    reset_task_cursor(&mut next);
+                                    command_filters.set(next.clone());
+                                    schedule_task_navigation(next);
+                                }
+                            }
+                        />
+                        <input
+                            type="datetime-local"
+                            aria-label="Created to"
+                            disabled=move || !tasks_command_permissions(&permissions.get()).can_filter
+                            prop:value=move || command_filters.get().created_to
+                            on:input={
+                                let schedule_task_navigation = schedule_task_navigation.clone();
+                                move |event| {
+                                    let mut next = command_filters.get_untracked();
+                                    next.created_to = event_target_value(&event);
+                                    reset_task_cursor(&mut next);
+                                    command_filters.set(next.clone());
+                                    schedule_task_navigation(next);
+                                }
+                            }
+                        />
+                        <select
+                            aria-label="Export format"
+                            disabled=move || !tasks_command_permissions(&permissions.get()).can_export
+                            prop:value=move || command_filters.get().export_format
+                            on:change={
+                                let navigate = navigate.clone();
+                                move |event| {
+                                    let mut next = command_filters.get_untracked();
+                                    next.export_format = event_target_value(&event);
+                                    command_filters.set(next.clone());
+                                    navigate(&tasks_search_url(&next), Default::default());
+                                }
+                            }
+                        >
+                            <option value="">"CSV"</option>
+                            <option value="csv">"CSV"</option>
+                            <option value="excel">"Excel"</option>
+                        </select>
                         <select
                             aria-label="Related type"
                             disabled=move || !tasks_command_permissions(&permissions.get()).can_filter
@@ -2138,6 +2305,15 @@ fn task_filter_params_for(
     push_task_param(&mut params, "source", &filters.source);
     push_task_param(&mut params, "related_type", &filters.related_type);
     push_task_param(&mut params, "related", &filters.related);
+    push_task_param(&mut params, "team", &filters.team);
+    push_task_param(&mut params, "customer", &filters.customer);
+    push_task_param(&mut params, "carrier", &filters.carrier);
+    push_task_param(&mut params, "blocker", &filters.blocker);
+    push_task_param(&mut params, "watcher", &filters.watcher);
+    push_task_param(&mut params, "created", &filters.created);
+    push_task_param(&mut params, "created_from", &filters.created_from);
+    push_task_param(&mut params, "created_to", &filters.created_to);
+    push_task_param(&mut params, "format", &filters.export_format);
     push_task_param(&mut params, "sla", &filters.sla);
     push_task_param(&mut params, "escalation", &filters.escalation);
     push_task_param(&mut params, "sort", &filters.sort);
@@ -2590,6 +2766,15 @@ fn has_task_filters_except_query(filters: &TaskCommandFilters) -> bool {
         filters.source.as_str(),
         filters.related_type.as_str(),
         filters.related.as_str(),
+        filters.team.as_str(),
+        filters.customer.as_str(),
+        filters.carrier.as_str(),
+        filters.blocker.as_str(),
+        filters.watcher.as_str(),
+        filters.created.as_str(),
+        filters.created_from.as_str(),
+        filters.created_to.as_str(),
+        filters.export_format.as_str(),
         filters.sla.as_str(),
         filters.escalation.as_str(),
         filters.sort.as_str(),
@@ -2633,6 +2818,15 @@ fn task_filters_from_query_string(query: &str) -> TaskCommandFilters {
             "source" => filters.source = value,
             "related_type" => filters.related_type = value,
             "related" => filters.related = value,
+            "team" => filters.team = value,
+            "customer" => filters.customer = value,
+            "carrier" => filters.carrier = value,
+            "blocker" => filters.blocker = value,
+            "watcher" => filters.watcher = value,
+            "created" => filters.created = value,
+            "created_from" => filters.created_from = value,
+            "created_to" => filters.created_to = value,
+            "format" => filters.export_format = value,
             "sla" => filters.sla = value,
             "escalation" => filters.escalation = value,
             "sort" => filters.sort = value,
@@ -2676,6 +2870,20 @@ fn active_task_filter_chips(
         &filters.related_type,
     );
     push_task_filter_chip(&mut chips, "related", "Related", &filters.related);
+    push_task_filter_chip(&mut chips, "team", "Team", &filters.team);
+    push_task_filter_chip(&mut chips, "customer", "Customer", &filters.customer);
+    push_task_filter_chip(&mut chips, "carrier", "Carrier", &filters.carrier);
+    push_task_filter_chip(&mut chips, "blocker", "Blocker", &filters.blocker);
+    push_task_filter_chip(&mut chips, "watcher", "Watcher", &filters.watcher);
+    push_task_filter_chip(&mut chips, "created", "Created", &filters.created);
+    push_task_filter_chip(
+        &mut chips,
+        "created_from",
+        "Created From",
+        &filters.created_from,
+    );
+    push_task_filter_chip(&mut chips, "created_to", "Created To", &filters.created_to);
+    push_task_filter_chip(&mut chips, "format", "Export", &filters.export_format);
     push_task_filter_chip(&mut chips, "sla", "SLA", &filters.sla);
     push_task_filter_chip(&mut chips, "escalation", "Escalation", &filters.escalation);
     chips
@@ -2709,6 +2917,15 @@ fn clear_task_filter(mut filters: TaskCommandFilters, id: &str) -> TaskCommandFi
         "source" => filters.source.clear(),
         "related_type" => filters.related_type.clear(),
         "related" => filters.related.clear(),
+        "team" => filters.team.clear(),
+        "customer" => filters.customer.clear(),
+        "carrier" => filters.carrier.clear(),
+        "blocker" => filters.blocker.clear(),
+        "watcher" => filters.watcher.clear(),
+        "created" => filters.created.clear(),
+        "created_from" => filters.created_from.clear(),
+        "created_to" => filters.created_to.clear(),
+        "format" => filters.export_format.clear(),
         "sla" => filters.sla.clear(),
         "escalation" => filters.escalation.clear(),
         "sort" => filters.sort.clear(),
@@ -3089,7 +3306,7 @@ fn task_action_buttons(
             task_lifecycle_action_allowed(
                 selected,
                 permissions,
-                "cancelled",
+                "canceled",
                 "Requires task status permission",
             ),
             true,
@@ -3132,6 +3349,99 @@ fn task_action_buttons(
     ]
     .into_iter()
     .collect()
+}
+
+fn task_cross_module_workflow_buttons(
+    source_key: &str,
+    permissions: &[String],
+) -> Vec<TaskActionButton> {
+    task_cross_module_workflow_action_contracts()
+        .iter()
+        .filter(|contract| contract.source_key == source_key)
+        .filter(|contract| {
+            has_task_permission(permissions, contract.source_permission)
+                || has_task_permission(permissions, "search.admin")
+        })
+        .filter(|contract| {
+            has_task_permission(permissions, contract.task_permission)
+                || has_task_permission(permissions, "tasks.admin")
+                || has_task_permission(permissions, "search.admin")
+        })
+        .map(|contract| {
+            task_action_button(
+                contract.id,
+                contract.label,
+                contract.route.to_string(),
+                Ok(()),
+                true,
+                "task_cross_module_workflow_action",
+            )
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy)]
+struct TaskCrossModuleWorkflowActionContract {
+    id: &'static str,
+    label: &'static str,
+    source_key: &'static str,
+    route: &'static str,
+    task_permission: &'static str,
+    source_permission: &'static str,
+}
+
+fn task_cross_module_workflow_action_contracts() -> &'static [TaskCrossModuleWorkflowActionContract]
+{
+    &[
+        TaskCrossModuleWorkflowActionContract {
+            id: "request_tracking",
+            label: "Track",
+            source_key: "loads",
+            route: "POST /api/tasks/tracking/:tracking_event_id/tasks",
+            task_permission: "tasks.create",
+            source_permission: "search.loads",
+        },
+        TaskCrossModuleWorkflowActionContract {
+            id: "resolve_missing_pod",
+            label: "POD",
+            source_key: "documents",
+            route: "POST /api/tasks/documents/:document_id/tasks",
+            task_permission: "tasks.create",
+            source_permission: "search.documents",
+        },
+        TaskCrossModuleWorkflowActionContract {
+            id: "review_tender",
+            label: "Tender",
+            source_key: "edi_tenders",
+            route: "POST /api/tasks",
+            task_permission: "tasks.create",
+            source_permission: "search.loads",
+        },
+        TaskCrossModuleWorkflowActionContract {
+            id: "follow_up_with_carrier",
+            label: "Carrier",
+            source_key: "carriers",
+            route: "POST /api/tasks",
+            task_permission: "tasks.create",
+            source_permission: "search.network",
+        },
+        TaskCrossModuleWorkflowActionContract {
+            id: "clear_billing_hold",
+            label: "Billing",
+            source_key: "accounting",
+            route: "POST /api/tasks/accounting/:record_kind/:record_id/complete",
+            task_permission: "tasks.create",
+            source_permission: "search.accounting",
+        },
+        TaskCrossModuleWorkflowActionContract {
+            id: "confirm_appointment",
+            label: "Appt",
+            source_key: "loads",
+            route: "POST /api/tasks/loads/:load_id/tasks",
+            task_permission: "tasks.create",
+            source_permission: "search.loads",
+        },
+    ]
 }
 
 fn task_bulk_actions(selected_ids: &[String], permissions: &[String]) -> Vec<TaskBulkAction> {
@@ -3595,14 +3905,28 @@ fn task_reopen_action_allowed(
 }
 
 fn task_lifecycle_statuses() -> Vec<&'static str> {
-    vec!["open", "in_progress", "blocked", "completed", "cancelled"]
+    vec![
+        "open",
+        "assigned",
+        "in_progress",
+        "waiting",
+        "blocked",
+        "escalated",
+        "completed",
+        "canceled",
+        "archived",
+    ]
 }
 
 fn task_lifecycle_status_token(value: &str) -> String {
     match value.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "assign" => "assigned".to_string(),
         "started" | "working" => "in_progress".to_string(),
-        "complete" | "done" | "closed" => "completed".to_string(),
-        "canceled" => "cancelled".to_string(),
+        "paused" | "pause" | "on_hold" => "waiting".to_string(),
+        "escalate" => "escalated".to_string(),
+        "complete" | "done" => "completed".to_string(),
+        "cancelled" => "canceled".to_string(),
+        "archive" | "closed" => "archived".to_string(),
         value => value.to_string(),
     }
 }
@@ -3621,11 +3945,36 @@ fn task_lifecycle_transition_allowed(from: &str, to: &str) -> bool {
     match from.as_str() {
         "open" => matches!(
             to.as_str(),
-            "in_progress" | "blocked" | "completed" | "cancelled"
+            "assigned"
+                | "in_progress"
+                | "waiting"
+                | "blocked"
+                | "escalated"
+                | "completed"
+                | "canceled"
         ),
-        "in_progress" => matches!(to.as_str(), "open" | "blocked" | "completed" | "cancelled"),
-        "blocked" => matches!(to.as_str(), "open" | "in_progress" | "cancelled"),
-        "completed" | "cancelled" => to == "open",
+        "assigned" => matches!(
+            to.as_str(),
+            "open" | "in_progress" | "waiting" | "blocked" | "escalated" | "completed" | "canceled"
+        ),
+        "in_progress" => matches!(
+            to.as_str(),
+            "open" | "assigned" | "waiting" | "blocked" | "escalated" | "completed" | "canceled"
+        ),
+        "waiting" => matches!(
+            to.as_str(),
+            "open" | "assigned" | "in_progress" | "blocked" | "escalated" | "canceled"
+        ),
+        "blocked" => matches!(
+            to.as_str(),
+            "open" | "assigned" | "in_progress" | "waiting" | "escalated" | "canceled"
+        ),
+        "escalated" => matches!(
+            to.as_str(),
+            "open" | "assigned" | "in_progress" | "waiting" | "blocked" | "completed" | "canceled"
+        ),
+        "completed" | "canceled" => matches!(to.as_str(), "open" | "archived"),
+        "archived" => false,
         _ => false,
     }
 }
@@ -3633,9 +3982,10 @@ fn task_lifecycle_transition_allowed(from: &str, to: &str) -> bool {
 fn task_lifecycle_disabled_reason(from: &str, to: &str) -> String {
     match (from, to) {
         ("completed", "completed") => "Task is already complete",
-        ("cancelled", "cancelled") => "Task is already cancelled",
-        ("completed", "cancelled") => "Cannot cancel a completed task",
-        ("cancelled", "completed") => "Reopen task before completing",
+        ("canceled", "canceled") => "Task is already canceled",
+        ("archived", _) => "Archived tasks cannot be changed",
+        ("completed", "canceled") => "Cannot cancel a completed task",
+        ("canceled", "completed") => "Reopen task before completing",
         ("blocked", "completed") => "Resolve blocker before completing",
         (_, "open") => "Task is not closed",
         _ => "Status transition is not allowed",
@@ -4287,6 +4637,7 @@ fn task_sla_state_label(value: &str) -> String {
         "stale" => "Stale",
         "escalated" => "Escalated",
         "blocked" => "Blocked",
+        "paused" | "waiting" => "Paused",
         "open" => "Open",
         "" => "Missing",
         _ => return task_related_kind_label(value),
@@ -4355,10 +4706,19 @@ fn task_related_snapshot_route(row: &TaskTableRow, permissions: &[String]) -> Op
 
     match kind.as_str() {
         "load" => Some(format!("/loads/{record_id}")),
+        "tracking" | "tracking_event" => Some(format!("/tracking/{record_id}")),
         "customer" => Some(format!("/customers/{record_id}")),
         "carrier" => Some(format!("/carriers/{record_id}")),
+        "shipper" => Some(format!("/shippers/{record_id}")),
+        "location" | "facility" => Some(format!("/locations/{record_id}")),
+        "asset" => Some(format!("/assets/{record_id}")),
         "document" => Some(format!("/documents/{record_id}")),
         "invoice" | "accounting" => Some(format!("/accounting/invoices/{record_id}")),
+        "claim" | "customer_claim" => Some(format!("/claims/{record_id}")),
+        "edi" | "edi_tender" | "customer_tender" | "tender" => {
+            Some(format!("/tenders/{record_id}"))
+        }
+        "ltl" | "ltl_order" => Some(format!("/ltl/orders/{record_id}")),
         "stloads" | "stloads_issue" | "stloads_sync_issue" | "loadboard" => {
             Some(format!("/load-boards/stloads/{record_id}"))
         }
@@ -4372,12 +4732,17 @@ fn task_related_route_is_permitted(kind: &str, permissions: &[String]) -> bool {
     }
 
     match kind {
-        "load" | "stloads" | "stloads_issue" | "stloads_sync_issue" | "loadboard" => {
-            has_task_permission(permissions, "search.loads")
-        }
+        "load" | "tracking" | "tracking_event" | "edi" | "edi_tender" | "customer_tender"
+        | "tender" | "ltl" | "ltl_order" | "stloads" | "stloads_issue" | "stloads_sync_issue"
+        | "loadboard" => has_task_permission(permissions, "search.loads"),
         "document" => has_task_permission(permissions, "search.documents"),
-        "invoice" | "accounting" => has_task_permission(permissions, "search.accounting"),
-        "customer" | "carrier" => has_task_permission(permissions, "search.read"),
+        "invoice" | "accounting" | "claim" | "customer_claim" => {
+            has_task_permission(permissions, "search.accounting")
+        }
+        "customer" | "carrier" | "shipper" | "location" | "facility" => {
+            has_task_permission(permissions, "search.network")
+        }
+        "asset" => has_task_permission(permissions, "search.assets"),
         _ => false,
     }
 }
@@ -4496,14 +4861,14 @@ fn task_widget_severity_class(severity: &str) -> &'static str {
 fn builtin_task_saved_views() -> Vec<TaskSavedView> {
     [
         ("my_tasks", "My Tasks"),
-        ("unassigned", "Unassigned"),
+        ("team_queue", "Team Queue"),
+        ("due_soon", "Due Soon"),
         ("overdue", "Overdue"),
-        ("due_today", "Due Today"),
-        ("exceptions", "Exceptions"),
-        ("load_followups", "Load Follow-ups"),
-        ("document_followups", "Document Follow-ups"),
-        ("accounting_followups", "Accounting Follow-ups"),
-        ("stloads_issues", "STLoads Issues"),
+        ("blocked", "Blocked"),
+        ("unassigned", "Unassigned"),
+        ("escalated", "Escalated"),
+        ("completed", "Completed"),
+        ("archived", "Archived"),
     ]
     .into_iter()
     .map(|(id, label)| TaskSavedView {
@@ -4795,6 +5160,15 @@ fn task_filter_preference_tokens(filters: &TaskCommandFilters) -> Vec<String> {
         ("source", filters.source.as_str()),
         ("related_type", filters.related_type.as_str()),
         ("related", filters.related.as_str()),
+        ("team", filters.team.as_str()),
+        ("customer", filters.customer.as_str()),
+        ("carrier", filters.carrier.as_str()),
+        ("blocker", filters.blocker.as_str()),
+        ("watcher", filters.watcher.as_str()),
+        ("created", filters.created.as_str()),
+        ("created_from", filters.created_from.as_str()),
+        ("created_to", filters.created_to.as_str()),
+        ("format", filters.export_format.as_str()),
         ("sla", filters.sla.as_str()),
         ("escalation", filters.escalation.as_str()),
     ]
@@ -4832,6 +5206,15 @@ fn apply_task_filter_preference(filters: &mut TaskCommandFilters, field: &str, v
         "source" => filters.source = value,
         "related_type" => filters.related_type = value,
         "related" => filters.related = value,
+        "team" => filters.team = value,
+        "customer" => filters.customer = value,
+        "carrier" => filters.carrier = value,
+        "blocker" => filters.blocker = value,
+        "watcher" => filters.watcher = value,
+        "created" => filters.created = value,
+        "created_from" => filters.created_from = value,
+        "created_to" => filters.created_to = value,
+        "format" => filters.export_format = value,
         "sla" => filters.sla = value,
         "escalation" => filters.escalation = value,
         _ => {}
@@ -5065,7 +5448,23 @@ fn task_related_label(kind: Option<&str>, id: Option<&str>) -> String {
 }
 
 fn task_related_kind_label(kind: &str) -> String {
-    let mut chars = kind.replace('_', " ").chars().collect::<Vec<_>>();
+    let normalized = normalize_task_related_kind(kind);
+    let label = match normalized.as_str() {
+        "edi" | "edi_tender" | "customer_tender" | "tender" => "EDI tender",
+        "ltl" | "ltl_order" => "LTL order",
+        "loadboard" | "stloads" | "stloads_issue" | "stloads_sync_issue" => "Load board post",
+        "customer_claim" | "claim" => "Claim",
+        "tracking_event" | "tracking" => "Tracking",
+        "shipper" => "Shipper",
+        "location" | "facility" => "Location",
+        "asset" => "Asset",
+        _ => "",
+    };
+    if !label.is_empty() {
+        return label.to_string();
+    }
+
+    let mut chars = normalized.replace('_', " ").chars().collect::<Vec<_>>();
     if let Some(first) = chars.first_mut() {
         first.make_ascii_uppercase();
     }
@@ -5699,14 +6098,14 @@ mod tests {
             labels,
             vec![
                 "My Tasks",
-                "Unassigned",
+                "Team Queue",
+                "Due Soon",
                 "Overdue",
-                "Due Today",
-                "Exceptions",
-                "Load Follow-ups",
-                "Document Follow-ups",
-                "Accounting Follow-ups",
-                "STLoads Issues"
+                "Blocked",
+                "Unassigned",
+                "Escalated",
+                "Completed",
+                "Archived"
             ]
         );
         assert!(views.iter().all(|view| view.label.len() <= 22));
@@ -5854,10 +6253,7 @@ mod tests {
             sla: String::new(),
             escalation: String::new(),
             sort: "priority_desc".to_string(),
-            limit: String::new(),
-            cursor: String::new(),
-            selected_id: String::new(),
-            inspector: String::new(),
+            ..Default::default()
         };
         let view = task_saved_view_by_id(&[], "stloads_issues");
 
@@ -6099,21 +6495,26 @@ mod tests {
             source: "stloads".to_string(),
             related_type: "load".to_string(),
             related: "LD-1001".to_string(),
+            team: "dispatch floor".to_string(),
+            customer: "Acme".to_string(),
+            carrier: "Roadrunner".to_string(),
+            blocker: "blocked".to_string(),
+            watcher: "supervisor@saber.example".to_string(),
+            created: "this_week".to_string(),
+            created_from: "2026-06-01T00:00:00Z".to_string(),
+            created_to: "2026-06-15T23:59:59Z".to_string(),
+            export_format: "excel".to_string(),
             sla: "overdue".to_string(),
             escalation: "escalated".to_string(),
-            sort: String::new(),
-            limit: String::new(),
-            cursor: String::new(),
-            selected_id: String::new(),
-            inspector: String::new(),
+            ..Default::default()
         };
 
         assert_eq!(
             tasks_search_url(&filters),
-            "/tasks?q=STLoads&owner=ops%40saber.example&status=open&priority=high&queue=Accounting&due=today&type=load&source=stloads&related_type=load&related=LD-1001&sla=overdue&escalation=escalated"
+            "/tasks?q=STLoads&owner=ops%40saber.example&status=open&priority=high&queue=Accounting&due=today&type=load&source=stloads&related_type=load&related=LD-1001&team=dispatch%20floor&customer=Acme&carrier=Roadrunner&blocker=blocked&watcher=supervisor%40saber.example&created=this_week&created_from=2026-06-01T00%3A00%3A00Z&created_to=2026-06-15T23%3A59%3A59Z&format=excel&sla=overdue&escalation=escalated"
         );
         assert_eq!(
-            task_filters_from_query_string("q=STLoads&owner=ops%40saber.example&status=open&priority=high&queue=Accounting&due=today&type=load&source=stloads&related_type=load&related=LD-1001&sla=overdue&escalation=escalated"),
+            task_filters_from_query_string("q=STLoads&owner=ops%40saber.example&status=open&priority=high&queue=Accounting&due=today&type=load&source=stloads&related_type=load&related=LD-1001&team=dispatch%20floor&customer=Acme&carrier=Roadrunner&blocker=blocked&watcher=supervisor%40saber.example&created=this_week&created_from=2026-06-01T00%3A00%3A00Z&created_to=2026-06-15T23%3A59%3A59Z&format=excel&sla=overdue&escalation=escalated"),
             filters
         );
 
@@ -6134,6 +6535,15 @@ mod tests {
                 ("source", "Source"),
                 ("related_type", "Rel Type"),
                 ("related", "Related"),
+                ("team", "Team"),
+                ("customer", "Customer"),
+                ("carrier", "Carrier"),
+                ("blocker", "Blocker"),
+                ("watcher", "Watcher"),
+                ("created", "Created"),
+                ("created_from", "Created From"),
+                ("created_to", "Created To"),
+                ("format", "Export"),
                 ("sla", "SLA"),
                 ("escalation", "Escalation"),
             ]
@@ -6142,6 +6552,9 @@ mod tests {
         let cleared = clear_task_filter(filters.clone(), "queue");
         assert!(cleared.queue.is_empty());
         assert_eq!(cleared.source, filters.source);
+        let cleared_watcher = clear_task_filter(filters.clone(), "watcher");
+        assert!(cleared_watcher.watcher.is_empty());
+        assert_eq!(cleared_watcher.customer, filters.customer);
         assert_eq!(
             clear_task_filter(filters, "all"),
             TaskCommandFilters::default()
@@ -6156,6 +6569,15 @@ mod tests {
         assert!(source.contains("tasks-advanced-filter-panel"));
         assert!(source.contains("aria-label=\"Queue\""));
         assert!(source.contains("aria-label=\"Source\""));
+        assert!(source.contains("aria-label=\"Team\""));
+        assert!(source.contains("aria-label=\"Customer\""));
+        assert!(source.contains("aria-label=\"Carrier\""));
+        assert!(source.contains("aria-label=\"Watcher\""));
+        assert!(source.contains("aria-label=\"Blocker\""));
+        assert!(source.contains("aria-label=\"Created\""));
+        assert!(source.contains("aria-label=\"Created from\""));
+        assert!(source.contains("aria-label=\"Created to\""));
+        assert!(source.contains("aria-label=\"Export format\""));
         assert!(source.contains("aria-label=\"Related type\""));
         assert!(source.contains("aria-label=\"SLA state\""));
         assert!(source.contains("aria-label=\"Escalation\""));
@@ -6785,6 +7207,64 @@ mod tests {
     }
 
     #[test]
+    fn tasks_related_snapshot_supports_source_record_linking_modules_and_safe_routes() {
+        let mut row = test_task_table_row("task-134");
+        row.related_record_id = "src-134".to_string();
+
+        for (kind, permission, route, label) in [
+            ("tracking", "search.loads", "/tracking/src-134", "Tracking"),
+            (
+                "edi_tender",
+                "search.loads",
+                "/tenders/src-134",
+                "EDI tender",
+            ),
+            (
+                "loadboard",
+                "search.loads",
+                "/load-boards/stloads/src-134",
+                "Load board post",
+            ),
+            (
+                "ltl_order",
+                "search.loads",
+                "/ltl/orders/src-134",
+                "LTL order",
+            ),
+            ("shipper", "search.network", "/shippers/src-134", "Shipper"),
+            (
+                "location",
+                "search.network",
+                "/locations/src-134",
+                "Location",
+            ),
+            ("asset", "search.assets", "/assets/src-134", "Asset"),
+            ("claim", "search.accounting", "/claims/src-134", "Claim"),
+        ] {
+            row.related_record_kind = kind.to_string();
+            row.related_type_label.clear();
+            let allowed = task_related_snapshot_items(&row, &[permission.to_string()]);
+            assert!(
+                allowed
+                    .iter()
+                    .any(|(item_label, value)| item_label == "Kind" && value == label),
+                "{kind} label"
+            );
+            assert!(
+                allowed
+                    .iter()
+                    .any(|(item_label, value)| item_label == "Route" && value == route),
+                "{kind} route"
+            );
+
+            let denied = task_related_snapshot_items(&row, &["search.read".to_string()]);
+            assert!(denied
+                .iter()
+                .any(|(item_label, value)| item_label == "Route" && value == "Not permitted"));
+        }
+    }
+
+    #[test]
     fn tasks_comments_section_uses_route_owned_empty_state_without_placeholders() {
         let row = test_task_table_row("task-1001");
         let items = task_comment_items(&row, &["tasks.comment".to_string()], &[]);
@@ -7225,6 +7705,7 @@ mod tests {
             ("stale", "Stale"),
             ("escalated", "Escalated"),
             ("blocked", "Blocked"),
+            ("paused", "Paused"),
             ("open", "Open"),
         ] {
             assert_eq!(task_sla_state_label(raw), expected);
@@ -7527,6 +8008,36 @@ mod tests {
                 .unwrap()
                 .requires_idempotency_key
         );
+    }
+
+    #[test]
+    fn tasks_cross_module_workflow_buttons_are_permission_aware_and_hidden_when_denied() {
+        let allowed = task_cross_module_workflow_buttons(
+            "accounting",
+            &["tasks.create".to_string(), "search.accounting".to_string()],
+        );
+        assert!(allowed.iter().any(|button| {
+            button.id == "clear_billing_hold"
+                && button.enabled
+                && button.route == "POST /api/tasks/accounting/:record_kind/:record_id/complete"
+        }));
+
+        let denied = task_cross_module_workflow_buttons("accounting", &["tasks.read".to_string()]);
+        assert!(
+            denied.is_empty(),
+            "denied source workflow buttons must be hidden instead of disabled"
+        );
+
+        let loads = task_cross_module_workflow_buttons(
+            "loads",
+            &["tasks.create".to_string(), "search.loads".to_string()],
+        );
+        for expected in ["request_tracking", "confirm_appointment"] {
+            assert!(
+                loads.iter().any(|button| button.id == expected),
+                "missing load source workflow button {expected}"
+            );
+        }
     }
 
     #[test]
@@ -7941,22 +8452,46 @@ mod tests {
     fn tasks_lifecycle_state_machine_defines_valid_statuses_and_transitions() {
         assert_eq!(
             task_lifecycle_statuses(),
-            vec!["open", "in_progress", "blocked", "completed", "cancelled"]
+            vec![
+                "open",
+                "assigned",
+                "in_progress",
+                "waiting",
+                "blocked",
+                "escalated",
+                "completed",
+                "canceled",
+                "archived",
+            ]
         );
 
         for (from, to, expected) in [
+            ("open", "assigned", true),
             ("open", "in_progress", true),
+            ("open", "waiting", true),
             ("open", "blocked", true),
+            ("open", "escalated", true),
             ("open", "completed", true),
-            ("open", "cancelled", true),
+            ("open", "canceled", true),
+            ("assigned", "in_progress", true),
+            ("in_progress", "waiting", true),
             ("in_progress", "blocked", true),
+            ("in_progress", "escalated", true),
             ("in_progress", "completed", true),
+            ("waiting", "in_progress", true),
+            ("waiting", "blocked", true),
             ("blocked", "open", true),
+            ("blocked", "in_progress", true),
             ("blocked", "completed", false),
+            ("blocked", "archived", false),
+            ("escalated", "completed", true),
             ("completed", "open", true),
-            ("completed", "cancelled", false),
-            ("cancelled", "open", true),
-            ("cancelled", "completed", false),
+            ("completed", "archived", true),
+            ("completed", "canceled", false),
+            ("canceled", "open", true),
+            ("canceled", "archived", true),
+            ("canceled", "completed", false),
+            ("archived", "open", false),
             ("open", "mystery", false),
         ] {
             assert_eq!(
@@ -7989,11 +8524,11 @@ mod tests {
                 ],
             ),
             (
-                "cancelled",
+                "canceled",
                 vec!["reopen"],
                 vec![
                     ("complete", "Reopen task before completing"),
-                    ("cancel", "Task is already cancelled"),
+                    ("cancel", "Task is already canceled"),
                 ],
             ),
         ] {
@@ -8096,6 +8631,83 @@ mod tests {
             assert!(
                 routes.contains(expected),
                 "missing responsive Tasks route documentation {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn tasks_visual_contract_blocks_overlap_raw_api_labels_and_unstyled_command_links() {
+        let source = include_str!("tasks.rs");
+        let production_source = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production tasks source");
+        let styles = include_str!("../../styles.css");
+        let routes = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            ".tasks-visual-contract",
+            ".tasks-command-actions a",
+            ".tasks-command-actions a:hover",
+            ".tasks-command-actions a:active",
+            ".tasks-command-actions a[aria-disabled=\"true\"]",
+            ".tasks-command-actions .loading",
+            ".tasks-command-actions .success",
+            ".tasks-command-actions .error",
+            ".tasks-table-scroll",
+            "scrollbar-gutter: stable",
+            "overscroll-behavior-inline: contain",
+            "table-layout: fixed",
+            "max-width: 220px",
+            "text-overflow: ellipsis",
+            ".tasks-row td",
+            "min-height: var(--ops-table-row-height)",
+            ".tasks-inspector-section :is(h3, dt, dd, a, button)",
+            "word-break: break-word",
+            ".tasks-error-state",
+            "flex-wrap: wrap",
+            ".tasks-empty-state > div",
+            "@media (min-width: 761px) and (max-width: 1120px)",
+            ".tasks-command-actions",
+            "flex: 1 1 280px",
+            ".tasks-table-panel",
+            "min-height: 420px",
+            ".tasks-visual-contract-no-raw-api",
+        ] {
+            assert!(
+                styles.contains(expected),
+                "missing Tasks production visual CSS contract {expected}"
+            );
+        }
+
+        for forbidden in [
+            "Raw route",
+            "API debug",
+            "GET /api/dashboard/tasks\"</",
+            "POST /api/dashboard/bulk\"</",
+            "stack trace",
+        ] {
+            assert!(
+                !production_source.contains(forbidden),
+                "visible Tasks source should not expose {forbidden}"
+            );
+        }
+
+        for expected in [
+            "Tasks visual contract and tablet behavior:",
+            "Browser route:       /tasks",
+            "No new API route",
+            "GET /api/dashboard/tasks",
+            "GET /api/dashboard/export?section=tasks",
+            "no raw API labels",
+            "desktop and tablet",
+            "no overlapping text",
+            "keyboard focus order",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                routes.contains(expected),
+                "missing Tasks visual route documentation {expected}"
             );
         }
     }

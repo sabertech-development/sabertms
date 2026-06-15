@@ -2,13 +2,13 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    routing::{delete, get, patch, post},
+    routing::{delete, get, patch, post, put},
     Json, Router,
 };
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, PgPool};
+use sqlx::{FromRow, PgPool, Row};
 use uuid::Uuid;
 
 use crate::{
@@ -44,6 +44,8 @@ const TASK_ESCALATION_HISTORY_UNIQUE_CONTRACT: &str =
 pub fn task_routes() -> Router<AppState> {
     Router::new()
         .route("/", get(list_tasks).post(create_task))
+        .route("/queues", get(get_task_queues))
+        .route("/review-queue", get(list_task_supervisor_review_queue))
         .route("/workload", get(get_task_workload))
         .route(
             "/service-level-widgets",
@@ -51,6 +53,12 @@ pub fn task_routes() -> Router<AppState> {
         )
         .route("/bulk/review", post(review_task_bulk_action))
         .route("/calendar", get(get_task_calendar))
+        .route("/retention-policy", get(get_task_retention_policy))
+        .route(
+            "/saved-views",
+            get(get_task_saved_views).put(put_task_saved_view),
+        )
+        .route("/saved-views/:view_id", delete(delete_task_saved_view))
         .route(
             "/notification-preferences",
             get(get_task_notification_preferences).put(put_task_notification_preferences),
@@ -99,6 +107,7 @@ pub fn task_routes() -> Router<AppState> {
             patch(update_escalation_policy).delete(delete_escalation_policy),
         )
         .route("/escalations/run-due", post(run_due_escalations))
+        .route("/import", post(import_tasks))
         .route("/import/validate", post(validate_task_import))
         .route(
             "/documents/:document_id/tasks",
@@ -137,6 +146,15 @@ pub fn task_routes() -> Router<AppState> {
         .route("/:id", get(get_task).patch(update_task))
         .route("/:id/links", get(list_task_links).post(create_task_link))
         .route("/:id/merge", post(merge_task))
+        .route("/:id/duplicate-review", post(review_task_duplicate))
+        .route("/:id/legal-hold", put(put_task_legal_hold))
+        .route("/:id/archive", post(archive_task))
+        .route("/:id/restore", post(restore_task))
+        .route("/:id/delete-attempt", post(record_task_delete_attempt))
+        .route(
+            "/:id/review-decisions",
+            get(list_task_supervisor_review_decisions).post(create_task_supervisor_review_decision),
+        )
         .route(
             "/:id/escalations",
             get(list_task_escalation_history).post(escalate_task),
@@ -165,10 +183,18 @@ pub fn task_routes() -> Router<AppState> {
             "/:id/comments",
             get(list_task_comments).post(create_task_comment),
         )
+        .route("/:id/comments/:comment_id", patch(update_task_comment))
+        .route(
+            "/:id/comments/:comment_id/redact",
+            post(redact_task_comment),
+        )
         .route(
             "/:id/handoffs",
             get(list_task_handoffs).post(create_task_handoff),
         )
+        .route("/:id/assignments", get(list_task_assignments))
+        .route("/:id/assignment", patch(update_task_assignment))
+        .route("/:id/sla", get(get_task_sla))
         .route("/:id/activity", get(list_task_activity))
 }
 
@@ -203,6 +229,14 @@ struct TaskListQuery {
     source: Option<String>,
     related_type: Option<String>,
     related: Option<String>,
+    team: Option<String>,
+    customer: Option<String>,
+    carrier: Option<String>,
+    blocker: Option<String>,
+    watcher: Option<String>,
+    created: Option<String>,
+    created_from: Option<String>,
+    created_to: Option<String>,
     sla: Option<String>,
     escalation: Option<String>,
     sort: Option<String>,
@@ -234,12 +268,22 @@ struct TaskListQuerySpec {
     status: Option<String>,
     priority: Option<String>,
     owner_pattern: Option<String>,
+    owner_unassigned: bool,
+    owner_current_user: bool,
     queue_pattern: Option<String>,
     due: Option<&'static str>,
     task_type: Option<&'static str>,
     source_pattern: Option<String>,
     related_type_pattern: Option<String>,
     related_pattern: Option<String>,
+    team_pattern: Option<String>,
+    customer_pattern: Option<String>,
+    carrier_pattern: Option<String>,
+    blocker: Option<&'static str>,
+    watcher_pattern: Option<String>,
+    created: Option<&'static str>,
+    created_from: Option<DateTime<Utc>>,
+    created_to: Option<DateTime<Utc>>,
     sla: Option<&'static str>,
     escalation: Option<&'static str>,
     sort: &'static str,
@@ -252,6 +296,115 @@ struct TaskListResponse {
     contract: TaskContractMetadata,
     tasks: Vec<TaskRecord>,
     next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+struct TaskQueueDefinition {
+    id: &'static str,
+    label: &'static str,
+    description: &'static str,
+    api_route: &'static str,
+    browser_route: &'static str,
+    empty_title: &'static str,
+    empty_action: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+struct TaskQueueSummaryRow {
+    id: &'static str,
+    label: &'static str,
+    description: &'static str,
+    api_route: &'static str,
+    browser_route: &'static str,
+    empty_title: &'static str,
+    empty_action: &'static str,
+    count: i64,
+}
+
+#[derive(Debug, Serialize)]
+struct TaskQueueSummaryResponse {
+    contract_version: &'static str,
+    queues: Vec<TaskQueueSummaryRow>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct TaskSavedViewsQuery {
+    role: Option<String>,
+    include_shared: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+struct TaskSavedView {
+    view_id: String,
+    role: String,
+    label: String,
+    scope: String,
+    filters: serde_json::Value,
+    sort: String,
+    queue: String,
+    columns: Vec<String>,
+    density: String,
+    visible_modules: Vec<String>,
+    default_view_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct TaskSavedViewsResponse {
+    route: &'static str,
+    default_views: Vec<TaskSavedView>,
+    custom_views: Vec<TaskSavedView>,
+    reset_route: &'static str,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+struct TaskSavedViewMutationRequest {
+    view_id: String,
+    role: String,
+    label: String,
+    scope: String,
+    filters: serde_json::Value,
+    sort: String,
+    queue: String,
+    columns: Vec<String>,
+    density: String,
+    visible_modules: Vec<String>,
+    default_view_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct TaskSavedViewMutationResponse {
+    route: &'static str,
+    view: TaskSavedView,
+}
+
+#[derive(Debug, Serialize)]
+struct TaskSavedViewDeleteResponse {
+    route: &'static str,
+    view_id: String,
+    deleted: bool,
+    default_view_id: String,
+}
+
+#[derive(Debug)]
+enum TaskSavedViewDeleteResult {
+    Deleted(TaskSavedViewDeleteResponse),
+    NotFound,
+    NotPermitted,
+}
+
+#[derive(Debug, FromRow)]
+struct TaskSavedViewRecord {
+    view_id: String,
+    role: String,
+    label: String,
+    scope: String,
+    filters: serde_json::Value,
+    sort: String,
+    queue: String,
+    columns: serde_json::Value,
+    density: String,
+    visible_modules: serde_json::Value,
+    default_view_id: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -286,6 +439,11 @@ struct TaskCalendarEntry {
     id: String,
     task_id: Uuid,
     entry_kind: String,
+    agenda_bucket: String,
+    due_bucket: String,
+    sla_window: String,
+    business_calendar_key: String,
+    calendar_timezone: String,
     title: String,
     starts_at: DateTime<Utc>,
     ends_at: Option<DateTime<Utc>>,
@@ -304,6 +462,25 @@ struct TaskCalendarResponse {
     start: DateTime<Utc>,
     end: DateTime<Utc>,
     entries: Vec<TaskCalendarEntry>,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+struct TaskCrossModuleWorkflowContract {
+    source: &'static str,
+    source_key: &'static str,
+    create_route: &'static str,
+    complete_route: &'static str,
+    permission: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+struct TaskCrossModuleActionContract {
+    action: &'static str,
+    source_key: &'static str,
+    route: &'static str,
+    button_permission: &'static str,
+    audit_operation: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -340,6 +517,40 @@ struct TaskServiceLevelWidget {
     route_target: String,
 }
 
+#[derive(Debug, Clone, Eq, PartialEq)]
+struct TaskBusinessHoursCalendar {
+    owner: &'static str,
+    timezone: &'static str,
+    start_hour: u32,
+    end_hour: u32,
+    due_soon_minutes: i64,
+    weekend_days: Vec<u32>,
+    holidays: Vec<&'static str>,
+    version: &'static str,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Serialize)]
+struct TaskSlaEvaluation {
+    state: &'static str,
+    explanation: String,
+    calendar_key: String,
+    paused: bool,
+    due_soon_minutes: i64,
+    timezone: String,
+}
+
+#[derive(Debug, Serialize)]
+struct TaskSlaResponse {
+    contract_version: &'static str,
+    task_id: Uuid,
+    due_at: Option<DateTime<Utc>>,
+    priority: String,
+    queue: Option<String>,
+    status: String,
+    sla: TaskSlaEvaluation,
+    route_target: String,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 struct TaskBulkReviewRequest {
     action: String,
@@ -353,13 +564,29 @@ struct TaskBulkReviewResponse {
     affected_count: i64,
     selected_count: i64,
     failed_count: i64,
+    skipped_count: i64,
+    blocked_count: i64,
+    stale_count: i64,
+    permission_denied_count: i64,
     queues: Vec<String>,
     related_entity_types: Vec<String>,
     warnings: Vec<String>,
     high_risk: bool,
     requires_confirmation: bool,
+    idempotency_required: bool,
+    audit_operation: &'static str,
     mutation_route: String,
     per_task: Vec<TaskBulkReviewItem>,
+}
+
+#[derive(Debug, Default, Eq, PartialEq)]
+struct TaskBulkReviewOutcomeCounts {
+    affected_count: i64,
+    failed_count: i64,
+    skipped_count: i64,
+    blocked_count: i64,
+    stale_count: i64,
+    permission_denied_count: i64,
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
@@ -551,10 +778,18 @@ struct TaskTemplateRecord {
     company_name: String,
     name: String,
     active: bool,
+    approval_status: String,
+    scope: String,
     title_pattern: String,
     task_type: String,
     default_priority: String,
     default_queue: String,
+    default_owner_user_id: Option<Uuid>,
+    default_team: Option<String>,
+    checklist_items: serde_json::Value,
+    source_module: String,
+    template_version: i32,
+    sla_minutes: Option<i32>,
     due_offset_minutes: Option<i32>,
     required_related_entity_type: Option<String>,
     created_by_user_id: Option<Uuid>,
@@ -576,14 +811,22 @@ struct VersionedTaskTemplateResponse {
     template: TaskTemplateRecord,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Default, Deserialize, PartialEq, Serialize)]
 struct TaskTemplateRequest {
     name: Option<String>,
     active: Option<bool>,
+    approval_status: Option<String>,
+    scope: Option<String>,
     title_pattern: Option<String>,
     task_type: Option<String>,
     default_priority: Option<String>,
     default_queue: Option<String>,
+    default_owner_user_id: Option<Uuid>,
+    default_team: Option<String>,
+    checklist_items: Option<serde_json::Value>,
+    source_module: Option<String>,
+    template_version: Option<i32>,
+    sla_minutes: Option<i32>,
     due_offset_minutes: Option<i32>,
     required_related_entity_type: Option<String>,
 }
@@ -611,6 +854,9 @@ struct TaskRecurrenceRecord {
     task_type: String,
     default_priority: String,
     default_queue: String,
+    default_owner_user_id: Option<Uuid>,
+    source_module: String,
+    template_version: i32,
     due_offset_minutes: Option<i32>,
     next_run_at: DateTime<Utc>,
     last_run_at: Option<DateTime<Utc>>,
@@ -647,6 +893,9 @@ struct TaskRecurrenceRequest {
     task_type: Option<String>,
     default_priority: Option<String>,
     default_queue: Option<String>,
+    default_owner_user_id: Option<Uuid>,
+    source_module: Option<String>,
+    template_version: Option<i32>,
     due_offset_minutes: Option<i32>,
     next_run_at: Option<DateTime<Utc>>,
     ends_at: Option<DateTime<Utc>>,
@@ -695,12 +944,48 @@ struct TaskDependencyRequest {
     blocks_entity_type: Option<String>,
     blocks_entity_id: Option<Uuid>,
     dependency_kind: Option<String>,
+    #[serde(default)]
+    blocker_reason: Option<String>,
+    #[serde(default)]
+    blocking_source: Option<String>,
+    #[serde(default)]
+    unblock_criteria: Option<String>,
+    #[serde(default)]
+    owner_user_id: Option<Uuid>,
+    #[serde(default)]
+    due_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    resolution_notes: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TaskDependencyResolveQuery {
+    resolution_notes: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
 struct TaskLinkRequest {
-    related_task_id: Uuid,
+    #[serde(default)]
+    related_task_id: Option<Uuid>,
+    #[serde(default)]
+    source_record_kind: Option<String>,
+    #[serde(default)]
+    source_record_id: Option<Uuid>,
     reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum TaskLinkTarget {
+    RelatedTask(Uuid),
+    SourceRecord { kind: &'static str, id: Uuid },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TaskSourceRecordLinkSummary {
+    kind: &'static str,
+    label: String,
+    route_target: String,
+    redaction_state: &'static str,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -718,6 +1003,31 @@ struct TaskMergeResponse {
     comments_moved: u64,
     attachments_moved: u64,
     links_moved: u64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct TaskDuplicateReviewRequest {
+    decision: String,
+    reason: String,
+    #[serde(default)]
+    candidate_task_id: Option<Uuid>,
+    #[serde(default)]
+    source_record_ref: Option<String>,
+    #[serde(default)]
+    reference_number: Option<String>,
+    #[serde(default)]
+    expected_updated_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Serialize)]
+struct TaskDuplicateReviewResponse {
+    contract_version: &'static str,
+    task_id: Uuid,
+    candidate_task_id: Option<Uuid>,
+    decision: String,
+    reason: String,
+    route: &'static str,
+    audit_operation: &'static str,
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -880,6 +1190,51 @@ struct UpdateTaskRequest {
     due_at: Option<DateTime<Utc>>,
     #[serde(default)]
     expected_updated_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct TaskRetentionPolicyResponse {
+    contract_version: &'static str,
+    record_retention_years: i64,
+    export_audit_retention_months: i64,
+    notification_retention_days: i64,
+    legal_hold_classes: Vec<&'static str>,
+    audited_operations: Vec<&'static str>,
+    archive_scope_route: &'static str,
+    hard_delete_allowed_by_operator: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TaskLegalHoldRequest {
+    active: bool,
+    #[serde(default)]
+    hold_class: Option<String>,
+    reason: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct TaskArchiveRequest {
+    reason: String,
+    #[serde(default)]
+    expected_updated_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TaskRestoreRequest {
+    reason: String,
+    #[serde(default)]
+    expected_updated_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TaskDeleteAttemptRequest {
+    reason: String,
+    #[serde(default)]
+    legal_hold_active: Option<bool>,
+    #[serde(default)]
+    approved_cleanup: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -887,16 +1242,51 @@ struct CreateTaskCommentRequest {
     body: String,
     #[serde(default)]
     expected_task_updated_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    visibility: Option<String>,
+    #[serde(default)]
+    pinned: Option<bool>,
+    #[serde(default)]
+    resolution_note: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-struct TaskImportValidateRequest {
-    rows: Vec<TaskImportValidateRow>,
+#[derive(Debug, Deserialize, Serialize)]
+struct UpdateTaskCommentRequest {
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    visibility: Option<String>,
+    #[serde(default)]
+    pinned: Option<bool>,
+    #[serde(default)]
+    resolution_note: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-struct TaskImportValidateRow {
+#[derive(Debug, Clone, Deserialize, Serialize)]
+struct TaskImportRequest {
+    #[serde(default)]
+    migration_run_id: Option<String>,
+    #[serde(default)]
+    source_file: Option<String>,
+    #[serde(default)]
+    source_hash: Option<String>,
+    #[serde(default)]
+    rollback_plan: Option<String>,
+    rows: Vec<TaskImportRow>,
+}
+
+type TaskImportValidateRequest = TaskImportRequest;
+type TaskImportValidateRow = TaskImportRow;
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+struct TaskImportRow {
     row_number: Option<i64>,
+    #[serde(default)]
+    legacy_id: Option<String>,
+    #[serde(default)]
+    legacy_source: Option<String>,
+    #[serde(default)]
+    source_company: Option<String>,
     title: Option<String>,
     #[serde(rename = "type")]
     task_type: Option<String>,
@@ -914,6 +1304,7 @@ struct TaskImportValidateResponse {
     accepted_count: usize,
     rejected_count: usize,
     created_count: usize,
+    duplicate_count: usize,
     errors: Vec<TaskImportRowError>,
 }
 
@@ -922,6 +1313,24 @@ struct TaskImportRowError {
     row_number: i64,
     field: &'static str,
     code: &'static str,
+    message: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+struct TaskImportExecuteResponse {
+    contract_version: &'static str,
+    imported: bool,
+    validation_only: bool,
+    migration_run_id: String,
+    source_file: String,
+    source_hash: String,
+    accepted_count: usize,
+    rejected_count: usize,
+    created_count: usize,
+    duplicate_count: usize,
+    rollback_plan: String,
+    created_task_ids: Vec<Uuid>,
+    errors: Vec<TaskImportRowError>,
 }
 
 #[derive(Debug, FromRow)]
@@ -954,6 +1363,13 @@ struct TaskCommentRecord {
     author_user_id: Option<Uuid>,
     author_email: Option<String>,
     body: String,
+    visibility: String,
+    pinned: bool,
+    resolution_note: Option<String>,
+    edited_at: Option<DateTime<Utc>>,
+    edit_count: i32,
+    redacted_at: Option<DateTime<Utc>>,
+    redacted_by_user_id: Option<Uuid>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -986,6 +1402,12 @@ struct TaskAttachmentRecord {
     size_bytes: i64,
     storage_key: String,
     virus_scan_status: String,
+    attachment_kind: String,
+    source_record_kind: Option<String>,
+    source_record_id: Option<Uuid>,
+    evidence_reference: Option<String>,
+    document_state: String,
+    safe_for_download: bool,
     uploaded_by_user_id: Option<Uuid>,
     removed_by_user_id: Option<Uuid>,
     created_at: DateTime<Utc>,
@@ -999,6 +1421,12 @@ struct TaskAttachmentRequest {
     size_bytes: i64,
     storage_key: String,
     virus_scan_status: String,
+    attachment_kind: Option<String>,
+    source_record_kind: Option<String>,
+    source_record_id: Option<Uuid>,
+    evidence_reference: Option<String>,
+    document_state: Option<String>,
+    safe_for_download: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1394,6 +1822,54 @@ struct TaskHandoffRequest {
     expected_updated_at: Option<DateTime<Utc>>,
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+struct TaskAssignmentRequest {
+    #[serde(default)]
+    assigned_user_id: Option<Uuid>,
+    #[serde(default)]
+    queue: Option<String>,
+    reason: String,
+    #[serde(default)]
+    backup_owner_id: Option<Uuid>,
+    #[serde(default)]
+    supervisor_user_id: Option<Uuid>,
+    #[serde(default)]
+    watcher_user_ids: Vec<Uuid>,
+    #[serde(default)]
+    expected_updated_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Serialize)]
+struct TaskAssignmentResponse {
+    contract_version: &'static str,
+    task: TaskRecord,
+    assignment: TaskAssignmentRecord,
+}
+
+#[derive(Debug, Serialize)]
+struct TaskAssignmentListResponse {
+    contract_version: &'static str,
+    task_id: Uuid,
+    assignments: Vec<TaskAssignmentRecord>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct TaskAssignmentRecord {
+    id: Uuid,
+    task_id: Uuid,
+    actor_user_id: Option<Uuid>,
+    from_owner_id: Option<Uuid>,
+    to_owner_id: Option<Uuid>,
+    from_queue: Option<String>,
+    to_queue: Option<String>,
+    backup_owner_id: Option<Uuid>,
+    supervisor_user_id: Option<Uuid>,
+    watcher_user_ids: Vec<Uuid>,
+    reason: String,
+    timestamp: DateTime<Utc>,
+    route: String,
+}
+
 #[derive(Debug, Serialize)]
 struct TaskHandoffResponse {
     contract_version: &'static str,
@@ -1441,6 +1917,108 @@ struct TaskHandoffAuditRow {
     route: String,
 }
 
+#[derive(Debug, FromRow)]
+struct TaskAssignmentAuditRow {
+    id: Uuid,
+    user_id: Option<Uuid>,
+    filters: serde_json::Value,
+    created_at: DateTime<Utc>,
+    route: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct TaskSupervisorReviewQueueQuery {
+    sort: Option<String>,
+    limit: Option<i64>,
+    cursor: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+struct TaskSupervisorReviewQueueRow {
+    task_id: Uuid,
+    title: String,
+    status: String,
+    priority: String,
+    queue: Option<String>,
+    owner_email: Option<String>,
+    source_module: Option<String>,
+    review_category: String,
+    urgency_score: i64,
+    sla_risk_score: i64,
+    customer_priority_score: i64,
+    due_at: Option<DateTime<Utc>>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+struct TaskSupervisorReviewQueueResponse {
+    contract_version: &'static str,
+    sort: &'static str,
+    reviews: Vec<TaskSupervisorReviewQueueRow>,
+    next_cursor: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct TaskSupervisorReviewDecisionRequest {
+    decision: String,
+    reason: String,
+    #[serde(default)]
+    review_category: Option<String>,
+    #[serde(default)]
+    reassign_to_user_id: Option<Uuid>,
+    #[serde(default)]
+    reassign_to_queue: Option<String>,
+    #[serde(default)]
+    expected_updated_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TaskSupervisorReviewDecision {
+    Approve,
+    Reject,
+    RequestChanges,
+    Reassign,
+    Resolve,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct TaskSupervisorReviewDecisionRecord {
+    id: Uuid,
+    task_id: Uuid,
+    reviewer_user_id: Option<Uuid>,
+    reviewer: String,
+    decision: String,
+    review_category: String,
+    reason: String,
+    timestamp: DateTime<Utc>,
+    route: String,
+    operation: String,
+}
+
+#[derive(Debug, FromRow)]
+struct TaskSupervisorReviewAuditRow {
+    id: Uuid,
+    user_id: Option<Uuid>,
+    filters: serde_json::Value,
+    created_at: DateTime<Utc>,
+    route: String,
+    operation: String,
+}
+
+#[derive(Debug, Serialize)]
+struct TaskSupervisorReviewDecisionListResponse {
+    contract_version: &'static str,
+    task_id: Uuid,
+    decisions: Vec<TaskSupervisorReviewDecisionRecord>,
+}
+
+#[derive(Debug, Serialize)]
+struct TaskSupervisorReviewDecisionResponse {
+    contract_version: &'static str,
+    task: TaskRecord,
+    decision: TaskSupervisorReviewDecisionRecord,
+}
+
 fn task_contract_metadata() -> TaskContractMetadata {
     TaskContractMetadata {
         read_models: vec!["list", "detail", "comments", "activity", "export"],
@@ -1476,6 +2054,92 @@ fn task_contract_metadata() -> TaskContractMetadata {
             "do_not_change_stloads_loadboard_of_record_semantics",
         ],
     }
+}
+
+fn task_v1_queue_definitions() -> Vec<TaskQueueDefinition> {
+    vec![
+        TaskQueueDefinition {
+            id: "my_tasks",
+            label: "My Tasks",
+            description: "Active tasks assigned to the authenticated operator.",
+            api_route: "GET /api/tasks?owner=me&archive_scope=active",
+            browser_route: "/tasks?view=my_tasks",
+            empty_title: "No tasks assigned",
+            empty_action: "Review Team Queue or create a task from the command bar.",
+        },
+        TaskQueueDefinition {
+            id: "team_queue",
+            label: "Team Queue",
+            description: "All active company-scoped tasks visible to the operator.",
+            api_route: "GET /api/tasks?archive_scope=active",
+            browser_route: "/tasks?view=team_queue",
+            empty_title: "Team queue is clear",
+            empty_action: "Create a task or adjust filters if work is expected.",
+        },
+        TaskQueueDefinition {
+            id: "due_soon",
+            label: "Due Soon",
+            description: "Active tasks due in the next 24 hours.",
+            api_route: "GET /api/tasks?due=due_soon&archive_scope=active",
+            browser_route: "/tasks?view=due_soon&due=due_soon",
+            empty_title: "Nothing due soon",
+            empty_action: "Check Overdue or Team Queue for older work.",
+        },
+        TaskQueueDefinition {
+            id: "overdue",
+            label: "Overdue",
+            description: "Active tasks past their due timestamp.",
+            api_route: "GET /api/tasks?due=overdue&archive_scope=active",
+            browser_route: "/tasks?view=overdue&due=overdue",
+            empty_title: "No overdue tasks",
+            empty_action: "Return to My Tasks or Team Queue.",
+        },
+        TaskQueueDefinition {
+            id: "blocked",
+            label: "Blocked",
+            description: "Tasks waiting on a blocker or dependency.",
+            api_route: "GET /api/tasks?status=blocked&archive_scope=active",
+            browser_route: "/tasks?view=blocked&status=blocked",
+            empty_title: "No blocked tasks",
+            empty_action: "Review Due Soon for upcoming work.",
+        },
+        TaskQueueDefinition {
+            id: "unassigned",
+            label: "Unassigned",
+            description: "Active tasks with no assigned owner.",
+            api_route: "GET /api/tasks?owner=unassigned&archive_scope=active",
+            browser_route: "/tasks?view=unassigned&owner=unassigned",
+            empty_title: "No unassigned tasks",
+            empty_action: "Review Team Queue for assigned work.",
+        },
+        TaskQueueDefinition {
+            id: "escalated",
+            label: "Escalated",
+            description: "High-risk active tasks requiring supervisor attention.",
+            api_route: "GET /api/tasks?escalation=escalated&archive_scope=active",
+            browser_route: "/tasks?view=escalated&escalation=escalated",
+            empty_title: "No escalated tasks",
+            empty_action: "Review Blocked or Overdue queues.",
+        },
+        TaskQueueDefinition {
+            id: "completed",
+            label: "Completed",
+            description: "Completed task history visible to authorized operators.",
+            api_route: "GET /api/tasks?status=completed&archive_scope=all",
+            browser_route: "/tasks?view=completed&status=completed&archive_scope=all",
+            empty_title: "No completed tasks",
+            empty_action: "Return to active task queues.",
+        },
+        TaskQueueDefinition {
+            id: "archived",
+            label: "Archived",
+            description: "Closed, cancelled, completed, and archived task history.",
+            api_route: "GET /api/tasks?archive_scope=archived",
+            browser_route: "/tasks?view=archived&archive_scope=archived",
+            empty_title: "No archived tasks",
+            empty_action: "Return to active task queues.",
+        },
+    ]
 }
 
 fn versioned_task_record(record: TaskRecord) -> VersionedTaskRecordResponse {
@@ -1570,10 +2234,25 @@ async fn list_tasks(
         select tasks.id, tasks.company_name, tasks.entity_type, tasks.entity_id, tasks.title, tasks.status, tasks.task_type, tasks.queue, tasks.assigned_user_id, tasks.due_at, tasks.created_at, tasks.updated_at
         from tasks
         left join users task_owner on task_owner.id = tasks.assigned_user_id
+        left join loads on tasks.entity_type = 'load'
+            and loads.id = tasks.entity_id
+            and loads.company_name = tasks.company_name
+        left join customers on customers.id = loads.customer_id
+            and customers.company_name = tasks.company_name
+        left join lateral (
+            select nullif(load_events.event_data->>'carrier', '') as carrier
+            from load_events
+            where load_events.load_id = loads.id
+              and load_events.event_data ? 'carrier'
+            order by load_events.created_at desc
+            limit 1
+        ) carrier_event on true
         where tasks.company_name = $1
           and ($2::text is null or tasks.status = $2)
           and ($3::text is null or tasks.priority = $3)
           and ($4::text is null or task_owner.email ilike $4 escape '\')
+          and ($18::bool = false or tasks.assigned_user_id is null)
+          and ($19::bool = false or tasks.assigned_user_id = $20)
           and ($5::text is null or tasks.queue ilike $5 escape '\')
           and ($6::text is null or (
               tasks.id::text ilike $6 escape '\'
@@ -1605,7 +2284,7 @@ async fn list_tasks(
               or ($12::text = 'due_soon' and tasks.due_at >= now() and tasks.due_at <= now() + interval '24 hours')
               or ($12::text = 'stale' and (tasks.due_at is null or tasks.due_at >= now() + interval '24 hours') and tasks.updated_at <= now() - interval '24 hours')
               or ($12::text = 'blocked' and tasks.status = 'blocked')
-              or ($12::text = 'open' and tasks.status not in ('completed', 'cancelled', 'closed', 'done'))
+              or ($12::text = 'open' and tasks.status not in ('completed', 'canceled', 'cancelled', 'archived', 'closed', 'done'))
           )
           and (
               $13::text is null
@@ -1622,9 +2301,38 @@ async fn list_tasks(
           )
           and (
               $17::text = 'all'
-              or ($17::text = 'active' and tasks.status not in ('completed', 'cancelled', 'closed', 'done'))
-              or ($17::text = 'archived' and tasks.status in ('completed', 'cancelled', 'closed', 'done'))
+              or ($17::text = 'active' and tasks.status not in ('completed', 'canceled', 'cancelled', 'archived', 'closed', 'done'))
+              or ($17::text = 'archived' and tasks.status in ('completed', 'canceled', 'cancelled', 'archived', 'closed', 'done'))
           )
+          and ($21::text is null or tasks.queue ilike $21 escape '\' or tasks.source ilike $21 escape '\')
+          and ($22::text is null or customers.name ilike $22 escape '\')
+          and ($23::text is null or carrier_event.carrier ilike $23 escape '\')
+          and (
+              $24::text is null
+              or ($24::text = 'blocked' and tasks.status = 'blocked')
+              or ($24::text = 'unblocked' and tasks.status <> 'blocked')
+          )
+          and (
+              $25::text is null
+              or exists (
+                  select 1
+                  from search_audit_log task_watchers
+                  where task_watchers.company_name = tasks.company_name
+                    and task_watchers.scope = 'tasks'
+                    and task_watchers.filters::text ilike $25 escape '\'
+                    and task_watchers.filters::text ilike ('%' || tasks.id::text || '%')
+              )
+          )
+          and (
+              $26::text is null
+              or ($26::text = 'today' and tasks.created_at >= date_trunc('day', now()) and tasks.created_at < date_trunc('day', now()) + interval '1 day')
+              or ($26::text = 'yesterday' and tasks.created_at >= date_trunc('day', now()) - interval '1 day' and tasks.created_at < date_trunc('day', now()))
+              or ($26::text = 'this_week' and tasks.created_at >= date_trunc('week', now()) and tasks.created_at < date_trunc('week', now()) + interval '1 week')
+              or ($26::text = 'last_7_days' and tasks.created_at >= now() - interval '7 days')
+              or ($26::text = 'this_month' and tasks.created_at >= date_trunc('month', now()) and tasks.created_at < date_trunc('month', now()) + interval '1 month')
+          )
+          and ($27::timestamptz is null or tasks.created_at >= $27)
+          and ($28::timestamptz is null or tasks.created_at <= $28)
         order by
             case when $14::text = 'priority_desc' then
                 case tasks.priority
@@ -1673,6 +2381,17 @@ async fn list_tasks(
     .bind(spec.limit + 1)
     .bind(spec.cursor)
     .bind(spec.archive_scope.as_str())
+    .bind(spec.owner_unassigned)
+    .bind(spec.owner_current_user)
+    .bind(user.id)
+    .bind(spec.team_pattern.as_deref())
+    .bind(spec.customer_pattern.as_deref())
+    .bind(spec.carrier_pattern.as_deref())
+    .bind(spec.blocker)
+    .bind(spec.watcher_pattern.as_deref())
+    .bind(spec.created)
+    .bind(spec.created_from)
+    .bind(spec.created_to)
     .fetch_all(db)
     .await
     {
@@ -1692,6 +2411,687 @@ async fn list_tasks(
             .into_response()
         }
         Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "task_list_query_failed"),
+    }
+}
+
+async fn get_task_retention_policy(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let user = match require_task_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_task_permission(&user, TaskPermission::Retention) {
+        return response;
+    }
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Read).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let response = task_retention_policy_response();
+    let event = SearchAuditEvent::new(
+        Some(user.id),
+        Some("GET /api/tasks/retention-policy"),
+        "tasks",
+        serde_json::json!({
+            "route": "GET /api/tasks/retention-policy",
+            "operation": "task_retention_policy_read",
+            "archive_scope_route": response.archive_scope_route,
+            "hard_delete_allowed_by_operator": response.hard_delete_allowed_by_operator,
+        }),
+        1,
+        0,
+    )
+    .for_company(user.company_name.as_deref())
+    .with_route("GET /api/tasks/retention-policy")
+    .with_operation("task_retention_policy_read")
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id_from_headers(&headers).as_deref());
+    if write_search_audit(db, event).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "task_retention_audit_failed",
+        );
+    }
+    Json(response).into_response()
+}
+
+async fn get_task_saved_views(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<TaskSavedViewsQuery>,
+) -> Response {
+    let user = match require_task_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_task_permission(&user, TaskPermission::Read) {
+        return response;
+    }
+    let company_name = match required_task_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Read).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match task_saved_views_from_db(db, company_name, &user, query).await {
+        Ok(response) => Json(response).into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "task_saved_views_query_failed",
+        ),
+    }
+}
+
+async fn put_task_saved_view(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<TaskSavedViewMutationRequest>,
+) -> Response {
+    let user = match require_task_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if !task_has_permission(&user, TaskPermission::Update)
+        && !can_manage_task_shared_saved_views(&user)
+    {
+        return api_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    let company_name = match required_task_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    if let Err(code) = validate_task_saved_view_request(&payload) {
+        return api_error(StatusCode::BAD_REQUEST, code);
+    }
+    if payload.scope.trim().eq_ignore_ascii_case("company")
+        && !can_manage_task_shared_saved_views(&user)
+    {
+        return api_error(
+            StatusCode::FORBIDDEN,
+            "task_saved_view_shared_not_permitted",
+        );
+    }
+    if let Err(response) = task_require_csrf(&headers) {
+        return response;
+    }
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Write).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let idempotency =
+        match task_idempotency_claim(db, &user, &headers, "PUT /api/tasks/saved-views", &payload)
+            .await
+        {
+            Ok(TaskIdempotencyClaim::Replay(response)) => return response,
+            Ok(TaskIdempotencyClaim::Reserved(reservation)) => reservation,
+            Err(response) => return response,
+        };
+
+    match upsert_task_saved_view(db, company_name, &user, &headers, payload).await {
+        Ok(view) => {
+            let response_body = TaskSavedViewMutationResponse {
+                route: "PUT /api/tasks/saved-views",
+                view,
+            };
+            if task_store_idempotency_json(db, &idempotency, StatusCode::OK, &response_body)
+                .await
+                .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "task_idempotency_store_failed",
+                );
+            }
+            Json(response_body).into_response()
+        }
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "task_saved_view_write_failed",
+        ),
+    }
+}
+
+async fn delete_task_saved_view(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(view_id): Path<String>,
+) -> Response {
+    let user = match require_task_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if !task_has_permission(&user, TaskPermission::Update)
+        && !can_manage_task_shared_saved_views(&user)
+    {
+        return api_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    let company_name = match required_task_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let view_id = task_saved_view_preference_id(Some(&view_id)).unwrap_or_default();
+    if view_id.is_empty() {
+        return api_error(StatusCode::BAD_REQUEST, "task_saved_view_id_required");
+    }
+    if let Err(response) = task_require_csrf(&headers) {
+        return response;
+    }
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Write).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let idempotency_payload = serde_json::json!({ "view_id": view_id });
+    let idempotency = match task_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "DELETE /api/tasks/saved-views/:view_id",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(TaskIdempotencyClaim::Replay(response)) => return response,
+        Ok(TaskIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
+    match delete_task_saved_view_from_db(db, company_name, &user, &headers, &view_id).await {
+        Ok(TaskSavedViewDeleteResult::Deleted(response_body)) => {
+            if task_store_idempotency_json(db, &idempotency, StatusCode::OK, &response_body)
+                .await
+                .is_err()
+            {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "task_idempotency_store_failed",
+                );
+            }
+            Json(response_body).into_response()
+        }
+        Ok(TaskSavedViewDeleteResult::NotFound) => {
+            api_error(StatusCode::NOT_FOUND, "task_saved_view_not_found")
+        }
+        Ok(TaskSavedViewDeleteResult::NotPermitted) => api_error(
+            StatusCode::FORBIDDEN,
+            "task_saved_view_shared_not_permitted",
+        ),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "task_saved_view_delete_failed",
+        ),
+    }
+}
+
+async fn put_task_legal_hold(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<TaskLegalHoldRequest>,
+) -> Response {
+    let user = match require_task_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_task_permission(&user, TaskPermission::LegalHold) {
+        return response;
+    }
+    let company_name = match required_task_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    if let Err(response) = task_require_csrf(&headers) {
+        return response;
+    }
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Write).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let reason = match task_retention_reason(&request.reason) {
+        Some(reason) => reason,
+        None => return api_error(StatusCode::BAD_REQUEST, "task_legal_hold_reason_required"),
+    };
+    let hold_class = task_legal_hold_class(request.hold_class.as_deref());
+    let task = match fetch_task_record(db, company_name, id).await {
+        Ok(Some(task)) => task,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "task_query_failed"),
+    };
+    let operation = if request.active {
+        "task_legal_hold_applied"
+    } else {
+        "task_legal_hold_released"
+    };
+    let event = task_legal_hold_audit_event(
+        &user,
+        "PUT /api/tasks/:id/legal-hold",
+        operation,
+        &task,
+        &reason,
+        hold_class,
+        correlation_id_from_headers(&headers).as_deref(),
+    );
+    if write_search_audit(db, event).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "task_legal_hold_audit_failed",
+        );
+    }
+    Json(versioned_task_record(task)).into_response()
+}
+
+async fn archive_task(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<TaskArchiveRequest>,
+) -> Response {
+    task_archive_restore_transition(
+        state,
+        headers,
+        id,
+        request.reason,
+        request.expected_updated_at,
+        "archived",
+        "POST /api/tasks/:id/archive",
+        "task_archive",
+    )
+    .await
+}
+
+async fn restore_task(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<TaskRestoreRequest>,
+) -> Response {
+    task_archive_restore_transition(
+        state,
+        headers,
+        id,
+        request.reason,
+        request.expected_updated_at,
+        "open",
+        "POST /api/tasks/:id/restore",
+        "task_restore",
+    )
+    .await
+}
+
+async fn task_archive_restore_transition(
+    state: AppState,
+    headers: HeaderMap,
+    id: Uuid,
+    reason: String,
+    expected_updated_at: Option<DateTime<Utc>>,
+    next_status: &'static str,
+    route: &'static str,
+    operation: &'static str,
+) -> Response {
+    let user = match require_task_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_task_permission(&user, TaskPermission::Archive) {
+        return response;
+    }
+    let company_name = match required_task_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    if let Err(response) = task_require_csrf(&headers) {
+        return response;
+    }
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Write).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if task_retention_reason(&reason).is_none() {
+        let code = if next_status == "archived" {
+            "task_archive_reason_required"
+        } else {
+            "task_restore_reason_required"
+        };
+        return api_error(StatusCode::BAD_REQUEST, code);
+    }
+    let before = match fetch_task_record(db, company_name, id).await {
+        Ok(Some(task)) => task,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "task_query_failed"),
+    };
+    if let Err(error) = task_concurrency_guard_matches(expected_updated_at, before.updated_at) {
+        if error == "task_concurrency_conflict" {
+            return task_stale_write_conflict_response(
+                &before,
+                correlation_id_from_headers(&headers).as_deref(),
+            );
+        }
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+    let after = match sqlx::query_as::<_, TaskRecord>(
+        r#"
+        update tasks
+        set status = $3,
+            updated_at = now()
+        where id = $1
+          and company_name = $2
+        returning id, company_name, entity_type, entity_id, title, status, task_type, queue, assigned_user_id, due_at, created_at, updated_at
+        "#,
+    )
+    .bind(id)
+    .bind(company_name)
+    .bind(next_status)
+    .fetch_one(db)
+    .await
+    {
+        Ok(task) => task,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "task_archive_failed"),
+    };
+    if write_task_mutation_audit(
+        db,
+        &user,
+        route,
+        operation,
+        Some(&before),
+        &after,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "task_archive_audit_failed",
+        );
+    }
+    Json(versioned_task_record(after)).into_response()
+}
+
+async fn record_task_delete_attempt(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<TaskDeleteAttemptRequest>,
+) -> Response {
+    let user = match require_task_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_task_permission(&user, TaskPermission::Retention) {
+        return response;
+    }
+    let company_name = match required_task_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    if let Err(response) = task_require_csrf(&headers) {
+        return response;
+    }
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Write).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let reason = match task_retention_reason(&request.reason) {
+        Some(reason) => reason,
+        None => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "task_delete_attempt_reason_required",
+            )
+        }
+    };
+    let task = match fetch_task_record(db, company_name, id).await {
+        Ok(Some(task)) => task,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "task_query_failed"),
+    };
+    let legal_hold_active = request.legal_hold_active.unwrap_or(false);
+    let approved_cleanup = request.approved_cleanup.unwrap_or(false);
+    let operation = if legal_hold_active {
+        "task_delete_denied"
+    } else if approved_cleanup {
+        "task_delete_approved_cleanup"
+    } else {
+        "task_delete_denied"
+    };
+    let event = task_delete_attempt_audit_event(
+        &user,
+        "POST /api/tasks/:id/delete-attempt",
+        operation,
+        &task,
+        &reason,
+        legal_hold_active,
+        correlation_id_from_headers(&headers).as_deref(),
+    );
+    if write_search_audit(db, event).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "task_delete_attempt_audit_failed",
+        );
+    }
+    if legal_hold_active {
+        return api_error(StatusCode::LOCKED, "task_legal_hold_blocks_delete");
+    }
+    if !approved_cleanup {
+        return api_error(StatusCode::FORBIDDEN, "task_hard_delete_not_allowed");
+    }
+    Json(versioned_task_record(task)).into_response()
+}
+
+async fn get_task_queues(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let user = match require_task_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_task_permission(&user, TaskPermission::Read) {
+        return response;
+    }
+    let company_name = match required_task_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Read).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match sqlx::query(
+        r#"
+        select
+            count(*) filter (
+                where tasks.assigned_user_id = $2
+                  and tasks.status not in ('completed', 'canceled', 'cancelled', 'archived', 'closed', 'done')
+            ) as my_tasks,
+            count(*) filter (
+                where tasks.status not in ('completed', 'canceled', 'cancelled', 'archived', 'closed', 'done')
+            ) as team_queue,
+            count(*) filter (
+                where tasks.due_at >= now()
+                  and tasks.due_at <= now() + interval '24 hours'
+                  and tasks.status not in ('completed', 'canceled', 'cancelled', 'archived', 'closed', 'done')
+            ) as due_soon,
+            count(*) filter (
+                where tasks.due_at < now()
+                  and tasks.status not in ('completed', 'canceled', 'cancelled', 'archived', 'closed', 'done')
+            ) as overdue,
+            count(*) filter (
+                where tasks.status = 'blocked'
+            ) as blocked,
+            count(*) filter (
+                where tasks.assigned_user_id is null
+                  and tasks.status not in ('completed', 'canceled', 'cancelled', 'archived', 'closed', 'done')
+            ) as unassigned,
+            count(*) filter (
+                where (
+                    tasks.priority in ('critical', 'high')
+                    or tasks.due_at < now()
+                    or tasks.queue ilike '%escalat%'
+                    or tasks.status = 'escalated'
+                )
+                and tasks.status not in ('completed', 'canceled', 'cancelled', 'archived', 'closed', 'done')
+            ) as escalated,
+            count(*) filter (
+                where tasks.status in ('completed', 'archived', 'done', 'closed')
+            ) as completed,
+            count(*) filter (
+                where tasks.status in ('completed', 'canceled', 'cancelled', 'archived', 'closed', 'done')
+            ) as archived
+        from tasks
+        where tasks.company_name = $1
+        "#,
+    )
+    .bind(company_name)
+    .bind(user.id)
+    .fetch_one(db)
+    .await
+    {
+        Ok(row) => {
+            let queues = task_v1_queue_definitions()
+                .into_iter()
+                .map(|definition| TaskQueueSummaryRow {
+                    id: definition.id,
+                    label: definition.label,
+                    description: definition.description,
+                    api_route: definition.api_route,
+                    browser_route: definition.browser_route,
+                    empty_title: definition.empty_title,
+                    empty_action: definition.empty_action,
+                    count: row.try_get::<i64, _>(definition.id).unwrap_or_default(),
+                })
+                .collect();
+            Json(TaskQueueSummaryResponse {
+                contract_version: TASK_CONTRACT_VERSION,
+                queues,
+            })
+            .into_response()
+        }
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "task_queue_summary_failed",
+        ),
+    }
+}
+
+async fn list_task_supervisor_review_queue(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<TaskSupervisorReviewQueueQuery>,
+) -> Response {
+    let user = match require_task_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_task_permission(&user, TaskPermission::Read) {
+        return response;
+    }
+    if let Err(response) = require_task_permission(&user, TaskPermission::Review) {
+        return response;
+    }
+    let company_name = match required_task_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let Some(sort) = task_supervisor_review_queue_sort_token(query.sort.as_deref()) else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_task_supervisor_review_sort",
+        );
+    };
+    let limit = query.limit.unwrap_or(50).clamp(1, 100);
+    let cursor = query.cursor.unwrap_or(0).clamp(0, 5_000);
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Read).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    match sqlx::query_as::<_, TaskSupervisorReviewQueueRow>(
+        r#"
+        select tasks.id as task_id, tasks.title, tasks.status,
+               coalesce(tasks.priority, 'normal') as priority,
+               tasks.queue, task_owner.email as owner_email,
+               coalesce(nullif(tasks.source, ''), tasks.entity_type, 'task') as source_module,
+               case
+                   when tasks.status = 'blocked' then 'blocked_critical_workflow'
+                   when tasks.due_at < now() then 'overdue_task'
+                   when tasks.status = 'escalated' or tasks.queue ilike '%escalat%' then 'escalated_customer_issue'
+                   when coalesce(tasks.task_type, '') in ('billing_review', 'claim_osd_follow_up') then 'disputed_task'
+                   else 'high_risk_completion'
+               end as review_category,
+               case coalesce(tasks.priority, 'normal') when 'critical' then 100 when 'high' then 80 when 'normal' then 40 else 10 end
+                 + case when tasks.due_at < now() then 50 else 0 end
+                 + case when tasks.status in ('blocked', 'escalated') then 25 else 0 end as urgency_score,
+               case when tasks.due_at < now() then 100 when tasks.due_at <= now() + interval '24 hours' then 70 when tasks.status = 'blocked' then 60 else 20 end as sla_risk_score,
+               case when coalesce(tasks.task_type, '') in ('claim_osd_follow_up', 'customer_update') then 90 when coalesce(tasks.priority, 'normal') in ('critical', 'high') then 75 else 25 end as customer_priority_score,
+               tasks.due_at, tasks.updated_at
+        from tasks
+        left join users task_owner on task_owner.id = tasks.assigned_user_id
+        where tasks.company_name = $1
+          and tasks.status not in ('completed', 'canceled', 'cancelled', 'archived', 'closed', 'done')
+          and (
+              coalesce(tasks.priority, 'normal') in ('critical', 'high')
+              or tasks.due_at < now()
+              or tasks.status in ('blocked', 'escalated')
+              or tasks.queue ilike '%escalat%'
+              or coalesce(tasks.task_type, '') in ('billing_review', 'claim_osd_follow_up')
+          )
+        order by
+            case when $2::text = 'urgency' then tasks.priority end asc,
+            case when $2::text = 'sla_risk' then tasks.due_at end asc nulls last,
+            case when $2::text = 'customer_priority' then tasks.task_type end asc,
+            case when $2::text = 'owner' then task_owner.email end asc nulls last,
+            case when $2::text = 'source_module' then coalesce(nullif(tasks.source, ''), tasks.entity_type, 'task') end asc,
+            tasks.updated_at desc, tasks.id asc
+        limit $3 offset $4
+        "#,
+    )
+    .bind(company_name)
+    .bind(sort)
+    .bind(limit + 1)
+    .bind(cursor)
+    .fetch_all(db)
+    .await
+    {
+        Ok(mut reviews) => {
+            let next_cursor = if reviews.len() > limit as usize {
+                reviews.truncate(limit as usize);
+                Some((cursor + limit).to_string())
+            } else {
+                None
+            };
+            Json(TaskSupervisorReviewQueueResponse {
+                contract_version: TASK_CONTRACT_VERSION,
+                sort,
+                reviews,
+                next_cursor,
+            })
+            .into_response()
+        }
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "task_supervisor_review_queue_failed",
+        ),
     }
 }
 
@@ -1726,7 +3126,31 @@ async fn get_task_calendar(
         r#"
         select ('due:' || tasks.id::text) as id,
                tasks.id as task_id,
-               'due_date' as entry_kind,
+               case
+                   when tasks.task_type = 'appointment_miss'
+                     or tasks.title ilike '%appointment%'
+                     or tasks.source ilike '%appointment%'
+                   then 'appointment'
+                   else 'due_date'
+               end as entry_kind,
+               case
+                   when tasks.due_at < now() then 'overdue'
+                   when tasks.due_at::date = (now() at time zone 'UTC')::date then 'due_today'
+                   else 'upcoming'
+               end as agenda_bucket,
+               case
+                   when tasks.due_at < now() then 'overdue'
+                   when tasks.due_at::date = (now() at time zone 'UTC')::date then 'due_today'
+                   else 'upcoming'
+               end as due_bucket,
+               case
+                   when tasks.due_at < now() then 'overdue'
+                   when tasks.priority = 'high' and tasks.due_at <= now() + interval '2 hours' then 'sla_risk'
+                   when tasks.due_at <= now() + interval '24 hours' then 'business_hours'
+                   else 'standard'
+               end as sla_window,
+               ('tasks|' || coalesce(tasks.queue, 'unassigned') || '|UTC|08-17|Mon-Fri|v1') as business_calendar_key,
+               'UTC' as calendar_timezone,
                tasks.title,
                tasks.due_at as starts_at,
                null::timestamptz as ends_at,
@@ -1753,6 +3177,11 @@ async fn get_task_calendar(
         select ('recurrence:' || task_recurrences.id::text) as id,
                coalesce(task_recurrences.template_id, task_recurrences.id) as task_id,
                'recurrence' as entry_kind,
+               'upcoming' as agenda_bucket,
+               'upcoming' as due_bucket,
+               'recurring' as sla_window,
+               ('tasks|' || coalesce(task_recurrences.default_queue, 'unassigned') || '|UTC|08-17|Mon-Fri|v1') as business_calendar_key,
+               'UTC' as calendar_timezone,
                task_recurrences.title_pattern as title,
                task_recurrences.next_run_at as starts_at,
                null::timestamptz as ends_at,
@@ -1779,6 +3208,19 @@ async fn get_task_calendar(
         select ('escalation:' || task_escalation_history.id::text) as id,
                tasks.id as task_id,
                'escalation' as entry_kind,
+               case
+                   when task_escalation_history.created_at < now() then 'overdue'
+                   when task_escalation_history.created_at::date = (now() at time zone 'UTC')::date then 'due_today'
+                   else 'upcoming'
+               end as agenda_bucket,
+               case
+                   when task_escalation_history.created_at < now() then 'overdue'
+                   when task_escalation_history.created_at::date = (now() at time zone 'UTC')::date then 'due_today'
+                   else 'upcoming'
+               end as due_bucket,
+               'escalation_deadline' as sla_window,
+               ('tasks|' || coalesce(tasks.queue, 'unassigned') || '|UTC|08-17|Mon-Fri|v1') as business_calendar_key,
+               'UTC' as calendar_timezone,
                tasks.title,
                task_escalation_history.created_at as starts_at,
                null::timestamptz as ends_at,
@@ -1807,6 +3249,19 @@ async fn get_task_calendar(
         select ('handoff:' || search_audit_log.id::text) as id,
                tasks.id as task_id,
                'handoff' as entry_kind,
+               case
+                   when search_audit_log.created_at < now() then 'overdue'
+                   when search_audit_log.created_at::date = (now() at time zone 'UTC')::date then 'due_today'
+                   else 'upcoming'
+               end as agenda_bucket,
+               case
+                   when search_audit_log.created_at < now() then 'overdue'
+                   when search_audit_log.created_at::date = (now() at time zone 'UTC')::date then 'due_today'
+                   else 'upcoming'
+               end as due_bucket,
+               'shift_handoff' as sla_window,
+               ('tasks|' || coalesce(tasks.queue, 'unassigned') || '|UTC|08-17|Mon-Fri|v1') as business_calendar_key,
+               'UTC' as calendar_timezone,
                tasks.title,
                search_audit_log.created_at as starts_at,
                null::timestamptz as ends_at,
@@ -1890,12 +3345,12 @@ async fn get_task_workload(State(state): State<AppState>, headers: HeaderMap) ->
             count(*)::bigint as total_count,
             count(*) filter (
                 where tasks.due_at < now()
-                  and tasks.status not in ('completed', 'cancelled', 'closed', 'done')
+                  and tasks.status not in ('completed', 'canceled', 'cancelled', 'archived', 'closed', 'done')
             )::bigint as overdue_count,
             count(*) filter (
                 where tasks.due_at >= date_trunc('day', now())
                   and tasks.due_at < date_trunc('day', now()) + interval '1 day'
-                  and tasks.status not in ('completed', 'cancelled', 'closed', 'done')
+                  and tasks.status not in ('completed', 'canceled', 'cancelled', 'archived', 'closed', 'done')
             )::bigint as due_today_count,
             ''::text as route_target
         from tasks
@@ -1961,7 +3416,7 @@ async fn get_task_service_level_widgets(
             select tasks.id, tasks.status, tasks.priority, tasks.queue, tasks.assigned_user_id, tasks.due_at
             from tasks
             where tasks.company_name = $1
-              and tasks.status not in ('completed', 'cancelled', 'closed', 'done')
+              and tasks.status not in ('completed', 'canceled', 'cancelled', 'archived', 'closed', 'done')
         ),
         queue_backlog as (
             select coalesce(nullif(queue, ''), 'unassigned') as queue, count(*)::bigint as task_count
@@ -2056,6 +3511,56 @@ async fn get_task_service_level_widgets(
     }
 }
 
+async fn get_task_sla(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_task_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_task_permission(&user, TaskPermission::Read) {
+        return response;
+    }
+    let company_name = match required_task_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Read).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let task = match fetch_task_record(db, company_name, id).await {
+        Ok(Some(record)) => record,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "task_sla_query_failed"),
+    };
+    let calendar = task_sla_calendar_for_task(task.queue.as_deref(), &task.entity_type);
+    let sla = task_sla_evaluate(
+        task.due_at,
+        Utc::now(),
+        &task.status,
+        "normal",
+        task.queue.as_deref(),
+        &calendar,
+    );
+    Json(TaskSlaResponse {
+        contract_version: TASK_CONTRACT_VERSION,
+        task_id: id,
+        due_at: task.due_at,
+        priority: "normal".to_string(),
+        queue: task.queue,
+        status: task.status,
+        sla,
+        route_target: format!("/tasks?selected_id={id}&inspector=open"),
+    })
+    .into_response()
+}
+
 async fn review_task_bulk_action(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2114,9 +3619,9 @@ async fn review_task_bulk_action(
             select tasks.id::text as task_id,
                    tasks.queue,
                    tasks.entity_type as related_entity_type,
-                   (tasks.status not in ('completed', 'cancelled', 'closed', 'done')) as eligible,
+                   (tasks.status not in ('completed', 'canceled', 'cancelled', 'archived', 'closed', 'done')) as eligible,
                    case
-                       when tasks.status in ('completed', 'cancelled', 'closed', 'done') then 'task_not_active'
+                       when tasks.status in ('completed', 'canceled', 'cancelled', 'archived', 'closed', 'done') then 'task_not_active'
                        else null
                    end as reason
             from tasks
@@ -2173,21 +3678,27 @@ async fn review_task_bulk_action(
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
-    let affected_count = per_task.iter().filter(|item| item.eligible).count() as i64;
-    let failed_count = per_task.iter().filter(|item| !item.eligible).count() as i64;
+    let outcome_counts = task_bulk_review_outcome_counts(&per_task);
     let warnings = task_bulk_review_warning_codes(action, &queues, &related_entity_types);
-    let high_risk = task_bulk_review_requires_confirmation(action, &warnings, affected_count);
+    let high_risk =
+        task_bulk_review_requires_confirmation(action, &warnings, outcome_counts.affected_count);
     Json(TaskBulkReviewResponse {
         contract_version: TASK_CONTRACT_VERSION,
         action: action.to_string(),
-        affected_count,
+        affected_count: outcome_counts.affected_count,
         selected_count: per_task.len() as i64,
-        failed_count,
+        failed_count: outcome_counts.failed_count,
+        skipped_count: outcome_counts.skipped_count,
+        blocked_count: outcome_counts.blocked_count,
+        stale_count: outcome_counts.stale_count,
+        permission_denied_count: outcome_counts.permission_denied_count,
         queues,
         related_entity_types,
         warnings,
         high_risk,
         requires_confirmation: high_risk,
+        idempotency_required: true,
+        audit_operation: "task_bulk_review",
         mutation_route: task_bulk_review_mutation_route(action).to_string(),
         per_task,
     })
@@ -3011,8 +4522,10 @@ async fn list_task_templates(State(state): State<AppState>, headers: HeaderMap) 
 
     match sqlx::query_as::<_, TaskTemplateRecord>(
         r#"
-        select id, company_name, name, active, title_pattern, task_type, default_priority,
-               default_queue, due_offset_minutes, required_related_entity_type,
+        select id, company_name, name, active, approval_status, scope, title_pattern, task_type,
+               default_priority, default_queue, default_owner_user_id, default_team,
+               checklist_items, source_module, template_version, sla_minutes,
+               due_offset_minutes, required_related_entity_type,
                created_by_user_id, updated_by_user_id, created_at, updated_at
         from task_templates
         where company_name = $1
@@ -3064,17 +4577,34 @@ async fn create_template(
         Ok(template) => template,
         Err(code) => return api_error(StatusCode::BAD_REQUEST, code),
     };
+    if let Some(owner_user_id) = normalized.default_owner_user_id {
+        match task_validate_assignee_company(db, owner_user_id, company_name).await {
+            Ok(true) => {}
+            Ok(false) => return api_error(StatusCode::BAD_REQUEST, "invalid_task_template_owner"),
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "task_template_owner_validation_failed",
+                )
+            }
+        }
+    }
 
     match sqlx::query_as::<_, TaskTemplateRecord>(
         r#"
         insert into task_templates (
-            id, company_name, name, active, title_pattern, task_type, default_priority,
-            default_queue, due_offset_minutes, required_related_entity_type,
+            id, company_name, name, active, approval_status, scope, title_pattern, task_type,
+            default_priority, default_queue, default_owner_user_id, default_team,
+            checklist_items, source_module, template_version, sla_minutes,
+            due_offset_minutes, required_related_entity_type,
             created_by_user_id, updated_by_user_id
         )
-        values ($1, $2, $3, coalesce($4, true), $5, $6, $7, $8, $9, $10, $11, $11)
-        returning id, company_name, name, active, title_pattern, task_type, default_priority,
-                  default_queue, due_offset_minutes, required_related_entity_type,
+        values ($1, $2, $3, coalesce($4, true), $5, $6, $7, $8, $9, $10, $11, $12,
+                coalesce($13, '[]'::jsonb), $14, coalesce($15, 1), $16, $17, $18, $19, $19)
+        returning id, company_name, name, active, approval_status, scope, title_pattern, task_type,
+                  default_priority, default_queue, default_owner_user_id, default_team,
+                  checklist_items, source_module, template_version, sla_minutes,
+                  due_offset_minutes, required_related_entity_type,
                   created_by_user_id, updated_by_user_id, created_at, updated_at
         "#,
     )
@@ -3082,10 +4612,18 @@ async fn create_template(
     .bind(company_name)
     .bind(normalized.name.as_deref())
     .bind(normalized.active)
+    .bind(normalized.approval_status.as_deref())
+    .bind(normalized.scope.as_deref())
     .bind(normalized.title_pattern.as_deref())
     .bind(normalized.task_type.as_deref())
     .bind(normalized.default_priority.as_deref())
     .bind(normalized.default_queue.as_deref())
+    .bind(normalized.default_owner_user_id)
+    .bind(normalized.default_team.as_deref())
+    .bind(normalized.checklist_items.as_ref())
+    .bind(normalized.source_module.as_deref())
+    .bind(normalized.template_version)
+    .bind(normalized.sla_minutes)
     .bind(normalized.due_offset_minutes)
     .bind(normalized.required_related_entity_type.as_deref())
     .bind(user.id)
@@ -3160,33 +4698,63 @@ async fn update_template(
         Ok(template) => template,
         Err(code) => return api_error(StatusCode::BAD_REQUEST, code),
     };
+    if let Some(owner_user_id) = normalized.default_owner_user_id {
+        match task_validate_assignee_company(db, owner_user_id, company_name).await {
+            Ok(true) => {}
+            Ok(false) => return api_error(StatusCode::BAD_REQUEST, "invalid_task_template_owner"),
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "task_template_owner_validation_failed",
+                )
+            }
+        }
+    }
 
     match sqlx::query_as::<_, TaskTemplateRecord>(
         r#"
         update task_templates
         set name = coalesce($1, name),
             active = coalesce($2, active),
-            title_pattern = coalesce($3, title_pattern),
-            task_type = coalesce($4, task_type),
-            default_priority = coalesce($5, default_priority),
-            default_queue = coalesce($6, default_queue),
-            due_offset_minutes = coalesce($7, due_offset_minutes),
-            required_related_entity_type = coalesce($8, required_related_entity_type),
-            updated_by_user_id = $9,
+            approval_status = coalesce($3, approval_status),
+            scope = coalesce($4, scope),
+            title_pattern = coalesce($5, title_pattern),
+            task_type = coalesce($6, task_type),
+            default_priority = coalesce($7, default_priority),
+            default_queue = coalesce($8, default_queue),
+            default_owner_user_id = coalesce($9, default_owner_user_id),
+            default_team = coalesce($10, default_team),
+            checklist_items = coalesce($11, checklist_items),
+            source_module = coalesce($12, source_module),
+            template_version = coalesce($13, template_version + 1),
+            sla_minutes = coalesce($14, sla_minutes),
+            due_offset_minutes = coalesce($15, due_offset_minutes),
+            required_related_entity_type = coalesce($16, required_related_entity_type),
+            updated_by_user_id = $17,
             updated_at = now()
-        where id = $10
-          and company_name = $11
-        returning id, company_name, name, active, title_pattern, task_type, default_priority,
-                  default_queue, due_offset_minutes, required_related_entity_type,
+        where id = $18
+          and company_name = $19
+        returning id, company_name, name, active, approval_status, scope, title_pattern, task_type,
+                  default_priority, default_queue, default_owner_user_id, default_team,
+                  checklist_items, source_module, template_version, sla_minutes,
+                  due_offset_minutes, required_related_entity_type,
                   created_by_user_id, updated_by_user_id, created_at, updated_at
         "#,
     )
     .bind(normalized.name.as_deref())
     .bind(normalized.active)
+    .bind(normalized.approval_status.as_deref())
+    .bind(normalized.scope.as_deref())
     .bind(normalized.title_pattern.as_deref())
     .bind(normalized.task_type.as_deref())
     .bind(normalized.default_priority.as_deref())
     .bind(normalized.default_queue.as_deref())
+    .bind(normalized.default_owner_user_id)
+    .bind(normalized.default_team.as_deref())
+    .bind(normalized.checklist_items.as_ref())
+    .bind(normalized.source_module.as_deref())
+    .bind(normalized.template_version)
+    .bind(normalized.sla_minutes)
     .bind(normalized.due_offset_minutes)
     .bind(normalized.required_related_entity_type.as_deref())
     .bind(user.id)
@@ -3263,12 +4831,15 @@ async fn delete_template(
         r#"
         update task_templates
         set active = false,
+            approval_status = 'disabled',
             updated_by_user_id = $1,
             updated_at = now()
         where id = $2
           and company_name = $3
-        returning id, company_name, name, active, title_pattern, task_type, default_priority,
-                  default_queue, due_offset_minutes, required_related_entity_type,
+        returning id, company_name, name, active, approval_status, scope, title_pattern, task_type,
+                  default_priority, default_queue, default_owner_user_id, default_team,
+                  checklist_items, source_module, template_version, sla_minutes,
+                  due_offset_minutes, required_related_entity_type,
                   created_by_user_id, updated_by_user_id, created_at, updated_at
         "#,
     )
@@ -3334,7 +4905,7 @@ async fn create_from_template(
     }
 
     let template = match fetch_task_template(db, company_name, id).await {
-        Ok(Some(template)) if template.active => template,
+        Ok(Some(template)) if template.active && template.approval_status == "approved" => template,
         Ok(Some(_)) | Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
         Err(_) => {
             return api_error(
@@ -3357,8 +4928,22 @@ async fn create_from_template(
         },
         None => template.default_queue.as_str(),
     };
+    let assigned_user_id = request.assigned_user_id.or(template.default_owner_user_id);
+    if let Some(assigned_user_id) = assigned_user_id {
+        match task_validate_assignee_company(db, assigned_user_id, company_name).await {
+            Ok(true) => {}
+            Ok(false) => return api_error(StatusCode::BAD_REQUEST, "invalid_task_assignee"),
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "task_assignee_validation_failed",
+                )
+            }
+        }
+    }
     let due_at = task_template_due_at(template.due_offset_minutes);
     let title = task_template_title(&template.title_pattern, request.title_values.as_ref());
+    let lineage_ref = task_template_lineage_ref(template.id, template.template_version);
 
     match sqlx::query_as::<_, TaskRecord>(
         r#"
@@ -3378,9 +4963,9 @@ async fn create_from_template(
     .bind(template.task_type.as_str())
     .bind(template.default_priority.as_str())
     .bind(queue)
-    .bind(request.assigned_user_id)
+    .bind(assigned_user_id)
     .bind(due_at)
-    .bind(template.id.to_string())
+    .bind(lineage_ref)
     .bind(user.id)
     .fetch_one(db)
     .await
@@ -3439,7 +5024,8 @@ async fn list_task_recurrences(State(state): State<AppState>, headers: HeaderMap
         r#"
         select id, company_name, name, active, frequency, interval_count,
                custom_interval_minutes, template_id, title_pattern, task_type,
-               default_priority, default_queue, due_offset_minutes, next_run_at,
+               default_priority, default_queue, default_owner_user_id, source_module,
+               template_version, due_offset_minutes, next_run_at,
                last_run_at, paused_at, ends_at, created_by_user_id, updated_by_user_id,
                created_at, updated_at
         from task_recurrences
@@ -3492,19 +5078,36 @@ async fn create_recurrence(
         Ok(value) => value,
         Err(code) => return api_error(StatusCode::BAD_REQUEST, code),
     };
+    if let Some(owner_user_id) = normalized.default_owner_user_id {
+        match task_validate_assignee_company(db, owner_user_id, company_name).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return api_error(StatusCode::BAD_REQUEST, "invalid_task_recurrence_owner")
+            }
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "task_recurrence_owner_validation_failed",
+                )
+            }
+        }
+    }
 
     match sqlx::query_as::<_, TaskRecurrenceRecord>(
         r#"
         insert into task_recurrences (
             id, company_name, name, active, frequency, interval_count,
             custom_interval_minutes, template_id, title_pattern, task_type,
-            default_priority, default_queue, due_offset_minutes, next_run_at,
+            default_priority, default_queue, default_owner_user_id, source_module,
+            template_version, due_offset_minutes, next_run_at,
             ends_at, created_by_user_id, updated_by_user_id
         )
-        values ($1, $2, $3, coalesce($4, true), $5, coalesce($6, 1), $7, $8, $9, $10, $11, $12, $13, coalesce($14, now()), $15, $16, $16)
+        values ($1, $2, $3, coalesce($4, true), $5, coalesce($6, 1), $7, $8, $9, $10, $11,
+                $12, $13, $14, coalesce($15, 1), $16, coalesce($17, now()), $18, $19, $19)
         returning id, company_name, name, active, frequency, interval_count,
                   custom_interval_minutes, template_id, title_pattern, task_type,
-                  default_priority, default_queue, due_offset_minutes, next_run_at,
+                  default_priority, default_queue, default_owner_user_id, source_module,
+                  template_version, due_offset_minutes, next_run_at,
                   last_run_at, paused_at, ends_at, created_by_user_id, updated_by_user_id,
                   created_at, updated_at
         "#,
@@ -3521,6 +5124,9 @@ async fn create_recurrence(
     .bind(normalized.task_type.as_deref())
     .bind(normalized.default_priority.as_deref())
     .bind(normalized.default_queue.as_deref())
+    .bind(normalized.default_owner_user_id)
+    .bind(normalized.source_module.as_deref())
+    .bind(normalized.template_version)
     .bind(normalized.due_offset_minutes)
     .bind(normalized.next_run_at)
     .bind(normalized.ends_at)
@@ -3547,7 +5153,11 @@ async fn create_recurrence(
                     "task_recurrence_audit_failed",
                 );
             }
-            (StatusCode::CREATED, Json(versioned_task_recurrence(recurrence))).into_response()
+            (
+                StatusCode::CREATED,
+                Json(versioned_task_recurrence(recurrence)),
+            )
+                .into_response()
         }
         Err(_) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -3596,6 +5206,20 @@ async fn update_recurrence(
         Ok(value) => value,
         Err(code) => return api_error(StatusCode::BAD_REQUEST, code),
     };
+    if let Some(owner_user_id) = normalized.default_owner_user_id {
+        match task_validate_assignee_company(db, owner_user_id, company_name).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return api_error(StatusCode::BAD_REQUEST, "invalid_task_recurrence_owner")
+            }
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "task_recurrence_owner_validation_failed",
+                )
+            }
+        }
+    }
 
     match sqlx::query_as::<_, TaskRecurrenceRecord>(
         r#"
@@ -3610,16 +5234,20 @@ async fn update_recurrence(
             task_type = coalesce($8, task_type),
             default_priority = coalesce($9, default_priority),
             default_queue = coalesce($10, default_queue),
-            due_offset_minutes = coalesce($11, due_offset_minutes),
-            next_run_at = coalesce($12, next_run_at),
-            ends_at = coalesce($13, ends_at),
-            updated_by_user_id = $14,
+            default_owner_user_id = coalesce($11, default_owner_user_id),
+            source_module = coalesce($12, source_module),
+            template_version = coalesce($13, template_version + 1),
+            due_offset_minutes = coalesce($14, due_offset_minutes),
+            next_run_at = coalesce($15, next_run_at),
+            ends_at = coalesce($16, ends_at),
+            updated_by_user_id = $17,
             updated_at = now()
-        where id = $15
-          and company_name = $16
+        where id = $18
+          and company_name = $19
         returning id, company_name, name, active, frequency, interval_count,
                   custom_interval_minutes, template_id, title_pattern, task_type,
-                  default_priority, default_queue, due_offset_minutes, next_run_at,
+                  default_priority, default_queue, default_owner_user_id, source_module,
+                  template_version, due_offset_minutes, next_run_at,
                   last_run_at, paused_at, ends_at, created_by_user_id, updated_by_user_id,
                   created_at, updated_at
         "#,
@@ -3634,6 +5262,9 @@ async fn update_recurrence(
     .bind(normalized.task_type.as_deref())
     .bind(normalized.default_priority.as_deref())
     .bind(normalized.default_queue.as_deref())
+    .bind(normalized.default_owner_user_id)
+    .bind(normalized.source_module.as_deref())
+    .bind(normalized.template_version)
     .bind(normalized.due_offset_minutes)
     .bind(normalized.next_run_at)
     .bind(normalized.ends_at)
@@ -3715,7 +5346,8 @@ async fn pause_recurrence(
           and company_name = $3
         returning id, company_name, name, active, frequency, interval_count,
                   custom_interval_minutes, template_id, title_pattern, task_type,
-                  default_priority, default_queue, due_offset_minutes, next_run_at,
+                  default_priority, default_queue, default_owner_user_id, source_module,
+                  template_version, due_offset_minutes, next_run_at,
                   last_run_at, paused_at, ends_at, created_by_user_id, updated_by_user_id,
                   created_at, updated_at
         "#,
@@ -4171,6 +5803,11 @@ async fn update_task(
         }
         return api_error(StatusCode::BAD_REQUEST, error);
     }
+    if let Err(response) =
+        task_validate_source_record_fresh_for_update(db, company_name, &before_record).await
+    {
+        return response;
+    }
     if let Some(next_status) = status {
         if !task_status_transition_allowed(&before_record.status, next_status) {
             task_push_validation_error(
@@ -4179,6 +5816,18 @@ async fn update_task(
                 "invalid_task_status_transition",
                 "Status transition is not allowed for the current task state.",
             );
+        }
+        if next_status == "completed" {
+            if let Err(code) =
+                task_blocked_completion_guard(&before_record.status, request.reason.as_deref())
+            {
+                task_push_validation_error(
+                    &mut validation_errors,
+                    "reason",
+                    code,
+                    "Completing a blocked task requires a resolution reason.",
+                );
+            }
         }
     }
     if let Some(assigned_user_id) = request.assigned_user_id {
@@ -4203,7 +5852,17 @@ async fn update_task(
     }
     if status == Some("completed") {
         match task_has_open_blocking_dependencies(db, company_name, id).await {
-            Ok(true) => return api_error(StatusCode::CONFLICT, "blocked_by_open_dependency"),
+            Ok(true) => {
+                let dependencies = fetch_task_dependencies(db, company_name, id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                return task_blocked_by_open_dependency_response(
+                    &dependencies,
+                    correlation_id_from_headers(&headers).as_deref(),
+                );
+            }
             Ok(false) => {}
             Err(_) => {
                 return api_error(
@@ -4262,6 +5921,8 @@ async fn update_task(
             let correlation_id = correlation_id_from_headers(&headers);
             let operation = if before_record.queue != record.queue {
                 "task_queue_move"
+            } else if before_record.status != record.status {
+                "task_lifecycle_transition"
             } else {
                 "task_update"
             };
@@ -4371,6 +6032,253 @@ async fn list_task_dependencies(
         Err(_) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "task_dependency_query_failed",
+        ),
+    }
+}
+
+async fn update_task_assignment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<TaskAssignmentRequest>,
+) -> Response {
+    let user = match require_task_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_task_permission(&user, TaskPermission::Assign) {
+        return response;
+    }
+    let company_name = match required_task_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if let Err(response) = task_require_csrf(&headers) {
+        return response;
+    }
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Write).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let before_record = match fetch_task_record(db, company_name, id).await {
+        Ok(Some(record)) => record,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "task_query_failed"),
+    };
+    if let Err(error) =
+        task_concurrency_guard_matches(request.expected_updated_at, before_record.updated_at)
+    {
+        if error == "task_concurrency_conflict" {
+            return task_stale_write_conflict_response(
+                &before_record,
+                correlation_id_from_headers(&headers).as_deref(),
+            );
+        }
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+    let normalized = match normalize_task_assignment_request(&request) {
+        Ok(normalized) => normalized,
+        Err(errors) => return task_validation_error_response(errors),
+    };
+    for user_id in normalized
+        .assigned_user_id
+        .into_iter()
+        .chain(normalized.backup_owner_id)
+        .chain(normalized.supervisor_user_id)
+        .chain(normalized.watcher_user_ids.iter().copied())
+    {
+        match task_validate_assignee_company(db, user_id, company_name).await {
+            Ok(true) => {}
+            Ok(false) => {
+                let mut errors = Vec::new();
+                task_push_validation_error(
+                    &mut errors,
+                    "assigned_user_id",
+                    "invalid_task_assignment_owner",
+                    "Assignment users must belong to the current company.",
+                );
+                return task_validation_error_response(errors);
+            }
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "task_assignment_owner_validation_failed",
+                )
+            }
+        }
+    }
+    let idempotency_payload = serde_json::json!({ "task_id": id, "request": &request });
+    let idempotency = match task_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "PATCH /api/tasks/:id/assignment",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(TaskIdempotencyClaim::Reserved(reservation)) => reservation,
+        Ok(TaskIdempotencyClaim::Replay(response)) => return response,
+        Err(response) => return response,
+    };
+
+    let after_record = match sqlx::query_as::<_, TaskRecord>(
+        r#"
+        update tasks
+        set queue = coalesce($3, queue),
+            assigned_user_id = $4,
+            updated_at = now()
+        where company_name = $1
+          and id = $2
+          and updated_at = $5
+        returning id, company_name, entity_type, entity_id, title, status, task_type, queue, assigned_user_id, due_at, created_at, updated_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(id)
+    .bind(normalized.queue.as_deref())
+    .bind(normalized.assigned_user_id)
+    .bind(before_record.updated_at)
+    .fetch_optional(db)
+    .await
+    {
+        Ok(Some(record)) => record,
+        Ok(None) => match fetch_task_record(db, company_name, id).await {
+            Ok(Some(current_record)) => {
+                return task_stale_write_conflict_response(
+                    &current_record,
+                    correlation_id_from_headers(&headers).as_deref(),
+                )
+            }
+            Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+            Err(_) => return api_error(StatusCode::CONFLICT, "stale_task_update_conflict"),
+        },
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "task_assignment_failed"),
+    };
+
+    let assignment = TaskAssignmentRecord {
+        id: Uuid::new_v4(),
+        task_id: id,
+        actor_user_id: Some(user.id),
+        from_owner_id: before_record.assigned_user_id,
+        to_owner_id: after_record.assigned_user_id,
+        from_queue: before_record.queue.clone(),
+        to_queue: after_record.queue.clone(),
+        backup_owner_id: normalized.backup_owner_id,
+        supervisor_user_id: normalized.supervisor_user_id,
+        watcher_user_ids: normalized.watcher_user_ids.clone(),
+        reason: normalized.reason.clone(),
+        timestamp: after_record.updated_at,
+        route: "PATCH /api/tasks/:id/assignment".to_string(),
+    };
+    let correlation_id = correlation_id_from_headers(&headers);
+    if write_search_audit(
+        db,
+        task_assignment_audit_event(
+            &user,
+            "PATCH /api/tasks/:id/assignment",
+            "task_assignment_update",
+            &before_record,
+            &after_record,
+            &assignment,
+            correlation_id.as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "task_assignment_audit_failed",
+        );
+    }
+    if before_record.assigned_user_id != after_record.assigned_user_id {
+        let _ = create_task_assignment_notification(
+            db,
+            &user,
+            &after_record,
+            "PATCH /api/tasks/:id/assignment",
+            correlation_id.as_deref(),
+        )
+        .await;
+    }
+    let response_body = TaskAssignmentResponse {
+        contract_version: TASK_CONTRACT_VERSION,
+        task: after_record,
+        assignment,
+    };
+    if task_store_idempotency_json(db, &idempotency, StatusCode::OK, &response_body)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "task_idempotency_store_failed",
+        );
+    }
+    Json(response_body).into_response()
+}
+
+async fn list_task_assignments(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_task_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_task_permission(&user, TaskPermission::Read) {
+        return response;
+    }
+    let company_name = match required_task_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Read).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    match fetch_task_record(db, company_name, id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "task_query_failed"),
+    }
+    match sqlx::query_as::<_, TaskAssignmentAuditRow>(
+        r#"
+        select id, user_id, filters, created_at, route
+        from search_audit_log
+        where company_name = $1
+          and scope = 'tasks'
+          and operation = 'task_assignment_update'
+          and result_type = 'task'
+          and record_id = $2
+        order by created_at desc, id desc
+        limit 100
+        "#,
+    )
+    .bind(company_name)
+    .bind(id.to_string())
+    .fetch_all(db)
+    .await
+    {
+        Ok(rows) => Json(TaskAssignmentListResponse {
+            contract_version: TASK_CONTRACT_VERSION,
+            task_id: id,
+            assignments: rows
+                .into_iter()
+                .filter_map(|row| task_assignment_record_from_audit_row(id, row))
+                .collect(),
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "task_assignment_query_failed",
         ),
     }
 }
@@ -4638,6 +6546,100 @@ struct NormalizedTaskHandoffRequest {
     note: Option<String>,
 }
 
+#[derive(Debug)]
+struct NormalizedTaskAssignmentRequest {
+    assigned_user_id: Option<Uuid>,
+    queue: Option<String>,
+    reason: String,
+    backup_owner_id: Option<Uuid>,
+    supervisor_user_id: Option<Uuid>,
+    watcher_user_ids: Vec<Uuid>,
+}
+
+fn normalize_task_assignment_request(
+    request: &TaskAssignmentRequest,
+) -> Result<NormalizedTaskAssignmentRequest, Vec<TaskFieldValidationError>> {
+    let mut errors = Vec::new();
+    let queue = match request.queue.as_deref().map(str::trim) {
+        Some(value) if !value.is_empty() => match task_queue_token(value) {
+            Some(queue) => Some(queue.to_string()),
+            None => {
+                task_push_validation_error(
+                    &mut errors,
+                    "queue",
+                    "invalid_task_assignment_queue",
+                    "Assignment queue is not recognized.",
+                );
+                None
+            }
+        },
+        _ => None,
+    };
+    if request.assigned_user_id.is_none() && queue.is_none() {
+        task_push_validation_error(
+            &mut errors,
+            "assigned_user_id",
+            "invalid_task_assignment_owner",
+            "Assignment requires an owner, queue, or unassigned queue target.",
+        );
+    }
+    let reason = request.reason.trim();
+    if reason.is_empty() || reason.len() > 500 {
+        task_push_validation_error(
+            &mut errors,
+            "reason",
+            "invalid_task_assignment_reason",
+            "Assignment reason is required and must be 500 characters or fewer.",
+        );
+    }
+    if request.watcher_user_ids.len() > 25 {
+        task_push_validation_error(
+            &mut errors,
+            "watcher_user_ids",
+            "invalid_task_assignment_watchers",
+            "Assignment watcher list must contain 25 users or fewer.",
+        );
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    Ok(NormalizedTaskAssignmentRequest {
+        assigned_user_id: request.assigned_user_id,
+        queue,
+        reason: reason.to_string(),
+        backup_owner_id: request.backup_owner_id,
+        supervisor_user_id: request.supervisor_user_id,
+        watcher_user_ids: request.watcher_user_ids.clone(),
+    })
+}
+
+fn task_assignment_request_evidence(
+    request: &TaskAssignmentRequest,
+    actor_user_id: Uuid,
+    from_owner_id: Option<Uuid>,
+    from_queue: Option<&str>,
+) -> Result<serde_json::Value, &'static str> {
+    let normalized =
+        normalize_task_assignment_request(request).map_err(|_| "invalid_task_assignment")?;
+    Ok(serde_json::json!({
+        "actor_user_id": actor_user_id.to_string(),
+        "from_owner_id": from_owner_id.map(|id| id.to_string()),
+        "to_owner_id": normalized.assigned_user_id.map(|id| id.to_string()),
+        "from_queue": from_queue.unwrap_or(""),
+        "to_queue": normalized.queue.unwrap_or_default(),
+        "backup_owner_id": normalized.backup_owner_id.map(|id| id.to_string()),
+        "supervisor_user_id": normalized.supervisor_user_id.map(|id| id.to_string()),
+        "watcher_user_ids": normalized
+            .watcher_user_ids
+            .into_iter()
+            .map(|id| id.to_string())
+            .collect::<Vec<_>>(),
+        "reason": normalized.reason,
+        "route": "PATCH /api/tasks/:id/assignment",
+        "operation": "task_assignment_update",
+    }))
+}
+
 fn normalize_task_handoff_request(
     request: &TaskHandoffRequest,
     context: &TaskHandoffContext,
@@ -4738,6 +6740,149 @@ fn task_handoff_requires_note(
         || blocking
 }
 
+fn task_supervisor_review_queue_sort_token(value: Option<&str>) -> Option<&'static str> {
+    match value
+        .unwrap_or("urgency")
+        .trim()
+        .to_ascii_lowercase()
+        .replace('-', "_")
+        .as_str()
+    {
+        "" | "urgency" => Some("urgency"),
+        "sla" | "sla_risk" => Some("sla_risk"),
+        "customer" | "customer_priority" => Some("customer_priority"),
+        "owner" => Some("owner"),
+        "source" | "source_module" => Some("source_module"),
+        _ => None,
+    }
+}
+
+fn task_supervisor_review_decision_token(value: &str) -> Option<TaskSupervisorReviewDecision> {
+    match value
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_")
+        .as_str()
+    {
+        "approve" | "approved" => Some(TaskSupervisorReviewDecision::Approve),
+        "reject" | "rejected" => Some(TaskSupervisorReviewDecision::Reject),
+        "request_changes" | "changes_requested" | "needs_changes" => {
+            Some(TaskSupervisorReviewDecision::RequestChanges)
+        }
+        "reassign" | "reassigned" => Some(TaskSupervisorReviewDecision::Reassign),
+        "resolve" | "resolved" => Some(TaskSupervisorReviewDecision::Resolve),
+        _ => None,
+    }
+}
+
+fn task_supervisor_review_decision_label(decision: TaskSupervisorReviewDecision) -> &'static str {
+    match decision {
+        TaskSupervisorReviewDecision::Approve => "approved",
+        TaskSupervisorReviewDecision::Reject => "rejected",
+        TaskSupervisorReviewDecision::RequestChanges => "changes_requested",
+        TaskSupervisorReviewDecision::Reassign => "reassigned",
+        TaskSupervisorReviewDecision::Resolve => "resolved",
+    }
+}
+
+fn task_supervisor_review_permission_for_decision(
+    decision: TaskSupervisorReviewDecision,
+) -> TaskPermission {
+    match decision {
+        TaskSupervisorReviewDecision::Approve
+        | TaskSupervisorReviewDecision::Reject
+        | TaskSupervisorReviewDecision::RequestChanges => TaskPermission::Review,
+        TaskSupervisorReviewDecision::Reassign => TaskPermission::Assign,
+        TaskSupervisorReviewDecision::Resolve => TaskPermission::Update,
+    }
+}
+
+fn task_supervisor_review_audit_operation(decision: TaskSupervisorReviewDecision) -> &'static str {
+    match decision {
+        TaskSupervisorReviewDecision::Approve => "task_review_approved",
+        TaskSupervisorReviewDecision::Reject => "task_review_rejected",
+        TaskSupervisorReviewDecision::RequestChanges => "task_review_changes_requested",
+        TaskSupervisorReviewDecision::Reassign => "task_review_reassigned",
+        TaskSupervisorReviewDecision::Resolve => "task_review_resolved",
+    }
+}
+
+fn normalize_task_supervisor_review_category(value: Option<&str>, task: &TaskRecord) -> String {
+    let raw = value.unwrap_or("").trim();
+    if !raw.is_empty() {
+        return raw
+            .to_ascii_lowercase()
+            .replace([' ', '-'], "_")
+            .trim_matches('_')
+            .to_string();
+    }
+    if task.status == "blocked" {
+        "blocked_critical_workflow"
+    } else if task.status == "escalated"
+        || task
+            .queue
+            .as_deref()
+            .is_some_and(|queue| queue.to_ascii_lowercase().contains("escalat"))
+    {
+        "escalated_customer_issue"
+    } else if task.title.to_ascii_lowercase().contains("critical")
+        || task.task_type == "claim_osd_follow_up"
+        || task.task_type == "billing_review"
+    {
+        "high_risk_completion"
+    } else {
+        "supervisor_review"
+    }
+    .to_string()
+}
+
+fn task_supervisor_review_decision_record_from_audit_row(
+    task_id: Uuid,
+    row: TaskSupervisorReviewAuditRow,
+) -> Option<TaskSupervisorReviewDecisionRecord> {
+    Some(TaskSupervisorReviewDecisionRecord {
+        id: row.id,
+        task_id,
+        reviewer_user_id: row.user_id,
+        reviewer: row
+            .filters
+            .get("reviewer")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unknown")
+            .to_string(),
+        decision: row
+            .filters
+            .get("decision")
+            .and_then(serde_json::Value::as_str)?
+            .to_string(),
+        review_category: row
+            .filters
+            .get("review_category")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("supervisor_review")
+            .to_string(),
+        reason: row
+            .filters
+            .get("reason")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        timestamp: row
+            .filters
+            .get("timestamp")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+            .map(|value| value.with_timezone(&Utc))
+            .unwrap_or(row.created_at),
+        route: if row.route.trim().is_empty() {
+            "POST /api/tasks/:id/review-decisions".to_string()
+        } else {
+            row.route
+        },
+        operation: row.operation,
+    })
+}
+
 fn task_handoff_record_from_audit_row(
     task_id: Uuid,
     row: TaskHandoffAuditRow,
@@ -4795,6 +6940,79 @@ fn task_handoff_record_from_audit_row(
     })
 }
 
+fn task_assignment_record_from_audit_row(
+    task_id: Uuid,
+    row: TaskAssignmentAuditRow,
+) -> Option<TaskAssignmentRecord> {
+    let assignment = row.filters.get("assignment")?;
+    let id = assignment
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .unwrap_or(row.id);
+    let from_owner_id = assignment
+        .get("from_owner_id")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok());
+    let to_owner_id = assignment
+        .get("to_owner_id")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok());
+    let backup_owner_id = assignment
+        .get("backup_owner_id")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok());
+    let supervisor_user_id = assignment
+        .get("supervisor_user_id")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok());
+    let watcher_user_ids = assignment
+        .get("watcher_user_ids")
+        .and_then(serde_json::Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .filter_map(|value| Uuid::parse_str(value).ok())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let reason = assignment
+        .get("reason")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("Assignment updated")
+        .to_string();
+    let timestamp = assignment
+        .get("timestamp")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+        .map(|value| value.with_timezone(&Utc))
+        .unwrap_or(row.created_at);
+
+    Some(TaskAssignmentRecord {
+        id,
+        task_id,
+        actor_user_id: row.user_id,
+        from_owner_id,
+        to_owner_id,
+        from_queue: assignment
+            .get("from_queue")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
+        to_queue: assignment
+            .get("to_queue")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
+        backup_owner_id,
+        supervisor_user_id,
+        watcher_user_ids,
+        reason,
+        timestamp,
+        route: row.route,
+    })
+}
+
 fn task_duplicate_normalized_title(title: &str) -> String {
     title
         .trim()
@@ -4840,6 +7058,95 @@ fn task_duplicate_token(value: &str) -> String {
         .chars()
         .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
         .collect::<String>()
+}
+
+fn task_duplicate_review_decision_token(value: &str) -> Option<&'static str> {
+    match value
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_")
+        .as_str()
+    {
+        "merge" | "merged" => Some("merge"),
+        "link" | "linked" => Some("link"),
+        "suppress" | "suppressed" => Some("suppress"),
+        "keep" | "kept" | "not_duplicate" => Some("keep"),
+        _ => None,
+    }
+}
+
+fn task_duplicate_review_audit_operation(decision: &str) -> &'static str {
+    match decision {
+        "merge" => "task_duplicate_review_merge",
+        "link" => "task_duplicate_review_link",
+        "suppress" => "task_duplicate_review_suppress",
+        "keep" => "task_duplicate_review_keep",
+        _ => "task_duplicate_review",
+    }
+}
+
+fn task_duplicate_review_reason_is_valid(reason: &str) -> bool {
+    let reason = reason.trim();
+    !reason.is_empty() && reason.len() <= 500
+}
+
+fn task_duplicate_reference_match(left: Option<&str>, right: Option<&str>) -> bool {
+    let normalize = |value: &str| {
+        value
+            .trim()
+            .to_ascii_lowercase()
+            .chars()
+            .filter(|ch| ch.is_ascii_alphanumeric())
+            .collect::<String>()
+    };
+    match (left, right) {
+        (Some(left), Some(right)) => {
+            let left = normalize(left);
+            let right = normalize(right);
+            !left.is_empty() && left == right
+        }
+        _ => false,
+    }
+}
+
+fn task_duplicate_due_window_matches(
+    left: Option<DateTime<Utc>>,
+    right: Option<DateTime<Utc>>,
+) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => (left - right).num_hours().abs() <= 8,
+        _ => false,
+    }
+}
+
+fn task_likely_duplicate_score(
+    source_record_match: bool,
+    task_type_match: bool,
+    owner_match: bool,
+    due_window_match: bool,
+    reference_match: bool,
+    open_blocker_match: bool,
+) -> u8 {
+    let mut score = 0u8;
+    if source_record_match {
+        score += 30;
+    }
+    if task_type_match {
+        score += 20;
+    }
+    if owner_match {
+        score += 10;
+    }
+    if due_window_match {
+        score += 15;
+    }
+    if reference_match {
+        score += 15;
+    }
+    if open_blocker_match {
+        score += 10;
+    }
+    score
 }
 
 async fn list_task_links(
@@ -4924,30 +7231,54 @@ async fn create_task_link(
     if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Write).await {
         return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
     }
-    if id == request.related_task_id {
-        return api_error(StatusCode::BAD_REQUEST, "invalid_task_link");
+    let target = match task_link_request_target(&request, id) {
+        Ok(target) => target,
+        Err(_) => return api_error(StatusCode::BAD_REQUEST, "invalid_task_link"),
+    };
+    match target {
+        TaskLinkTarget::RelatedTask(related_task_id) => {
+            match task_dependency_target_is_valid(
+                db,
+                company_name,
+                id,
+                Some(related_task_id),
+                None,
+                None,
+            )
+            .await
+            {
+                Ok(true) => {}
+                Ok(false) => return api_error(StatusCode::BAD_REQUEST, "invalid_task_link"),
+                Err(_) => {
+                    return api_error(StatusCode::INTERNAL_SERVER_ERROR, "task_links_query_failed")
+                }
+            }
+        }
+        TaskLinkTarget::SourceRecord {
+            kind,
+            id: source_record_id,
+        } => match task_validate_related_entity_company(db, kind, source_record_id, company_name)
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => return api_error(StatusCode::BAD_REQUEST, "invalid_task_link"),
+            Err(_) => {
+                return api_error(StatusCode::INTERNAL_SERVER_ERROR, "task_links_query_failed")
+            }
+        },
     }
-    match task_dependency_target_is_valid(
-        db,
-        company_name,
-        id,
-        Some(request.related_task_id),
-        None,
-        None,
-    )
-    .await
-    {
-        Ok(true) => {}
-        Ok(false) => return api_error(StatusCode::BAD_REQUEST, "invalid_task_link"),
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "task_links_query_failed"),
-    }
+    let (related_task_id, source_record_kind, source_record_id) = match target {
+        TaskLinkTarget::RelatedTask(related_task_id) => (Some(related_task_id), None, None),
+        TaskLinkTarget::SourceRecord { kind, id } => (None, Some(kind), Some(id)),
+    };
 
     match sqlx::query_as::<_, TaskDependencyRecord>(
         r#"
         insert into task_dependencies (
-            id, company_name, task_id, depends_on_task_id, dependency_kind, created_by_user_id
+            id, company_name, task_id, depends_on_task_id, blocks_entity_type,
+            blocks_entity_id, dependency_kind, created_by_user_id
         )
-        values ($1, $2, $3, $4, 'related', $5)
+        values ($1, $2, $3, $4, $5, $6, 'related', $7)
         returning id, company_name, task_id, depends_on_task_id, blocks_entity_type,
                   blocks_entity_id, dependency_kind, active, created_by_user_id,
                   resolved_by_user_id, resolved_at, created_at, updated_at
@@ -4956,7 +7287,9 @@ async fn create_task_link(
     .bind(Uuid::new_v4())
     .bind(company_name)
     .bind(id)
-    .bind(request.related_task_id)
+    .bind(related_task_id)
+    .bind(source_record_kind)
+    .bind(source_record_id)
     .bind(user.id)
     .fetch_one(db)
     .await
@@ -4970,6 +7303,7 @@ async fn create_task_link(
                 "task_link_create",
                 None,
                 &link,
+                None,
                 correlation_id.as_deref(),
             )
             .await
@@ -5151,6 +7485,128 @@ async fn merge_task(
     Json(response_body).into_response()
 }
 
+async fn review_task_duplicate(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<TaskDuplicateReviewRequest>,
+) -> Response {
+    let user = match require_task_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_task_permission(&user, TaskPermission::Update) {
+        return response;
+    }
+    let company_name = match required_task_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if let Err(response) = task_require_csrf(&headers) {
+        return response;
+    }
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Write).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let Some(decision) = task_duplicate_review_decision_token(&request.decision) else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_task_duplicate_review_decision",
+        );
+    };
+    if !task_duplicate_review_reason_is_valid(&request.reason) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "task_duplicate_review_reason_required",
+        );
+    }
+
+    let task = match fetch_task_record(db, company_name, id).await {
+        Ok(Some(record)) => record,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "task_query_failed"),
+    };
+    if let Err(error) = task_concurrency_guard_matches(request.expected_updated_at, task.updated_at)
+    {
+        if error == "task_concurrency_conflict" {
+            return task_stale_write_conflict_response(
+                &task,
+                correlation_id_from_headers(&headers).as_deref(),
+            );
+        }
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+    if let Some(candidate_task_id) = request.candidate_task_id {
+        match fetch_task_record(db, company_name, candidate_task_id).await {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return api_error(StatusCode::BAD_REQUEST, "invalid_task_duplicate_candidate")
+            }
+            Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "task_query_failed"),
+        }
+    }
+
+    let idempotency_payload = serde_json::json!({ "task_id": id, "request": &request });
+    let idempotency = match task_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "POST /api/tasks/:id/duplicate-review",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(TaskIdempotencyClaim::Reserved(reservation)) => reservation,
+        Ok(TaskIdempotencyClaim::Replay(response)) => return response,
+        Err(response) => return response,
+    };
+    let operation = task_duplicate_review_audit_operation(decision);
+    let correlation_id = correlation_id_from_headers(&headers);
+    if write_search_audit(
+        db,
+        task_duplicate_review_audit_event(
+            &user,
+            "POST /api/tasks/:id/duplicate-review",
+            operation,
+            &task,
+            &request,
+            decision,
+            correlation_id.as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "task_duplicate_review_audit_failed",
+        );
+    }
+
+    let response_body = TaskDuplicateReviewResponse {
+        contract_version: TASK_CONTRACT_VERSION,
+        task_id: id,
+        candidate_task_id: request.candidate_task_id,
+        decision: decision.to_string(),
+        reason: request.reason.trim().to_string(),
+        route: "POST /api/tasks/:id/duplicate-review",
+        audit_operation: operation,
+    };
+    if task_store_idempotency_json(db, &idempotency, StatusCode::OK, &response_body)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "task_idempotency_store_failed",
+        );
+    }
+    Json(response_body).into_response()
+}
+
 fn task_merge_reason_is_valid(reason: &str) -> bool {
     let reason = reason.trim();
     !reason.is_empty() && reason.len() <= 500
@@ -5189,6 +7645,25 @@ async fn add_task_dependency(
         },
         None => "blocks_completion",
     };
+    let blocker_evidence =
+        match task_dependency_blocker_evidence(&request, Some(user.id), company_name) {
+            Ok(evidence) => evidence,
+            Err(code) => return api_error(StatusCode::BAD_REQUEST, code),
+        };
+    if let Some(owner_user_id) = request.owner_user_id {
+        match task_validate_assignee_company(db, owner_user_id, company_name).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return api_error(StatusCode::BAD_REQUEST, "invalid_task_dependency_owner")
+            }
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "task_dependency_owner_validation_failed",
+                )
+            }
+        }
+    }
     match task_dependency_target_is_valid(
         db,
         company_name,
@@ -5253,6 +7728,7 @@ async fn add_task_dependency(
                 "task_dependency_create",
                 None,
                 &dependency,
+                Some(blocker_evidence),
                 correlation_id.as_deref(),
             )
             .await
@@ -5280,6 +7756,7 @@ async fn remove_task_dependency(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path((id, dependency_id)): Path<(Uuid, Uuid)>,
+    Query(query): Query<TaskDependencyResolveQuery>,
 ) -> Response {
     let user = match require_task_user(&state, &headers).await {
         Ok(user) => user,
@@ -5301,6 +7778,11 @@ async fn remove_task_dependency(
     if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Write).await {
         return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
     }
+    let resolution_notes = match task_dependency_resolution_notes(query.resolution_notes.as_deref())
+    {
+        Ok(notes) => notes,
+        Err(code) => return api_error(StatusCode::BAD_REQUEST, code),
+    };
     let before = match fetch_task_dependency(db, company_name, id, dependency_id).await {
         Ok(Some(dependency)) => dependency,
         Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
@@ -5343,6 +7825,11 @@ async fn remove_task_dependency(
                 "task_dependency_delete",
                 Some(&before),
                 &dependency,
+                Some(serde_json::json!({
+                    "resolution_notes": resolution_notes,
+                    "unblocked_by_user_id": user.id.to_string(),
+                    "unblocked_at": dependency.resolved_at.map(|value| value.to_rfc3339()),
+                })),
                 correlation_id.as_deref(),
             )
             .await
@@ -5360,6 +7847,185 @@ async fn remove_task_dependency(
             "task_dependency_delete_failed",
         ),
     }
+}
+
+async fn list_task_supervisor_review_decisions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let user = match require_task_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_task_permission(&user, TaskPermission::Read) {
+        return response;
+    }
+    if let Err(response) = require_task_permission(&user, TaskPermission::Review) {
+        return response;
+    }
+    let company_name = match required_task_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Read).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    match fetch_task_record(db, company_name, id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "task_query_failed"),
+    }
+    match sqlx::query_as::<_, TaskSupervisorReviewAuditRow>(
+        r#"
+        select id, user_id, filters, created_at, route, operation
+        from search_audit_log
+        where company_name = $1
+          and scope = 'tasks'
+          and result_type = 'task'
+          and record_id = $2
+          and operation in ('task_review_approved', 'task_review_rejected', 'task_review_changes_requested', 'task_review_reassigned', 'task_review_resolved')
+        order by created_at desc, id desc
+        limit 100
+        "#,
+    )
+    .bind(company_name)
+    .bind(id.to_string())
+    .fetch_all(db)
+    .await
+    {
+        Ok(rows) => Json(TaskSupervisorReviewDecisionListResponse {
+            contract_version: TASK_CONTRACT_VERSION,
+            task_id: id,
+            decisions: rows
+                .into_iter()
+                .filter_map(|row| task_supervisor_review_decision_record_from_audit_row(id, row))
+                .collect(),
+        })
+        .into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "task_supervisor_review_decisions_failed",
+        ),
+    }
+}
+
+async fn create_task_supervisor_review_decision(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<TaskSupervisorReviewDecisionRequest>,
+) -> Response {
+    let user = match require_task_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Some(decision) = task_supervisor_review_decision_token(&request.decision) else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_task_supervisor_review_decision",
+        );
+    };
+    if let Err(response) = require_task_permission(
+        &user,
+        task_supervisor_review_permission_for_decision(decision),
+    ) {
+        return response;
+    }
+    let company_name = match required_task_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if let Err(response) = task_require_csrf(&headers) {
+        return response;
+    }
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Write).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let reason = request.reason.trim();
+    if reason.is_empty() || reason.len() > 500 {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "task_supervisor_review_reason_required",
+        );
+    }
+    let task = match fetch_task_record(db, company_name, id).await {
+        Ok(Some(task)) => task,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "task_query_failed"),
+    };
+    if let Err(error) = task_concurrency_guard_matches(request.expected_updated_at, task.updated_at)
+    {
+        if error == "task_concurrency_conflict" {
+            return task_stale_write_conflict_response(
+                &task,
+                correlation_id_from_headers(&headers).as_deref(),
+            );
+        }
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
+    let idempotency_payload = serde_json::json!({ "task_id": id, "request": &request });
+    let idempotency = match task_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "POST /api/tasks/:id/review-decisions",
+        &idempotency_payload,
+    )
+    .await
+    {
+        Ok(TaskIdempotencyClaim::Reserved(reservation)) => reservation,
+        Ok(TaskIdempotencyClaim::Replay(response)) => return response,
+        Err(response) => return response,
+    };
+    let review_category =
+        normalize_task_supervisor_review_category(request.review_category.as_deref(), &task);
+    let event = task_supervisor_review_audit_event(
+        &user,
+        &task,
+        decision,
+        review_category.as_str(),
+        reason,
+        correlation_id_from_headers(&headers).as_deref(),
+    );
+    if write_search_audit(db, event).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "task_supervisor_review_audit_failed",
+        );
+    }
+    let response_body = TaskSupervisorReviewDecisionResponse {
+        contract_version: TASK_CONTRACT_VERSION,
+        task,
+        decision: TaskSupervisorReviewDecisionRecord {
+            id: Uuid::new_v4(),
+            task_id: id,
+            reviewer_user_id: Some(user.id),
+            reviewer: user.email.clone(),
+            decision: task_supervisor_review_decision_label(decision).to_string(),
+            review_category,
+            reason: reason.to_string(),
+            timestamp: Utc::now(),
+            route: "POST /api/tasks/:id/review-decisions".to_string(),
+            operation: task_supervisor_review_audit_operation(decision).to_string(),
+        },
+    };
+    if task_store_idempotency_json(db, &idempotency, StatusCode::OK, &response_body)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "task_idempotency_store_failed",
+        );
+    }
+    Json(response_body).into_response()
 }
 
 async fn list_task_escalation_policies(
@@ -5821,7 +8487,9 @@ async fn list_task_attachments(
     match sqlx::query_as::<_, TaskAttachmentRecord>(
         r#"
         select id, company_name, task_id, file_name, content_type, size_bytes, storage_key,
-               virus_scan_status, uploaded_by_user_id, removed_by_user_id, created_at, removed_at
+               virus_scan_status, attachment_kind, source_record_kind, source_record_id,
+               evidence_reference, document_state, safe_for_download,
+               uploaded_by_user_id, removed_by_user_id, created_at, removed_at
         from task_attachments
         where company_name = $1
           and task_id = $2
@@ -5903,16 +8571,50 @@ async fn create_task_attachment(
         Ok(value) => value,
         Err(response) => return response,
     };
+    let attachment_kind = match request.attachment_kind.as_deref() {
+        Some(value) => match validate_task_attachment_kind(value) {
+            Ok(value) => value,
+            Err(response) => return response,
+        },
+        None => "file".to_string(),
+    };
+    let source_record_kind = match request.source_record_kind.as_deref() {
+        Some(value) => match task_source_record_kind_token(value) {
+            Some(kind) => Some(kind.to_string()),
+            None => return api_error(StatusCode::BAD_REQUEST, "invalid_task_attachment_source"),
+        },
+        None => None,
+    };
+    let evidence_reference =
+        match validate_task_attachment_evidence_reference(request.evidence_reference.as_deref()) {
+            Ok(value) => value,
+            Err(response) => return response,
+        };
+    let document_state = match request.document_state.as_deref() {
+        Some(value) => match validate_task_attachment_document_state(value) {
+            Ok(value) => value,
+            Err(response) => return response,
+        },
+        None => "ready".to_string(),
+    };
+    let safe_for_download = request
+        .safe_for_download
+        .unwrap_or(virus_scan_status == "clean")
+        && virus_scan_status == "clean"
+        && document_state != "unsafe";
 
     match sqlx::query_as::<_, TaskAttachmentRecord>(
         r#"
         insert into task_attachments (
             id, company_name, task_id, file_name, content_type, size_bytes, storage_key,
-            virus_scan_status, uploaded_by_user_id
+            virus_scan_status, attachment_kind, source_record_kind, source_record_id,
+            evidence_reference, document_state, safe_for_download, uploaded_by_user_id
         )
-        values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
         returning id, company_name, task_id, file_name, content_type, size_bytes, storage_key,
-                  virus_scan_status, uploaded_by_user_id, removed_by_user_id, created_at, removed_at
+                  virus_scan_status, attachment_kind, source_record_kind, source_record_id,
+                  evidence_reference, document_state, safe_for_download,
+                  uploaded_by_user_id, removed_by_user_id, created_at, removed_at
         "#,
     )
     .bind(Uuid::new_v4())
@@ -5923,6 +8625,12 @@ async fn create_task_attachment(
     .bind(size_bytes)
     .bind(storage_key)
     .bind(virus_scan_status)
+    .bind(attachment_kind)
+    .bind(source_record_kind)
+    .bind(request.source_record_id)
+    .bind(evidence_reference)
+    .bind(document_state)
+    .bind(safe_for_download)
     .bind(user.id)
     .fetch_one(db)
     .await
@@ -5993,6 +8701,9 @@ async fn download_task_attachment(
             )
         }
     };
+    if !task_attachment_safe_for_download(&attachment) {
+        return api_error(StatusCode::CONFLICT, "unsafe_task_attachment_download");
+    }
     let correlation_id = correlation_id_from_headers(&headers);
     let _ = write_task_attachment_audit(
         db,
@@ -6048,7 +8759,9 @@ async fn remove_task_attachment(
           and id = $3
           and removed_at is null
         returning id, company_name, task_id, file_name, content_type, size_bytes, storage_key,
-                  virus_scan_status, uploaded_by_user_id, removed_by_user_id, created_at, removed_at
+                  virus_scan_status, attachment_kind, source_record_kind, source_record_id,
+                  evidence_reference, document_state, safe_for_download,
+                  uploaded_by_user_id, removed_by_user_id, created_at, removed_at
         "#,
     )
     .bind(company_name)
@@ -7952,6 +10665,20 @@ async fn create_task_comment(
     if request.body.trim().is_empty() {
         return api_error(StatusCode::BAD_REQUEST, "invalid_task_comment");
     }
+    let visibility = match task_comment_visibility_token(request.visibility.as_deref()) {
+        Some(visibility) => visibility,
+        None => return api_error(StatusCode::BAD_REQUEST, "invalid_task_comment_visibility"),
+    };
+    if !task_comment_visibility_allowed(&visibility, &user) {
+        return api_error(StatusCode::FORBIDDEN, "task_comment_visibility_forbidden");
+    }
+    if !task_comment_body_allowed_for_visibility(&request.body, &visibility) {
+        return api_error(StatusCode::BAD_REQUEST, "task_comment_restricted_content");
+    }
+    let resolution_note = match task_comment_resolution_note(request.resolution_note.as_deref()) {
+        Ok(note) => note,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
     let mention_tokens = match extract_task_comment_mentions(&request.body) {
         Ok(mentions) => mentions,
         Err(response) => return response,
@@ -8008,6 +10735,9 @@ async fn create_task_comment(
         task_record.updated_at,
         Some(user.id),
         body,
+        &visibility,
+        request.pinned.unwrap_or(false),
+        resolution_note.as_deref(),
     )
     .await
     {
@@ -8103,6 +10833,168 @@ async fn create_task_comment(
     }
 }
 
+async fn update_task_comment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((task_id, comment_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<UpdateTaskCommentRequest>,
+) -> Response {
+    let user = match require_task_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_task_permission(&user, TaskPermission::Comment) {
+        return response;
+    }
+    let company_name = match required_task_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    if let Err(response) = task_require_csrf(&headers) {
+        return response;
+    }
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Comment).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let visibility = match task_comment_visibility_token(request.visibility.as_deref()) {
+        Some(visibility) => visibility,
+        None => return api_error(StatusCode::BAD_REQUEST, "invalid_task_comment_visibility"),
+    };
+    if !task_comment_visibility_allowed(&visibility, &user) {
+        return api_error(StatusCode::FORBIDDEN, "task_comment_visibility_forbidden");
+    }
+    let body = request
+        .body
+        .as_deref()
+        .map(str::trim)
+        .filter(|body| !body.is_empty());
+    if let Some(body) = body {
+        if !task_comment_body_allowed_for_visibility(body, &visibility) {
+            return api_error(StatusCode::BAD_REQUEST, "task_comment_restricted_content");
+        }
+    }
+    let resolution_note = match task_comment_resolution_note(request.resolution_note.as_deref()) {
+        Ok(note) => note,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+    let before = match fetch_task_comment_record(db, company_name, task_id, comment_id).await {
+        Ok(Some(record)) => record,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "task_comments_query_failed",
+            )
+        }
+    };
+    let record = match update_task_comment_record(
+        db,
+        company_name,
+        task_id,
+        comment_id,
+        Some(user.id),
+        body,
+        &visibility,
+        request.pinned.unwrap_or(before.pinned),
+        resolution_note
+            .as_deref()
+            .or(before.resolution_note.as_deref()),
+        &before,
+    )
+    .await
+    {
+        Ok(Some(record)) => record,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "task_comment_update_failed",
+            )
+        }
+    };
+    let correlation_id = correlation_id_from_headers(&headers);
+    if write_task_comment_audit(
+        db,
+        &user,
+        task_id,
+        Some(comment_id),
+        "PATCH /api/tasks/:id/comments/:comment_id",
+        "task_comment_update",
+        body.unwrap_or(record.body.as_str()),
+        correlation_id.as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "task_comment_audit_failed",
+        );
+    }
+    Json(versioned_task_comment(record)).into_response()
+}
+
+async fn redact_task_comment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((task_id, comment_id)): Path<(Uuid, Uuid)>,
+) -> Response {
+    let user = match require_task_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_task_permission(&user, TaskPermission::Comment) {
+        return response;
+    }
+    let company_name = match required_task_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    if let Err(response) = task_require_csrf(&headers) {
+        return response;
+    }
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Comment).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let record =
+        match redact_task_comment_record(db, company_name, task_id, comment_id, user.id).await {
+            Ok(Some(record)) => record,
+            Ok(None) => return api_error(StatusCode::NOT_FOUND, "not_found"),
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "task_comment_redact_failed",
+                )
+            }
+        };
+    let correlation_id = correlation_id_from_headers(&headers);
+    if write_task_comment_audit(
+        db,
+        &user,
+        task_id,
+        Some(comment_id),
+        "POST /api/tasks/:id/comments/:comment_id/redact",
+        "task_comment_redact",
+        "[redacted]",
+        correlation_id.as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "task_comment_audit_failed",
+        );
+    }
+    Json(versioned_task_comment(record)).into_response()
+}
+
 async fn validate_task_import(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -8150,6 +11042,234 @@ async fn validate_task_import(
     }
 
     Json(response).into_response()
+}
+
+async fn import_tasks(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<TaskImportRequest>,
+) -> Response {
+    let user = match require_task_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_task_permission(&user, TaskPermission::Create) {
+        return response;
+    }
+    let company_name = match required_task_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    if let Err(response) = task_require_csrf(&headers) {
+        return response;
+    }
+    if !task_check_rate_limit(&state, &user, TaskRateLimitBucket::Write).await {
+        return task_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let idempotency =
+        match task_idempotency_claim(db, &user, &headers, "POST /api/tasks/import", &request).await
+        {
+            Ok(TaskIdempotencyClaim::Reserved(reservation)) => reservation,
+            Ok(TaskIdempotencyClaim::Replay(response)) => return response,
+            Err(response) => return response,
+        };
+
+    let mut validation = validate_task_import_request(&request, Some(company_name), true);
+    if validation.valid {
+        task_validate_import_database_state(db, company_name, &request, &mut validation).await;
+    }
+    if !validation.valid {
+        return (StatusCode::BAD_REQUEST, Json(validation)).into_response();
+    }
+
+    let migration_run_id = request
+        .migration_run_id
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+    let source_file = request
+        .source_file
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+    let source_hash = request
+        .source_hash
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+    let rollback_plan = request
+        .rollback_plan
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+
+    let mut tx = match db.begin().await {
+        Ok(tx) => tx,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "task_import_execute_failed",
+            )
+        }
+    };
+    let mut created_records = Vec::new();
+    let _legacy_import_source_contract = "source = 'legacy_import'";
+
+    for (index, row) in request.rows.iter().enumerate() {
+        let row_number = row.row_number.unwrap_or((index + 1) as i64);
+        let title = row.title.as_deref().map(str::trim).unwrap_or_default();
+        let task_type = row
+            .task_type
+            .as_deref()
+            .and_then(task_record_type_token)
+            .unwrap_or("load_follow_up");
+        let priority = row
+            .priority
+            .as_deref()
+            .and_then(task_priority_token)
+            .unwrap_or("normal");
+        let queue = row
+            .queue
+            .as_deref()
+            .and_then(task_queue_token)
+            .unwrap_or("dispatch");
+        let entity_type = row
+            .related_type
+            .as_deref()
+            .and_then(task_related_entity_type_token)
+            .unwrap_or("task");
+        let entity_id = row
+            .related_id
+            .as_deref()
+            .and_then(|value| Uuid::parse_str(value.trim()).ok());
+        let assigned_user_id = match row
+            .owner
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            Some(owner) => match task_import_owner_user_id(db, company_name, owner).await {
+                Ok(user_id) => user_id,
+                Err(_) => {
+                    let _ = tx.rollback().await;
+                    return api_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "task_import_owner_lookup_failed",
+                    );
+                }
+            },
+            None => None,
+        };
+        let due_at = row
+            .due_at
+            .as_deref()
+            .and_then(|value| DateTime::parse_from_rfc3339(value.trim()).ok())
+            .map(|value| value.with_timezone(&Utc));
+        let source_record_ref = task_import_source_record_ref(&migration_run_id, row_number, row);
+
+        match sqlx::query_as::<_, TaskRecord>(
+            r#"
+            insert into tasks (
+                id,
+                company_name,
+                entity_type,
+                entity_id,
+                title,
+                status,
+                task_type,
+                priority,
+                queue,
+                assigned_user_id,
+                due_at,
+                source_record_ref,
+                source,
+                created_by_user_id
+            )
+            values ($1, $2, $3, $4, $5, 'open', $6, $7, $8, $9, $10, $11, 'legacy_import', $12)
+            returning id, company_name, entity_type, entity_id, title, status, task_type, queue, assigned_user_id, due_at, created_at, updated_at
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(entity_type)
+        .bind(entity_id)
+        .bind(title)
+        .bind(task_type)
+        .bind(priority)
+        .bind(queue)
+        .bind(assigned_user_id)
+        .bind(due_at)
+        .bind(source_record_ref)
+        .bind(user.id)
+        .fetch_one(&mut *tx)
+        .await
+        {
+            Ok(record) => created_records.push(record),
+            Err(_) => {
+                let _ = tx.rollback().await;
+                return api_error(StatusCode::INTERNAL_SERVER_ERROR, "task_import_execute_failed");
+            }
+        }
+    }
+
+    if tx.commit().await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "task_import_execute_failed",
+        );
+    }
+
+    let response_body = TaskImportExecuteResponse {
+        contract_version: TASK_CONTRACT_VERSION,
+        imported: true,
+        validation_only: false,
+        migration_run_id,
+        source_file,
+        source_hash,
+        accepted_count: created_records.len(),
+        rejected_count: 0,
+        created_count: created_records.len(),
+        duplicate_count: 0,
+        rollback_plan,
+        created_task_ids: created_records.iter().map(|record| record.id).collect(),
+        errors: Vec::new(),
+    };
+    let correlation_id = correlation_id_from_headers(&headers);
+    if write_search_audit(
+        db,
+        task_import_execute_audit_event(
+            &user,
+            "POST /api/tasks/import",
+            &response_body,
+            correlation_id.as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "task_import_audit_failed",
+        );
+    }
+    if task_store_idempotency_json(db, &idempotency, StatusCode::CREATED, &response_body)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "task_idempotency_store_failed",
+        );
+    }
+    (StatusCode::CREATED, Json(response_body)).into_response()
 }
 
 async fn list_task_activity(
@@ -8241,7 +11361,7 @@ async fn fetch_task_handoff_context(
                         and blocking_task.company_name = task_dependencies.company_name
                        where task_dependencies.company_name = tasks.company_name
                          and task_dependencies.task_id = tasks.id
-                         and blocking_task.status not in ('completed', 'cancelled')
+                         and blocking_task.status not in ('completed', 'canceled', 'cancelled')
                    )
                ) as blocking
         from tasks
@@ -8281,7 +11401,7 @@ async fn fetch_duplicate_active_task(
         from tasks
         where company_name = $1
           and task_type = $2
-          and status not in ('completed', 'cancelled')
+          and status not in ('completed', 'canceled', 'cancelled')
           and coalesce(source, 'tasks_api') = $3
           and coalesce(entity_type, 'task') = $4
           and coalesce(source_record_ref, entity_id::text, '') = coalesce($5, '')
@@ -8444,7 +11564,7 @@ async fn sync_document_task_status(
               and task_document_links.document_id = $2
               and task_document_links.task_id = tasks.id
               and task_document_links.company_name = tasks.company_name
-              and tasks.status not in ('completed', 'cancelled', 'closed', 'done')
+              and tasks.status not in ('completed', 'canceled', 'cancelled', 'archived', 'closed', 'done')
             "#,
         )
         .bind(company_name)
@@ -8456,7 +11576,7 @@ async fn sync_document_task_status(
         sqlx::query(
             r#"
             update tasks
-            set status = case when status in ('completed', 'cancelled', 'closed', 'done') then 'open' else status end,
+            set status = case when status in ('completed', 'canceled', 'cancelled', 'archived', 'closed', 'done') then 'open' else status end,
                 updated_at = now()
             from task_document_links
             where task_document_links.company_name = $1
@@ -8626,7 +11746,7 @@ async fn list_open_load_blocking_tasks(
           and task_load_links.load_id = $2
           and task_load_links.blocks_closeout = true
           and task_load_links.resolved_at is null
-          and tasks.status not in ('completed', 'cancelled', 'closed', 'done')
+          and tasks.status not in ('completed', 'canceled', 'cancelled', 'archived', 'closed', 'done')
         order by task_load_links.created_at desc, task_load_links.id desc
         "#,
     )
@@ -8646,7 +11766,7 @@ async fn list_open_load_blocking_tasks(
           and task_load_links.load_id = $2
           and task_load_links.blocks_closeout = true
           and task_load_links.resolved_at is null
-          and tasks.status not in ('completed', 'cancelled', 'closed', 'done')
+          and tasks.status not in ('completed', 'canceled', 'cancelled', 'archived', 'closed', 'done')
         order by tasks.updated_at desc, tasks.id desc
         "#,
     )
@@ -8969,7 +12089,7 @@ async fn insert_task_tracking_link(
               and task_tracking_links.tracking_event_id = $3
               and task_tracking_links.issue_kind = $6
               and task_tracking_links.resolved_at is null
-              and tasks.status not in ('completed', 'cancelled', 'closed', 'done')
+              and tasks.status not in ('completed', 'canceled', 'cancelled', 'archived', 'closed', 'done')
         )
         returning id, company_name, tracking_event_id, load_id, task_id, issue_kind, tracking_state,
                   created_by_user_id, resolved_at, created_at, updated_at
@@ -9022,7 +12142,7 @@ async fn sync_task_tracking_link_status(
               and task_tracking_links.tracking_event_id = $2
               and task_tracking_links.task_id = tasks.id
               and task_tracking_links.company_name = tasks.company_name
-              and tasks.status not in ('completed', 'cancelled', 'closed', 'done')
+              and tasks.status not in ('completed', 'canceled', 'cancelled', 'archived', 'closed', 'done')
             "#,
         )
         .bind(company_name)
@@ -9282,7 +12402,9 @@ async fn fetch_task_attachment(
     sqlx::query_as::<_, TaskAttachmentRecord>(
         r#"
         select id, company_name, task_id, file_name, content_type, size_bytes, storage_key,
-               virus_scan_status, uploaded_by_user_id, removed_by_user_id, created_at, removed_at
+               virus_scan_status, attachment_kind, source_record_kind, source_record_id,
+               evidence_reference, document_state, safe_for_download,
+               uploaded_by_user_id, removed_by_user_id, created_at, removed_at
         from task_attachments
         where company_name = $1
           and task_id = $2
@@ -9326,8 +12448,10 @@ async fn fetch_task_template(
 ) -> Result<Option<TaskTemplateRecord>, sqlx::Error> {
     sqlx::query_as::<_, TaskTemplateRecord>(
         r#"
-        select id, company_name, name, active, title_pattern, task_type, default_priority,
-               default_queue, due_offset_minutes, required_related_entity_type,
+        select id, company_name, name, active, approval_status, scope, title_pattern, task_type,
+               default_priority, default_queue, default_owner_user_id, default_team,
+               checklist_items, source_module, template_version, sla_minutes,
+               due_offset_minutes, required_related_entity_type,
                created_by_user_id, updated_by_user_id, created_at, updated_at
         from task_templates
         where id = $1
@@ -9349,7 +12473,8 @@ async fn fetch_task_recurrence(
         r#"
         select id, company_name, name, active, frequency, interval_count,
                custom_interval_minutes, template_id, title_pattern, task_type,
-               default_priority, default_queue, due_offset_minutes, next_run_at,
+               default_priority, default_queue, default_owner_user_id, source_module,
+               template_version, due_offset_minutes, next_run_at,
                last_run_at, paused_at, ends_at, created_by_user_id, updated_by_user_id,
                created_at, updated_at
         from task_recurrences
@@ -9373,7 +12498,8 @@ async fn generate_due_task_recurrences(
         r#"
         select id, company_name, name, active, frequency, interval_count,
                custom_interval_minutes, template_id, title_pattern, task_type,
-               default_priority, default_queue, due_offset_minutes, next_run_at,
+               default_priority, default_queue, default_owner_user_id, source_module,
+               template_version, due_offset_minutes, next_run_at,
                last_run_at, paused_at, ends_at, created_by_user_id, updated_by_user_id,
                created_at, updated_at
         from task_recurrences
@@ -9416,13 +12542,14 @@ async fn generate_due_task_recurrences(
         }
 
         let due_at = task_template_due_at(recurrence.due_offset_minutes);
+        let lineage_ref = task_template_lineage_ref(recurrence.id, recurrence.template_version);
         let record = sqlx::query_as::<_, TaskRecord>(
             r#"
             insert into tasks (
                 id, company_name, entity_type, entity_id, title, status, task_type, priority,
                 queue, assigned_user_id, due_at, source_record_ref, source, created_by_user_id
             )
-            values ($1, $2, 'task_recurrence', null, $3, 'open', $4, $5, $6, null, $7, $8, 'task_recurrence', $9)
+            values ($1, $2, 'task_recurrence', null, $3, 'open', $4, $5, $6, $7, $8, $9, 'task_recurrence', $10)
             returning id, company_name, entity_type, entity_id, title, status, task_type, queue, assigned_user_id, due_at, created_at, updated_at
             "#,
         )
@@ -9432,8 +12559,9 @@ async fn generate_due_task_recurrences(
         .bind(&recurrence.task_type)
         .bind(&recurrence.default_priority)
         .bind(&recurrence.default_queue)
+        .bind(recurrence.default_owner_user_id)
         .bind(due_at)
-        .bind(recurrence.id.to_string())
+        .bind(lineage_ref)
         .bind(actor.id)
         .fetch_one(db)
         .await?;
@@ -9636,7 +12764,7 @@ async fn task_has_open_blocking_dependencies(
               and task_dependencies.active = true
               and task_dependencies.dependency_kind = 'blocks_completion'
               and blocker.company_name = $1
-              and blocker.status not in ('completed', 'cancelled', 'closed', 'done')
+              and blocker.status not in ('completed', 'canceled', 'cancelled', 'archived', 'closed', 'done')
         )
         "#,
     )
@@ -9749,7 +12877,7 @@ async fn generate_due_task_escalations(
         join task_escalation_policies on task_escalation_policies.company_name = tasks.company_name
         where tasks.company_name = $1
           and task_escalation_policies.active = true
-          and tasks.status not in ('completed', 'cancelled', 'closed', 'done')
+          and tasks.status not in ('completed', 'canceled', 'cancelled', 'archived', 'closed', 'done')
           and (task_escalation_policies.match_priority is null or task_escalation_policies.match_priority = coalesce(tasks.priority, 'normal'))
           and (task_escalation_policies.match_queue is null or task_escalation_policies.match_queue = tasks.queue)
           and (task_escalation_policies.match_task_type is null or task_escalation_policies.match_task_type = tasks.task_type)
@@ -10107,7 +13235,7 @@ async fn generate_due_soon_task_notifications(
           and assigned_user_id is not null
           and due_at >= now()
           and due_at <= now() + interval '24 hours'
-          and status not in ('completed', 'cancelled', 'closed', 'done')
+          and status not in ('completed', 'canceled', 'cancelled', 'archived', 'closed', 'done')
         order by due_at asc, id asc
         "#,
     )
@@ -10247,6 +13375,13 @@ async fn list_task_comment_records(
                task_comments.author_user_id,
                comment_author.email as author_email,
                task_comments.body,
+               coalesce(task_comments.visibility, 'internal') as visibility,
+               coalesce(task_comments.pinned, false) as pinned,
+               task_comments.resolution_note,
+               task_comments.edited_at,
+               coalesce(task_comments.edit_count, 0)::int4 as edit_count,
+               task_comments.redacted_at,
+               task_comments.redacted_by_user_id,
                task_comments.created_at,
                task_comments.updated_at
         from task_comments
@@ -10273,6 +13408,9 @@ async fn create_task_comment_record(
     expected_task_updated_at: DateTime<Utc>,
     author_user_id: Option<Uuid>,
     body: &str,
+    visibility: &str,
+    pinned: bool,
+    resolution_note: Option<&str>,
 ) -> Result<Option<TaskCommentRecord>, sqlx::Error> {
     sqlx::query_as::<_, TaskCommentRecord>(
         r#"
@@ -10281,19 +13419,31 @@ async fn create_task_comment_record(
             from tasks
             where id = $1
               and company_name = $2
-              and updated_at = $6
+              and updated_at = $9
         ),
         inserted as (
-            insert into task_comments (id, task_id, company_name, author_user_id, body)
-            select $3, scoped_task.id, $2, $4, $5
+            insert into task_comments (
+                id, task_id, company_name, author_user_id, body,
+                visibility, pinned, resolution_note
+            )
+            select $3, scoped_task.id, $2, $4, $5, $6, $7, $8
             from scoped_task
-            returning id, task_id, author_user_id, body, created_at, updated_at
+            returning id, task_id, author_user_id, body, visibility, pinned,
+                      resolution_note, edited_at, edit_count, redacted_at,
+                      redacted_by_user_id, created_at, updated_at
         )
         select inserted.id,
                inserted.task_id,
                inserted.author_user_id,
                comment_author.email as author_email,
                inserted.body,
+               inserted.visibility,
+               inserted.pinned,
+               inserted.resolution_note,
+               inserted.edited_at,
+               inserted.edit_count,
+               inserted.redacted_at,
+               inserted.redacted_by_user_id,
                inserted.created_at,
                inserted.updated_at
         from inserted
@@ -10305,9 +13455,238 @@ async fn create_task_comment_record(
     .bind(Uuid::new_v4())
     .bind(author_user_id)
     .bind(body)
+    .bind(visibility)
+    .bind(pinned)
+    .bind(resolution_note)
     .bind(expected_task_updated_at)
     .fetch_optional(db)
     .await
+}
+
+async fn fetch_task_comment_record(
+    db: &PgPool,
+    company_name: &str,
+    task_id: Uuid,
+    comment_id: Uuid,
+) -> Result<Option<TaskCommentRecord>, sqlx::Error> {
+    sqlx::query_as::<_, TaskCommentRecord>(
+        r#"
+        select task_comments.id,
+               task_comments.task_id,
+               task_comments.author_user_id,
+               comment_author.email as author_email,
+               task_comments.body,
+               coalesce(task_comments.visibility, 'internal') as visibility,
+               coalesce(task_comments.pinned, false) as pinned,
+               task_comments.resolution_note,
+               task_comments.edited_at,
+               coalesce(task_comments.edit_count, 0)::int4 as edit_count,
+               task_comments.redacted_at,
+               task_comments.redacted_by_user_id,
+               task_comments.created_at,
+               task_comments.updated_at
+        from task_comments
+        join tasks on tasks.id = task_comments.task_id
+        left join users comment_author on comment_author.id = task_comments.author_user_id
+        where task_comments.id = $1
+          and task_comments.task_id = $2
+          and tasks.company_name = $3
+          and task_comments.company_name = $3
+        "#,
+    )
+    .bind(comment_id)
+    .bind(task_id)
+    .bind(company_name)
+    .fetch_optional(db)
+    .await
+}
+
+async fn update_task_comment_record(
+    db: &PgPool,
+    company_name: &str,
+    task_id: Uuid,
+    comment_id: Uuid,
+    edited_by_user_id: Option<Uuid>,
+    body: Option<&str>,
+    visibility: &str,
+    pinned: bool,
+    resolution_note: Option<&str>,
+    before: &TaskCommentRecord,
+) -> Result<Option<TaskCommentRecord>, sqlx::Error> {
+    let mut tx = db.begin().await?;
+    sqlx::query(
+        r#"
+        insert into task_comment_edits (
+            id, company_name, task_id, comment_id, edited_by_user_id,
+            before_body, after_body, before_visibility, after_visibility,
+            before_pinned, after_pinned, before_resolution_note, after_resolution_note
+        )
+        values ($1, $2, $3, $4, $5, $6, coalesce($7, $6), $8, $9, $10, $11, $12, $13)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(task_id)
+    .bind(comment_id)
+    .bind(edited_by_user_id)
+    .bind(&before.body)
+    .bind(body)
+    .bind(&before.visibility)
+    .bind(visibility)
+    .bind(before.pinned)
+    .bind(pinned)
+    .bind(before.resolution_note.as_deref())
+    .bind(resolution_note)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| {
+        tracing::warn!(%error, "task_comment_edit_history_failed");
+        error
+    })?;
+
+    let record = sqlx::query_as::<_, TaskCommentRecord>(
+        r#"
+        with updated as (
+            update task_comments
+            set body = coalesce($4, body),
+                visibility = $5,
+                pinned = $6,
+                resolution_note = $7,
+                edited_at = now(),
+                edit_count = coalesce(edit_count, 0) + 1,
+                updated_at = now()
+            where id = $1
+              and task_id = $2
+              and company_name = $3
+            returning id, task_id, author_user_id, body, visibility, pinned,
+                      resolution_note, edited_at, edit_count, redacted_at,
+                      redacted_by_user_id, created_at, updated_at
+        )
+        select updated.id,
+               updated.task_id,
+               updated.author_user_id,
+               comment_author.email as author_email,
+               updated.body,
+               updated.visibility,
+               updated.pinned,
+               updated.resolution_note,
+               updated.edited_at,
+               updated.edit_count,
+               updated.redacted_at,
+               updated.redacted_by_user_id,
+               updated.created_at,
+               updated.updated_at
+        from updated
+        left join users comment_author on comment_author.id = updated.author_user_id
+        "#,
+    )
+    .bind(comment_id)
+    .bind(task_id)
+    .bind(company_name)
+    .bind(body)
+    .bind(visibility)
+    .bind(pinned)
+    .bind(resolution_note)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(record)
+}
+
+async fn redact_task_comment_record(
+    db: &PgPool,
+    company_name: &str,
+    task_id: Uuid,
+    comment_id: Uuid,
+    redacted_by_user_id: Uuid,
+) -> Result<Option<TaskCommentRecord>, sqlx::Error> {
+    sqlx::query_as::<_, TaskCommentRecord>(
+        r#"
+        with updated as (
+            update task_comments
+            set body = '[redacted]',
+                visibility = 'internal',
+                redacted_at = now(),
+                redacted_by_user_id = $4,
+                edited_at = now(),
+                edit_count = coalesce(edit_count, 0) + 1,
+                updated_at = now()
+            where id = $1
+              and task_id = $2
+              and company_name = $3
+            returning id, task_id, author_user_id, body, visibility, pinned,
+                      resolution_note, edited_at, edit_count, redacted_at,
+                      redacted_by_user_id, created_at, updated_at
+        )
+        select updated.id,
+               updated.task_id,
+               updated.author_user_id,
+               comment_author.email as author_email,
+               updated.body,
+               updated.visibility,
+               updated.pinned,
+               updated.resolution_note,
+               updated.edited_at,
+               updated.edit_count,
+               updated.redacted_at,
+               updated.redacted_by_user_id,
+               updated.created_at,
+               updated.updated_at
+        from updated
+        left join users comment_author on comment_author.id = updated.author_user_id
+        "#,
+    )
+    .bind(comment_id)
+    .bind(task_id)
+    .bind(company_name)
+    .bind(redacted_by_user_id)
+    .fetch_optional(db)
+    .await
+}
+
+fn task_comment_visibility_token(value: Option<&str>) -> Option<String> {
+    let token = value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("internal")
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    match token.as_str() {
+        "internal" | "internal_only" => Some("internal".to_string()),
+        "customer" | "customer_visible" => Some("customer_visible".to_string()),
+        "carrier" | "carrier_visible" => Some("carrier_visible".to_string()),
+        "accounting" | "accounting_only" => Some("accounting_only".to_string()),
+        _ => None,
+    }
+}
+
+fn task_comment_visibility_allowed(visibility: &str, user: &AuthUser) -> bool {
+    match visibility {
+        "internal" => task_has_permission(user, TaskPermission::Comment),
+        "customer_visible" | "carrier_visible" => {
+            task_has_permission(user, TaskPermission::Comment)
+                && (has_permission(user, SEARCH_LOADS) || has_permission(user, SEARCH_READ))
+        }
+        "accounting_only" => {
+            task_has_permission(user, TaskPermission::Comment)
+                && has_permission(user, SEARCH_ACCOUNTING)
+        }
+        _ => false,
+    }
+}
+
+fn task_comment_body_allowed_for_visibility(body: &str, visibility: &str) -> bool {
+    visibility == "internal" || !task_audit_value_is_sensitive(body)
+}
+
+fn task_comment_resolution_note(value: Option<&str>) -> Result<Option<String>, &'static str> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    if value.len() > 500 || task_audit_value_is_sensitive(value) {
+        return Err("invalid_task_comment_resolution_note");
+    }
+    Ok(Some(value.to_string()))
 }
 
 fn extract_task_comment_mentions(body: &str) -> Result<Vec<String>, Response> {
@@ -10476,6 +13855,53 @@ fn validate_task_attachment_virus_scan_status(status: &str) -> Result<String, Re
     }
 }
 
+fn validate_task_attachment_kind(kind: &str) -> Result<String, Response> {
+    match kind.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "document" | "photo" | "file" | "source_link" | "evidence_reference" => {
+            Ok(kind.trim().to_ascii_lowercase().replace('-', "_"))
+        }
+        _ => Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_task_attachment_kind",
+        )),
+    }
+}
+
+fn validate_task_attachment_document_state(state: &str) -> Result<String, Response> {
+    match state.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "ready" | "verified" | "pending_review" | "unsafe" | "removed" => {
+            Ok(state.trim().to_ascii_lowercase().replace('-', "_"))
+        }
+        _ => Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_task_attachment_document_state",
+        )),
+    }
+}
+
+fn validate_task_attachment_evidence_reference(
+    evidence_reference: Option<&str>,
+) -> Result<Option<String>, Response> {
+    match evidence_reference.map(str::trim) {
+        Some(value) if value.is_empty() => Ok(None),
+        Some(value) if value.len() <= 500 && !task_audit_value_is_sensitive(value) => {
+            Ok(Some(value.to_string()))
+        }
+        Some(_) => Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_task_attachment_evidence_reference",
+        )),
+        None => Ok(None),
+    }
+}
+
+fn task_attachment_safe_for_download(attachment: &TaskAttachmentRecord) -> bool {
+    attachment.safe_for_download
+        && attachment.virus_scan_status == "clean"
+        && attachment.document_state != "unsafe"
+        && attachment.removed_at.is_none()
+}
+
 fn validate_task_attachment_storage_key(storage_key: &str) -> Result<String, Response> {
     let storage_key = storage_key.trim();
     let valid = !storage_key.is_empty()
@@ -10568,6 +13994,26 @@ fn normalize_task_list_query(query: TaskListQuery) -> Result<TaskListQuerySpec, 
         }
         None => None,
     };
+    let blocker = match query
+        .blocker
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        Some(value) => Some(task_blocker_filter_token(value).ok_or("invalid_task_blocker_filter")?),
+        None => None,
+    };
+    let created = match query
+        .created
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        Some(value) => Some(task_created_filter_token(value).ok_or("invalid_task_created_filter")?),
+        None => None,
+    };
+    let created_from = task_created_boundary(query.created_from.as_deref())?;
+    let created_to = task_created_boundary(query.created_to.as_deref())?;
     let sort = match query
         .sort
         .as_deref()
@@ -10586,6 +14032,7 @@ fn normalize_task_list_query(query: TaskListQuery) -> Result<TaskListQuerySpec, 
         Some(value) => task_archive_scope_token(value).ok_or("invalid_task_archive_scope")?,
         None => TaskArchiveScope::Active,
     };
+    let owner_token = task_owner_filter_token(query.owner.as_deref());
 
     Ok(TaskListQuerySpec {
         limit,
@@ -10593,13 +14040,27 @@ fn normalize_task_list_query(query: TaskListQuery) -> Result<TaskListQuerySpec, 
         query_pattern: task_optional_like_pattern(query.q.as_deref()),
         status,
         priority,
-        owner_pattern: task_optional_like_pattern(query.owner.as_deref()),
+        owner_pattern: if owner_token.is_none() {
+            task_optional_like_pattern(query.owner.as_deref())
+        } else {
+            None
+        },
+        owner_unassigned: owner_token == Some("unassigned"),
+        owner_current_user: owner_token == Some("me"),
         queue_pattern: task_optional_like_pattern(query.queue.as_deref()),
         due,
         task_type,
         source_pattern: task_optional_like_pattern(query.source.as_deref()),
         related_type_pattern: task_optional_like_pattern(query.related_type.as_deref()),
         related_pattern: task_optional_like_pattern(query.related.as_deref()),
+        team_pattern: task_optional_like_pattern(query.team.as_deref()),
+        customer_pattern: task_optional_like_pattern(query.customer.as_deref()),
+        carrier_pattern: task_optional_like_pattern(query.carrier.as_deref()),
+        blocker,
+        watcher_pattern: task_optional_like_pattern(query.watcher.as_deref()),
+        created,
+        created_from,
+        created_to,
         sla,
         escalation,
         sort,
@@ -10676,6 +14137,7 @@ fn task_calendar_query_dates(
 #[allow(dead_code)]
 fn task_calendar_entry_kind(value: &str) -> &'static str {
     match value {
+        "appointment" => "appointment",
         "recurrence" => "recurrence",
         "escalation" => "escalation",
         "handoff" => "handoff",
@@ -10684,8 +14146,285 @@ fn task_calendar_entry_kind(value: &str) -> &'static str {
 }
 
 #[allow(dead_code)]
+fn task_calendar_entry_kind_for_task(
+    task_type: Option<&str>,
+    source: Option<&str>,
+    title: &str,
+) -> &'static str {
+    let task_type = task_type.unwrap_or_default().trim().to_ascii_lowercase();
+    let source = source.unwrap_or_default().trim().to_ascii_lowercase();
+    let title = title.trim().to_ascii_lowercase();
+    if task_type == "appointment_miss"
+        || source.contains("appointment")
+        || title.contains("appointment")
+    {
+        "appointment"
+    } else {
+        "due_date"
+    }
+}
+
+#[allow(dead_code)]
+fn task_calendar_due_bucket(
+    starts_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+    timezone: &str,
+) -> &'static str {
+    let offset_minutes = task_timezone_offset_minutes(timezone).unwrap_or(0);
+    let local_start = starts_at + Duration::minutes(offset_minutes);
+    let local_now = now + Duration::minutes(offset_minutes);
+    if starts_at < now {
+        "overdue"
+    } else if local_start.date_naive() == local_now.date_naive() {
+        "due_today"
+    } else {
+        "upcoming"
+    }
+}
+
+#[allow(dead_code)]
+fn task_calendar_agenda_bucket(
+    entry_kind: &str,
+    starts_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> &'static str {
+    match task_calendar_entry_kind(entry_kind) {
+        "recurrence" => "upcoming",
+        "escalation" if starts_at <= now => "overdue",
+        "handoff" if starts_at <= now => "overdue",
+        _ => task_calendar_due_bucket(starts_at, now, "UTC"),
+    }
+}
+
+#[allow(dead_code)]
+fn task_calendar_sla_window(
+    priority: &str,
+    entry_kind: &str,
+    starts_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> &'static str {
+    match task_calendar_entry_kind(entry_kind) {
+        "recurrence" => "recurring",
+        "escalation" => "escalation_deadline",
+        "handoff" => "shift_handoff",
+        _ if starts_at < now => "overdue",
+        _ if priority == "high" && starts_at <= now + Duration::hours(2) => "sla_risk",
+        _ if starts_at <= now + Duration::hours(24) => "business_hours",
+        _ => "standard",
+    }
+}
+
+#[allow(dead_code)]
 fn task_calendar_route_target(task_id: Uuid) -> String {
     format!("/tasks?selected_id={task_id}&inspector=open")
+}
+
+#[allow(dead_code)]
+fn task_cross_module_workflow_contracts() -> &'static [TaskCrossModuleWorkflowContract] {
+    &[
+        TaskCrossModuleWorkflowContract {
+            source: "Loads",
+            source_key: "loads",
+            create_route: "POST /api/tasks/loads/:load_id/tasks",
+            complete_route: "PATCH /api/tasks/:id",
+            permission: "search.loads",
+            audit_operation: "task_load_task_created",
+        },
+        TaskCrossModuleWorkflowContract {
+            source: "Tracking",
+            source_key: "tracking",
+            create_route: "POST /api/tasks/tracking/:tracking_event_id/tasks",
+            complete_route: "POST /api/tasks/tracking/:tracking_event_id/sync",
+            permission: "search.loads",
+            audit_operation: "task_tracking_task_created",
+        },
+        TaskCrossModuleWorkflowContract {
+            source: "Documents",
+            source_key: "documents",
+            create_route: "POST /api/tasks/documents/:document_id/tasks",
+            complete_route: "POST /api/tasks/documents/:document_id/sync",
+            permission: "search.documents",
+            audit_operation: "task_document_task_created",
+        },
+        TaskCrossModuleWorkflowContract {
+            source: "EDI/Tenders",
+            source_key: "edi_tenders",
+            create_route: "POST /api/tasks",
+            complete_route: "PATCH /api/tasks/:id",
+            permission: "search.loads",
+            audit_operation: "task_create",
+        },
+        TaskCrossModuleWorkflowContract {
+            source: "Load Boards",
+            source_key: "load_boards",
+            create_route: "POST /api/tasks/loadboard/:loadboard_event_id/tasks",
+            complete_route: "POST /api/tasks/loadboard/:loadboard_event_id/retry",
+            permission: "search.loads",
+            audit_operation: "task_loadboard_task_created",
+        },
+        TaskCrossModuleWorkflowContract {
+            source: "LTL Orders",
+            source_key: "ltl_orders",
+            create_route: "POST /api/tasks",
+            complete_route: "PATCH /api/tasks/:id",
+            permission: "search.loads",
+            audit_operation: "task_create",
+        },
+        TaskCrossModuleWorkflowContract {
+            source: "Customers",
+            source_key: "customers",
+            create_route: "POST /api/tasks",
+            complete_route: "PATCH /api/tasks/:id",
+            permission: "search.read",
+            audit_operation: "task_create",
+        },
+        TaskCrossModuleWorkflowContract {
+            source: "Carriers",
+            source_key: "carriers",
+            create_route: "POST /api/tasks",
+            complete_route: "PATCH /api/tasks/:id",
+            permission: "search.network",
+            audit_operation: "task_create",
+        },
+        TaskCrossModuleWorkflowContract {
+            source: "Shippers",
+            source_key: "shippers",
+            create_route: "POST /api/tasks",
+            complete_route: "PATCH /api/tasks/:id",
+            permission: "search.network",
+            audit_operation: "task_create",
+        },
+        TaskCrossModuleWorkflowContract {
+            source: "Locations",
+            source_key: "locations",
+            create_route: "POST /api/tasks",
+            complete_route: "PATCH /api/tasks/:id",
+            permission: "search.network",
+            audit_operation: "task_create",
+        },
+        TaskCrossModuleWorkflowContract {
+            source: "Assets",
+            source_key: "assets",
+            create_route: "POST /api/tasks",
+            complete_route: "PATCH /api/tasks/:id",
+            permission: "search.assets",
+            audit_operation: "task_create",
+        },
+        TaskCrossModuleWorkflowContract {
+            source: "Accounting",
+            source_key: "accounting",
+            create_route: "POST /api/tasks/accounting/:record_kind/:record_id/tasks",
+            complete_route: "POST /api/tasks/accounting/:record_kind/:record_id/complete",
+            permission: "search.accounting",
+            audit_operation: "task_accounting_task_created",
+        },
+        TaskCrossModuleWorkflowContract {
+            source: "Command Center",
+            source_key: "command_center",
+            create_route: "POST /api/dashboard/actions/create-task",
+            complete_route: "POST /api/dashboard/actions/status",
+            permission: "search.read",
+            audit_operation: "task_create",
+        },
+    ]
+}
+
+#[allow(dead_code)]
+fn task_cross_module_action_contracts() -> &'static [TaskCrossModuleActionContract] {
+    &[
+        TaskCrossModuleActionContract {
+            action: "request_tracking",
+            source_key: "tracking",
+            route: "POST /api/tasks/tracking/:tracking_event_id/tasks",
+            button_permission: "search.loads",
+            audit_operation: "task_tracking_task_created",
+        },
+        TaskCrossModuleActionContract {
+            action: "resolve_missing_pod",
+            source_key: "documents",
+            route: "POST /api/tasks/documents/:document_id/tasks",
+            button_permission: "search.documents",
+            audit_operation: "task_document_task_created",
+        },
+        TaskCrossModuleActionContract {
+            action: "review_tender",
+            source_key: "edi_tenders",
+            route: "POST /api/tasks",
+            button_permission: "search.loads",
+            audit_operation: "task_create",
+        },
+        TaskCrossModuleActionContract {
+            action: "follow_up_with_carrier",
+            source_key: "carriers",
+            route: "POST /api/tasks",
+            button_permission: "search.network",
+            audit_operation: "task_create",
+        },
+        TaskCrossModuleActionContract {
+            action: "clear_billing_hold",
+            source_key: "accounting",
+            route: "POST /api/tasks/accounting/:record_kind/:record_id/complete",
+            button_permission: "search.accounting",
+            audit_operation: "task_accounting_task_completed",
+        },
+        TaskCrossModuleActionContract {
+            action: "confirm_appointment",
+            source_key: "loads",
+            route: "POST /api/tasks/loads/:load_id/tasks",
+            button_permission: "search.loads",
+            audit_operation: "task_load_task_created",
+        },
+    ]
+}
+
+#[allow(dead_code)]
+fn task_cross_module_route_contracts() -> &'static [&'static str] {
+    &[
+        "POST /api/tasks",
+        "PATCH /api/tasks/:id",
+        "POST /api/tasks/documents/:document_id/tasks",
+        "POST /api/tasks/documents/:document_id/sync",
+        "POST /api/tasks/loads/:load_id/tasks",
+        "POST /api/tasks/accounting/:record_kind/:record_id/tasks",
+        "POST /api/tasks/accounting/:record_kind/:record_id/complete",
+        "POST /api/tasks/tracking/:tracking_event_id/tasks",
+        "POST /api/tasks/tracking/:tracking_event_id/sync",
+        "POST /api/tasks/loadboard/:loadboard_event_id/tasks",
+        "POST /api/tasks/loadboard/:loadboard_event_id/retry",
+        "POST /api/dashboard/actions/create-task",
+        "POST /api/dashboard/actions/status",
+    ]
+}
+
+#[allow(dead_code)]
+fn task_cross_module_audit_operations() -> &'static [&'static str] {
+    &[
+        "task_create",
+        "task_update",
+        "task_document_task_created",
+        "task_load_task_created",
+        "task_accounting_task_created",
+        "task_accounting_task_completed",
+        "task_tracking_task_created",
+        "task_loadboard_task_created",
+        "task_cross_module_workflow_action",
+    ]
+}
+
+#[allow(dead_code)]
+fn task_cross_module_permission_for_source(source_key: &str) -> Option<&'static str> {
+    task_cross_module_workflow_contracts()
+        .iter()
+        .find(|contract| contract.source_key == source_key)
+        .map(|contract| contract.permission)
+}
+
+#[allow(dead_code)]
+fn task_cross_module_permission_for_action(action: &str) -> Option<&'static str> {
+    task_cross_module_action_contracts()
+        .iter()
+        .find(|contract| contract.action == action)
+        .map(|contract| contract.button_permission)
 }
 
 fn task_archive_scope_token(value: &str) -> Option<TaskArchiveScope> {
@@ -10725,15 +14464,91 @@ fn task_like_pattern(value: &str) -> String {
 }
 
 fn validate_task_import_rows(request: &TaskImportValidateRequest) -> TaskImportValidateResponse {
+    validate_task_import_request(request, None, false)
+}
+
+fn validate_task_import_request(
+    request: &TaskImportRequest,
+    company_name: Option<&str>,
+    execution: bool,
+) -> TaskImportValidateResponse {
     let mut errors = Vec::new();
+    let mut duplicate_count = 0usize;
 
     if request.rows.is_empty() {
         errors.push(TaskImportRowError {
             row_number: 0,
             field: "rows",
             code: "task_import_rows_required",
+            message: "Import requires at least one task row.",
         });
     }
+    if execution {
+        if request
+            .migration_run_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_none()
+        {
+            errors.push(TaskImportRowError {
+                row_number: 0,
+                field: "migration_run_id",
+                code: "task_import_migration_run_required",
+                message: "Import requires a migration run id before tasks can be created.",
+            });
+        }
+        match request
+            .source_file
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            Some(source_file) if task_import_source_file_is_supported(source_file) => {}
+            Some(_) => errors.push(TaskImportRowError {
+                row_number: 0,
+                field: "source_file",
+                code: "task_import_source_format_unsupported",
+                message: "Import source file must be CSV, JSON, JSON Lines, or XLSX.",
+            }),
+            None => errors.push(TaskImportRowError {
+                row_number: 0,
+                field: "source_file",
+                code: "task_import_source_file_required",
+                message: "Import requires a source file or legacy export id.",
+            }),
+        }
+        if request
+            .source_hash
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_none()
+        {
+            errors.push(TaskImportRowError {
+                row_number: 0,
+                field: "source_hash",
+                code: "task_import_source_hash_required",
+                message: "Import requires an immutable source hash.",
+            });
+        }
+        if request
+            .rollback_plan
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_none()
+        {
+            errors.push(TaskImportRowError {
+                row_number: 0,
+                field: "rollback_plan",
+                code: "task_import_rollback_plan_required",
+                message: "Import requires a rollback or correction plan before execution.",
+            });
+        }
+    }
+
+    let mut seen_rows = std::collections::HashMap::<String, i64>::new();
 
     for (index, row) in request.rows.iter().enumerate() {
         let row_number = row.row_number.unwrap_or((index + 1) as i64);
@@ -10745,26 +14560,41 @@ fn validate_task_import_rows(request: &TaskImportValidateRequest) -> TaskImportV
                 row_number,
                 field: "title",
                 code: "invalid_task_title",
+                message: "Task title is required.",
             });
             row_has_error = true;
         }
 
-        match row
+        let task_type_token = match row
             .task_type
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty())
         {
-            Some(value) if task_record_type_token(value).is_some() => {}
+            Some(value) => match task_record_type_token(value) {
+                Some(token) => Some(token),
+                None => {
+                    errors.push(TaskImportRowError {
+                        row_number,
+                        field: "type",
+                        code: "invalid_task_type",
+                        message: "Task type is not supported for import.",
+                    });
+                    row_has_error = true;
+                    None
+                }
+            },
             _ => {
                 errors.push(TaskImportRowError {
                     row_number,
                     field: "type",
                     code: "invalid_task_type",
+                    message: "Task type is required.",
                 });
                 row_has_error = true;
+                None
             }
-        }
+        };
 
         if let Some(owner) = row
             .owner
@@ -10777,12 +14607,13 @@ fn validate_task_import_rows(request: &TaskImportValidateRequest) -> TaskImportV
                     row_number,
                     field: "owner",
                     code: "invalid_task_owner",
+                    message: "Owner must be a valid operator email address.",
                 });
                 row_has_error = true;
             }
         }
 
-        if row
+        let queue_token = if row
             .queue
             .as_deref()
             .is_some_and(|queue| queue.trim().is_empty())
@@ -10791,9 +14622,17 @@ fn validate_task_import_rows(request: &TaskImportValidateRequest) -> TaskImportV
                 row_number,
                 field: "queue",
                 code: "invalid_task_queue",
+                message: "Queue must not be blank when supplied.",
             });
             row_has_error = true;
-        }
+            None
+        } else {
+            row.queue
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .and_then(task_queue_token)
+        };
 
         if let Some(due_at) = row
             .due_at
@@ -10806,29 +14645,44 @@ fn validate_task_import_rows(request: &TaskImportValidateRequest) -> TaskImportV
                     row_number,
                     field: "due_at",
                     code: "invalid_task_due_at",
+                    message: "Due date must be RFC3339 with an explicit timezone.",
                 });
                 row_has_error = true;
             }
         }
 
-        match row
+        let priority_token = match row
             .priority
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty())
         {
-            Some(value) if task_priority_token(value).is_some() => {}
+            Some(value) => match task_priority_token(value) {
+                Some(token) => Some(token),
+                None => {
+                    errors.push(TaskImportRowError {
+                        row_number,
+                        field: "priority",
+                        code: "invalid_task_priority",
+                        message: "Priority must be critical, high, normal, or low.",
+                    });
+                    row_has_error = true;
+                    None
+                }
+            },
             _ => {
                 errors.push(TaskImportRowError {
                     row_number,
                     field: "priority",
                     code: "invalid_task_priority",
+                    message: "Priority is required.",
                 });
                 row_has_error = true;
+                None
             }
-        }
+        };
 
-        if row
+        let related_type_token = if row
             .related_type
             .as_deref()
             .map(str::trim)
@@ -10839,11 +14693,31 @@ fn validate_task_import_rows(request: &TaskImportValidateRequest) -> TaskImportV
                 row_number,
                 field: "related_type",
                 code: "invalid_task_related_type",
+                message: "Related entity type is required.",
             });
             row_has_error = true;
-        }
+            None
+        } else {
+            match row
+                .related_type
+                .as_deref()
+                .and_then(task_related_entity_type_token)
+            {
+                Some(token) => Some(token),
+                None => {
+                    errors.push(TaskImportRowError {
+                        row_number,
+                        field: "related_type",
+                        code: "invalid_task_related_type",
+                        message: "Related entity type is not supported.",
+                    });
+                    row_has_error = true;
+                    None
+                }
+            }
+        };
 
-        if row
+        let related_id_token = if row
             .related_id
             .as_deref()
             .map(str::trim)
@@ -10854,8 +14728,57 @@ fn validate_task_import_rows(request: &TaskImportValidateRequest) -> TaskImportV
                 row_number,
                 field: "related_id",
                 code: "invalid_task_related_id",
+                message: "Related entity id must be a UUID.",
             });
             row_has_error = true;
+            None
+        } else {
+            row.related_id.as_deref().map(str::trim)
+        };
+
+        if let (Some(row_company), Some(company_name)) = (
+            row.source_company
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty()),
+            company_name,
+        ) {
+            if !row_company.eq_ignore_ascii_case(company_name.trim()) {
+                errors.push(TaskImportRowError {
+                    row_number,
+                    field: "source_company",
+                    code: "task_import_cross_company_row",
+                    message: "Imported row must belong to the current company.",
+                });
+                row_has_error = true;
+            }
+        }
+
+        if let (Some(task_type), Some(related_type), Some(related_id), Some(priority)) = (
+            task_type_token,
+            related_type_token,
+            related_id_token,
+            priority_token,
+        ) {
+            let duplicate_key = format!(
+                "{}|{}|{}|{}|{}|{}",
+                task_type,
+                related_type,
+                related_id,
+                queue_token.unwrap_or_default(),
+                priority,
+                task_duplicate_normalized_title(title)
+            );
+            if seen_rows.insert(duplicate_key, row_number).is_some() {
+                duplicate_count += 1;
+                errors.push(TaskImportRowError {
+                    row_number,
+                    field: "duplicate",
+                    code: "task_import_duplicate_row",
+                    message: "Duplicate imported task row must be merged, split, or suppressed before import.",
+                });
+                row_has_error = true;
+            }
         }
 
         if !row_has_error {
@@ -10872,14 +14795,203 @@ fn validate_task_import_rows(request: &TaskImportValidateRequest) -> TaskImportV
             errors.iter().any(|error| error.row_number == row_number)
         })
         .count();
-    let accepted_count = request.rows.len().saturating_sub(rejected_rows);
+    let accepted_count = if execution && rejected_rows > 0 {
+        0
+    } else {
+        request.rows.len().saturating_sub(rejected_rows)
+    };
+    let rejected_count = if execution && rejected_rows > 0 {
+        request.rows.len()
+    } else {
+        rejected_rows
+    };
     TaskImportValidateResponse {
         valid: errors.is_empty(),
         accepted_count,
-        rejected_count: rejected_rows,
+        rejected_count,
         created_count: 0,
+        duplicate_count,
         errors,
     }
+}
+
+fn task_import_source_file_is_supported(source_file: &str) -> bool {
+    let source = source_file.trim().to_ascii_lowercase();
+    matches!(
+        source.rsplit('.').next(),
+        Some("csv" | "json" | "jsonl" | "xlsx")
+    )
+}
+
+async fn task_validate_import_database_state(
+    db: &PgPool,
+    company_name: &str,
+    request: &TaskImportRequest,
+    validation: &mut TaskImportValidateResponse,
+) {
+    let mut rejected_rows = std::collections::HashSet::<i64>::new();
+    for (index, row) in request.rows.iter().enumerate() {
+        let row_number = row.row_number.unwrap_or((index + 1) as i64);
+        let task_type = row
+            .task_type
+            .as_deref()
+            .and_then(task_record_type_token)
+            .unwrap_or("load_follow_up");
+        let entity_type = row
+            .related_type
+            .as_deref()
+            .and_then(task_related_entity_type_token)
+            .unwrap_or("task");
+        let entity_id = row
+            .related_id
+            .as_deref()
+            .and_then(|value| Uuid::parse_str(value.trim()).ok());
+        let queue = row
+            .queue
+            .as_deref()
+            .and_then(task_queue_token)
+            .map(str::to_string);
+        let title = row.title.as_deref().map(str::trim).unwrap_or_default();
+
+        if let Some(owner) = row
+            .owner
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            match task_import_owner_user_id(db, company_name, owner).await {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    rejected_rows.insert(row_number);
+                    validation.errors.push(TaskImportRowError {
+                        row_number,
+                        field: "owner",
+                        code: "task_import_owner_not_found_or_cross_company",
+                        message: "Owner must be an active user in the current company.",
+                    });
+                }
+                Err(_) => {
+                    rejected_rows.insert(row_number);
+                    validation.errors.push(TaskImportRowError {
+                        row_number,
+                        field: "owner",
+                        code: "task_import_owner_lookup_failed",
+                        message: "Owner lookup failed; retry after verifying the user directory.",
+                    });
+                }
+            }
+        }
+
+        if let Some(entity_id) = entity_id {
+            match task_validate_related_entity_company(db, entity_type, entity_id, company_name)
+                .await
+            {
+                Ok(true) => {}
+                Ok(false) => {
+                    rejected_rows.insert(row_number);
+                    validation.errors.push(TaskImportRowError {
+                        row_number,
+                        field: "related_id",
+                        code: "task_import_related_entity_cross_company",
+                        message: "Related entity must belong to the current company.",
+                    });
+                }
+                Err(_) => {
+                    rejected_rows.insert(row_number);
+                    validation.errors.push(TaskImportRowError {
+                        row_number,
+                        field: "related_id",
+                        code: "task_import_related_entity_lookup_failed",
+                        message:
+                            "Related entity lookup failed; retry after source data is available.",
+                    });
+                }
+            }
+        }
+
+        match fetch_duplicate_active_task(
+            db,
+            company_name,
+            task_type,
+            "legacy_import",
+            entity_type,
+            entity_id,
+            None,
+            &queue,
+            title,
+        )
+        .await
+        {
+            Ok(Some(_)) => {
+                validation.duplicate_count += 1;
+                rejected_rows.insert(row_number);
+                validation.errors.push(TaskImportRowError {
+                    row_number,
+                    field: "duplicate",
+                    code: "task_import_duplicate_active_task",
+                    message: "Active duplicate task exists; merge, link, suppress, or skip before import.",
+                });
+            }
+            Ok(None) => {}
+            Err(_) => {
+                rejected_rows.insert(row_number);
+                validation.errors.push(TaskImportRowError {
+                    row_number,
+                    field: "duplicate",
+                    code: "task_import_duplicate_lookup_failed",
+                    message: "Duplicate task lookup failed; retry before import execution.",
+                });
+            }
+        }
+    }
+
+    if !validation.errors.is_empty() {
+        validation.valid = false;
+        validation.rejected_count = rejected_rows.len().max(validation.rejected_count);
+        validation.accepted_count = 0;
+        validation.created_count = 0;
+    }
+}
+
+async fn task_import_owner_user_id(
+    db: &PgPool,
+    company_name: &str,
+    owner_email: &str,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar::<_, Uuid>(
+        r#"
+        select id
+        from users
+        where company_name = $1
+          and lower(email) = lower($2)
+          and disabled = false
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(owner_email.trim())
+    .fetch_optional(db)
+    .await
+}
+
+fn task_import_source_record_ref(
+    migration_run_id: &str,
+    row_number: i64,
+    row: &TaskImportRow,
+) -> String {
+    let legacy_id = row
+        .legacy_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("no-legacy-id");
+    let legacy_source = row
+        .legacy_source
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("legacy_import");
+    format!("{migration_run_id}:{legacy_source}:{legacy_id}:row-{row_number}")
 }
 
 fn task_import_owner_is_valid(owner: &str) -> bool {
@@ -10909,6 +15021,9 @@ enum TaskPermission {
     Export,
     Bulk,
     Archive,
+    Retention,
+    LegalHold,
+    Review,
     NotificationPreferences,
     ManageRules,
     ManageTemplates,
@@ -10962,6 +15077,15 @@ fn task_has_permission(user: &AuthUser, permission: TaskPermission) -> bool {
         }
         TaskPermission::Bulk => has_permission(user, "tasks.bulk"),
         TaskPermission::Archive => has_permission(user, "tasks.archive"),
+        TaskPermission::Retention => {
+            has_permission(user, "tasks.retention") || has_permission(user, "tasks.compliance")
+        }
+        TaskPermission::LegalHold => {
+            has_permission(user, "tasks.legal_hold") || has_permission(user, "tasks.compliance")
+        }
+        TaskPermission::Review => {
+            has_permission(user, "tasks.review") || has_permission(user, "tasks.supervisor_review")
+        }
         TaskPermission::NotificationPreferences => has_permission(user, "tasks.notifications"),
         TaskPermission::ManageRules => has_permission(user, "tasks.rules"),
         TaskPermission::ManageTemplates => has_permission(user, "tasks.templates"),
@@ -11126,6 +15250,41 @@ fn task_validation_error_response(errors: Vec<TaskFieldValidationError>) -> Resp
         .into_response()
 }
 
+fn task_dependency_completion_blocker_message(dependencies: &[TaskDependencyRecord]) -> String {
+    let mut active_blockers = dependencies.iter().filter(|dependency| {
+        dependency.active && dependency.dependency_kind.as_str() == "blocks_completion"
+    });
+    let Some(first_blocker) = active_blockers.next() else {
+        return "Task cannot be completed until blockers are resolved.".to_string();
+    };
+    let source = first_blocker
+        .blocks_entity_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or_else(|| first_blocker.depends_on_task_id.map(|_| "task"))
+        .unwrap_or("dependency");
+    format!(
+        "Task cannot be completed until blockers are resolved. Resolve the open {source} dependency before completion."
+    )
+}
+
+fn task_blocked_by_open_dependency_response(
+    dependencies: &[TaskDependencyRecord],
+    correlation_id: Option<&str>,
+) -> Response {
+    (
+        StatusCode::CONFLICT,
+        Json(serde_json::json!({
+            "error": "blocked_by_open_dependency",
+            "code": "blocked_by_open_dependency",
+            "message": task_dependency_completion_blocker_message(dependencies),
+            "correlation_id": correlation_id,
+        })),
+    )
+        .into_response()
+}
+
 fn task_create_syntactic_validation_errors(
     request: &CreateTaskRequest,
 ) -> Vec<TaskFieldValidationError> {
@@ -11176,7 +15335,7 @@ fn task_validate_status_field(errors: &mut Vec<TaskFieldValidationError>, status
             errors,
             "status",
             "invalid_task_status",
-            "Status must be open, in_progress, blocked, completed, or cancelled.",
+            "Status must be open, assigned, in_progress, waiting, blocked, escalated, completed, canceled, or archived.",
         );
     }
 }
@@ -11271,12 +15430,104 @@ fn task_status_transition_allowed(from: &str, to: &str) -> bool {
         return true;
     }
     match from {
-        "open" => matches!(to, "in_progress" | "blocked" | "completed" | "cancelled"),
-        "in_progress" => matches!(to, "open" | "blocked" | "completed" | "cancelled"),
-        "blocked" => matches!(to, "open" | "in_progress" | "cancelled"),
-        "completed" | "cancelled" => to == "open",
+        "open" => matches!(
+            to,
+            "assigned"
+                | "in_progress"
+                | "waiting"
+                | "blocked"
+                | "escalated"
+                | "completed"
+                | "canceled"
+        ),
+        "assigned" => matches!(
+            to,
+            "open" | "in_progress" | "waiting" | "blocked" | "escalated" | "completed" | "canceled"
+        ),
+        "in_progress" => matches!(
+            to,
+            "open" | "assigned" | "waiting" | "blocked" | "escalated" | "completed" | "canceled"
+        ),
+        "waiting" => matches!(
+            to,
+            "open" | "assigned" | "in_progress" | "blocked" | "escalated" | "canceled"
+        ),
+        "blocked" => matches!(
+            to,
+            "open" | "assigned" | "in_progress" | "waiting" | "escalated" | "canceled"
+        ),
+        "escalated" => matches!(
+            to,
+            "open" | "assigned" | "in_progress" | "waiting" | "blocked" | "completed" | "canceled"
+        ),
+        "completed" | "canceled" => matches!(to, "open" | "archived"),
+        "archived" => false,
         _ => false,
     }
+}
+
+fn task_lifecycle_statuses() -> Vec<&'static str> {
+    vec![
+        "open",
+        "assigned",
+        "in_progress",
+        "waiting",
+        "blocked",
+        "escalated",
+        "completed",
+        "canceled",
+        "archived",
+    ]
+}
+
+fn task_blocked_completion_guard(
+    current_status: &str,
+    resolution_reason: Option<&str>,
+) -> Result<(), &'static str> {
+    if task_status_token(current_status) != Some("blocked") {
+        return Ok(());
+    }
+    if resolution_reason
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty() && reason.len() <= 500)
+        .is_some()
+    {
+        Ok(())
+    } else {
+        Err("task_blocked_completion_reason_required")
+    }
+}
+
+fn task_lifecycle_transition_evidence(
+    action: TaskLifecycleAction,
+    from_status: &str,
+    to_status: &str,
+    reason: Option<&str>,
+    source_record_kind: Option<&str>,
+    source_record_id: Option<Uuid>,
+    idempotency_key: &str,
+    actor: &str,
+    company: &str,
+) -> Result<serde_json::Value, &'static str> {
+    if !task_lifecycle_transition_is_valid(action, Some(from_status), to_status) {
+        return Err("invalid_task_status_transition");
+    }
+    if task_status_token(to_status) == Some("completed") {
+        task_blocked_completion_guard(from_status, reason)?;
+    }
+    Ok(serde_json::json!({
+        "action": format!("{:?}", action),
+        "from_status": task_status_token(from_status).unwrap_or("open"),
+        "to_status": task_status_token(to_status).unwrap_or("open"),
+        "reason": reason.map(str::trim).unwrap_or(""),
+        "source_record_kind": source_record_kind.map(str::trim).unwrap_or(""),
+        "source_record_id": source_record_id.map(|id| id.to_string()),
+        "idempotency_key": idempotency_key.trim(),
+        "actor": actor.trim(),
+        "company": company.trim(),
+        "timestamp": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "audit_operation": task_lifecycle_audit_operation_for_action(action),
+    }))
 }
 
 fn task_lifecycle_transition_is_valid(
@@ -11286,15 +15537,13 @@ fn task_lifecycle_transition_is_valid(
 ) -> bool {
     match action {
         TaskLifecycleAction::Create => from.is_none() && task_status_token(to) == Some("open"),
-        TaskLifecycleAction::Assign | TaskLifecycleAction::Escalate => {
-            from.and_then(task_status_token).is_some()
-                && from.and_then(task_status_token) == task_status_token(to)
-        }
-        TaskLifecycleAction::Start
+        TaskLifecycleAction::Assign
+        | TaskLifecycleAction::Start
         | TaskLifecycleAction::Pause
         | TaskLifecycleAction::Complete
         | TaskLifecycleAction::Cancel
         | TaskLifecycleAction::Reopen
+        | TaskLifecycleAction::Escalate
         | TaskLifecycleAction::Close => from
             .map(|current| task_status_transition_allowed(current, to))
             .unwrap_or(false),
@@ -11325,7 +15574,7 @@ fn task_lifecycle_audit_operation_for_action(action: TaskLifecycleAction) -> &'s
         | TaskLifecycleAction::Complete
         | TaskLifecycleAction::Cancel
         | TaskLifecycleAction::Reopen
-        | TaskLifecycleAction::Close => "task_update",
+        | TaskLifecycleAction::Close => "task_lifecycle_transition",
     }
 }
 
@@ -11341,7 +15590,7 @@ fn task_lifecycle_transition_test_cases() -> Vec<TaskLifecycleTransitionCase> {
         TaskLifecycleTransitionCase {
             action: TaskLifecycleAction::Assign,
             from: Some("open"),
-            to: "open",
+            to: "assigned",
             allowed: true,
             route: "PATCH /api/tasks/:id",
         },
@@ -11355,7 +15604,7 @@ fn task_lifecycle_transition_test_cases() -> Vec<TaskLifecycleTransitionCase> {
         TaskLifecycleTransitionCase {
             action: TaskLifecycleAction::Pause,
             from: Some("in_progress"),
-            to: "open",
+            to: "waiting",
             allowed: true,
             route: "PATCH /api/tasks/:id",
         },
@@ -11376,14 +15625,14 @@ fn task_lifecycle_transition_test_cases() -> Vec<TaskLifecycleTransitionCase> {
         TaskLifecycleTransitionCase {
             action: TaskLifecycleAction::Cancel,
             from: Some("in_progress"),
-            to: "cancelled",
+            to: "canceled",
             allowed: true,
             route: "PATCH /api/tasks/:id",
         },
         TaskLifecycleTransitionCase {
             action: TaskLifecycleAction::Cancel,
             from: Some("completed"),
-            to: "cancelled",
+            to: "canceled",
             allowed: false,
             route: "PATCH /api/tasks/:id",
         },
@@ -11397,21 +15646,25 @@ fn task_lifecycle_transition_test_cases() -> Vec<TaskLifecycleTransitionCase> {
         TaskLifecycleTransitionCase {
             action: TaskLifecycleAction::Escalate,
             from: Some("blocked"),
-            to: "blocked",
+            to: "escalated",
             allowed: true,
             route: "POST /api/tasks/:id/escalations",
         },
         TaskLifecycleTransitionCase {
             action: TaskLifecycleAction::Close,
             from: Some("in_progress"),
-            to: "completed",
-            allowed: true,
+            to: "archived",
+            allowed: false,
             route: "PATCH /api/tasks/:id",
         },
     ]
 }
 
 fn task_related_entity_type_token(value: &str) -> Option<&'static str> {
+    task_source_record_kind_token(value)
+}
+
+fn task_source_record_kind_token(value: &str) -> Option<&'static str> {
     match value
         .trim()
         .to_ascii_lowercase()
@@ -11421,14 +15674,123 @@ fn task_related_entity_type_token(value: &str) -> Option<&'static str> {
         "" | "task" | "tasks" => Some("task"),
         "load" | "loads" | "shipment" | "shipments" => Some("load"),
         "document" | "documents" => Some("document"),
-        "invoice" | "invoices" | "accounting" | "settlement" | "settlements" => Some("invoice"),
-        "tracking" | "tracking_event" | "tracking_events" => Some("tracking"),
-        "loadboard" | "loadboard_event" | "loadboard_events" | "stloads" | "stloads_issue" => {
-            Some("loadboard")
+        "edi" | "edi_tender" | "edi_tenders" | "tender" | "tenders" | "customer_tender" => {
+            Some("edi_tender")
         }
+        "invoice" | "invoices" | "accounting" | "settlement" | "settlements" => Some("invoice"),
+        "ltl" | "ltl_order" | "ltl_orders" => Some("ltl_order"),
+        "tracking" | "tracking_record" | "tracking_records" | "tracking_event"
+        | "tracking_events" => Some("tracking"),
+        "loadboard" | "load_board" | "loadboard_event" | "loadboard_events" | "stloads"
+        | "stloads_issue" | "load_board_post" | "loadboard_post" => Some("loadboard"),
         "customer" | "customers" => Some("customer"),
         "carrier" | "carriers" => Some("carrier"),
+        "shipper" | "shippers" => Some("shipper"),
+        "location" | "locations" | "facility" | "facilities" => Some("location"),
+        "asset" | "assets" | "tractor" | "trailer" => Some("asset"),
+        "claim" | "claims" | "customer_claim" | "customer_claims" => Some("claim"),
         _ => None,
+    }
+}
+
+fn task_source_record_permission(kind: &str) -> &'static str {
+    match task_source_record_kind_token(kind).unwrap_or("task") {
+        "document" => "search.documents",
+        "invoice" | "claim" => "search.accounting",
+        "customer" | "carrier" | "shipper" | "location" => "search.network",
+        "asset" => "search.assets",
+        "load" | "tracking" | "loadboard" | "edi_tender" | "ltl_order" => "search.loads",
+        _ => "tasks.read",
+    }
+}
+
+fn task_source_record_has_permission(kind: &str, permissions: &[String]) -> bool {
+    let required = task_source_record_permission(kind);
+    permissions.iter().any(|permission| {
+        matches!(permission.as_str(), "tasks.admin" | "search.admin") || permission == required
+    })
+}
+
+fn task_source_record_route(kind: &str, id: Uuid) -> Option<String> {
+    let id = id.to_string();
+    Some(match task_source_record_kind_token(kind)? {
+        "task" => format!("/tasks/{id}"),
+        "load" => format!("/loads/{id}"),
+        "tracking" => format!("/tracking/{id}"),
+        "document" => format!("/documents/{id}"),
+        "edi_tender" => format!("/tenders/{id}"),
+        "loadboard" => format!("/load-boards/stloads/{id}"),
+        "ltl_order" => format!("/ltl/orders/{id}"),
+        "customer" => format!("/customers/{id}"),
+        "carrier" => format!("/carriers/{id}"),
+        "shipper" => format!("/shippers/{id}"),
+        "location" => format!("/locations/{id}"),
+        "asset" => format!("/assets/{id}"),
+        "invoice" => format!("/accounting/invoices/{id}"),
+        "claim" => format!("/claims/{id}"),
+        _ => return None,
+    })
+}
+
+fn task_source_record_label(kind: &str) -> String {
+    match task_source_record_kind_token(kind).unwrap_or("task") {
+        "task" => "Task",
+        "load" => "Load",
+        "tracking" => "Tracking",
+        "document" => "Document",
+        "edi_tender" => "EDI tender",
+        "loadboard" => "Load board post",
+        "ltl_order" => "LTL order",
+        "customer" => "Customer",
+        "carrier" => "Carrier",
+        "shipper" => "Shipper",
+        "location" => "Location",
+        "asset" => "Asset",
+        "invoice" => "Invoice",
+        "claim" => "Claim",
+        _ => "Source record",
+    }
+    .to_string()
+}
+
+fn task_source_record_link_summary(
+    kind: &str,
+    id: Uuid,
+    permissions: &[String],
+) -> Option<TaskSourceRecordLinkSummary> {
+    let kind = task_source_record_kind_token(kind)?;
+    let permitted = task_source_record_has_permission(kind, permissions);
+    Some(TaskSourceRecordLinkSummary {
+        kind,
+        label: task_source_record_label(kind),
+        route_target: if permitted {
+            task_source_record_route(kind, id)?
+        } else {
+            "Not permitted".to_string()
+        },
+        redaction_state: if permitted { "visible" } else { "restricted" },
+    })
+}
+
+fn task_link_request_target(
+    request: &TaskLinkRequest,
+    task_id: Uuid,
+) -> Result<TaskLinkTarget, &'static str> {
+    match (
+        request.related_task_id,
+        request.source_record_kind.as_deref(),
+        request.source_record_id,
+    ) {
+        (Some(related_task_id), None, None) if related_task_id != task_id => {
+            Ok(TaskLinkTarget::RelatedTask(related_task_id))
+        }
+        (None, Some(kind), Some(id)) => {
+            let Some(kind) = task_source_record_kind_token(kind) else {
+                return Err("invalid_task_link");
+            };
+            Ok(TaskLinkTarget::SourceRecord { kind, id })
+        }
+        _ => Err("invalid_task_link"),
     }
 }
 
@@ -11467,9 +15829,27 @@ async fn task_validate_related_entity_company(
             .fetch_one(db)
             .await
         }
+        "edi_tender" => {
+            sqlx::query_scalar::<_, bool>(
+                "select exists(select 1 from customer_tenders where id = $1 and company_name = $2)",
+            )
+            .bind(entity_id)
+            .bind(company_name)
+            .fetch_one(db)
+            .await
+        }
         "invoice" => {
             sqlx::query_scalar::<_, bool>(
                 "select exists(select 1 from invoices where id = $1 and company_name = $2)",
+            )
+            .bind(entity_id)
+            .bind(company_name)
+            .fetch_one(db)
+            .await
+        }
+        "ltl_order" => {
+            sqlx::query_scalar::<_, bool>(
+                "select exists(select 1 from ltl_orders where id = $1 and company_name = $2)",
             )
             .bind(entity_id)
             .bind(company_name)
@@ -11511,8 +15891,102 @@ async fn task_validate_related_entity_company(
             .fetch_one(db)
             .await
         }
+        "shipper" => {
+            sqlx::query_scalar::<_, bool>(
+                "select exists(select 1 from shippers where id = $1 and company_name = $2)",
+            )
+            .bind(entity_id)
+            .bind(company_name)
+            .fetch_one(db)
+            .await
+        }
+        "location" => {
+            sqlx::query_scalar::<_, bool>(
+                "select exists(select 1 from locations where id = $1 and company_name = $2)",
+            )
+            .bind(entity_id)
+            .bind(company_name)
+            .fetch_one(db)
+            .await
+        }
+        "asset" => {
+            sqlx::query_scalar::<_, bool>(
+                "select exists(select 1 from assets where id = $1 and company_name = $2)",
+            )
+            .bind(entity_id)
+            .bind(company_name)
+            .fetch_one(db)
+            .await
+        }
+        "claim" => {
+            sqlx::query_scalar::<_, bool>(
+                "select exists(select 1 from customer_claims where id = $1 and company_name = $2)",
+            )
+            .bind(entity_id)
+            .bind(company_name)
+            .fetch_one(db)
+            .await
+        }
         _ => Ok(false),
     }
+}
+
+async fn task_validate_source_record_fresh_for_update(
+    db: &PgPool,
+    company_name: &str,
+    task: &TaskRecord,
+) -> Result<(), Response> {
+    let Some(entity_id) = task.entity_id else {
+        return Ok(());
+    };
+    let normalized = task_related_entity_type_token(&task.entity_type).unwrap_or("task");
+    if normalized == "task" {
+        let status = sqlx::query_scalar::<_, Option<String>>(
+            "select status from tasks where id = $1 and company_name = $2",
+        )
+        .bind(entity_id)
+        .bind(company_name)
+        .fetch_optional(db)
+        .await
+        .map_err(|_| api_error(StatusCode::CONFLICT, "task_source_record_lookup_failed"))?
+        .flatten();
+        let is_deleted = status.is_none();
+        let is_archived = status
+            .as_deref()
+            .is_some_and(task_status_is_terminal_or_archived);
+        if let Some(error) = task_source_record_terminal_error(is_deleted, is_archived) {
+            return Err(api_error(StatusCode::CONFLICT, error));
+        }
+        return Ok(());
+    }
+
+    let exists = task_validate_related_entity_company(db, normalized, entity_id, company_name)
+        .await
+        .map_err(|_| api_error(StatusCode::CONFLICT, "task_source_record_lookup_failed"))?;
+    if let Some(error) = task_source_record_terminal_error(!exists, false) {
+        return Err(api_error(StatusCode::CONFLICT, error));
+    }
+    Ok(())
+}
+
+fn task_source_record_terminal_error(deleted: bool, archived: bool) -> Option<&'static str> {
+    if deleted {
+        Some("task_source_record_deleted")
+    } else if archived {
+        Some("task_source_record_archived")
+    } else {
+        None
+    }
+}
+
+fn task_status_is_terminal_or_archived(status: &str) -> bool {
+    matches!(
+        task_status_token(status),
+        Some("completed" | "cancelled" | "canceled" | "archived" | "closed" | "done")
+    ) || matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "completed" | "cancelled" | "canceled" | "archived" | "closed" | "done"
+    )
 }
 
 fn task_concurrency_guard_matches(
@@ -11835,11 +16309,20 @@ async fn write_task_dependency_audit(
     operation: &str,
     before: Option<&TaskDependencyRecord>,
     after: &TaskDependencyRecord,
+    workflow_evidence: Option<serde_json::Value>,
     correlation_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     write_search_audit(
         db,
-        task_dependency_audit_event(actor, route, operation, before, after, correlation_id),
+        task_dependency_audit_event(
+            actor,
+            route,
+            operation,
+            before,
+            after,
+            workflow_evidence,
+            correlation_id,
+        ),
     )
     .await
 }
@@ -12100,6 +16583,337 @@ fn task_mutation_audit_event(
         .with_correlation_id(correlation_id)
 }
 
+fn task_retention_policy_response() -> TaskRetentionPolicyResponse {
+    TaskRetentionPolicyResponse {
+        contract_version: TASK_CONTRACT_VERSION,
+        record_retention_years: 7,
+        export_audit_retention_months: 24,
+        notification_retention_days: 180,
+        legal_hold_classes: vec![
+            "legal_hold",
+            "customer_hold",
+            "tax_hold",
+            "billing_hold",
+            "insurance_hold",
+            "security_hold",
+            "regulatory_retention_hold",
+        ],
+        audited_operations: vec![
+            "task_create",
+            "task_update",
+            "task_assign",
+            "task_reassign",
+            "task_comment",
+            "task_attachment",
+            "task_escalate",
+            "task_complete",
+            "task_cancel",
+            "task_archive",
+            "task_restore",
+            "task_export",
+            "task_delete_denied",
+            "task_delete_approved_cleanup",
+        ],
+        archive_scope_route: "GET /api/tasks?archive_scope={active|archived|all}",
+        hard_delete_allowed_by_operator: None,
+    }
+}
+
+async fn task_saved_views_from_db(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    query: TaskSavedViewsQuery,
+) -> Result<TaskSavedViewsResponse, sqlx::Error> {
+    let role = normalized_filter(query.role);
+    let include_shared = query.include_shared.unwrap_or(true);
+    let rows = sqlx::query_as::<_, TaskSavedViewRecord>(
+        r#"
+        select view_id, role, label, scope, filters, sort, queue, columns, density,
+               visible_modules, default_view_id
+        from task_saved_views
+        where company_name = $1
+          and ($2::text is null or role = $2)
+          and (
+                user_id = $3
+                or ($4::boolean and user_id is null)
+              )
+        order by scope asc, role asc, label asc, updated_at desc, view_id asc
+        "#,
+    )
+    .bind(company_name)
+    .bind(role.as_deref())
+    .bind(user.id)
+    .bind(include_shared)
+    .fetch_all(db)
+    .await?;
+
+    Ok(TaskSavedViewsResponse {
+        route: "GET /api/tasks/saved-views",
+        default_views: task_default_saved_views_for_role(role.as_deref()),
+        custom_views: rows.into_iter().map(TaskSavedView::from).collect(),
+        reset_route: "DELETE /api/tasks/saved-views/:view_id",
+    })
+}
+
+async fn upsert_task_saved_view(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    payload: TaskSavedViewMutationRequest,
+) -> Result<TaskSavedView, sqlx::Error> {
+    let view_id = task_saved_view_preference_id(Some(&payload.view_id)).unwrap_or_default();
+    let before = task_saved_view_by_id(db, company_name, user.id, &view_id).await?;
+    let scope = payload.scope.trim().to_ascii_lowercase();
+    let user_id = (scope == "user").then_some(user.id);
+    let columns = serde_json::to_value(task_saved_view_clean_list(&payload.columns))
+        .unwrap_or_else(|_| serde_json::json!([]));
+    let visible_modules =
+        serde_json::to_value(task_saved_view_clean_list(&payload.visible_modules))
+            .unwrap_or_else(|_| serde_json::json!([]));
+    let default_view_id = payload
+        .default_view_id
+        .as_deref()
+        .and_then(|value| task_saved_view_preference_id(Some(value)));
+
+    let record = sqlx::query_as::<_, TaskSavedViewRecord>(
+        r#"
+        insert into task_saved_views (
+            id, company_name, user_id, owner_key, view_id, role, label, scope, default_view_id,
+            filters, sort, queue, columns, density, visible_modules,
+            created_by, updated_by, created_at, updated_at
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12,
+                $13::jsonb, $14, $15::jsonb, $16, $16, now(), now())
+        on conflict (company_name, owner_key, view_id)
+        do update set
+            role = excluded.role,
+            label = excluded.label,
+            scope = excluded.scope,
+            default_view_id = excluded.default_view_id,
+            filters = excluded.filters,
+            sort = excluded.sort,
+            queue = excluded.queue,
+            columns = excluded.columns,
+            density = excluded.density,
+            visible_modules = excluded.visible_modules,
+            updated_by = excluded.updated_by,
+            updated_at = now()
+        returning view_id, role, label, scope, filters, sort, queue, columns, density,
+                  visible_modules, default_view_id
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(user_id)
+    .bind(
+        user_id
+            .map(|id| id.to_string())
+            .unwrap_or_else(|| "company".to_string()),
+    )
+    .bind(&view_id)
+    .bind(payload.role.trim().to_ascii_lowercase())
+    .bind(payload.label.trim())
+    .bind(scope)
+    .bind(default_view_id)
+    .bind(payload.filters)
+    .bind(task_sort_token(&payload.sort).unwrap_or("updated_desc"))
+    .bind(task_saved_view_queue_token(&payload.queue))
+    .bind(columns)
+    .bind(payload.density.trim().to_ascii_lowercase())
+    .bind(visible_modules)
+    .bind(user.id)
+    .fetch_one(db)
+    .await?;
+
+    let view = TaskSavedView::from(record);
+    write_search_audit(
+        db,
+        task_saved_view_audit_event(
+            user,
+            "PUT /api/tasks/saved-views",
+            "task_saved_view_upsert",
+            before.as_ref(),
+            Some(&view),
+            &view.view_id,
+            correlation_id_from_headers(headers).as_deref(),
+        ),
+    )
+    .await?;
+
+    Ok(view)
+}
+
+async fn task_saved_view_by_id(
+    db: &PgPool,
+    company_name: &str,
+    user_id: Uuid,
+    view_id: &str,
+) -> Result<Option<TaskSavedView>, sqlx::Error> {
+    let row = sqlx::query_as::<_, TaskSavedViewRecord>(
+        r#"
+        select view_id, role, label, scope, filters, sort, queue, columns, density,
+               visible_modules, default_view_id
+        from task_saved_views
+        where company_name = $1
+          and view_id = $2
+          and (user_id = $3 or user_id is null)
+        order by user_id nulls last
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(view_id)
+    .bind(user_id)
+    .fetch_optional(db)
+    .await?;
+
+    Ok(row.map(TaskSavedView::from))
+}
+
+async fn delete_task_saved_view_from_db(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    view_id: &str,
+) -> Result<TaskSavedViewDeleteResult, sqlx::Error> {
+    let before = task_saved_view_by_id(db, company_name, user.id, view_id).await?;
+    let Some(before_view) = before else {
+        return Ok(TaskSavedViewDeleteResult::NotFound);
+    };
+    if before_view.scope == "company" && !can_manage_task_shared_saved_views(user) {
+        return Ok(TaskSavedViewDeleteResult::NotPermitted);
+    }
+
+    let user_id = (before_view.scope == "user").then_some(user.id);
+    let deleted = sqlx::query(
+        r#"
+        delete from task_saved_views
+        where company_name = $1
+          and view_id = $2
+          and (
+                ($3::uuid is not null and user_id = $3)
+                or ($3::uuid is null and user_id is null)
+              )
+        "#,
+    )
+    .bind(company_name)
+    .bind(view_id)
+    .bind(user_id)
+    .execute(db)
+    .await?
+    .rows_affected()
+        > 0;
+
+    if deleted {
+        write_search_audit(
+            db,
+            task_saved_view_audit_event(
+                user,
+                "DELETE /api/tasks/saved-views/:view_id",
+                "task_saved_view_reset",
+                Some(&before_view),
+                None,
+                view_id,
+                correlation_id_from_headers(headers).as_deref(),
+            ),
+        )
+        .await?;
+    }
+
+    Ok(TaskSavedViewDeleteResult::Deleted(
+        TaskSavedViewDeleteResponse {
+            route: "DELETE /api/tasks/saved-views/:view_id",
+            view_id: view_id.to_string(),
+            deleted,
+            default_view_id: task_default_saved_view_id_for_role(&before_view.role).to_string(),
+        },
+    ))
+}
+
+fn task_retention_reason(value: &str) -> Option<String> {
+    let reason = value.trim();
+    if reason.is_empty() || reason.len() > 500 || task_audit_value_is_sensitive(reason) {
+        return None;
+    }
+    Some(reason.to_string())
+}
+
+fn task_legal_hold_class(value: Option<&str>) -> &'static str {
+    match value.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("customer_hold") | Some("customer") => "customer_hold",
+        Some("tax_hold") | Some("tax") => "tax_hold",
+        Some("billing_hold") | Some("billing") => "billing_hold",
+        Some("insurance_hold") | Some("insurance") => "insurance_hold",
+        Some("security_hold") | Some("security") => "security_hold",
+        Some("regulatory_retention_hold") | Some("regulatory") => "regulatory_retention_hold",
+        _ => "legal_hold",
+    }
+}
+
+fn task_legal_hold_audit_event(
+    actor: &AuthUser,
+    route: &str,
+    operation: &str,
+    task: &TaskRecord,
+    reason: &str,
+    hold_class: &str,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let task_id_text = task.id.to_string();
+    let filters = redact_task_audit_value(serde_json::json!({
+        "task_id": task_id_text,
+        "hold_class": hold_class,
+        "reason": reason,
+        "before": task_audit_record_snapshot(task),
+        "after": task_audit_record_snapshot(task),
+        "retention": "legal hold prevents cleanup, archival deletion, export evidence deletion, and hard delete",
+        "stloads_boundary": "STLoads remains the loadboard of record; no STLoads mutation",
+    }));
+
+    SearchAuditEvent::new(Some(actor.id), None, "tasks", filters, 1, 0)
+        .for_company(actor.company_name.as_deref())
+        .with_route(route)
+        .with_operation(operation)
+        .with_record(Some("task"), Some(task_id_text.as_str()))
+        .with_source("saber_tms")
+        .with_correlation_id(correlation_id)
+}
+
+fn task_delete_attempt_audit_event(
+    actor: &AuthUser,
+    route: &str,
+    operation: &str,
+    task: &TaskRecord,
+    reason: &str,
+    legal_hold_active: bool,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let task_id_text = task.id.to_string();
+    let hard_delete_allowed = operation == "task_delete_approved_cleanup" && !legal_hold_active;
+    let filters = redact_task_audit_value(serde_json::json!({
+        "task_id": task_id_text,
+        "reason": reason,
+        "legal_hold_active": legal_hold_active,
+        "hard_delete_allowed": hard_delete_allowed,
+        "delete_result": operation,
+        "before": task_audit_record_snapshot(task),
+        "after": task_audit_record_snapshot(task),
+        "retention": "normal operator routes do not hard delete retained task evidence",
+        "stloads_boundary": "STLoads remains the loadboard of record; no STLoads mutation",
+    }));
+
+    SearchAuditEvent::new(Some(actor.id), None, "tasks", filters, 1, 0)
+        .for_company(actor.company_name.as_deref())
+        .with_route(route)
+        .with_operation(operation)
+        .with_record(Some("task"), Some(task_id_text.as_str()))
+        .with_source("saber_tms")
+        .with_correlation_id(correlation_id)
+}
+
 fn task_shift_handoff_audit_event(
     actor: &AuthUser,
     route: &str,
@@ -12122,6 +16936,89 @@ fn task_shift_handoff_audit_event(
             "reason": handoff.reason,
             "note": handoff.note,
             "route": handoff.route,
+        },
+        "before": task_audit_record_snapshot(before),
+        "after": task_audit_record_snapshot(after),
+        "stloads_boundary": "No STLoads route and no STLoads mutation",
+    }));
+
+    SearchAuditEvent::new(Some(actor.id), None, "tasks", filters, 1, 0)
+        .for_company(actor.company_name.as_deref())
+        .with_route(route)
+        .with_operation(operation)
+        .with_record(Some("task"), Some(task_id_text.as_str()))
+        .with_source("saber_tms")
+        .with_correlation_id(correlation_id)
+}
+
+fn task_supervisor_review_audit_event(
+    actor: &AuthUser,
+    task: &TaskRecord,
+    decision: TaskSupervisorReviewDecision,
+    review_category: &str,
+    reason: &str,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let task_id_text = task.id.to_string();
+    let operation = task_supervisor_review_audit_operation(decision);
+    let timestamp = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let filters = redact_task_audit_value(serde_json::json!({
+        "task_id": task_id_text,
+        "decision": task_supervisor_review_decision_label(decision),
+        "review_category": review_category,
+        "reason": reason.trim(),
+        "reviewer": actor.email,
+        "reviewer_user_id": actor.id.to_string(),
+        "timestamp": timestamp,
+        "route": "POST /api/tasks/:id/review-decisions",
+        "operation": operation,
+        "before": task_audit_record_snapshot(task),
+        "after": task_audit_record_snapshot(task),
+        "related_entity": {
+            "type": task.entity_type,
+            "id": task.entity_id.map(|id| id.to_string()),
+        },
+        "stloads_boundary": "No STLoads route and no STLoads mutation",
+    }));
+
+    SearchAuditEvent::new(Some(actor.id), None, "tasks", filters, 1, 0)
+        .for_company(actor.company_name.as_deref())
+        .with_route("POST /api/tasks/:id/review-decisions")
+        .with_operation(operation)
+        .with_record(Some("task"), Some(task_id_text.as_str()))
+        .with_source("saber_tms")
+        .with_correlation_id(correlation_id)
+}
+
+fn task_assignment_audit_event(
+    actor: &AuthUser,
+    route: &str,
+    operation: &str,
+    before: &TaskRecord,
+    after: &TaskRecord,
+    assignment: &TaskAssignmentRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let task_id_text = after.id.to_string();
+    let filters = redact_task_audit_value(serde_json::json!({
+        "task_id": task_id_text,
+        "assignment": {
+            "id": assignment.id.to_string(),
+            "actor_user_id": assignment.actor_user_id.map(|id| id.to_string()),
+            "from_owner_id": assignment.from_owner_id.map(|id| id.to_string()),
+            "to_owner_id": assignment.to_owner_id.map(|id| id.to_string()),
+            "from_queue": assignment.from_queue,
+            "to_queue": assignment.to_queue,
+            "backup_owner_id": assignment.backup_owner_id.map(|id| id.to_string()),
+            "supervisor_user_id": assignment.supervisor_user_id.map(|id| id.to_string()),
+            "watcher_user_ids": assignment
+                .watcher_user_ids
+                .iter()
+                .map(|id| id.to_string())
+                .collect::<Vec<_>>(),
+            "reason": assignment.reason,
+            "timestamp": assignment.timestamp,
+            "route": assignment.route,
         },
         "before": task_audit_record_snapshot(before),
         "after": task_audit_record_snapshot(after),
@@ -12413,6 +17310,7 @@ fn task_dependency_audit_event(
     operation: &str,
     before: Option<&TaskDependencyRecord>,
     after: &TaskDependencyRecord,
+    workflow_evidence: Option<serde_json::Value>,
     correlation_id: Option<&str>,
 ) -> SearchAuditEvent {
     let dependency_id_text = after.id.to_string();
@@ -12420,6 +17318,7 @@ fn task_dependency_audit_event(
         "dependency_id": dependency_id_text,
         "before": before.map(task_dependency_audit_snapshot),
         "after": task_dependency_audit_snapshot(after),
+        "workflow_evidence": workflow_evidence,
     }));
 
     SearchAuditEvent::new(Some(actor.id), None, "tasks", filters, 1, 0)
@@ -12464,6 +17363,65 @@ fn task_merge_audit_event(
         .with_route(route)
         .with_operation(operation)
         .with_record(Some("task"), Some(duplicate_task_id.as_str()))
+        .with_source("saber_tms")
+        .with_correlation_id(correlation_id)
+}
+
+fn task_duplicate_review_audit_event(
+    actor: &AuthUser,
+    route: &str,
+    operation: &str,
+    task: &TaskRecord,
+    request: &TaskDuplicateReviewRequest,
+    decision: &str,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let task_id = task.id.to_string();
+    let candidate_task_id = request
+        .candidate_task_id
+        .map(|value| value.to_string())
+        .unwrap_or_default();
+    let source_record_ref = request
+        .source_record_ref
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let reference_number = request
+        .reference_number
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let filters = redact_task_audit_value(serde_json::json!({
+        "task_id": task_id,
+        "candidate_task_id": if candidate_task_id.is_empty() { None } else { Some(candidate_task_id.as_str()) },
+        "decision": decision,
+        "reason": request.reason.trim(),
+        "source_record_ref": source_record_ref,
+        "reference_number": reference_number,
+        "route": route,
+        "operation": operation,
+        "likely_duplicate_rules": {
+            "source_record": "same source record or source reference",
+            "task_type": "same task type",
+            "owner": "same owner or queue",
+            "due_time": "due timestamps within route window",
+            "reference_numbers": "normalized reference number match",
+            "open_blocker_state": "same unresolved blocker category"
+        },
+        "preserved": {
+            "comments": "merge route moves comments to retained task",
+            "attachments": "merge route moves attachments to retained task",
+            "source_links": "merge route moves related source links",
+            "audit_history": "search_audit_log remains immutable"
+        },
+        "stloads_boundary": "No STLoads route and no STLoads mutation",
+    }));
+
+    SearchAuditEvent::new(Some(actor.id), None, "tasks", filters, 1, 0)
+        .for_company(actor.company_name.as_deref())
+        .with_route(route)
+        .with_operation(operation)
+        .with_record(Some("task"), Some(task_id.as_str()))
         .with_source("saber_tms")
         .with_correlation_id(correlation_id)
 }
@@ -12663,6 +17621,12 @@ fn task_attachment_audit_snapshot(attachment: &TaskAttachmentRecord) -> serde_js
         "size_bytes": attachment.size_bytes,
         "storage_key": attachment.storage_key,
         "virus_scan_status": attachment.virus_scan_status,
+        "attachment_kind": attachment.attachment_kind,
+        "source_record_kind": attachment.source_record_kind,
+        "source_record_id": attachment.source_record_id.map(|id| id.to_string()),
+        "evidence_reference": attachment.evidence_reference,
+        "document_state": attachment.document_state,
+        "safe_for_download": attachment.safe_for_download,
         "uploaded_by_user_id": attachment.uploaded_by_user_id.map(|id| id.to_string()),
         "removed_by_user_id": attachment.removed_by_user_id.map(|id| id.to_string()),
         "created_at": attachment.created_at.to_rfc3339(),
@@ -13040,6 +18004,45 @@ fn task_import_audit_event(
     .with_correlation_id(correlation_id)
 }
 
+fn task_import_execute_audit_event(
+    actor: &AuthUser,
+    route: &str,
+    response: &TaskImportExecuteResponse,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let filters = serde_json::json!({
+        "migration_run_id": response.migration_run_id,
+        "source_file": response.source_file,
+        "source_hash": response.source_hash,
+        "row_count": response.accepted_count + response.rejected_count,
+        "accepted_count": response.accepted_count,
+        "rejected_count": response.rejected_count,
+        "created_count": response.created_count,
+        "duplicate_count": response.duplicate_count,
+        "created_task_ids": response.created_task_ids,
+        "rollback_plan_present": !response.rollback_plan.trim().is_empty(),
+        "validation_only": false,
+    });
+
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "tasks",
+        filters,
+        response.created_count,
+        0,
+    )
+    .for_company(actor.company_name.as_deref())
+    .with_route(route)
+    .with_operation("task_legacy_import_execute")
+    .with_record(
+        Some("task_import"),
+        Some(response.migration_run_id.as_str()),
+    )
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
 fn task_command_event_boundary(route: &str, operation: &str) -> serde_json::Value {
     serde_json::json!({
         "command": {
@@ -13085,6 +18088,27 @@ struct TaskMonitoringAlertPolicy {
     response: &'static str,
 }
 
+#[derive(Debug, Eq, PartialEq)]
+struct TaskRouteFailureMatrixEntry {
+    route: &'static str,
+    operation: &'static str,
+    normal_permitted_status: u16,
+    stable_errors: &'static [&'static str],
+    retryable_errors: &'static [&'static str],
+    degraded_states: &'static [&'static str],
+    correlation_id: bool,
+    operator_action: &'static str,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct TaskProductionAcceptanceGateItem {
+    key: &'static str,
+    evidence: &'static str,
+    owner: &'static str,
+    route_family: &'static str,
+    release_blocker: bool,
+}
+
 fn task_observability_event(input: TaskObservabilityEventInput<'_>) -> serde_json::Value {
     let mut event = serde_json::json!({
         "source": "saber_tms",
@@ -13111,7 +18135,352 @@ fn task_observability_metric_names() -> &'static [&'static str] {
         "tasks_unassigned_count",
         "tasks_escalation_count",
         "tasks_bulk_action_failures_total",
+        "tasks_error_rate",
+        "tasks_queue_depth",
+        "tasks_notification_failures_total",
+        "tasks_import_failures_total",
+        "tasks_stale_updates_total",
+        "tasks_permission_denials_total",
     ]
+}
+
+fn task_route_failure_matrix() -> &'static [TaskRouteFailureMatrixEntry] {
+    &[
+        TaskRouteFailureMatrixEntry {
+            route: "GET /api/tasks",
+            operation: "task_list",
+            normal_permitted_status: 200,
+            stable_errors: &["invalid_task_limit", "task_list_query_failed", "rate_limited"],
+            retryable_errors: &["task_list_query_failed", "rate_limited"],
+            degraded_states: &["tasks_unavailable", "task_filters_degraded"],
+            correlation_id: true,
+            operator_action: "Refresh tasks or narrow filters; keep existing rows when available.",
+        },
+        TaskRouteFailureMatrixEntry {
+            route: "POST /api/tasks",
+            operation: "task_create",
+            normal_permitted_status: 201,
+            stable_errors: &[
+                "task_validation_failed",
+                "task_idempotency_required",
+                "task_create_failed",
+                "task_create_audit_failed",
+            ],
+            retryable_errors: &["task_create_failed", "task_create_audit_failed", "rate_limited"],
+            degraded_states: &["task_create_unavailable"],
+            correlation_id: true,
+            operator_action: "Preserve the draft, show validation fields, and retry only with the same idempotency key.",
+        },
+        TaskRouteFailureMatrixEntry {
+            route: "GET /api/tasks/:id",
+            operation: "task_detail",
+            normal_permitted_status: 200,
+            stable_errors: &["not_found", "task_query_failed", "rate_limited"],
+            retryable_errors: &["task_query_failed", "rate_limited"],
+            degraded_states: &["task_detail_unavailable", "related_load_unavailable"],
+            correlation_id: true,
+            operator_action: "Keep the table selected row and retry detail without clearing filters.",
+        },
+        TaskRouteFailureMatrixEntry {
+            route: "PATCH /api/tasks/:id",
+            operation: "task_update",
+            normal_permitted_status: 200,
+            stable_errors: &[
+                "task_validation_failed",
+                "stale_task_update_conflict",
+                "task_concurrency_required",
+                "task_update_failed",
+                "task_update_audit_failed",
+            ],
+            retryable_errors: &[
+                "stale_task_update_conflict",
+                "task_update_failed",
+                "task_update_audit_failed",
+                "rate_limited",
+            ],
+            degraded_states: &["task_update_unavailable"],
+            correlation_id: true,
+            operator_action: "Preserve edits, refresh the current task, then reapply when safe.",
+        },
+        TaskRouteFailureMatrixEntry {
+            route: "GET /api/tasks/:id/comments",
+            operation: "task_comment_list",
+            normal_permitted_status: 200,
+            stable_errors: &["not_found", "task_comments_query_failed", "rate_limited"],
+            retryable_errors: &["task_comments_query_failed", "rate_limited"],
+            degraded_states: &["task_comments_unavailable"],
+            correlation_id: true,
+            operator_action: "Mark only comments unavailable and keep the task inspector usable.",
+        },
+        TaskRouteFailureMatrixEntry {
+            route: "POST /api/tasks/:id/comments",
+            operation: "task_comment_create",
+            normal_permitted_status: 201,
+            stable_errors: &[
+                "task_comment_body_required",
+                "stale_task_update_conflict",
+                "task_comment_create_failed",
+                "task_comment_audit_failed",
+            ],
+            retryable_errors: &[
+                "stale_task_update_conflict",
+                "task_comment_create_failed",
+                "task_comment_audit_failed",
+                "rate_limited",
+            ],
+            degraded_states: &["task_comments_unavailable"],
+            correlation_id: true,
+            operator_action: "Preserve comment draft and retry comments only.",
+        },
+        TaskRouteFailureMatrixEntry {
+            route: "GET /api/tasks/:id/activity",
+            operation: "task_activity_list",
+            normal_permitted_status: 200,
+            stable_errors: &["not_found", "task_activity_query_failed", "rate_limited"],
+            retryable_errors: &["task_activity_query_failed", "rate_limited"],
+            degraded_states: &["task_activity_unavailable"],
+            correlation_id: true,
+            operator_action: "Show activity section unavailable while preserving task detail.",
+        },
+        TaskRouteFailureMatrixEntry {
+            route: "GET /api/dashboard/export?section=tasks",
+            operation: "task_export",
+            normal_permitted_status: 200,
+            stable_errors: &[
+                "dashboard_export_not_permitted",
+                "dashboard_export_failed",
+                "dashboard_export_audit_failed",
+            ],
+            retryable_errors: &["dashboard_export_failed", "dashboard_export_audit_failed", "rate_limited"],
+            degraded_states: &["task_export_unavailable"],
+            correlation_id: true,
+            operator_action: "Disable export only and keep task reads usable.",
+        },
+        TaskRouteFailureMatrixEntry {
+            route: "POST /api/dashboard/bulk",
+            operation: "task_bulk_action",
+            normal_permitted_status: 200,
+            stable_errors: &["dashboard_bulk_failed", "task_bulk_review_query_failed", "rate_limited"],
+            retryable_errors: &["dashboard_bulk_failed", "task_bulk_review_query_failed", "rate_limited"],
+            degraded_states: &["task_bulk_actions_unavailable"],
+            correlation_id: true,
+            operator_action: "Keep skipped and blocked rows visible before retrying eligible rows.",
+        },
+        TaskRouteFailureMatrixEntry {
+            route: "POST /api/tasks/import",
+            operation: "task_legacy_import_execute",
+            normal_permitted_status: 201,
+            stable_errors: &[
+                "task_import_validation_failed",
+                "task_import_execute_failed",
+                "task_import_audit_failed",
+            ],
+            retryable_errors: &["task_import_execute_failed", "task_import_audit_failed", "rate_limited"],
+            degraded_states: &["task_import_unavailable"],
+            correlation_id: true,
+            operator_action: "Keep validation evidence and rerun only after correcting row errors or retryable failures.",
+        },
+        TaskRouteFailureMatrixEntry {
+            route: "GET /api/tasks/notifications",
+            operation: "task_notifications_list",
+            normal_permitted_status: 200,
+            stable_errors: &["task_notifications_query_failed", "rate_limited"],
+            retryable_errors: &["task_notifications_query_failed", "rate_limited"],
+            degraded_states: &["task_notifications_unavailable"],
+            correlation_id: true,
+            operator_action: "Keep Tasks usable while showing notification delivery unavailable.",
+        },
+    ]
+}
+
+fn task_final_production_acceptance_gate() -> &'static [TaskProductionAcceptanceGateItem] {
+    &[
+        TaskProductionAcceptanceGateItem {
+            key: "route_documentation",
+            evidence: "apiroutes.md covers every Tasks browser, task-owned, dashboard compatibility, import, export, comment, activity, notification, attachment, retention, and governance route family.",
+            owner: "engineering owner",
+            route_family: "/tasks and all task API route families",
+            release_blocker: true,
+        },
+        TaskProductionAcceptanceGateItem {
+            key: "permission_tests",
+            evidence: "Permitted and denied user tests pass for read, create, update, assign, comment, export, bulk, admin, dashboard compatibility, and task-owned routes.",
+            owner: "security owner",
+            route_family: "GET /api/tasks, POST /api/tasks, PATCH /api/tasks/:id, POST /api/dashboard/bulk",
+            release_blocker: true,
+        },
+        TaskProductionAcceptanceGateItem {
+            key: "smoke_coverage",
+            evidence: "Authenticated, unauthenticated, list, detail, create, update, comment, activity, export, bulk, and dashboard compatibility smoke coverage is recorded.",
+            owner: "ops owner",
+            route_family: "/tasks, GET /api/auth/session, GET /api/dashboard/tasks, GET /api/tasks",
+            release_blocker: true,
+        },
+        TaskProductionAcceptanceGateItem {
+            key: "export_verification",
+            evidence: "Task export downloads, filters, permissions, audit writes, row caps, and failure states are verified without leaking cross-company or demo rows.",
+            owner: "backend owner",
+            route_family: "GET /api/dashboard/export?section=tasks",
+            release_blocker: true,
+        },
+        TaskProductionAcceptanceGateItem {
+            key: "audit_verification",
+            evidence: "Create, update, assign, status, comment, activity, import, export, bulk, archive, restore, retention, and failure audit events are verified.",
+            owner: "compliance owner",
+            route_family: "task mutation, activity, export, import, and retention routes",
+            release_blocker: true,
+        },
+        TaskProductionAcceptanceGateItem {
+            key: "notification_verification",
+            evidence: "Notification preference, delivery, suppressed recipient, retry, failure, and audit evidence are verified.",
+            owner: "operations owner",
+            route_family: "GET /api/tasks/notifications and PATCH /api/tasks/notifications/preferences",
+            release_blocker: true,
+        },
+        TaskProductionAcceptanceGateItem {
+            key: "no_demo_rows",
+            evidence: "Normal tenant reads, exports, details, queues, comments, activity, empty states, errors, and degraded states contain no demo rows outside approved demo accounts.",
+            owner: "QA owner",
+            route_family: "/tasks, GET /api/dashboard/tasks, GET /api/tasks, GET /api/tasks/:id",
+            release_blocker: true,
+        },
+        TaskProductionAcceptanceGateItem {
+            key: "no_raw_api_labels",
+            evidence: "Desktop and tablet visual acceptance confirms no raw API labels, route names, JSON labels, or placeholder implementation text is visible to operators.",
+            owner: "frontend owner",
+            route_family: "/tasks",
+            release_blocker: true,
+        },
+        TaskProductionAcceptanceGateItem {
+            key: "no_broken_navigation",
+            evidence: "Task source navigation, related record links, inspector links, command links, and empty-state navigation are verified or hidden when unavailable.",
+            owner: "frontend owner",
+            route_family: "/tasks and source record navigation",
+            release_blocker: true,
+        },
+        TaskProductionAcceptanceGateItem {
+            key: "no_inaccessible_controls",
+            evidence: "Keyboard, focus, aria labels, disabled states, loading states, contrast, and tablet touch targets are verified for every command and control.",
+            owner: "accessibility owner",
+            route_family: "/tasks",
+            release_blocker: true,
+        },
+        TaskProductionAcceptanceGateItem {
+            key: "no_failed_permitted_routes",
+            evidence: "Every permitted-user route in the Tasks acceptance matrix returns the expected success status; any unexpected 4xx or 5xx blocks release.",
+            owner: "backend owner",
+            route_family: "all permitted Tasks routes",
+            release_blocker: true,
+        },
+        TaskProductionAcceptanceGateItem {
+            key: "desktop_layout",
+            evidence: "Desktop table, command bar, filters, inspector, queue view, detail view, bulk actions, export state, source links, and audit events are captured.",
+            owner: "frontend owner",
+            route_family: "/tasks desktop viewport",
+            release_blocker: true,
+        },
+        TaskProductionAcceptanceGateItem {
+            key: "tablet_layout",
+            evidence: "Tablet table, command bar wrapping, inspector scroll, source links, controls, loading, empty, and error states are captured.",
+            owner: "frontend owner",
+            route_family: "/tasks tablet viewport",
+            release_blocker: true,
+        },
+        TaskProductionAcceptanceGateItem {
+            key: "empty_states",
+            evidence: "Queue, filter, permission, archived, completed, search, and degraded dependency empty states are verified without placeholder or demo records.",
+            owner: "QA owner",
+            route_family: "/tasks and GET /api/tasks",
+            release_blocker: true,
+        },
+        TaskProductionAcceptanceGateItem {
+            key: "loading_states",
+            evidence: "Initial list, refresh, inspector, comments, activity, export, bulk action, and notification loading states are verified.",
+            owner: "frontend owner",
+            route_family: "/tasks",
+            release_blocker: true,
+        },
+        TaskProductionAcceptanceGateItem {
+            key: "error_states",
+            evidence: "Auth, permission, list, detail, comments, activity, export, bulk, notification, import, and stale update errors show stable operator actions.",
+            owner: "QA owner",
+            route_family: "all Tasks read and mutation routes",
+            release_blocker: true,
+        },
+        TaskProductionAcceptanceGateItem {
+            key: "queue_views",
+            evidence: "My Tasks, Team Queue, Due Soon, Overdue, Blocked, Unassigned, Escalated, Completed, Archived, and operational queues are verified.",
+            owner: "operations owner",
+            route_family: "/tasks?queue={queue}, GET /api/tasks?queue={queue}, GET /api/tasks/queues",
+            release_blocker: true,
+        },
+        TaskProductionAcceptanceGateItem {
+            key: "detail_views",
+            evidence: "Task detail, comments, activity, related links, attachments, evidence, audit context, and permission states are verified.",
+            owner: "dispatcher owner",
+            route_family: "GET /api/tasks/:id, GET /api/tasks/:id/comments, GET /api/tasks/:id/activity",
+            release_blocker: true,
+        },
+        TaskProductionAcceptanceGateItem {
+            key: "source_navigation",
+            evidence: "Loads, Tracking, Documents, EDI/Tenders, Load Boards, LTL Orders, Customers, Carriers, Shippers, Locations, Assets, Accounting, and Command Center source links are verified or hidden by permission.",
+            owner: "frontend owner",
+            route_family: "/tasks source navigation",
+            release_blocker: true,
+        },
+        TaskProductionAcceptanceGateItem {
+            key: "bulk_actions",
+            evidence: "Eligible, skipped, blocked, partially successful, permission-denied, and audited bulk action outcomes are verified.",
+            owner: "backend owner",
+            route_family: "POST /api/dashboard/bulk",
+            release_blocker: true,
+        },
+        TaskProductionAcceptanceGateItem {
+            key: "exports",
+            evidence: "Export filters, file content, permission denial, audit rows, empty export, error copy, and no-demo-row checks are verified.",
+            owner: "operations owner",
+            route_family: "GET /api/dashboard/export?section=tasks",
+            release_blocker: true,
+        },
+        TaskProductionAcceptanceGateItem {
+            key: "audit_events",
+            evidence: "Audit event timeline and backend audit rows are verified for reads where required, mutations, comments, activity, exports, imports, notifications, bulk actions, and retention.",
+            owner: "compliance owner",
+            route_family: "GET /api/tasks/:id/activity and task audit event families",
+            release_blocker: true,
+        },
+    ]
+}
+
+fn task_final_acceptance_gate_has_blockers(items: &[TaskProductionAcceptanceGateItem]) -> bool {
+    items.iter().any(|item| {
+        !item.release_blocker
+            || item.key.trim().is_empty()
+            || item.evidence.trim().is_empty()
+            || item.owner.trim().is_empty()
+            || item.route_family.trim().is_empty()
+    })
+}
+
+fn task_dashboard_metric_payload(
+    company: &str,
+    route: &str,
+    operation: &str,
+    metric: &str,
+    value: f64,
+    correlation_id: Option<&str>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "source": "saber_tms",
+        "scope": "tasks",
+        "company": company,
+        "route": route,
+        "operation": operation,
+        "metric": metric,
+        "value": value,
+        "correlation_id": correlation_id.unwrap_or(""),
+        "dashboard_ready": true,
+    })
 }
 
 fn task_observability_alert_thresholds() -> &'static [TaskObservabilityAlertThreshold] {
@@ -13319,9 +18688,10 @@ fn normalize_task_notification_kinds(kinds: Vec<String>) -> Result<Vec<String>, 
     Ok(normalized)
 }
 
-fn task_notification_allowed_kinds() -> [&'static str; 7] {
+fn task_notification_allowed_kinds() -> [&'static str; 8] {
     [
         "assignments",
+        "watchers",
         "mentions",
         "due_soon",
         "overdue",
@@ -13339,6 +18709,7 @@ fn task_notification_effective_kinds(
         .iter()
         .filter(|kind| match kind.as_str() {
             "assignments" => controls.assignments_enabled,
+            "watchers" => controls.assignments_enabled,
             "mentions" => controls.mentions_enabled,
             "due_soon" => controls.due_soon_enabled,
             "overdue" => controls.overdue_enabled,
@@ -13349,6 +18720,10 @@ fn task_notification_effective_kinds(
         })
         .cloned()
         .collect()
+}
+
+fn task_notification_scheduled_reminder_kinds() -> Vec<&'static str> {
+    vec!["due_soon", "overdue", "escalations"]
 }
 
 fn task_notification_channel_ready(preferences: &TaskNotificationPreferencesRecord) -> Vec<String> {
@@ -13541,6 +18916,20 @@ fn normalize_task_template_request(
         None if require_core_fields => return Err("invalid_task_template_name"),
         None => None,
     };
+    let approval_status = match request.approval_status.as_deref() {
+        Some(value) => match task_template_approval_status_token(value) {
+            Some(status) => Some(status.to_string()),
+            None => return Err("invalid_task_template_approval_status"),
+        },
+        None if require_core_fields => Some("approved".to_string()),
+        None => None,
+    };
+    let scope = match task_optional_rule_text(request.scope) {
+        Some(value) if value.len() <= 120 => Some(value),
+        Some(_) => return Err("invalid_task_template_scope"),
+        None if require_core_fields => Some("operations".to_string()),
+        None => None,
+    };
     let title_pattern = match request.title_pattern.as_deref().map(str::trim) {
         Some(value) if !value.is_empty() && value.len() <= 240 => Some(value.to_string()),
         Some(_) => return Err("invalid_task_template_title_pattern"),
@@ -13571,6 +18960,37 @@ fn normalize_task_template_request(
         None if require_core_fields => Some("unassigned".to_string()),
         None => None,
     };
+    let default_team = match task_optional_rule_text(request.default_team) {
+        Some(value) if value.len() <= 120 => Some(value),
+        Some(_) => return Err("invalid_task_template_team"),
+        None => None,
+    };
+    let checklist_items = match request.checklist_items {
+        Some(value) if value.as_array().is_some_and(|items| items.len() <= 50) => Some(value),
+        Some(_) => return Err("invalid_task_template_checklist"),
+        None if require_core_fields => Some(serde_json::json!([])),
+        None => None,
+    };
+    let source_module = match request.source_module.as_deref() {
+        Some(value) => match task_source_record_kind_token(value) {
+            Some(source) => Some(source.to_string()),
+            None => return Err("invalid_task_template_source_module"),
+        },
+        None if require_core_fields => Some("task".to_string()),
+        None => None,
+    };
+    if request
+        .template_version
+        .is_some_and(|version| !(1..=10_000).contains(&version))
+    {
+        return Err("invalid_task_template_version");
+    }
+    if request
+        .sla_minutes
+        .is_some_and(|minutes| !(1..=43_200).contains(&minutes))
+    {
+        return Err("invalid_task_template_sla");
+    }
     if request
         .due_offset_minutes
         .is_some_and(|minutes| !(-43_200..=43_200).contains(&minutes))
@@ -13593,10 +19013,20 @@ fn normalize_task_template_request(
         } else {
             request.active
         },
+        approval_status,
+        scope,
         title_pattern,
         task_type,
         default_priority,
         default_queue,
+        default_owner_user_id: request.default_owner_user_id,
+        default_team,
+        checklist_items,
+        source_module,
+        template_version: request
+            .template_version
+            .or(require_core_fields.then_some(1)),
+        sla_minutes: request.sla_minutes,
         due_offset_minutes: request.due_offset_minutes,
         required_related_entity_type,
     })
@@ -13662,6 +19092,20 @@ fn normalize_task_recurrence_request(
         None if require_core_fields => Some("unassigned".to_string()),
         None => None,
     };
+    let source_module = match request.source_module.as_deref() {
+        Some(value) => match task_source_record_kind_token(value) {
+            Some(source) => Some(source.to_string()),
+            None => return Err("invalid_task_recurrence_source_module"),
+        },
+        None if require_core_fields => Some("task".to_string()),
+        None => None,
+    };
+    if request
+        .template_version
+        .is_some_and(|version| !(1..=10_000).contains(&version))
+    {
+        return Err("invalid_task_template_version");
+    }
 
     Ok(TaskRecurrenceRequest {
         name,
@@ -13678,12 +19122,30 @@ fn normalize_task_recurrence_request(
         task_type,
         default_priority,
         default_queue,
+        default_owner_user_id: request.default_owner_user_id,
+        source_module,
+        template_version: request
+            .template_version
+            .or(require_core_fields.then_some(1)),
         due_offset_minutes: request.due_offset_minutes,
         next_run_at: request
             .next_run_at
             .or(require_core_fields.then_some(Utc::now())),
         ends_at: request.ends_at,
     })
+}
+
+fn task_template_approval_status_token(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "approved" | "active" | "enabled" => Some("approved"),
+        "draft" | "pending" => Some("draft"),
+        "disabled" | "inactive" | "retired" => Some("disabled"),
+        _ => None,
+    }
+}
+
+fn task_template_lineage_ref(template_id: Uuid, version: i32) -> String {
+    format!("{}:v{}", template_id, version.max(1))
 }
 
 fn task_recurrence_frequency_token(value: &str) -> Option<&'static str> {
@@ -13722,6 +19184,97 @@ fn task_dependency_kind_token(value: &str) -> Option<&'static str> {
         "related" | "related_task" | "linked_task" | "task_link" | "soft" => Some("related"),
         _ => None,
     }
+}
+
+fn task_dependency_blocking_source_token(value: &str) -> Option<&'static str> {
+    match value
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_")
+        .as_str()
+    {
+        "" | "task" | "tasks" => Some("task"),
+        "source" | "source_record" | "source_record_state" | "source_record_states" => {
+            Some("source_record")
+        }
+        "document" | "documents" | "missing_document" | "missing_documents" => Some("document"),
+        "tracking" | "tracking_update" | "tracking_updates" | "tracking_event" => Some("tracking"),
+        "tender" | "tender_response" | "tender_responses" | "edi_tender" | "customer_tender" => {
+            Some("tender")
+        }
+        "billing" | "billing_hold" | "billing_holds" | "invoice" | "invoices" => Some("billing"),
+        "approval" | "approval_step" | "approval_steps" => Some("approval"),
+        "load" | "loads" | "workflow" | "workflow_step" | "workflow_steps" => Some("load"),
+        _ => task_source_record_kind_token(value),
+    }
+}
+
+fn task_dependency_trimmed_text(
+    value: Option<&str>,
+    invalid_code: &'static str,
+    max_len: usize,
+) -> Result<Option<String>, &'static str> {
+    match value.map(str::trim) {
+        Some(trimmed) if trimmed.is_empty() => Err(invalid_code),
+        Some(trimmed) if trimmed.len() > max_len => Err(invalid_code),
+        Some(trimmed) => Ok(Some(trimmed.to_string())),
+        None => Ok(None),
+    }
+}
+
+fn task_dependency_resolution_notes(value: Option<&str>) -> Result<Option<String>, &'static str> {
+    task_dependency_trimmed_text(value, "invalid_task_dependency_resolution", 2000)
+}
+
+fn task_dependency_blocker_evidence(
+    request: &TaskDependencyRequest,
+    actor_id: Option<Uuid>,
+    company_name: &str,
+) -> Result<serde_json::Value, &'static str> {
+    let dependency_kind = match request.dependency_kind.as_deref() {
+        Some(value) => task_dependency_kind_token(value).ok_or("invalid_task_dependency")?,
+        None => "blocks_completion",
+    };
+    let is_blocking = matches!(dependency_kind, "blocks_completion" | "blocks_workflow");
+    let blocker_reason = task_dependency_trimmed_text(
+        request.blocker_reason.as_deref(),
+        "invalid_task_dependency_reason",
+        500,
+    )?;
+    if is_blocking && blocker_reason.is_none() {
+        return Err("invalid_task_dependency_reason");
+    }
+    let blocking_source_raw = request
+        .blocking_source
+        .as_deref()
+        .or(request.blocks_entity_type.as_deref())
+        .unwrap_or("task");
+    let blocking_source = task_dependency_blocking_source_token(blocking_source_raw)
+        .ok_or("invalid_task_dependency_source")?;
+    let unblock_criteria = task_dependency_trimmed_text(
+        request.unblock_criteria.as_deref(),
+        "invalid_task_dependency_unblock_criteria",
+        1000,
+    )?;
+    if is_blocking && unblock_criteria.is_none() {
+        return Err("invalid_task_dependency_unblock_criteria");
+    }
+    let resolution_notes = task_dependency_resolution_notes(request.resolution_notes.as_deref())?;
+
+    Ok(serde_json::json!({
+        "company_name": company_name,
+        "actor_user_id": actor_id.map(|id| id.to_string()),
+        "dependency_kind": dependency_kind,
+        "depends_on_task_id": request.depends_on_task_id.map(|id| id.to_string()),
+        "blocks_entity_type": request.blocks_entity_type.as_deref().map(str::trim),
+        "blocks_entity_id": request.blocks_entity_id.map(|id| id.to_string()),
+        "blocker_reason": blocker_reason,
+        "blocking_source": blocking_source,
+        "unblock_criteria": unblock_criteria,
+        "owner_user_id": request.owner_user_id.map(|id| id.to_string()),
+        "due_at": request.due_at.map(|value| value.to_rfc3339()),
+        "resolution_notes": resolution_notes,
+    }))
 }
 
 fn normalize_task_escalation_policy_request(
@@ -13846,10 +19399,14 @@ fn task_template_title(pattern: &str, values: Option<&serde_json::Value>) -> Str
 fn task_status_token(value: &str) -> Option<&'static str> {
     match value.trim().to_ascii_lowercase().replace('-', "_").as_str() {
         "open" => Some("open"),
+        "assigned" | "assign" => Some("assigned"),
         "started" | "working" | "in_progress" => Some("in_progress"),
+        "waiting" | "paused" | "pause" | "on_hold" => Some("waiting"),
         "blocked" => Some("blocked"),
-        "complete" | "completed" | "done" | "closed" => Some("completed"),
-        "cancelled" | "canceled" => Some("cancelled"),
+        "escalated" | "escalate" => Some("escalated"),
+        "complete" | "completed" | "done" => Some("completed"),
+        "cancelled" | "canceled" => Some("canceled"),
+        "archived" | "archive" | "closed" => Some("archived"),
         _ => None,
     }
 }
@@ -14206,6 +19763,45 @@ fn task_due_filter_token(value: &str) -> Option<&'static str> {
     }
 }
 
+fn task_created_filter_token(value: &str) -> Option<&'static str> {
+    match value
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_")
+        .as_str()
+    {
+        "today" | "created_today" => Some("today"),
+        "yesterday" => Some("yesterday"),
+        "this_week" | "week" => Some("this_week"),
+        "last_7_days" | "seven_days" => Some("last_7_days"),
+        "this_month" | "month" => Some("this_month"),
+        _ => None,
+    }
+}
+
+fn task_created_boundary(raw: Option<&str>) -> Result<Option<DateTime<Utc>>, &'static str> {
+    let Some(value) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+
+    DateTime::parse_from_rfc3339(value)
+        .map(|value| Some(value.with_timezone(&Utc)))
+        .map_err(|_| "invalid_task_created_date")
+}
+
+fn task_blocker_filter_token(value: &str) -> Option<&'static str> {
+    match value
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_")
+        .as_str()
+    {
+        "blocked" | "has_blocker" | "open_blocker" => Some("blocked"),
+        "unblocked" | "no_blocker" | "clear" => Some("unblocked"),
+        _ => None,
+    }
+}
+
 fn task_sla_filter_token(value: &str) -> Option<&'static str> {
     match value
         .trim()
@@ -14218,7 +19814,196 @@ fn task_sla_filter_token(value: &str) -> Option<&'static str> {
         "stale" => Some("stale"),
         "blocked" => Some("blocked"),
         "open" => Some("open"),
+        "paused" | "waiting" => Some("paused"),
         _ => None,
+    }
+}
+
+fn task_sla_calendar_for_task(
+    queue: Option<&str>,
+    related_entity_type: &str,
+) -> TaskBusinessHoursCalendar {
+    let queue = queue.unwrap_or_default().to_ascii_lowercase();
+    let related = related_entity_type.to_ascii_lowercase();
+    if related.contains("customer") || queue.contains("customer") {
+        TaskBusinessHoursCalendar {
+            owner: "customer",
+            timezone: "-04:00",
+            start_hour: 8,
+            end_hour: 17,
+            due_soon_minutes: 180,
+            weekend_days: vec![0, 6],
+            holidays: vec!["2026-01-01", "2026-07-04", "2026-12-25"],
+            version: "customer-v1",
+        }
+    } else if queue.contains("billing") || queue.contains("accounting") {
+        TaskBusinessHoursCalendar {
+            owner: "team",
+            timezone: "-05:00",
+            start_hour: 8,
+            end_hour: 16,
+            due_soon_minutes: 120,
+            weekend_days: vec![0, 6],
+            holidays: vec!["2026-01-01", "2026-12-25"],
+            version: "accounting-v1",
+        }
+    } else {
+        TaskBusinessHoursCalendar {
+            owner: "company",
+            timezone: "UTC",
+            start_hour: 7,
+            end_hour: 18,
+            due_soon_minutes: 240,
+            weekend_days: vec![0, 6],
+            holidays: vec!["2026-01-01", "2026-07-04", "2026-12-25"],
+            version: "company-v1",
+        }
+    }
+}
+
+fn task_timezone_offset_minutes(timezone: &str) -> Option<i64> {
+    let timezone = timezone.trim();
+    if timezone.eq_ignore_ascii_case("utc") || timezone == "Z" {
+        return Some(0);
+    }
+    let sign = match timezone.as_bytes().first().copied()? {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let rest = &timezone[1..];
+    let (hours, minutes) = rest.split_once(':')?;
+    let hours = hours.parse::<i64>().ok()?;
+    let minutes = minutes.parse::<i64>().ok()?;
+    if hours > 14 || minutes > 59 {
+        return None;
+    }
+    Some(sign * ((hours * 60) + minutes))
+}
+
+fn task_business_hours_calendar_key(calendar: &TaskBusinessHoursCalendar) -> String {
+    format!(
+        "{}|{}|{:02}-{:02}|weekend={}|holidays={}|{}",
+        calendar.owner,
+        calendar.timezone,
+        calendar.start_hour,
+        calendar.end_hour,
+        calendar
+            .weekend_days
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(","),
+        calendar.holidays.join(","),
+        calendar.version
+    )
+}
+
+fn task_priority_due_soon_minutes(priority: &str, calendar: &TaskBusinessHoursCalendar) -> i64 {
+    match task_priority_token(priority).unwrap_or("normal") {
+        "critical" => 60,
+        "high" => 120.min(calendar.due_soon_minutes),
+        "low" => (calendar.due_soon_minutes * 2).max(calendar.due_soon_minutes),
+        _ => calendar.due_soon_minutes,
+    }
+}
+
+fn task_business_hour_local_minute(
+    value: DateTime<Utc>,
+    calendar: &TaskBusinessHoursCalendar,
+) -> Option<u32> {
+    let offset = task_timezone_offset_minutes(calendar.timezone)?;
+    let local = value + Duration::minutes(offset);
+    Some(local.hour() * 60 + local.minute())
+}
+
+fn task_is_inside_business_hours(
+    value: DateTime<Utc>,
+    calendar: &TaskBusinessHoursCalendar,
+) -> bool {
+    let Some(local_minute) = task_business_hour_local_minute(value, calendar) else {
+        return false;
+    };
+    let start = calendar.start_hour * 60;
+    let end = calendar.end_hour * 60;
+    local_minute >= start && local_minute < end
+}
+
+fn task_sla_evaluate(
+    due_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    status: &str,
+    priority: &str,
+    queue: Option<&str>,
+    calendar: &TaskBusinessHoursCalendar,
+) -> TaskSlaEvaluation {
+    let due_soon_minutes = task_priority_due_soon_minutes(priority, calendar);
+    let calendar_key = task_business_hours_calendar_key(calendar);
+    let timezone = calendar.timezone.to_string();
+    if matches!(task_status_token(status), Some("waiting")) {
+        return TaskSlaEvaluation {
+            state: "paused",
+            explanation: "SLA timer is paused while this task is waiting.".to_string(),
+            calendar_key,
+            paused: true,
+            due_soon_minutes,
+            timezone,
+        };
+    }
+    let Some(due_at) = due_at else {
+        return TaskSlaEvaluation {
+            state: "no_due_date",
+            explanation: "No due date is set, so SLA pressure cannot be calculated.".to_string(),
+            calendar_key,
+            paused: false,
+            due_soon_minutes,
+            timezone,
+        };
+    };
+    let queue_label = queue.unwrap_or("the task queue");
+    if due_at < now {
+        let overdue_minutes = (now - due_at).num_minutes().max(1);
+        return TaskSlaEvaluation {
+            state: "overdue",
+            explanation: format!(
+                "Task is overdue by {overdue_minutes} minutes for {queue_label} under {} business hours.",
+                calendar.owner
+            ),
+            calendar_key,
+            paused: false,
+            due_soon_minutes,
+            timezone,
+        };
+    }
+    let remaining_minutes = (due_at - now).num_minutes();
+    if remaining_minutes <= due_soon_minutes {
+        return TaskSlaEvaluation {
+            state: "due_soon",
+            explanation: format!(
+                "Task is due in {remaining_minutes} minutes for {queue_label} under {} business hours.",
+                calendar.owner
+            ),
+            calendar_key,
+            paused: false,
+            due_soon_minutes,
+            timezone,
+        };
+    }
+    let hour_context = if task_is_inside_business_hours(now, calendar) {
+        "inside"
+    } else {
+        "outside"
+    };
+    TaskSlaEvaluation {
+        state: "open",
+        explanation: format!(
+            "Task is on track and currently {hour_context} {} business hours.",
+            calendar.owner
+        ),
+        calendar_key,
+        paused: false,
+        due_soon_minutes,
+        timezone,
     }
 }
 
@@ -14231,6 +20016,19 @@ fn task_escalation_filter_token(value: &str) -> Option<&'static str> {
     {
         "escalated" => Some("escalated"),
         "normal" => Some("normal"),
+        _ => None,
+    }
+}
+
+fn task_owner_filter_token(value: Option<&str>) -> Option<&'static str> {
+    match value?
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_")
+        .as_str()
+    {
+        "me" | "mine" | "my_tasks" | "current_user" => Some("me"),
+        "unassigned" | "unassigned_queue" | "none" | "no_owner" => Some("unassigned"),
         _ => None,
     }
 }
@@ -14302,13 +20100,40 @@ fn validate_task_bulk_review_action(value: &str) -> Option<&'static str> {
         .as_str()
     {
         "assign" | "bulk_assign" => Some("assign"),
+        "reassign" | "bulk_reassign" => Some("reassign"),
         "status" | "bulk_status" | "change_status" => Some("status"),
         "priority" | "bulk_priority" | "change_priority" => Some("priority"),
         "queue" | "bulk_queue" | "change_queue" => Some("queue"),
         "due_date" | "due" | "bulk_due_date" | "change_due_date" => Some("due_date"),
         "escalate" | "bulk_escalate" | "escalation" => Some("escalate"),
+        "archive" | "bulk_archive" => Some("archive"),
+        "export" | "bulk_export" => Some("export"),
+        "linked_task" | "link_task" | "bulk_linked_task" | "create_linked_task" => {
+            Some("linked_task")
+        }
         _ => None,
     }
+}
+
+fn task_bulk_review_outcome_counts(items: &[TaskBulkReviewItem]) -> TaskBulkReviewOutcomeCounts {
+    let mut counts = TaskBulkReviewOutcomeCounts::default();
+    for item in items {
+        if item.eligible {
+            counts.affected_count += 1;
+            continue;
+        }
+        counts.failed_count += 1;
+        counts.skipped_count += 1;
+        match item.reason.as_deref().unwrap_or_default() {
+            "task_not_active" | "blocked_by_open_dependency" | "task_blocked" => {
+                counts.blocked_count += 1;
+            }
+            "stale_task_update_conflict" | "stale_task" => counts.stale_count += 1,
+            "permission_denied" | "forbidden" => counts.permission_denied_count += 1,
+            _ => {}
+        }
+    }
+    counts
 }
 
 fn task_bulk_review_warning_codes(
@@ -14328,6 +20153,9 @@ fn task_bulk_review_warning_codes(
         "due_date" => warnings.push("bulk_due_date_change".to_string()),
         "queue" => warnings.push("bulk_queue_change".to_string()),
         "escalate" => warnings.push("bulk_escalation_change".to_string()),
+        "archive" => warnings.push("bulk_archive_change".to_string()),
+        "export" => warnings.push("bulk_export_review".to_string()),
+        "linked_task" => warnings.push("bulk_linked_task_create".to_string()),
         _ => {}
     }
     warnings
@@ -14340,10 +20168,14 @@ fn task_bulk_review_requires_confirmation(
 ) -> bool {
     affected_count > 10
         || matches!(action, "status" | "due_date" | "queue" | "escalate")
+        || matches!(action, "archive" | "linked_task")
         || warnings.iter().any(|warning| {
             matches!(
                 warning.as_str(),
-                "cross_queue_bulk_action" | "cross_entity_bulk_action"
+                "cross_queue_bulk_action"
+                    | "cross_entity_bulk_action"
+                    | "bulk_archive_change"
+                    | "bulk_linked_task_create"
             )
         })
 }
@@ -14351,6 +20183,11 @@ fn task_bulk_review_requires_confirmation(
 fn task_bulk_review_mutation_route(action: &str) -> &'static str {
     match action {
         "priority" => "PATCH /api/tasks/bulk/priority",
+        "reassign" => "PATCH /api/tasks/bulk/assignment",
+        "status" => "PATCH /api/tasks/bulk/status",
+        "archive" => "PATCH /api/tasks/bulk/archive",
+        "export" => "POST /api/tasks/bulk/export",
+        "linked_task" => "POST /api/tasks/bulk/linked-task",
         _ => "POST /api/dashboard/bulk",
     }
 }
@@ -14387,6 +20224,294 @@ fn task_sort_token(value: &str) -> Option<&'static str> {
         "updated_desc" => Some("updated_desc"),
         _ => None,
     }
+}
+
+impl From<TaskSavedViewRecord> for TaskSavedView {
+    fn from(record: TaskSavedViewRecord) -> Self {
+        let columns = serde_json::from_value::<Vec<String>>(record.columns).unwrap_or_default();
+        let visible_modules =
+            serde_json::from_value::<Vec<String>>(record.visible_modules).unwrap_or_default();
+        Self {
+            view_id: record.view_id,
+            role: record.role,
+            label: record.label,
+            scope: record.scope,
+            filters: record.filters,
+            sort: task_sort_token(&record.sort)
+                .unwrap_or("updated_desc")
+                .to_string(),
+            queue: task_saved_view_queue_token(&record.queue),
+            columns,
+            density: record.density,
+            visible_modules,
+            default_view_id: record.default_view_id,
+        }
+    }
+}
+
+fn task_default_saved_views_for_role(role: Option<&str>) -> Vec<TaskSavedView> {
+    let role = role.map(|value| value.trim().to_ascii_lowercase());
+    task_default_saved_views()
+        .into_iter()
+        .filter(|view| role.as_deref().map_or(true, |role| view.role == role))
+        .collect()
+}
+
+fn task_default_saved_views() -> Vec<TaskSavedView> {
+    vec![
+        task_default_saved_view(
+            "dispatcher",
+            "Dispatcher",
+            serde_json::json!({ "status": "open", "queue": "dispatch", "due": "due_soon" }),
+            "due_asc",
+            "dispatch",
+            &["title", "priority", "due_at", "owner", "source"],
+            &["loads", "tracking", "tasks"],
+            "compact",
+        ),
+        task_default_saved_view(
+            "supervisor",
+            "Supervisor",
+            serde_json::json!({ "queue": "supervisor_review", "blocker": "blocked" }),
+            "priority_desc",
+            "supervisor_review",
+            &["title", "queue", "priority", "owner", "updated_at"],
+            &["tasks", "loads", "documents", "edi_tenders"],
+            "compact",
+        ),
+        task_default_saved_view(
+            "billing",
+            "Billing",
+            serde_json::json!({ "task_type": "billing_review", "queue": "billing" }),
+            "due_asc",
+            "billing",
+            &["title", "customer", "priority", "due_at", "status"],
+            &["accounting", "loads", "tasks"],
+            "dense",
+        ),
+        task_default_saved_view(
+            "tracking",
+            "Tracking",
+            serde_json::json!({ "task_type": "tracking_check", "queue": "tracking" }),
+            "due_asc",
+            "tracking",
+            &["title", "carrier", "due_at", "status", "source"],
+            &["tracking", "loads", "tasks"],
+            "dense",
+        ),
+        task_default_saved_view(
+            "manager",
+            "Manager",
+            serde_json::json!({ "priority": "critical", "blocker": "blocked" }),
+            "priority_desc",
+            "manager",
+            &[
+                "title",
+                "queue",
+                "priority",
+                "owner",
+                "due_at",
+                "updated_at",
+            ],
+            &["tasks", "loads", "operations", "accounting"],
+            "compact",
+        ),
+        task_default_saved_view(
+            "personal",
+            "Personal",
+            serde_json::json!({ "owner": "me", "status": "open" }),
+            "updated_desc",
+            "my_tasks",
+            &["title", "priority", "due_at", "status", "source"],
+            &["tasks"],
+            "dense",
+        ),
+    ]
+}
+
+fn task_default_saved_view(
+    role: &str,
+    label: &str,
+    filters: serde_json::Value,
+    sort: &str,
+    queue: &str,
+    columns: &[&str],
+    visible_modules: &[&str],
+    density: &str,
+) -> TaskSavedView {
+    let view_id = task_default_saved_view_id_for_role(role).to_string();
+    TaskSavedView {
+        view_id: view_id.clone(),
+        role: role.to_string(),
+        label: label.to_string(),
+        scope: "default".to_string(),
+        filters,
+        sort: task_sort_token(sort).unwrap_or("updated_desc").to_string(),
+        queue: task_saved_view_queue_token(queue),
+        columns: columns.iter().map(|column| (*column).to_string()).collect(),
+        density: density.to_string(),
+        visible_modules: visible_modules
+            .iter()
+            .map(|module| (*module).to_string())
+            .collect(),
+        default_view_id: Some(view_id),
+    }
+}
+
+fn task_default_saved_view_id_for_role(role: &str) -> &'static str {
+    match role.trim().to_ascii_lowercase().as_str() {
+        "dispatcher" => "dispatcher-default",
+        "supervisor" => "supervisor-default",
+        "billing" => "billing-default",
+        "tracking" => "tracking-default",
+        "manager" => "manager-default",
+        _ => "personal-default",
+    }
+}
+
+fn task_saved_view_queue_token(value: &str) -> String {
+    let token = value
+        .trim()
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_")
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+        .collect::<String>();
+    if token.is_empty() {
+        "all".to_string()
+    } else {
+        token
+    }
+}
+
+fn normalized_filter(value: Option<String>) -> Option<String> {
+    value
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty())
+}
+
+fn task_saved_view_clean_list(values: &[String]) -> Vec<String> {
+    values
+        .iter()
+        .map(|value| value.trim().to_ascii_lowercase().replace([' ', '-'], "_"))
+        .filter(|value| {
+            !value.is_empty()
+                && value.len() <= 80
+                && value
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        })
+        .collect()
+}
+
+fn task_saved_view_preference_id(value: Option<&str>) -> Option<String> {
+    let normalized = value?
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(*ch, '-' | '_'))
+        .collect::<String>();
+    (!normalized.is_empty() && normalized.len() <= 80).then_some(normalized)
+}
+
+fn task_saved_view_role_is_valid(role: &str) -> bool {
+    matches!(
+        role.trim().to_ascii_lowercase().as_str(),
+        "dispatcher" | "supervisor" | "billing" | "tracking" | "manager" | "personal"
+    )
+}
+
+fn task_saved_view_scope_is_valid(scope: &str) -> bool {
+    matches!(
+        scope.trim().to_ascii_lowercase().as_str(),
+        "user" | "company"
+    )
+}
+
+fn task_saved_view_density_is_valid(density: &str) -> bool {
+    matches!(
+        density.trim().to_ascii_lowercase().as_str(),
+        "compact" | "comfortable" | "dense"
+    )
+}
+
+fn validate_task_saved_view_request(
+    payload: &TaskSavedViewMutationRequest,
+) -> Result<(), &'static str> {
+    if task_saved_view_preference_id(Some(&payload.view_id)).is_none() {
+        return Err("task_saved_view_id_required");
+    }
+    if payload.label.trim().is_empty() || payload.label.trim().len() > 120 {
+        return Err("task_saved_view_label_required");
+    }
+    if !task_saved_view_role_is_valid(&payload.role) {
+        return Err("task_saved_view_role_invalid");
+    }
+    if !task_saved_view_scope_is_valid(&payload.scope) {
+        return Err("task_saved_view_scope_invalid");
+    }
+    if !payload.filters.is_object() {
+        return Err("task_saved_view_filters_invalid");
+    }
+    if task_sort_token(&payload.sort).is_none() {
+        return Err("task_saved_view_sort_invalid");
+    }
+    if task_saved_view_queue_token(&payload.queue).len() > 80 {
+        return Err("task_saved_view_queue_invalid");
+    }
+    if task_saved_view_clean_list(&payload.columns).is_empty() {
+        return Err("task_saved_view_columns_required");
+    }
+    if !task_saved_view_density_is_valid(&payload.density) {
+        return Err("task_saved_view_density_invalid");
+    }
+    if task_saved_view_clean_list(&payload.visible_modules).is_empty() {
+        return Err("task_saved_view_visible_modules_required");
+    }
+    Ok(())
+}
+
+fn can_manage_task_shared_saved_views(user: &AuthUser) -> bool {
+    has_permission(user, "tasks.admin") || has_permission(user, "search.admin")
+}
+
+fn can_manage_task_shared_saved_views_permissions(permissions: &[&str]) -> bool {
+    permissions
+        .iter()
+        .any(|permission| matches!(*permission, "tasks.admin" | "search.admin"))
+}
+
+fn task_saved_view_audit_event(
+    actor: &AuthUser,
+    route: &str,
+    operation: &str,
+    before: Option<&TaskSavedView>,
+    after: Option<&TaskSavedView>,
+    view_id: &str,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    let filters = redact_task_audit_value(serde_json::json!({
+        "route": route,
+        "operation": operation,
+        "view_id": view_id,
+        "role": after.or(before).map(|view| view.role.as_str()),
+        "scope": after.or(before).map(|view| view.scope.as_str()),
+        "queue": after.or(before).map(|view| view.queue.as_str()),
+        "columns": after.or(before).map(|view| view.columns.clone()),
+        "visible_modules": after.or(before).map(|view| view.visible_modules.clone()),
+        "default_view_id": after.or(before).and_then(|view| view.default_view_id.clone()),
+        "before": before,
+        "after": after,
+        "stloads_boundary": "STLoads remains the loadboard of record; no STLoads mutation",
+    }));
+
+    SearchAuditEvent::new(Some(actor.id), None, "tasks", filters, 1, 0)
+        .for_company(actor.company_name.as_deref())
+        .with_route(route)
+        .with_operation(operation)
+        .with_record(Some("task_saved_view"), Some(view_id))
+        .with_source("saber_tms")
+        .with_correlation_id(correlation_id)
 }
 
 fn task_record_type_is_permitted(task_type: &str, user: &AuthUser) -> bool {
@@ -14527,6 +20652,13 @@ mod tests {
             author_user_id: Some(Uuid::from_u128(13)),
             author_email: Some("ops@sabertms.test".to_string()),
             body: "Checked source record".to_string(),
+            visibility: "internal".to_string(),
+            pinned: false,
+            resolution_note: None,
+            edited_at: None,
+            edit_count: 0,
+            redacted_at: None,
+            redacted_by_user_id: None,
             created_at: Utc.with_ymd_and_hms(2026, 5, 24, 2, 0, 0).unwrap(),
             updated_at: Utc.with_ymd_and_hms(2026, 5, 24, 2, 0, 0).unwrap(),
         };
@@ -14702,7 +20834,7 @@ mod tests {
             "tasks.company_name = $2",
             "order by task_comments.created_at asc, task_comments.id asc",
             "insert into task_comments",
-            "returning id, task_id, author_user_id, body, created_at, updated_at",
+            "returning id, task_id, author_user_id, body, visibility, pinned",
             "require_task_permission(&user, TaskPermission::Comment)",
             "invalid_task_comment",
             "task_comments_query_failed",
@@ -14757,6 +20889,95 @@ mod tests {
         assert_eq!(event.filters["task_id"], task_id.to_string());
         assert_eq!(event.filters["comment_id"], comment_id.to_string());
         assert_eq!(event.filters["body"], "[redacted]");
+    }
+
+    #[test]
+    fn task_comments_internal_notes_enterprise_contract_covers_visibility_edit_redaction_and_routes(
+    ) {
+        let production_source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+        let migration = include_str!("../../migrations/0369_task_comments_internal_notes.sql");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        assert_eq!(
+            task_comment_visibility_token(Some("customer")).as_deref(),
+            Some("customer_visible")
+        );
+        assert_eq!(
+            task_comment_visibility_token(Some("accounting-only")).as_deref(),
+            Some("accounting_only")
+        );
+        assert_eq!(
+            task_comment_visibility_token(None).as_deref(),
+            Some("internal")
+        );
+        assert!(task_comment_visibility_allowed(
+            "internal",
+            &user(vec!["tasks.comment"])
+        ));
+        assert!(!task_comment_visibility_allowed(
+            "accounting_only",
+            &user(vec!["tasks.comment"])
+        ));
+        assert!(task_comment_visibility_allowed(
+            "accounting_only",
+            &user(vec!["tasks.comment", "search.accounting"])
+        ));
+        assert!(task_comment_body_allowed_for_visibility(
+            "Carrier confirmed appointment.",
+            "carrier_visible"
+        ));
+        assert!(!task_comment_body_allowed_for_visibility(
+            "Margin is $400 and driver phone is 555-555-1212.",
+            "customer_visible"
+        ));
+        assert_eq!(
+            task_comment_resolution_note(Some("  resolved after POD review  "))
+                .unwrap()
+                .as_deref(),
+            Some("resolved after POD review")
+        );
+
+        for snippet in [
+            "visibility: String",
+            "pinned: bool",
+            "resolution_note: Option<String>",
+            "edited_at: Option<DateTime<Utc>>",
+            "edit_count: i32",
+            "redacted_at: Option<DateTime<Utc>>",
+            "task_comment_visibility_forbidden",
+            "task_comment_restricted_content",
+            "task_comment_edit_history_failed",
+            "task_comment_redact",
+            "patch(update_task_comment)",
+            "post(redact_task_comment)",
+        ] {
+            assert!(
+                production_source.contains(snippet),
+                "missing task comment enterprise source snippet {snippet}"
+            );
+        }
+
+        for snippet in [
+            "alter table task_comments add column if not exists visibility",
+            "alter table task_comments add column if not exists pinned",
+            "alter table task_comments add column if not exists resolution_note",
+            "alter table task_comments add column if not exists redacted_at",
+            "create table if not exists task_comment_edits",
+            "task_comment_edits_company_comment_idx",
+        ] {
+            assert!(
+                migration.contains(snippet),
+                "missing task comment enterprise migration snippet {snippet}"
+            );
+        }
+
+        assert!(route_docs.contains("Tasks comments and internal notes:"));
+        assert!(route_docs.contains("PATCH /api/tasks/:id/comments/:comment_id"));
+        assert!(route_docs.contains("POST /api/tasks/:id/comments/:comment_id/redact"));
+        assert!(route_docs.contains("backend/migrations/0369_task_comments_internal_notes.sql"));
     }
 
     #[test]
@@ -15069,6 +21290,102 @@ mod tests {
     }
 
     #[test]
+    fn task_route_failure_matrix_covers_correlation_degraded_retryable_and_dashboard_metrics() {
+        let matrix = task_route_failure_matrix();
+        for route in [
+            "GET /api/tasks",
+            "POST /api/tasks",
+            "GET /api/tasks/:id",
+            "PATCH /api/tasks/:id",
+            "GET /api/tasks/:id/comments",
+            "POST /api/tasks/:id/comments",
+            "GET /api/tasks/:id/activity",
+            "GET /api/dashboard/export?section=tasks",
+            "POST /api/dashboard/bulk",
+            "POST /api/tasks/import",
+            "GET /api/tasks/notifications",
+        ] {
+            assert!(
+                matrix.iter().any(|entry| entry.route == route),
+                "missing failure matrix route {route}"
+            );
+        }
+        assert!(matrix
+            .iter()
+            .any(|entry| entry.route == "PATCH /api/tasks/:id"
+                && entry.stable_errors.contains(&"stale_task_update_conflict")
+                && entry
+                    .retryable_errors
+                    .contains(&"stale_task_update_conflict")
+                && entry.normal_permitted_status != StatusCode::INTERNAL_SERVER_ERROR.as_u16()));
+        assert!(matrix.iter().all(|entry| entry.correlation_id));
+        assert!(matrix
+            .iter()
+            .all(|entry| !entry.operator_action.trim().is_empty()));
+        assert!(matrix
+            .iter()
+            .all(|entry| entry.normal_permitted_status < 500));
+
+        let metrics = task_observability_metric_names();
+        for expected in [
+            "tasks_error_rate",
+            "tasks_queue_depth",
+            "tasks_notification_failures_total",
+            "tasks_import_failures_total",
+            "tasks_stale_updates_total",
+            "tasks_permission_denials_total",
+        ] {
+            assert!(
+                metrics.contains(&expected),
+                "missing task metric {expected}"
+            );
+        }
+
+        let payload = task_dashboard_metric_payload(
+            "Saber",
+            "GET /api/tasks",
+            "task_list",
+            "tasks_query_latency_ms",
+            84.0,
+            Some("task-matrix-corr"),
+        );
+        assert_eq!(payload["company"], "Saber");
+        assert_eq!(payload["route"], "GET /api/tasks");
+        assert_eq!(payload["operation"], "task_list");
+        assert_eq!(payload["metric"], "tasks_query_latency_ms");
+        assert_eq!(payload["value"], 84.0);
+        assert_eq!(payload["correlation_id"], "task-matrix-corr");
+        assert_eq!(payload["dashboard_ready"], true);
+
+        let docs = include_str!("../../../docs/tasks-route-failure-matrix.md");
+        let routes = include_str!("../../../apiroutes.md");
+        for expected in [
+            "Tasks route failure matrix",
+            "GET /api/tasks",
+            "PATCH /api/tasks/:id",
+            "POST /api/tasks/import",
+            "tasks_error_rate",
+            "tasks_queue_depth",
+            "tasks_notification_failures_total",
+            "tasks_import_failures_total",
+            "tasks_stale_updates_total",
+            "tasks_permission_denials_total",
+            "correlation id",
+            "retryable",
+            "degraded",
+            "No normal permitted-user route should return 401, 403, or 500",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                docs.contains(expected),
+                "missing route failure matrix doc {expected}"
+            );
+        }
+        assert!(routes.contains("Tasks route failure matrix:"));
+        assert!(routes.contains("docs/tasks-route-failure-matrix.md"));
+    }
+
+    #[test]
     fn task_monitoring_alert_policy_has_owners_severity_thresholds_and_response_steps() {
         let alerts = task_monitoring_alert_policy();
         for expected in [
@@ -15375,6 +21692,84 @@ mod tests {
     }
 
     #[test]
+    fn task_stale_source_record_protection_blocks_deleted_or_archived_sources_before_save() {
+        let production_source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let stale_docs = include_str!("../../../docs/tasks-stale-data-protection.md");
+
+        assert_eq!(task_source_record_terminal_error(false, false), None);
+        assert_eq!(
+            task_source_record_terminal_error(false, true),
+            Some("task_source_record_archived")
+        );
+        assert_eq!(
+            task_source_record_terminal_error(true, false),
+            Some("task_source_record_deleted")
+        );
+
+        for expected in [
+            "task_validate_source_record_fresh_for_update(",
+            "task_source_record_deleted",
+            "task_source_record_archived",
+            "task_source_record_lookup_failed",
+            "task_source_record_terminal_error(",
+            "task_stale_write_conflict_response(",
+            "refresh_route",
+            "retryable: true",
+            "task_idempotency_claim(",
+        ] {
+            assert!(
+                production_source.contains(expected),
+                "missing stale source protection source {expected}"
+            );
+        }
+
+        let update_section = production_source
+            .split("async fn update_task")
+            .nth(1)
+            .and_then(|rest| rest.split("\nasync fn ").next())
+            .expect("missing update task function");
+        assert!(
+            update_section.find("task_validate_source_record_fresh_for_update(")
+                < update_section.find("task_idempotency_claim("),
+            "source freshness must be checked before idempotent task side effects"
+        );
+
+        for expected in [
+            "Tasks stale data protection:",
+            "task_source_record_deleted",
+            "task_source_record_archived",
+            "task_source_record_lookup_failed",
+            "preserve the operator draft",
+            "GET /api/tasks/:id",
+            "PATCH /api/tasks/:id",
+            "POST /api/tasks/:id/comments",
+            "idempotency-key",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing stale source route doc {expected}"
+            );
+        }
+
+        for expected in [
+            "source record changed, deleted, or archived",
+            "task_source_record_deleted",
+            "task_source_record_archived",
+            "preserves selected task",
+            "preserve the operator draft",
+        ] {
+            assert!(
+                stale_docs.contains(expected),
+                "missing stale source behavior doc {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn task_feature_degradation_policy_keeps_unaffected_workflows_usable() {
         let route_docs = include_str!("../../../apiroutes.md");
         let degradation_docs = include_str!("../../../docs/tasks-feature-degradation-policy.md");
@@ -15427,9 +21822,16 @@ mod tests {
         let import_docs = include_str!("../../../docs/tasks-import-validation.md");
         let actor = user(vec!["tasks.create"]);
         let request = TaskImportValidateRequest {
+            migration_run_id: None,
+            source_file: None,
+            source_hash: None,
+            rollback_plan: None,
             rows: vec![
                 TaskImportValidateRow {
                     row_number: Some(1),
+                    legacy_id: None,
+                    legacy_source: None,
+                    source_company: None,
                     title: Some("Call carrier".to_string()),
                     task_type: Some("carrier_call".to_string()),
                     owner: Some("ops@sabertms.test".to_string()),
@@ -15441,6 +21843,9 @@ mod tests {
                 },
                 TaskImportValidateRow {
                     row_number: Some(2),
+                    legacy_id: None,
+                    legacy_source: None,
+                    source_company: None,
                     title: Some(" ".to_string()),
                     task_type: Some("unknown_type".to_string()),
                     owner: Some("not-an-email".to_string()),
@@ -15525,6 +21930,163 @@ mod tests {
         assert!(route_docs.contains("Tasks import validation:"));
         assert!(route_docs.contains("POST /api/tasks/import/validate"));
         assert!(route_docs.contains("task_import_validate"));
+    }
+
+    #[test]
+    fn task_import_execution_requires_lineage_rollback_duplicate_and_tenant_controls() {
+        let production_source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let import_docs = include_str!("../../../docs/tasks-import-validation.md");
+        let migration_docs = include_str!("../../../docs/tasks-legacy-migration-import.md");
+        let actor = user(vec!["tasks.create"]);
+        let duplicate_ref = Uuid::from_u128(147).to_string();
+        let request = TaskImportRequest {
+            migration_run_id: Some("mig-2026-06-tasks".to_string()),
+            source_file: Some("legacy-open-tasks.csv".to_string()),
+            source_hash: Some("sha256:task-import-fixture".to_string()),
+            rollback_plan: Some(
+                "Cancel or archive by migration_run_id before operator use.".to_string(),
+            ),
+            rows: vec![
+                TaskImportRow {
+                    row_number: Some(10),
+                    legacy_id: Some("LEG-10".to_string()),
+                    legacy_source: Some("legacy_api".to_string()),
+                    source_company: Some("Saber Logistics".to_string()),
+                    title: Some("Call carrier about late pickup".to_string()),
+                    task_type: Some("carrier_call".to_string()),
+                    owner: Some("ops@sabertms.test".to_string()),
+                    queue: Some("dispatch".to_string()),
+                    due_at: Some("2026-06-16T12:00:00Z".to_string()),
+                    priority: Some("high".to_string()),
+                    related_type: Some("load".to_string()),
+                    related_id: Some(duplicate_ref.clone()),
+                },
+                TaskImportRow {
+                    row_number: Some(11),
+                    legacy_id: Some("LEG-11".to_string()),
+                    legacy_source: Some("legacy_api".to_string()),
+                    source_company: Some("Other Tenant".to_string()),
+                    title: Some("Call carrier about late pickup".to_string()),
+                    task_type: Some("carrier_call".to_string()),
+                    owner: Some("other-company@example.test".to_string()),
+                    queue: Some("dispatch".to_string()),
+                    due_at: Some("2026-06-16T12:00:00Z".to_string()),
+                    priority: Some("high".to_string()),
+                    related_type: Some("load".to_string()),
+                    related_id: Some(duplicate_ref),
+                },
+            ],
+        };
+
+        let response = validate_task_import_request(&request, Some("Saber Logistics"), true);
+        assert!(!response.valid);
+        assert_eq!(response.accepted_count, 0);
+        assert_eq!(response.rejected_count, 2);
+        assert_eq!(response.created_count, 0);
+        assert!(response.errors.iter().any(|error| error.row_number == 11
+            && error.field == "source_company"
+            && error.code == "task_import_cross_company_row"
+            && error.message.contains("current company")));
+        assert!(response.errors.iter().any(|error| error.row_number == 11
+            && error.field == "duplicate"
+            && error.code == "task_import_duplicate_row"
+            && error.message.contains("Duplicate")));
+
+        let execute_response = TaskImportExecuteResponse {
+            contract_version: TASK_CONTRACT_VERSION,
+            imported: true,
+            validation_only: false,
+            migration_run_id: "mig-2026-06-tasks".to_string(),
+            source_file: "legacy-open-tasks.csv".to_string(),
+            source_hash: "sha256:task-import-fixture".to_string(),
+            accepted_count: 2,
+            rejected_count: 0,
+            created_count: 2,
+            duplicate_count: 0,
+            rollback_plan: "Cancel or archive by migration_run_id before operator use.".to_string(),
+            created_task_ids: vec![Uuid::from_u128(1), Uuid::from_u128(2)],
+            errors: Vec::new(),
+        };
+        let event = task_import_execute_audit_event(
+            &actor,
+            "POST /api/tasks/import",
+            &execute_response,
+            Some("task-import-147"),
+        );
+        assert_eq!(event.route, "POST /api/tasks/import");
+        assert_eq!(event.operation, "task_legacy_import_execute");
+        assert_eq!(event.filters["migration_run_id"], "mig-2026-06-tasks");
+        assert_eq!(event.filters["source_file"], "legacy-open-tasks.csv");
+        assert_eq!(event.filters["created_count"], 2);
+        assert_eq!(event.filters["rollback_plan_present"], true);
+
+        for snippet in [
+            ".route(\"/import\", post(import_tasks))",
+            ".route(\"/import/validate\", post(validate_task_import))",
+            "async fn import_tasks(",
+            "TaskImportRequest",
+            "TaskImportExecuteResponse",
+            "validate_task_import_request(",
+            "task_import_execute_audit_event(",
+            "\"task_legacy_import_execute\"",
+            "\"task_import_duplicate_row\"",
+            "\"task_import_cross_company_row\"",
+            "\"task_import_rollback_plan_required\"",
+            "\"task_import_execute_failed\"",
+            "\"task_import_audit_failed\"",
+            "\"source = 'legacy_import'\"",
+            "task_idempotency_claim(db, &user, &headers, \"POST /api/tasks/import\"",
+        ] {
+            assert!(
+                production_source.contains(snippet),
+                "missing task import execution source snippet {snippet}"
+            );
+        }
+
+        for expected in [
+            "POST /api/tasks/import",
+            "POST /api/tasks/import/validate",
+            "migration_run_id",
+            "source_file",
+            "source_hash",
+            "rollback_plan",
+            "task_import_duplicate_row",
+            "task_import_cross_company_row",
+            "task_import_rollback_plan_required",
+            "task_legacy_import_execute",
+            "row-level errors",
+            "correlation id",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                import_docs.contains(expected) && migration_docs.contains(expected),
+                "missing task import quality doc {expected}"
+            );
+        }
+
+        for expected in [
+            "Tasks import validation:",
+            "POST /api/tasks/import",
+            "POST /api/tasks/import/validate",
+            "task_legacy_import_execute",
+            "task_import_duplicate_row",
+            "task_import_cross_company_row",
+            "task_import_rollback_plan_required",
+            "idempotency-key",
+            "migration_run_id",
+            "source_file",
+            "source_hash",
+            "rollback_plan",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing task import route doc {expected}"
+            );
+        }
     }
 
     #[test]
@@ -15973,6 +22535,270 @@ mod tests {
     }
 
     #[test]
+    fn task_final_production_acceptance_gate_requires_evidence_routes_and_release_blockers() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let gate_docs = include_str!("../../../docs/tasks-final-production-acceptance-gate.md");
+        let gate = task_final_production_acceptance_gate();
+
+        let required_gate_keys = [
+            "route_documentation",
+            "permission_tests",
+            "smoke_coverage",
+            "export_verification",
+            "audit_verification",
+            "notification_verification",
+            "no_demo_rows",
+            "no_raw_api_labels",
+            "no_broken_navigation",
+            "no_inaccessible_controls",
+            "no_failed_permitted_routes",
+            "desktop_layout",
+            "tablet_layout",
+            "empty_states",
+            "loading_states",
+            "error_states",
+            "queue_views",
+            "detail_views",
+            "source_navigation",
+            "bulk_actions",
+            "exports",
+            "audit_events",
+        ];
+
+        for required_key in required_gate_keys {
+            let item = gate
+                .iter()
+                .find(|item| item.key == required_key)
+                .unwrap_or_else(|| panic!("missing final Tasks gate key {required_key}"));
+            assert!(
+                item.release_blocker,
+                "final Tasks gate key {required_key} must block release"
+            );
+            assert!(
+                !item.evidence.trim().is_empty(),
+                "final Tasks gate key {required_key} must name evidence"
+            );
+            assert!(
+                !item.owner.trim().is_empty(),
+                "final Tasks gate key {required_key} must name an owner"
+            );
+            assert!(
+                !item.route_family.trim().is_empty(),
+                "final Tasks gate key {required_key} must name route family"
+            );
+        }
+
+        let missing_evidence = [TaskProductionAcceptanceGateItem {
+            key: "missing_evidence",
+            evidence: "",
+            owner: "engineering",
+            route_family: "GET /api/tasks",
+            release_blocker: true,
+        }];
+        assert!(task_final_acceptance_gate_has_blockers(&missing_evidence));
+        assert!(!task_final_acceptance_gate_has_blockers(gate));
+
+        for expected in [
+            "Tasks final production acceptance gate",
+            "GET /api/auth/session",
+            "GET /api/dashboard/tasks",
+            "GET /api/tasks",
+            "POST /api/tasks",
+            "PATCH /api/tasks/:id",
+            "GET /api/tasks/:id/comments",
+            "POST /api/tasks/:id/comments",
+            "GET /api/tasks/:id/activity",
+            "GET /api/dashboard/export?section=tasks",
+            "POST /api/dashboard/bulk",
+            "route documentation",
+            "permission tests",
+            "smoke coverage",
+            "export verification",
+            "audit verification",
+            "notification verification",
+            "no demo rows",
+            "no raw API labels",
+            "no broken navigation",
+            "no inaccessible controls",
+            "no failed permitted-user routes",
+            "desktop and tablet layouts",
+            "empty states",
+            "loading states",
+            "error states",
+            "queue views",
+            "detail views",
+            "source navigation",
+            "bulk actions",
+            "exports",
+            "audit events",
+            "Release is blocked",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                gate_docs.contains(expected),
+                "missing final Tasks acceptance gate doc {expected}"
+            );
+        }
+
+        for expected in [
+            "Tasks final production acceptance gate:",
+            "docs/tasks-final-production-acceptance-gate.md",
+            "No new API route",
+            "route documentation",
+            "permission tests",
+            "smoke coverage",
+            "export verification",
+            "audit verification",
+            "notification verification",
+            "no demo rows",
+            "no raw API labels",
+            "no broken navigation",
+            "no inaccessible controls",
+            "no failed permitted-user routes",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing final Tasks acceptance route documentation {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn task_saved_views_by_role_define_routes_storage_defaults_permissions_and_docs() {
+        let source = include_str!("tasks.rs");
+        let migration = include_str!("../../migrations/0370_task_saved_views_by_role.sql");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let saved_view_docs = include_str!("../../../docs/tasks-saved-views-by-role.md");
+
+        for required in [
+            "get(get_task_saved_views).put(put_task_saved_view)",
+            "delete(delete_task_saved_view)",
+            "TaskSavedView",
+            "TaskSavedViewsQuery",
+            "task_saved_views_from_db",
+            "upsert_task_saved_view",
+            "delete_task_saved_view_from_db",
+            "task_default_saved_views_for_role",
+            "can_manage_task_shared_saved_views",
+            "GET /api/tasks/saved-views",
+            "PUT /api/tasks/saved-views",
+            "DELETE /api/tasks/saved-views/:view_id",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Tasks saved-view source fragment {required}"
+            );
+        }
+
+        for required in [
+            "create table if not exists task_saved_views",
+            "company_name text not null",
+            "user_id uuid",
+            "view_id text not null",
+            "role text not null",
+            "scope text not null",
+            "default_view_id text",
+            "filters jsonb not null",
+            "columns jsonb not null",
+            "visible_modules jsonb not null",
+            "task_saved_views_user_unique_idx",
+            "task_saved_views_company_unique_idx",
+            "task_saved_views_company_role_idx",
+        ] {
+            assert!(
+                migration.contains(required),
+                "missing Tasks saved-view migration fragment {required}"
+            );
+        }
+
+        let views = task_default_saved_views_for_role(None);
+        for role in [
+            "dispatcher",
+            "supervisor",
+            "billing",
+            "tracking",
+            "manager",
+            "personal",
+        ] {
+            let view = views
+                .iter()
+                .find(|view| view.role == role)
+                .unwrap_or_else(|| panic!("missing default task saved view for {role}"));
+
+            assert_eq!(view.scope, "default");
+            assert!(!view.view_id.trim().is_empty());
+            assert!(!view.label.trim().is_empty());
+            assert!(view.filters.is_object());
+            assert!(!view.sort.trim().is_empty());
+            assert!(!view.queue.trim().is_empty());
+            assert!(!view.columns.is_empty());
+            assert!(!view.visible_modules.is_empty());
+            assert!(matches!(
+                view.density.as_str(),
+                "compact" | "comfortable" | "dense"
+            ));
+        }
+
+        let valid = TaskSavedViewMutationRequest {
+            view_id: "dispatcher-critical".to_string(),
+            role: "dispatcher".to_string(),
+            label: "Critical dispatch".to_string(),
+            scope: "user".to_string(),
+            filters: serde_json::json!({ "priority": "critical", "queue": "dispatch" }),
+            sort: "due_asc".to_string(),
+            queue: "dispatch".to_string(),
+            columns: vec![
+                "title".to_string(),
+                "priority".to_string(),
+                "due_at".to_string(),
+            ],
+            density: "compact".to_string(),
+            visible_modules: vec!["loads".to_string(), "tasks".to_string()],
+            default_view_id: Some("dispatcher-default".to_string()),
+        };
+        assert_eq!(validate_task_saved_view_request(&valid), Ok(()));
+        assert_eq!(
+            task_saved_view_preference_id(Some(" dispatcher-critical!! ")).as_deref(),
+            Some("dispatcher-critical")
+        );
+        assert!(can_manage_task_shared_saved_views_permissions(&[
+            "tasks.admin"
+        ]));
+        assert!(!can_manage_task_shared_saved_views_permissions(&[
+            "tasks.read"
+        ]));
+
+        for required in [
+            "Tasks saved views by role:",
+            "GET /api/tasks/saved-views",
+            "PUT /api/tasks/saved-views",
+            "DELETE /api/tasks/saved-views/:view_id",
+            "docs/tasks-saved-views-by-role.md",
+            "dispatcher",
+            "supervisor",
+            "billing",
+            "tracking",
+            "manager",
+            "personal",
+            "company scope",
+            "user scope",
+            "default view selection",
+            "reset behavior",
+            "filters, columns, sort order, queue, density, and visible modules",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tasks saved-view route doc {required}"
+            );
+            assert!(
+                saved_view_docs.contains(required),
+                "missing Tasks saved-view doc {required}"
+            );
+        }
+    }
+
+    #[test]
     fn task_queue_management_supports_authorized_moves_audit_and_reporting() {
         let production_source = include_str!("tasks.rs")
             .split("mod tests")
@@ -16163,7 +22989,7 @@ mod tests {
             "task_duplicate_blocker_category(",
             "fetch_duplicate_active_task(",
             "duplicate_active_task",
-            "status not in ('completed', 'cancelled')",
+            "status not in ('completed', 'canceled', 'cancelled')",
             "coalesce(source, 'tasks_api') = $3",
             "lower(trim(regexp_replace(",
             "POST /api/tasks",
@@ -16267,6 +23093,177 @@ mod tests {
     }
 
     #[test]
+    fn task_duplicate_review_workflow_supports_merge_link_suppress_keep_with_reason_and_audit() {
+        let production_source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let duplicate_docs = include_str!("../../../docs/tasks-duplicate-detection.md");
+        let merge_docs = include_str!("../../../docs/tasks-merge-link-workflow.md");
+
+        for expected in [
+            "\"/:id/duplicate-review\"",
+            "post(review_task_duplicate)",
+            "struct TaskDuplicateReviewRequest",
+            "struct TaskDuplicateReviewResponse",
+            "task_duplicate_review_decision_token(",
+            "task_duplicate_review_reason_is_valid(",
+            "task_likely_duplicate_score(",
+            "task_duplicate_reference_match(",
+            "task_duplicate_due_window_matches(",
+            "task_duplicate_review_audit_event(",
+            "task_duplicate_review_merge",
+            "task_duplicate_review_link",
+            "task_duplicate_review_suppress",
+            "task_duplicate_review_keep",
+            "task_duplicate_review_reason_required",
+            "TaskPermission::Update",
+        ] {
+            assert!(
+                production_source.contains(expected),
+                "missing task duplicate review source {expected}"
+            );
+        }
+
+        for decision in ["merge", "link", "suppress", "keep"] {
+            assert_eq!(
+                task_duplicate_review_decision_token(decision),
+                Some(decision)
+            );
+        }
+        assert!(task_duplicate_review_decision_token("delete").is_none());
+        assert!(task_duplicate_review_reason_is_valid(
+            "Same missing POD task"
+        ));
+        assert!(!task_duplicate_review_reason_is_valid("  "));
+        assert!(task_duplicate_reference_match(
+            Some("LOAD-1001"),
+            Some(" load-1001 ")
+        ));
+        assert!(task_duplicate_due_window_matches(
+            Some(
+                DateTime::parse_from_rfc3339("2026-06-15T12:00:00Z")
+                    .unwrap()
+                    .with_timezone(&Utc)
+            ),
+            Some(
+                DateTime::parse_from_rfc3339("2026-06-15T16:00:00Z")
+                    .unwrap()
+                    .with_timezone(&Utc)
+            )
+        ));
+        assert!(task_likely_duplicate_score(true, true, true, true, true, true) >= 90);
+
+        for expected in [
+            "Detect likely duplicate tasks by source record, task type, owner, due time, reference numbers, and open blocker state",
+            "Allow permitted users to merge, link, suppress, or keep duplicates with a reason",
+            "POST /api/tasks/:id/duplicate-review",
+            "task_duplicate_review_merge",
+            "task_duplicate_review_link",
+            "task_duplicate_review_suppress",
+            "task_duplicate_review_keep",
+            "task_duplicate_review_reason_required",
+        ] {
+            assert!(
+                duplicate_docs.contains(expected) || merge_docs.contains(expected),
+                "missing duplicate review docs {expected}"
+            );
+            assert!(
+                route_docs.contains(expected),
+                "missing duplicate review route docs {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn task_source_record_linking_contract_covers_supported_modules_redaction_and_docs() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let task_id = Uuid::from_u128(10);
+        let source_id = Uuid::from_u128(11);
+
+        for (raw, expected, route_prefix, permission) in [
+            ("loads", "load", "/loads/", "search.loads"),
+            ("tracking record", "tracking", "/tracking/", "search.loads"),
+            ("document", "document", "/documents/", "search.documents"),
+            ("edi tender", "edi_tender", "/tenders/", "search.loads"),
+            (
+                "load board post",
+                "loadboard",
+                "/load-boards/stloads/",
+                "search.loads",
+            ),
+            ("ltl order", "ltl_order", "/ltl/orders/", "search.loads"),
+            ("customer", "customer", "/customers/", "search.network"),
+            ("carrier", "carrier", "/carriers/", "search.network"),
+            ("shipper", "shipper", "/shippers/", "search.network"),
+            ("location", "location", "/locations/", "search.network"),
+            ("asset", "asset", "/assets/", "search.assets"),
+            (
+                "invoice",
+                "invoice",
+                "/accounting/invoices/",
+                "search.accounting",
+            ),
+            ("claim", "claim", "/claims/", "search.accounting"),
+        ] {
+            assert_eq!(task_source_record_kind_token(raw), Some(expected), "{raw}");
+            let summary =
+                task_source_record_link_summary(raw, source_id, &[permission.to_string()])
+                    .expect("permitted source summary");
+            assert_eq!(summary.kind, expected);
+            assert!(summary.route_target.starts_with(route_prefix), "{raw}");
+            assert_eq!(summary.redaction_state, "visible");
+
+            let denied =
+                task_source_record_link_summary(raw, source_id, &["search.read".to_string()])
+                    .expect("denied source summary");
+            assert_eq!(denied.route_target, "Not permitted");
+            assert_eq!(denied.redaction_state, "restricted");
+        }
+
+        let request = TaskLinkRequest {
+            related_task_id: None,
+            source_record_kind: Some("load".to_string()),
+            source_record_id: Some(source_id),
+            reason: Some("Attach load context".to_string()),
+        };
+        assert_eq!(
+            task_link_request_target(&request, task_id).expect("source link target"),
+            TaskLinkTarget::SourceRecord {
+                kind: "load",
+                id: source_id,
+            }
+        );
+        assert!(task_link_request_target(
+            &TaskLinkRequest {
+                related_task_id: None,
+                source_record_kind: Some("private note".to_string()),
+                source_record_id: Some(source_id),
+                reason: None,
+            },
+            task_id,
+        )
+        .is_err());
+
+        for required in [
+            "Tasks source-record linking",
+            "GET /api/tasks/:id/links",
+            "POST /api/tasks/:id/links",
+            "load, tracking, document, EDI tender, load board post, LTL order, customer, carrier, shipper, location, asset, invoice, and claim",
+            "invalid_task_link",
+            "task_link_create",
+            "Not permitted",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing task source-record link route doc {required}"
+            );
+        }
+    }
+
+    #[test]
     fn task_team_workload_view_returns_live_company_scoped_counts_and_filter_links() {
         let production_source = include_str!("tasks.rs")
             .split("mod tests")
@@ -16322,6 +23319,187 @@ mod tests {
         assert!(route_docs.contains("docs/tasks-team-workload-view.md"));
         assert!(route_docs.contains("live backend counts"));
         assert!(route_docs.contains("owner={owner}&queue={queue}&priority={priority}"));
+    }
+
+    #[test]
+    fn task_assignment_ownership_contract_covers_routes_permissions_audit_and_docs() {
+        let production_source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            ".route(\"/:id/assignments\", get(list_task_assignments))",
+            ".route(\"/:id/assignment\", patch(update_task_assignment))",
+            "struct TaskAssignmentRequest",
+            "struct TaskAssignmentRecord",
+            "task_assignment_update",
+            "task_assignment_request_evidence",
+            "TaskPermission::Assign",
+            "task_idempotency_claim(",
+            "task_concurrency_guard_matches",
+            "task_validate_assignee_company",
+            "create_task_assignment_notification",
+        ] {
+            assert!(
+                production_source.contains(expected),
+                "missing task assignment source {expected}"
+            );
+        }
+
+        let actor_id = Uuid::from_u128(135);
+        let request = TaskAssignmentRequest {
+            assigned_user_id: None,
+            queue: Some("unassigned".to_string()),
+            reason: "Coverage gap".to_string(),
+            backup_owner_id: Some(Uuid::from_u128(136)),
+            supervisor_user_id: Some(Uuid::from_u128(137)),
+            watcher_user_ids: vec![Uuid::from_u128(138), Uuid::from_u128(139)],
+            expected_updated_at: None,
+        };
+        let evidence = task_assignment_request_evidence(
+            &request,
+            actor_id,
+            Some(Uuid::from_u128(140)),
+            Some("dispatch"),
+        )
+        .expect("assignment evidence");
+        assert_eq!(evidence["actor_user_id"], actor_id.to_string());
+        assert_eq!(evidence["from_queue"], "dispatch");
+        assert_eq!(evidence["to_queue"], "unassigned");
+        assert_eq!(evidence["reason"], "Coverage gap");
+        assert_eq!(
+            evidence["backup_owner_id"],
+            Uuid::from_u128(136).to_string()
+        );
+        assert_eq!(
+            evidence["supervisor_user_id"],
+            Uuid::from_u128(137).to_string()
+        );
+        assert_eq!(evidence["watcher_user_ids"].as_array().unwrap().len(), 2);
+        assert!(task_assignment_request_evidence(
+            &TaskAssignmentRequest {
+                assigned_user_id: None,
+                queue: None,
+                reason: " ".to_string(),
+                backup_owner_id: None,
+                supervisor_user_id: None,
+                watcher_user_ids: Vec::new(),
+                expected_updated_at: None,
+            },
+            actor_id,
+            None,
+            None,
+        )
+        .is_err());
+
+        for required in [
+            "Tasks assignment and ownership rules",
+            "GET /api/tasks/:id/assignments",
+            "PATCH /api/tasks/:id/assignment",
+            "owner, team, backup owner, watchers, supervisor, reassignment reason, assignment history, and unassigned queue",
+            "task_assignment_update",
+            "invalid_task_assignment_reason",
+            "invalid_task_assignment_owner",
+            "task_idempotency_required",
+            "stale_task_update_conflict",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing task assignment route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn task_sla_business_hours_contract_covers_timers_timezones_and_route_docs() {
+        let production_source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let calendar = task_sla_calendar_for_task(Some("billing"), "invoice");
+        let now = DateTime::parse_from_rfc3339("2026-06-15T15:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        assert_eq!(task_timezone_offset_minutes("UTC"), Some(0));
+        assert_eq!(task_timezone_offset_minutes("-05:00"), Some(-300));
+        assert_eq!(task_timezone_offset_minutes("+05:30"), Some(330));
+        assert!(task_business_hours_calendar_key(&calendar).contains("team|-05:00|08-16"));
+        assert!(task_is_inside_business_hours(now, &calendar));
+
+        let due_soon = task_sla_evaluate(
+            Some(now + Duration::minutes(90)),
+            now,
+            "open",
+            "normal",
+            Some("billing"),
+            &calendar,
+        );
+        assert_eq!(due_soon.state, "due_soon");
+        assert!(due_soon.explanation.contains("due in 90 minutes"));
+        assert_eq!(due_soon.timezone, "-05:00");
+
+        let overdue = task_sla_evaluate(
+            Some(now - Duration::minutes(15)),
+            now,
+            "open",
+            "critical",
+            Some("billing"),
+            &calendar,
+        );
+        assert_eq!(overdue.state, "overdue");
+        assert!(overdue.explanation.contains("overdue by 15 minutes"));
+
+        let paused = task_sla_evaluate(
+            Some(now + Duration::hours(8)),
+            now,
+            "waiting",
+            "normal",
+            Some("billing"),
+            &calendar,
+        );
+        assert_eq!(paused.state, "paused");
+        assert!(paused.paused);
+        assert!(paused.explanation.contains("paused"));
+
+        for expected in [
+            ".route(\"/:id/sla\", get(get_task_sla))",
+            "struct TaskSlaResponse",
+            "struct TaskBusinessHoursCalendar",
+            "task_sla_evaluate",
+            "task_business_hours_calendar_key",
+            "task_timezone_offset_minutes",
+            "task_priority_due_soon_minutes",
+            "task_is_inside_business_hours",
+            "task_sla_query_failed",
+        ] {
+            assert!(
+                production_source.contains(expected),
+                "missing task SLA source {expected}"
+            );
+        }
+
+        for required in [
+            "Tasks SLA and business-hours rules",
+            "GET /api/tasks/:id/sla",
+            "GET /api/tasks/service-level-widgets",
+            "GET /api/tasks/calendar",
+            "GET /api/dashboard/export?section=tasks",
+            "due dates, priorities, due-soon windows, overdue status, paused timers, customer-specific SLAs, team SLAs, and business-hours calendars",
+            "timezone safe",
+            "plain-English explanations",
+            "task_sla_query_failed",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing task SLA route doc {required}"
+            );
+        }
     }
 
     #[test]
@@ -16441,6 +23619,123 @@ mod tests {
         assert!(route_docs.contains("POST /api/dashboard/bulk"));
         assert!(route_docs.contains("PATCH /api/tasks/bulk/priority"));
         assert!(route_docs.contains("docs/tasks-bulk-action-review.md"));
+    }
+
+    #[test]
+    fn task_bulk_action_review_enterprise_contract_covers_preview_buckets_idempotency_and_audit() {
+        let production_source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for (raw, expected) in [
+            ("assign", "assign"),
+            ("reassign", "reassign"),
+            ("status", "status"),
+            ("priority", "priority"),
+            ("due-date", "due_date"),
+            ("archive", "archive"),
+            ("export", "export"),
+            ("linked-task", "linked_task"),
+        ] {
+            assert_eq!(
+                validate_task_bulk_review_action(raw),
+                Some(expected),
+                "{raw}"
+            );
+        }
+
+        let review_items = vec![
+            TaskBulkReviewItem {
+                task_id: Uuid::new_v4().to_string(),
+                queue: Some("dispatch".to_string()),
+                related_entity_type: Some("load".to_string()),
+                eligible: true,
+                reason: None,
+            },
+            TaskBulkReviewItem {
+                task_id: Uuid::new_v4().to_string(),
+                queue: Some("billing".to_string()),
+                related_entity_type: Some("invoice".to_string()),
+                eligible: false,
+                reason: Some("task_not_active".to_string()),
+            },
+            TaskBulkReviewItem {
+                task_id: Uuid::new_v4().to_string(),
+                queue: Some("dispatch".to_string()),
+                related_entity_type: Some("load".to_string()),
+                eligible: false,
+                reason: Some("stale_task_update_conflict".to_string()),
+            },
+            TaskBulkReviewItem {
+                task_id: Uuid::new_v4().to_string(),
+                queue: None,
+                related_entity_type: None,
+                eligible: false,
+                reason: Some("permission_denied".to_string()),
+            },
+        ];
+        let counts = task_bulk_review_outcome_counts(&review_items);
+        assert_eq!(counts.affected_count, 1);
+        assert_eq!(counts.blocked_count, 1);
+        assert_eq!(counts.stale_count, 1);
+        assert_eq!(counts.permission_denied_count, 1);
+        assert_eq!(counts.skipped_count, 3);
+
+        assert!(task_bulk_review_warning_codes("archive", &[], &[])
+            .contains(&"bulk_archive_change".to_string()));
+        assert!(task_bulk_review_requires_confirmation(
+            "linked_task",
+            &["bulk_linked_task_create".to_string()],
+            2
+        ));
+        assert_eq!(
+            task_bulk_review_mutation_route("export"),
+            "POST /api/tasks/bulk/export"
+        );
+        assert_eq!(
+            task_bulk_review_mutation_route("linked_task"),
+            "POST /api/tasks/bulk/linked-task"
+        );
+
+        for expected in [
+            "blocked_count",
+            "skipped_count",
+            "stale_count",
+            "permission_denied_count",
+            "idempotency_required",
+            "audit_operation",
+            "task_bulk_review_outcome_counts(",
+            "bulk_archive_change",
+            "bulk_export_review",
+            "bulk_linked_task_create",
+            "POST /api/tasks/bulk/export",
+            "POST /api/tasks/bulk/linked-task",
+            "TaskPermission::Bulk",
+        ] {
+            assert!(
+                production_source.contains(expected),
+                "missing enterprise bulk review source {expected}"
+            );
+        }
+
+        for expected in [
+            "Tasks bulk action review step:",
+            "bulk assign, reassign, status update, priority change, due-date change, archive, export, and linked-task creation",
+            "affected, skipped, blocked, stale, and permission-denied records",
+            "idempotency-key",
+            "task_bulk_review",
+            "task_bulk_action",
+            "POST /api/tasks/bulk/review",
+            "POST /api/tasks/bulk/export",
+            "POST /api/tasks/bulk/linked-task",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing enterprise bulk review route doc {expected}"
+            );
+        }
     }
 
     #[test]
@@ -16625,7 +23920,7 @@ mod tests {
             "task_lifecycle_transition_is_valid",
             "invalid_task_status_transition",
             "task_escalation_created",
-            "task_update",
+            "task_lifecycle_transition",
         ] {
             assert!(
                 production_source.contains(expected),
@@ -16660,7 +23955,7 @@ mod tests {
             .iter()
             .any(|case| case.action == TaskLifecycleAction::Cancel
                 && case.from == Some("completed")
-                && case.to == "cancelled"
+                && case.to == "canceled"
                 && !case.allowed));
         assert!(cases
             .iter()
@@ -16683,7 +23978,7 @@ mod tests {
         );
         assert_eq!(
             task_lifecycle_audit_operation_for_action(TaskLifecycleAction::Complete),
-            "task_update"
+            "task_lifecycle_transition"
         );
         assert_eq!(
             task_lifecycle_audit_operation_for_action(TaskLifecycleAction::Escalate),
@@ -16999,6 +24294,131 @@ mod tests {
     }
 
     #[test]
+    fn task_templates_and_recurrences_support_enterprise_defaults_versioning_and_lineage() {
+        let production_source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let template_migration =
+            include_str!("../../migrations/0367_task_templates_recurrences_enterprise.sql");
+        let owner_id = Uuid::new_v4();
+        let template_id = Uuid::new_v4();
+        let checklist = serde_json::json!(["confirm appointment", "send tender"]);
+        let request = TaskTemplateRequest {
+            name: Some("  Appointment recovery  ".to_string()),
+            active: Some(true),
+            title_pattern: Some("Recover {load}".to_string()),
+            task_type: Some("load_follow_up".to_string()),
+            default_priority: Some("high".to_string()),
+            default_queue: Some("dispatch".to_string()),
+            due_offset_minutes: Some(120),
+            required_related_entity_type: Some("load".to_string()),
+            approval_status: Some("approved".to_string()),
+            scope: Some("carrier operations".to_string()),
+            default_owner_user_id: Some(owner_id),
+            default_team: Some("dispatch floor".to_string()),
+            checklist_items: Some(checklist.clone()),
+            source_module: Some("loads".to_string()),
+            template_version: Some(3),
+            sla_minutes: Some(240),
+        };
+
+        let normalized =
+            normalize_task_template_request(request, true).expect("enterprise template request");
+        assert_eq!(normalized.approval_status.as_deref(), Some("approved"));
+        assert_eq!(normalized.scope.as_deref(), Some("carrier operations"));
+        assert_eq!(normalized.default_owner_user_id, Some(owner_id));
+        assert_eq!(normalized.default_team.as_deref(), Some("dispatch floor"));
+        assert_eq!(normalized.checklist_items, Some(checklist));
+        assert_eq!(normalized.source_module.as_deref(), Some("load"));
+        assert_eq!(normalized.template_version, Some(3));
+        assert_eq!(normalized.sla_minutes, Some(240));
+        assert_eq!(
+            task_template_lineage_ref(template_id, 3),
+            format!("{template_id}:v3")
+        );
+
+        assert_eq!(
+            normalize_task_template_request(
+                TaskTemplateRequest {
+                    checklist_items: Some(serde_json::json!("not an array")),
+                    ..TaskTemplateRequest::default()
+                },
+                false,
+            ),
+            Err("invalid_task_template_checklist")
+        );
+        assert_eq!(
+            task_template_approval_status_token("disabled"),
+            Some("disabled")
+        );
+
+        for expected in [
+            "approval_status",
+            "scope",
+            "default_owner_user_id",
+            "default_team",
+            "checklist_items",
+            "source_module",
+            "template_version",
+            "sla_minutes",
+            "task_template_lineage_ref(",
+            "task_template_approval_status_token(",
+            "TaskPermission::ManageTemplates",
+            "TaskPermission::ManageRecurrences",
+            "on conflict (company_name, recurrence_id, generation_key) do nothing",
+            "source = 'task_template'",
+            "source = 'task_recurrence'",
+        ] {
+            assert!(
+                production_source.contains(expected),
+                "missing enterprise template/recurrence source {expected}"
+            );
+        }
+
+        for expected in [
+            "alter table task_templates add column if not exists approval_status",
+            "alter table task_templates add column if not exists scope",
+            "alter table task_templates add column if not exists default_owner_user_id",
+            "alter table task_templates add column if not exists default_team",
+            "alter table task_templates add column if not exists checklist_items",
+            "alter table task_templates add column if not exists source_module",
+            "alter table task_templates add column if not exists template_version",
+            "alter table task_templates add column if not exists sla_minutes",
+            "alter table task_recurrences add column if not exists default_owner_user_id",
+            "task_templates_company_source_version_idx",
+        ] {
+            assert!(
+                template_migration.contains(expected),
+                "missing enterprise template migration {expected}"
+            );
+        }
+
+        for expected in [
+            "Tasks templates and recurrences enterprise workflow:",
+            "GET /api/tasks/templates",
+            "POST /api/tasks/templates",
+            "PATCH /api/tasks/templates/:id",
+            "DELETE /api/tasks/templates/:id",
+            "POST /api/tasks/templates/:id/create-task",
+            "GET /api/tasks/recurrences",
+            "POST /api/tasks/recurrences",
+            "PATCH /api/tasks/recurrences/:id",
+            "POST /api/tasks/recurrences/:id/pause",
+            "POST /api/tasks/recurrences/run-due",
+            "approved templates with name, scope, owner/team defaults, priority, SLA, checklist items, source module, and version",
+            "duplicate recurrence generations",
+            "disabled templates preserve historical task lineage",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing enterprise template route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn task_dependencies_block_completion_detect_cycles_and_document_routes() {
         let production_source = include_str!("tasks.rs")
             .split("mod tests")
@@ -17080,6 +24500,117 @@ mod tests {
         assert!(route_docs.contains("POST /api/tasks/:id/dependencies"));
         assert!(route_docs.contains("DELETE /api/tasks/:id/dependencies/:dependency_id"));
         assert!(route_docs.contains("docs/tasks-dependency-blocking.md"));
+    }
+
+    #[test]
+    fn task_dependency_blocker_workflow_tracks_resolution_and_explains_completion_blocks() {
+        let production_source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let task_id = Uuid::new_v4();
+        let dependency_id = Uuid::new_v4();
+        let blocker_id = Uuid::new_v4();
+        let owner_user_id = Uuid::new_v4();
+        let due_at = Utc::now();
+        let request = TaskDependencyRequest {
+            depends_on_task_id: Some(blocker_id),
+            blocks_entity_type: Some("tracking_update".to_string()),
+            blocks_entity_id: Some(Uuid::new_v4()),
+            dependency_kind: Some("blocks_completion".to_string()),
+            blocker_reason: Some("Missing in-transit tracking update".to_string()),
+            blocking_source: Some("tracking_update".to_string()),
+            unblock_criteria: Some("Carrier posts a current in-transit ping".to_string()),
+            owner_user_id: Some(owner_user_id),
+            due_at: Some(due_at),
+            resolution_notes: Some("Tracking ping received and verified".to_string()),
+        };
+
+        let evidence =
+            task_dependency_blocker_evidence(&request, Some(owner_user_id), "Acme Logistics")
+                .expect("blocker evidence");
+        assert_eq!(evidence["dependency_kind"], "blocks_completion");
+        assert_eq!(
+            evidence["blocker_reason"],
+            "Missing in-transit tracking update"
+        );
+        assert_eq!(evidence["blocking_source"], "tracking");
+        assert_eq!(
+            evidence["unblock_criteria"],
+            "Carrier posts a current in-transit ping"
+        );
+        assert_eq!(
+            evidence["resolution_notes"],
+            "Tracking ping received and verified"
+        );
+        assert_eq!(evidence["owner_user_id"], owner_user_id.to_string());
+        assert_eq!(evidence["company_name"], "Acme Logistics");
+
+        let invalid_request = TaskDependencyRequest {
+            blocker_reason: Some(" ".to_string()),
+            unblock_criteria: Some(" ".to_string()),
+            ..request
+        };
+        assert_eq!(
+            task_dependency_blocker_evidence(&invalid_request, None, "Acme Logistics"),
+            Err("invalid_task_dependency_reason")
+        );
+
+        let dependency = TaskDependencyRecord {
+            id: dependency_id,
+            company_name: "Acme Logistics".to_string(),
+            task_id,
+            depends_on_task_id: Some(blocker_id),
+            blocks_entity_type: Some("tracking_update".to_string()),
+            blocks_entity_id: Some(Uuid::new_v4()),
+            dependency_kind: "blocks_completion".to_string(),
+            active: true,
+            created_by_user_id: Some(owner_user_id),
+            resolved_by_user_id: None,
+            resolved_at: None,
+            created_at: due_at,
+            updated_at: due_at,
+        };
+        let message = task_dependency_completion_blocker_message(&[dependency]);
+        assert!(message.contains("Task cannot be completed until blockers are resolved."));
+        assert!(message.contains("tracking_update"));
+
+        for expected in [
+            "blocker_reason",
+            "blocking_source",
+            "unblock_criteria",
+            "owner_user_id",
+            "due_at",
+            "resolution_notes",
+            "task_dependency_blocker_evidence(",
+            "task_dependency_completion_blocker_message(",
+            "task_dependency_resolution_notes(",
+            "blocked_by_open_dependency",
+            "task_dependency_cycle",
+        ] {
+            assert!(
+                production_source.contains(expected),
+                "missing task blocker workflow source {expected}"
+            );
+        }
+
+        for expected in [
+            "Tasks dependency and blocker workflow:",
+            "source record states, missing documents, tracking updates, tender responses, billing holds, or approval steps",
+            "blocker reason, blocking source, unblock criteria, owner, due time, and resolution notes",
+            "GET /api/tasks/:id/dependencies",
+            "POST /api/tasks/:id/dependencies",
+            "DELETE /api/tasks/:id/dependencies/:dependency_id",
+            "blocked_by_open_dependency",
+            "task_dependency_cycle",
+            "Task cannot be completed until blockers are resolved.",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing task blocker workflow route doc {expected}"
+            );
+        }
     }
 
     #[test]
@@ -17350,6 +24881,125 @@ mod tests {
     }
 
     #[test]
+    fn task_notifications_and_mentions_enterprise_contract_covers_preferences_quiet_hours_redaction_and_routes(
+    ) {
+        let production_source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        let controls = TaskCompanyNotificationControlsRecord {
+            company_name: "Acme".to_string(),
+            assignments_enabled: true,
+            mentions_enabled: true,
+            due_soon_enabled: true,
+            overdue_enabled: true,
+            comments_enabled: true,
+            escalations_enabled: true,
+            queue_changes_enabled: false,
+            updated_at: Utc::now(),
+        };
+        let preferences = TaskNotificationPreferencesRecord {
+            id: Uuid::new_v4(),
+            company_name: "Acme".to_string(),
+            user_id: Uuid::new_v4(),
+            in_app_enabled: true,
+            email_enabled: true,
+            sms_enabled: false,
+            quiet_hours_start: Some("22:00".to_string()),
+            quiet_hours_end: Some("06:00".to_string()),
+            timezone: Some("America/New_York".to_string()),
+            kinds: vec![
+                "assignments".to_string(),
+                "watchers".to_string(),
+                "mentions".to_string(),
+                "due_soon".to_string(),
+                "overdue".to_string(),
+                "escalations".to_string(),
+            ],
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+
+        assert!(task_notification_allowed_kinds().contains(&"watchers"));
+        assert!(task_notification_allowed_kinds().contains(&"overdue"));
+        assert_eq!(
+            task_notification_scheduled_reminder_kinds(),
+            vec!["due_soon", "overdue", "escalations"]
+        );
+        assert!(task_notification_preference_allows(
+            &preferences,
+            &controls,
+            "watchers"
+        ));
+        assert!(task_notification_preference_allows(
+            &preferences,
+            &controls,
+            "mentions"
+        ));
+        assert!(!task_notification_preference_allows(
+            &preferences,
+            &controls,
+            "queue_changes"
+        ));
+        assert_eq!(
+            task_notification_channel_ready(&preferences),
+            vec!["in_app".to_string(), "email".to_string()]
+        );
+        assert!(task_notification_quiet_hours_active(
+            &preferences,
+            DateTime::parse_from_rfc3339("2026-06-15T03:30:00Z")
+                .expect("time")
+                .with_timezone(&Utc)
+        ));
+        assert_eq!(
+            task_redact_external_notification_text("email user@example.com token secret"),
+            "[redacted]"
+        );
+
+        for expected in [
+            "create_task_assignment_notification(",
+            "create_task_mention_notification(",
+            "create_task_escalation_notification(",
+            "generate_due_soon_task_notifications(",
+            "task_notification_scheduled_reminder_kinds(",
+            "task_notification_delivery_suppressed",
+            "task_notification_delivery_attempt",
+            "task_notification_duplicate_suppressed",
+            "task_external_notification_payload(",
+            "task_redact_external_notification_text(",
+            "task_mention_create",
+            "task_notification_preferences_update",
+        ] {
+            assert!(
+                production_source.contains(expected),
+                "missing enterprise notification source {expected}"
+            );
+        }
+
+        for expected in [
+            "Tasks notifications and mentions enterprise workflow:",
+            "GET /api/tasks/notification-preferences",
+            "PUT /api/tasks/notification-preferences",
+            "GET /api/tasks/notifications",
+            "PATCH /api/tasks/notifications/:id/read",
+            "PATCH /api/tasks/notifications/:id/unread",
+            "POST /api/tasks/notifications/run-due",
+            "GET /api/tasks/notifications/external-deliveries",
+            "in-app notifications, email notifications, watcher notifications, mentions, due-soon reminders, overdue reminders, escalation notices, and assignment notices",
+            "quiet hours",
+            "redacted payload",
+            "task_notification_delivery_suppressed",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing enterprise notification route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn task_external_notification_channels_queue_redacted_audited_delivery() {
         let production_source = include_str!("tasks.rs")
             .split("mod tests")
@@ -17568,6 +25218,87 @@ mod tests {
     }
 
     #[test]
+    fn task_calendar_view_groups_agenda_due_sla_appointments_and_business_hours() {
+        let production_source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+        let docs = include_str!("../../../docs/tasks-calendar-view.md");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "agenda_bucket",
+            "due_bucket",
+            "sla_window",
+            "business_calendar_key",
+            "calendar_timezone",
+            "task_calendar_due_bucket(",
+            "task_calendar_sla_window(",
+            "task_calendar_agenda_bucket(",
+            "task_calendar_entry_kind_for_task(",
+            "appointment",
+            "overdue",
+            "due_today",
+            "upcoming",
+            "business_hours",
+        ] {
+            assert!(
+                production_source.contains(expected),
+                "missing task calendar grouping source {expected}"
+            );
+        }
+
+        for expected in [
+            "calendar and agenda views",
+            "due today, overdue, upcoming, SLA windows, appointments, recurring tasks, and escalation deadlines",
+            "timezone safe",
+            "business-hours SLA rules",
+            "empty state",
+        ] {
+            assert!(
+                docs.contains(expected),
+                "missing task calendar grouping doc {expected}"
+            );
+            assert!(
+                route_docs.contains(expected),
+                "missing task calendar grouping route doc {expected}"
+            );
+        }
+
+        let now = DateTime::parse_from_rfc3339("2026-06-15T15:00:00Z")
+            .expect("now")
+            .with_timezone(&Utc);
+        assert_eq!(
+            task_calendar_due_bucket(now - Duration::minutes(1), now, "+00:00"),
+            "overdue"
+        );
+        assert_eq!(
+            task_calendar_due_bucket(now + Duration::hours(2), now, "+00:00"),
+            "due_today"
+        );
+        assert_eq!(
+            task_calendar_due_bucket(now + Duration::days(2), now, "+00:00"),
+            "upcoming"
+        );
+        assert_eq!(
+            task_calendar_entry_kind_for_task(Some("appointment_miss"), None, "Recover"),
+            "appointment"
+        );
+        assert_eq!(
+            task_calendar_sla_window("high", "due_date", now + Duration::hours(1), now),
+            "sla_risk"
+        );
+        assert_eq!(
+            task_calendar_sla_window("normal", "escalation", now + Duration::hours(3), now),
+            "escalation_deadline"
+        );
+        assert_eq!(
+            task_calendar_agenda_bucket("recurrence", now + Duration::days(30), now),
+            "upcoming"
+        );
+    }
+
+    #[test]
     fn task_attachments_store_metadata_validate_scan_download_remove_and_audit() {
         let production_source = include_str!("tasks.rs")
             .split("mod tests")
@@ -17653,6 +25384,115 @@ mod tests {
         assert!(route_docs.contains("DELETE /api/tasks/:id/attachments/:attachment_id"));
         assert!(route_docs.contains("backend/migrations/0045_task_attachments.sql"));
         assert!(route_docs.contains("docs/tasks-attachments.md"));
+    }
+
+    #[test]
+    fn task_attachments_and_evidence_contract_covers_links_state_safe_download_and_permissions() {
+        let production_source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let migration = include_str!("../../migrations/0368_task_attachments_evidence.sql");
+        let task_id = Uuid::new_v4();
+        let attachment = TaskAttachmentRecord {
+            id: Uuid::new_v4(),
+            company_name: "Acme".to_string(),
+            task_id,
+            file_name: "pod-photo.jpg".to_string(),
+            content_type: "image/jpeg".to_string(),
+            size_bytes: 1024,
+            storage_key: "tasks/acme/pod-photo.jpg".to_string(),
+            virus_scan_status: "clean".to_string(),
+            attachment_kind: "photo".to_string(),
+            source_record_kind: Some("document".to_string()),
+            source_record_id: Some(Uuid::new_v4()),
+            evidence_reference: Some("POD received at dock".to_string()),
+            document_state: "verified".to_string(),
+            safe_for_download: true,
+            uploaded_by_user_id: Some(Uuid::new_v4()),
+            removed_by_user_id: None,
+            created_at: Utc::now(),
+            removed_at: None,
+        };
+        assert!(task_attachment_safe_for_download(&attachment));
+        assert_eq!(
+            validate_task_attachment_kind("source-link").expect("kind"),
+            "source_link"
+        );
+        assert_eq!(
+            validate_task_attachment_document_state("unsafe").expect("state"),
+            "unsafe"
+        );
+        assert_eq!(
+            validate_task_attachment_evidence_reference(Some(" POD checked "))
+                .expect("evidence")
+                .as_deref(),
+            Some("POD checked")
+        );
+
+        let unsafe_attachment = TaskAttachmentRecord {
+            virus_scan_status: "infected".to_string(),
+            safe_for_download: false,
+            document_state: "unsafe".to_string(),
+            ..attachment
+        };
+        assert!(!task_attachment_safe_for_download(&unsafe_attachment));
+
+        for expected in [
+            "attachment_kind",
+            "source_record_kind",
+            "source_record_id",
+            "evidence_reference",
+            "document_state",
+            "safe_for_download",
+            "task_attachment_safe_for_download(",
+            "validate_task_attachment_kind(",
+            "validate_task_attachment_document_state(",
+            "validate_task_attachment_evidence_reference(",
+            "unsafe_task_attachment_download",
+            "task_attachment_uploaded",
+            "task_attachment_downloaded",
+            "task_attachment_removed",
+            "TaskPermission::Comment",
+            "TaskPermission::Read",
+        ] {
+            assert!(
+                production_source.contains(expected),
+                "missing task attachment evidence source {expected}"
+            );
+        }
+
+        for expected in [
+            "alter table task_attachments add column if not exists attachment_kind",
+            "alter table task_attachments add column if not exists source_record_kind",
+            "alter table task_attachments add column if not exists source_record_id",
+            "alter table task_attachments add column if not exists evidence_reference",
+            "alter table task_attachments add column if not exists document_state",
+            "alter table task_attachments add column if not exists safe_for_download",
+        ] {
+            assert!(
+                migration.contains(expected),
+                "missing attachment evidence migration {expected}"
+            );
+        }
+
+        for expected in [
+            "Tasks attachments and evidence:",
+            "GET /api/tasks/:id/attachments",
+            "POST /api/tasks/:id/attachments",
+            "GET /api/tasks/:id/attachments/:attachment_id/download",
+            "DELETE /api/tasks/:id/attachments/:attachment_id",
+            "documents, photos, files, source links, and evidence references",
+            "document state, source, uploaded by, upload time, and whether the file is safe to use before download or export",
+            "unsafe_task_attachment_download",
+            "cross-company attachment access",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing attachment evidence route doc {expected}"
+            );
+        }
     }
 
     #[test]
@@ -18126,6 +25966,126 @@ mod tests {
         assert!(route_docs.contains("POST /api/tasks/loadboard/:loadboard_event_id/retry"));
         assert!(route_docs.contains("backend/migrations/0050_task_loadboard_links.sql"));
         assert!(route_docs.contains("docs/tasks-loadboard-workflow.md"));
+    }
+
+    #[test]
+    fn task_cross_module_workflows_cover_all_sources_actions_permissions_routes_and_audit() {
+        let production_source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+        let docs = include_str!("../../../docs/tasks-cross-module-workflows.md");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "TaskCrossModuleWorkflowContract",
+            "task_cross_module_workflow_contracts(",
+            "task_cross_module_action_contracts(",
+            "task_cross_module_route_contracts(",
+            "task_cross_module_audit_operations(",
+            "task_cross_module_permission_for_source(",
+            "task_cross_module_permission_for_action(",
+            "request_tracking",
+            "resolve_missing_pod",
+            "review_tender",
+            "follow_up_with_carrier",
+            "clear_billing_hold",
+            "confirm_appointment",
+            "task_cross_module_workflow_action",
+        ] {
+            assert!(
+                production_source.contains(expected),
+                "missing task cross-module workflow source {expected}"
+            );
+        }
+
+        for source in [
+            "Loads",
+            "Tracking",
+            "Documents",
+            "EDI/Tenders",
+            "Load Boards",
+            "LTL Orders",
+            "Customers",
+            "Carriers",
+            "Shippers",
+            "Locations",
+            "Assets",
+            "Accounting",
+            "Command Center",
+        ] {
+            assert!(docs.contains(source), "missing task source doc {source}");
+            assert!(
+                route_docs.contains(source),
+                "missing task source route doc {source}"
+            );
+        }
+
+        for route in [
+            "POST /api/tasks",
+            "PATCH /api/tasks/:id",
+            "POST /api/tasks/documents/:document_id/tasks",
+            "POST /api/tasks/loads/:load_id/tasks",
+            "POST /api/tasks/accounting/:record_kind/:record_id/tasks",
+            "POST /api/tasks/tracking/:tracking_event_id/tasks",
+            "POST /api/tasks/loadboard/:loadboard_event_id/tasks",
+            "POST /api/dashboard/actions/create-task",
+            "POST /api/dashboard/actions/status",
+        ] {
+            assert!(docs.contains(route), "missing task route doc {route}");
+            assert!(
+                route_docs.contains(route),
+                "missing task route ledger {route}"
+            );
+        }
+
+        for required in [
+            "functional, permission-aware, and hidden when the action is not allowed",
+            "Create tasks from each supported source module",
+            "Complete tasks from each supported source module",
+            "task_create",
+            "task_update",
+            "task_document_task_created",
+            "task_load_task_created",
+            "task_accounting_task_created",
+            "task_tracking_task_created",
+            "task_loadboard_task_created",
+            "task_cross_module_workflow_action",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                docs.contains(required),
+                "missing task cross-module workflow doc {required}"
+            );
+            assert!(
+                route_docs.contains(required),
+                "missing task cross-module workflow route doc {required}"
+            );
+        }
+
+        let contracts = task_cross_module_workflow_contracts();
+        assert_eq!(contracts.len(), 13);
+        assert!(contracts
+            .iter()
+            .all(|contract| !contract.create_route.is_empty()));
+        assert!(contracts
+            .iter()
+            .all(|contract| !contract.complete_route.is_empty()));
+        assert!(contracts
+            .iter()
+            .all(|contract| !contract.permission.is_empty()));
+        assert!(task_cross_module_action_contracts()
+            .iter()
+            .all(|action| !action.button_permission.is_empty() && !action.route.is_empty()));
+        assert!(task_cross_module_audit_operations().contains(&"task_cross_module_workflow_action"));
+        assert_eq!(
+            task_cross_module_permission_for_source("assets"),
+            Some("search.assets")
+        );
+        assert_eq!(
+            task_cross_module_permission_for_action("clear_billing_hold"),
+            Some("search.accounting")
+        );
     }
 
     #[test]
@@ -18986,6 +26946,138 @@ mod tests {
     }
 
     #[test]
+    fn task_audit_retention_archival_legal_hold_contract_routes_and_audit() {
+        let source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let retention = include_str!("../../../docs/tasks-retention-policy.md");
+        let archival = include_str!("../../../docs/tasks-archival-policy.md");
+
+        for expected in [
+            ".route(\"/retention-policy\", get(get_task_retention_policy))",
+            "\"/:id/legal-hold\"",
+            "\"/:id/archive\"",
+            "\"/:id/restore\"",
+            "\"/:id/delete-attempt\"",
+            "async fn get_task_retention_policy(",
+            "async fn put_task_legal_hold(",
+            "async fn archive_task(",
+            "async fn restore_task(",
+            "async fn record_task_delete_attempt(",
+            "struct TaskRetentionPolicyResponse",
+            "struct TaskLegalHoldRequest",
+            "struct TaskArchiveRequest",
+            "struct TaskRestoreRequest",
+            "struct TaskDeleteAttemptRequest",
+            "task_retention_policy_response()",
+            "task_legal_hold_audit_event(",
+            "task_delete_attempt_audit_event(",
+            "task_retention_policy_read",
+            "task_legal_hold_applied",
+            "task_legal_hold_released",
+            "task_archive",
+            "task_restore",
+            "task_delete_denied",
+            "task_delete_approved_cleanup",
+            "TaskPermission::Retention",
+            "TaskPermission::LegalHold",
+            "task_legal_hold_reason_required",
+            "task_archive_reason_required",
+            "task_restore_reason_required",
+            "task_delete_attempt_reason_required",
+            "task_hard_delete_not_allowed",
+            "task_legal_hold_blocks_delete",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing task audit retention source contract {expected}"
+            );
+        }
+
+        let retention_response = task_retention_policy_response();
+        assert_eq!(retention_response.contract_version, TASK_CONTRACT_VERSION);
+        assert!(retention_response.hard_delete_allowed_by_operator.is_none());
+        assert!(retention_response
+            .audited_operations
+            .contains(&"task_delete_denied"));
+        assert!(retention_response
+            .legal_hold_classes
+            .contains(&"regulatory_retention_hold"));
+
+        let task = test_task_record(Uuid::from_u128(149));
+        let actor = user(vec!["tasks.legal_hold"]);
+        let hold_event = task_legal_hold_audit_event(
+            &actor,
+            "PUT /api/tasks/:id/legal-hold",
+            "task_legal_hold_applied",
+            &task,
+            "customer dispute",
+            "legal_hold",
+            Some("task-149-hold"),
+        );
+        assert_eq!(hold_event.operation, "task_legal_hold_applied");
+        assert_eq!(hold_event.filters["hold_class"], "legal_hold");
+        assert_eq!(hold_event.filters["reason"], "customer dispute");
+
+        let delete_event = task_delete_attempt_audit_event(
+            &actor,
+            "POST /api/tasks/:id/delete-attempt",
+            "task_delete_denied",
+            &task,
+            "operator requested hard delete",
+            true,
+            Some("task-149-delete"),
+        );
+        assert_eq!(delete_event.operation, "task_delete_denied");
+        assert_eq!(delete_event.filters["legal_hold_active"], true);
+        assert_eq!(delete_event.filters["hard_delete_allowed"], false);
+
+        for expected in [
+            "Tasks audit, retention, archival, and legal hold:",
+            "GET /api/tasks/retention-policy",
+            "PUT /api/tasks/:id/legal-hold",
+            "POST /api/tasks/:id/archive",
+            "POST /api/tasks/:id/restore",
+            "POST /api/tasks/:id/delete-attempt",
+            "task_retention_policy_read",
+            "task_legal_hold_applied",
+            "task_legal_hold_released",
+            "task_archive",
+            "task_restore",
+            "task_delete_denied",
+            "task_delete_approved_cleanup",
+            "No DELETE /api/tasks/:id",
+            "legal hold",
+            "retention",
+            "archive_scope",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing task audit retention route doc {expected}"
+            );
+        }
+
+        for expected in [
+            "GET /api/tasks/retention-policy",
+            "PUT /api/tasks/:id/legal-hold",
+            "POST /api/tasks/:id/archive",
+            "POST /api/tasks/:id/restore",
+            "POST /api/tasks/:id/delete-attempt",
+            "task_legal_hold_applied",
+            "task_legal_hold_released",
+            "task_delete_denied",
+        ] {
+            assert!(
+                retention.contains(expected) || archival.contains(expected),
+                "missing task audit retention policy doc {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn task_supervisor_review_queue_documents_review_types_actions_outcomes_and_routes() {
         let review = include_str!("../../../docs/tasks-supervisor-review-queue.md");
         let route_docs = include_str!("../../../apiroutes.md");
@@ -19010,9 +27102,11 @@ mod tests {
             "tasks.admin",
             "task_review_approved",
             "task_review_rejected",
-            "task_review_deferred",
-            "task_review_escalated",
-            "No new backend route",
+            "task_review_changes_requested",
+            "task_review_reassigned",
+            "task_review_resolved",
+            "GET /api/tasks/review-queue",
+            "POST /api/tasks/:id/review-decisions",
             "No new STLoads route and no STLoads mutation",
             "STLoads remains the loadboard of record",
             "GET /api/tasks",
@@ -19032,7 +27126,8 @@ mod tests {
         for expected in [
             "Tasks supervisor review queue:",
             "docs/tasks-supervisor-review-queue.md",
-            "No new backend route",
+            "GET /api/tasks/review-queue",
+            "POST /api/tasks/:id/review-decisions",
             "No new STLoads route and no STLoads mutation",
             "GET /api/tasks?view=supervisor_review",
             "GET /api/tasks/:id/activity",
@@ -19042,6 +27137,132 @@ mod tests {
             assert!(
                 route_docs.contains(expected),
                 "missing task supervisor review route documentation {expected}"
+            );
+        }
+    }
+
+    fn test_task_record(id: Uuid) -> TaskRecord {
+        TaskRecord {
+            id,
+            company_name: "Saber".to_string(),
+            entity_type: "load".to_string(),
+            entity_id: Some(Uuid::from_u128(145)),
+            title: "Review blocked critical workflow".to_string(),
+            status: "blocked".to_string(),
+            task_type: "claim_osd_follow_up".to_string(),
+            queue: Some("supervisor_review".to_string()),
+            assigned_user_id: None,
+            due_at: None,
+            created_at: Utc.with_ymd_and_hms(2026, 6, 15, 12, 0, 0).unwrap(),
+            updated_at: Utc.with_ymd_and_hms(2026, 6, 15, 12, 5, 0).unwrap(),
+        }
+    }
+
+    #[test]
+    fn task_supervisor_review_queue_routes_decisions_sorting_permissions_and_audit_contract() {
+        let source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production task source");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            ".route(\"/review-queue\", get(list_task_supervisor_review_queue))",
+            "\"/:id/review-decisions\"",
+            "get(list_task_supervisor_review_decisions).post(create_task_supervisor_review_decision)",
+            "struct TaskSupervisorReviewQueueResponse",
+            "struct TaskSupervisorReviewDecisionRequest",
+            "task_supervisor_review_queue_sort_token",
+            "task_supervisor_review_decision_token",
+            "task_supervisor_review_permission_for_decision",
+            "task_supervisor_review_audit_event",
+            "task_review_approved",
+            "task_review_rejected",
+            "task_review_changes_requested",
+            "task_review_reassigned",
+            "task_review_resolved",
+            "task_supervisor_review_reason_required",
+            "invalid_task_supervisor_review_decision",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing supervisor review source contract {expected}"
+            );
+        }
+
+        for sort in [
+            "urgency",
+            "sla_risk",
+            "customer_priority",
+            "owner",
+            "source_module",
+        ] {
+            assert_eq!(
+                task_supervisor_review_queue_sort_token(Some(sort)),
+                Some(sort)
+            );
+        }
+        assert!(task_supervisor_review_queue_sort_token(Some("unsafe")).is_none());
+
+        for (raw, expected, permission, operation) in [
+            (
+                "approve",
+                TaskSupervisorReviewDecision::Approve,
+                TaskPermission::Review,
+                "task_review_approved",
+            ),
+            (
+                "reject",
+                TaskSupervisorReviewDecision::Reject,
+                TaskPermission::Review,
+                "task_review_rejected",
+            ),
+            (
+                "request changes",
+                TaskSupervisorReviewDecision::RequestChanges,
+                TaskPermission::Review,
+                "task_review_changes_requested",
+            ),
+            (
+                "reassign",
+                TaskSupervisorReviewDecision::Reassign,
+                TaskPermission::Assign,
+                "task_review_reassigned",
+            ),
+            (
+                "resolve",
+                TaskSupervisorReviewDecision::Resolve,
+                TaskPermission::Update,
+                "task_review_resolved",
+            ),
+        ] {
+            let decision = task_supervisor_review_decision_token(raw).expect(raw);
+            assert_eq!(decision, expected);
+            assert_eq!(
+                task_supervisor_review_permission_for_decision(decision),
+                permission
+            );
+            assert_eq!(task_supervisor_review_audit_operation(decision), operation);
+        }
+
+        for required in [
+            "Tasks supervisor review queue",
+            "GET /api/tasks/review-queue",
+            "GET /api/tasks/:id/review-decisions",
+            "POST /api/tasks/:id/review-decisions",
+            "approve, reject, request changes, reassign, and resolve",
+            "urgency, SLA risk, customer priority, owner, and source module",
+            "task_review_approved",
+            "task_review_rejected",
+            "task_review_changes_requested",
+            "task_review_reassigned",
+            "task_review_resolved",
+            "task_supervisor_review_reason_required",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing supervisor review route doc {required}"
             );
         }
     }
@@ -19603,6 +27824,14 @@ mod tests {
             source: Some("stloads".to_string()),
             related_type: Some("load".to_string()),
             related: Some("SBR-1001".to_string()),
+            team: Some("dispatch floor".to_string()),
+            customer: Some("Acme".to_string()),
+            carrier: Some("Roadrunner".to_string()),
+            blocker: Some("blocked".to_string()),
+            watcher: Some("supervisor@saber.test".to_string()),
+            created: Some("this_week".to_string()),
+            created_from: Some("2026-06-01T00:00:00Z".to_string()),
+            created_to: Some("2026-06-15T23:59:59Z".to_string()),
             sla: Some("stale".to_string()),
             escalation: Some("escalated".to_string()),
             sort: Some("priority_desc".to_string()),
@@ -19616,12 +27845,25 @@ mod tests {
         assert_eq!(spec.status.as_deref(), Some("in_progress"));
         assert_eq!(spec.priority.as_deref(), Some("high"));
         assert_eq!(spec.owner_pattern.as_deref(), Some("%ops@saber.test%"));
+        assert!(!spec.owner_current_user);
+        assert!(!spec.owner_unassigned);
         assert_eq!(spec.queue_pattern.as_deref(), Some("%dispatch%"));
         assert_eq!(spec.due.as_deref(), Some("due_soon"));
         assert_eq!(spec.task_type.as_deref(), Some("carrier_call"));
         assert_eq!(spec.source_pattern.as_deref(), Some("%stloads%"));
         assert_eq!(spec.related_type_pattern.as_deref(), Some("%load%"));
         assert_eq!(spec.related_pattern.as_deref(), Some("%SBR-1001%"));
+        assert_eq!(spec.team_pattern.as_deref(), Some("%dispatch floor%"));
+        assert_eq!(spec.customer_pattern.as_deref(), Some("%Acme%"));
+        assert_eq!(spec.carrier_pattern.as_deref(), Some("%Roadrunner%"));
+        assert_eq!(spec.blocker, Some("blocked"));
+        assert_eq!(
+            spec.watcher_pattern.as_deref(),
+            Some("%supervisor@saber.test%")
+        );
+        assert_eq!(spec.created, Some("this_week"));
+        assert!(spec.created_from.is_some());
+        assert!(spec.created_to.is_some());
         assert_eq!(spec.sla.as_deref(), Some("stale"));
         assert_eq!(spec.escalation.as_deref(), Some("escalated"));
         assert_eq!(spec.sort, "priority_desc");
@@ -19673,6 +27915,220 @@ mod tests {
             .unwrap_err(),
             "invalid_task_archive_scope"
         );
+
+        let my_tasks = normalize_task_list_query(TaskListQuery {
+            owner: Some("me".to_string()),
+            ..TaskListQuery::default()
+        })
+        .expect("my tasks owner filter");
+        assert!(my_tasks.owner_current_user);
+        assert!(!my_tasks.owner_unassigned);
+        assert!(my_tasks.owner_pattern.is_none());
+
+        let unassigned = normalize_task_list_query(TaskListQuery {
+            owner: Some("unassigned".to_string()),
+            ..TaskListQuery::default()
+        })
+        .expect("unassigned owner filter");
+        assert!(unassigned.owner_unassigned);
+        assert!(!unassigned.owner_current_user);
+        assert!(unassigned.owner_pattern.is_none());
+    }
+
+    #[test]
+    fn tasks_v1_production_surface_defines_required_route_backed_queues() {
+        let queues = task_v1_queue_definitions();
+        let queue_ids = queues
+            .iter()
+            .map(|queue| queue.id)
+            .collect::<Vec<&'static str>>();
+        assert_eq!(
+            queue_ids,
+            vec![
+                "my_tasks",
+                "team_queue",
+                "due_soon",
+                "overdue",
+                "blocked",
+                "unassigned",
+                "escalated",
+                "completed",
+                "archived",
+            ]
+        );
+
+        for queue in &queues {
+            assert!(
+                queue.api_route.starts_with("GET /api/tasks?"),
+                "queue {} is not backed by the task list API",
+                queue.id
+            );
+            assert!(
+                queue.browser_route.starts_with("/tasks?"),
+                "queue {} is not backed by the Tasks browser route",
+                queue.id
+            );
+            assert!(!queue.empty_title.is_empty());
+            assert!(!queue.empty_action.is_empty());
+        }
+
+        let response = serde_json::to_value(TaskQueueSummaryResponse {
+            contract_version: TASK_CONTRACT_VERSION,
+            queues: queues
+                .iter()
+                .map(|definition| TaskQueueSummaryRow {
+                    id: definition.id,
+                    label: definition.label,
+                    description: definition.description,
+                    api_route: definition.api_route,
+                    browser_route: definition.browser_route,
+                    empty_title: definition.empty_title,
+                    empty_action: definition.empty_action,
+                    count: 0,
+                })
+                .collect(),
+        })
+        .expect("serialize task queue summary");
+        assert_eq!(response["contract_version"], "tasks.v1");
+        assert_eq!(response["queues"].as_array().expect("queues").len(), 9);
+
+        let source = include_str!("tasks.rs")
+            .split("mod tests")
+            .next()
+            .expect("production source");
+        for expected in [
+            ".route(\"/queues\", get(get_task_queues))",
+            "async fn get_task_queues",
+            "required_task_company_scope(&user)",
+            "TaskRateLimitBucket::Read",
+            "tasks.company_name = $1",
+            "task_queue_summary_failed",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing Tasks v1 production surface source {expected}"
+            );
+        }
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        for expected in [
+            "GET /api/tasks/queues",
+            "Tasks v1 production surface",
+            "My Tasks",
+            "Team Queue",
+            "Due Soon",
+            "Overdue",
+            "Blocked",
+            "Unassigned",
+            "Escalated",
+            "Completed",
+            "Archived",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing Tasks v1 production route documentation {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn task_lifecycle_state_machine_covers_v1_states_guards_and_route_docs() {
+        assert_eq!(
+            task_lifecycle_statuses(),
+            vec![
+                "open",
+                "assigned",
+                "in_progress",
+                "waiting",
+                "blocked",
+                "escalated",
+                "completed",
+                "canceled",
+                "archived",
+            ]
+        );
+
+        for (raw, expected) in [
+            ("assign", Some("assigned")),
+            ("started", Some("in_progress")),
+            ("paused", Some("waiting")),
+            ("cancelled", Some("canceled")),
+            ("closed", Some("archived")),
+        ] {
+            assert_eq!(task_status_token(raw), expected, "alias {raw}");
+        }
+
+        for (from, to, expected) in [
+            ("open", "assigned", true),
+            ("assigned", "in_progress", true),
+            ("in_progress", "waiting", true),
+            ("waiting", "in_progress", true),
+            ("waiting", "blocked", true),
+            ("blocked", "in_progress", true),
+            ("blocked", "completed", false),
+            ("blocked", "archived", false),
+            ("in_progress", "escalated", true),
+            ("escalated", "completed", true),
+            ("completed", "archived", true),
+            ("canceled", "archived", true),
+            ("archived", "open", false),
+        ] {
+            assert_eq!(
+                task_status_transition_allowed(from, to),
+                expected,
+                "{from} -> {to}"
+            );
+        }
+
+        assert_eq!(
+            task_blocked_completion_guard("blocked", Some("Carrier replied and blocker cleared")),
+            Ok(())
+        );
+        assert_eq!(
+            task_blocked_completion_guard("blocked", None),
+            Err("task_blocked_completion_reason_required")
+        );
+        assert_eq!(task_blocked_completion_guard("open", None), Ok(()));
+
+        let transition = task_lifecycle_transition_evidence(
+            TaskLifecycleAction::Complete,
+            "in_progress",
+            "completed",
+            Some("POD received"),
+            Some("load"),
+            Some(Uuid::from_u128(42)),
+            "idem-123",
+            "ops@saber.test",
+            "Saber",
+        )
+        .expect("complete transition evidence");
+        assert_eq!(transition["actor"], "ops@saber.test");
+        assert_eq!(transition["company"], "Saber");
+        assert_eq!(transition["from_status"], "in_progress");
+        assert_eq!(transition["to_status"], "completed");
+        assert_eq!(transition["reason"], "POD received");
+        assert_eq!(transition["source_record_kind"], "load");
+        assert_eq!(transition["idempotency_key"], "idem-123");
+        assert!(transition["timestamp"]
+            .as_str()
+            .expect("timestamp")
+            .ends_with('Z'));
+
+        let docs = include_str!("../../../apiroutes.md");
+        for required in [
+            "Tasks lifecycle state machine",
+            "open, assigned, in progress, waiting, blocked, escalated, completed, canceled, and archived",
+            "task_blocked_completion_reason_required",
+            "invalid_task_status_transition",
+            "stale_task_update_conflict",
+            "task_idempotency_required",
+            "PATCH /api/tasks/:id",
+        ] {
+            assert!(
+                docs.contains(required),
+                "missing task lifecycle route doc {required}"
+            );
+        }
     }
 
     #[test]
@@ -19690,8 +28146,8 @@ mod tests {
             "task_archive_scope_requires_permission",
             "TaskPermission::Archive",
             "invalid_task_archive_scope",
-            "tasks.status not in ('completed', 'cancelled', 'closed', 'done')",
-            "tasks.status in ('completed', 'cancelled', 'closed', 'done')",
+            "tasks.status not in ('completed', 'canceled', 'cancelled', 'archived', 'closed', 'done')",
+            "tasks.status in ('completed', 'canceled', 'cancelled', 'archived', 'closed', 'done')",
         ] {
             assert!(
                 production_source.contains(expected),

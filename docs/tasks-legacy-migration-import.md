@@ -9,6 +9,7 @@ This task adds no runtime route. No new backend route is introduced beyond the e
 Covered routes:
 
 - `POST /api/tasks/import/validate`
+- `POST /api/tasks/import`
 - `POST /api/tasks`
 - `GET /api/tasks`
 - `GET /api/tasks/:id`
@@ -19,7 +20,8 @@ Covered routes:
 Route behavior:
 
 - `POST /api/tasks/import/validate` remains validation_only and returns row-level errors with `created_count: 0`.
-- `POST /api/tasks` is the approved single-task creation route for any later explicit import-create workflow.
+- `POST /api/tasks/import` executes an approved all-or-none API import only after validation, duplicate detection, tenant-scope checks, lineage, rollback, audit, CSRF, and `idempotency-key` checks pass.
+- `POST /api/tasks` remains the approved single-task creation route outside batch import.
 - `GET /api/tasks` and `GET /api/dashboard/tasks` verify imported rows through the task list surfaces.
 - `GET /api/tasks/:id/activity` verifies audit and migration evidence for imported rows.
 
@@ -92,7 +94,9 @@ Every migration run starts with a dry run against `POST /api/tasks/import/valida
 - maximum row count and payload size
 - tenant scope
 
-Invalid rows return row-level errors with row number, field, code, and operator-safe message. The validator must report accepted row count, rejected row count, error count, and `created_count: 0`.
+Invalid rows return row-level errors with row number, field, code, and operator-safe message. The validator must report accepted row count, rejected row count, duplicate count, error count, and `created_count: 0`.
+
+Execution requests must include `migration_run_id`, `source_file`, `source_hash`, and `rollback_plan`. Missing rollback evidence returns `task_import_rollback_plan_required`, unsupported source files return `task_import_source_format_unsupported`, duplicate rows return `task_import_duplicate_row`, active duplicate tasks return `task_import_duplicate_active_task`, cross-company source rows return `task_import_cross_company_row`, cross-company related entities return `task_import_related_entity_cross_company`, and cross-company or missing owners return `task_import_owner_not_found_or_cross_company`. Every row error must preserve the row number and plain-English message.
 
 There must be no unsafe partial imports. A migration batch cannot create any task until every row in the batch passes validation or the batch is explicitly split into approved smaller batches with their own dry-run evidence. Failed validation must not create tasks, comments, notifications, external events, STLoads records, or hidden staging mutations.
 
@@ -118,7 +122,7 @@ Every dry run and import execution must write audit evidence with:
 - result
 - correlation id
 
-Validation uses operation `task_import_validate`. Approved execution uses a separately reviewed operation such as `task_legacy_import_execute` only after the import-create workflow exists and is documented. Audit payloads must redact credentials, tokens, raw provider payloads, financial values, restricted notes, and unredacted comment bodies.
+Validation uses operation `task_import_validate`. Approved execution uses operation `task_legacy_import_execute` on route `POST /api/tasks/import`. Audit payloads must include `migration_run_id`, `source_file`, `source_hash`, actor, company, created task ids, rollback plan presence, and correlation id, while redacting credentials, tokens, raw provider payloads, financial values, restricted notes, and unredacted comment bodies.
 
 ## Rollback and correction procedures
 
@@ -134,6 +138,7 @@ Rollback and correction procedures are required before production import:
 - If comments were imported incorrectly, append corrective comments or mark the batch for compliance review before deletion.
 - If a related entity mapping is wrong, stop the batch, correct the mapping file, rerun validation, and preserve both failed and corrected run evidence.
 - If tenant scope is wrong, block production release, isolate the affected rows, and run incident response before any further import.
+- If `task_import_execute_failed` or `task_import_audit_failed` occurs, stop the batch, preserve the source hash and correlation id, rerun validation, and reconcile by `migration_run_id` before retrying.
 
 Hard deletion of imported task rows requires separate compliance approval, verified backup, and a documented cleanup migration or job. Import rollback must never delete or mutate STLoads board records.
 

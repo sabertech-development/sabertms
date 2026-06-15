@@ -4,12 +4,15 @@ Tasks supervisor review queue defines the v1 governance contract for tasks that 
 
 ## Route impact
 
-This policy adds no runtime route. No new backend route is introduced for v1 supervisor review; the queue is a filtered task workflow view over existing task records, escalation history, merge/link workflow, activity history, and export evidence.
+Supervisor review uses task-owned runtime routes. `GET /api/tasks/review-queue` returns the company-scoped review queue, and `GET /api/tasks/:id/review-decisions` plus `POST /api/tasks/:id/review-decisions` expose review decision history and mutation.
 
 Covered routes:
 
 - `GET /api/tasks`
 - `GET /api/tasks?view=supervisor_review`
+- `GET /api/tasks/review-queue`
+- `GET /api/tasks/:id/review-decisions`
+- `POST /api/tasks/:id/review-decisions`
 - `GET /api/tasks?priority=critical&status=blocked`
 - `GET /api/tasks?escalation=escalated`
 - `GET /api/tasks/:id`
@@ -55,7 +58,7 @@ Required permissions:
 | archive after review | `tasks.archive` or `tasks.admin` |
 | export review queue evidence | `tasks.export` or `tasks.admin` |
 
-Read-only users may view only permitted task rows and must not see review controls. Dispatchers may see tasks assigned to them, but supervisor approval actions must remain disabled unless their role includes the required permission and review authority.
+Read-only users may view only permitted task rows and must not see review controls. Dispatchers may see tasks assigned to them, but supervisor approval actions must remain disabled unless their role includes the required permission and review authority. Review mutations require the Tasks CSRF header, idempotency key, company scope, stale-update guard, and route-owned audit.
 
 ## Outcomes and audit
 
@@ -65,21 +68,17 @@ Stable review outcomes:
 
 - `approved`
 - `rejected`
-- `deferred`
-- `escalated`
-- `merged`
-- `assigned`
-- `archived`
+- `changes_requested`
+- `reassigned`
+- `resolved`
 
 Required audit operation names:
 
 - `task_review_approved`
 - `task_review_rejected`
-- `task_review_deferred`
-- `task_review_escalated`
-- `task_review_merged`
-- `task_review_assigned`
-- `task_review_archived`
+- `task_review_changes_requested`
+- `task_review_reassigned`
+- `task_review_resolved`
 
 Each audit event records task id, company, reviewer, reviewer role, timestamp, route, operation, review category, review outcome, reason, before state, after state, related entity reference, correlation id, and redacted values. Reasons are required for rejected, deferred, escalated, merged, archived, or reassigned outcomes.
 

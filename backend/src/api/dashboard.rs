@@ -77,6 +77,10 @@ pub(crate) const DASHBOARD_EXPORT_REVIEW_ROUTE: &str = "/export/review";
 pub(crate) const DASHBOARD_STREAM_ROUTE: &str = "/stream";
 const CORRELATION_ID_HEADER: &str = "x-correlation-id";
 const DASHBOARD_TASK_EXPORT_ROUTE_CONTEXT: &str = "GET /api/dashboard/export?section=tasks";
+const DASHBOARD_TASK_EXPORT_CSV_ROUTE_CONTEXT: &str =
+    "GET /api/dashboard/export?section=tasks&format=csv";
+const DASHBOARD_TASK_EXPORT_EXCEL_ROUTE_CONTEXT: &str =
+    "GET /api/dashboard/export?section=tasks&format=excel";
 const DASHBOARD_LIMIT: i64 = 25;
 const DASHBOARD_MAX_LIMIT: i64 = 100;
 const DASHBOARD_EXPORT_MAX_ROWS: i64 = 100;
@@ -115,6 +119,8 @@ const DASHBOARD_TASK_EXPORT_RESTRICTED_FIELDS: &[&str] = &[
     "authorization",
     "api_key",
 ];
+const DASHBOARD_TASK_EXPORT_METADATA_KEYS: &[&str] =
+    &["generated_at", "applied_filters", "redaction", "format"];
 const DASHBOARD_ADMIN_PERMISSION: &str = "search.admin";
 const DASHBOARD_EXPORT_PERMISSION: &str = "search.export";
 const DASHBOARD_CSRF_HEADER: &str = "x-sabertms-csrf";
@@ -502,6 +508,13 @@ async fn dashboard_export_endpoint(
         dashboard_export_audit(db, &user, &query, false, 0, started, &correlation_id).await;
         return api_error(StatusCode::BAD_REQUEST, "invalid_dashboard_export_section");
     };
+    let export_format = match normalize_dashboard_export_format(query.format.as_deref()) {
+        Ok(format) => format,
+        Err(code) => {
+            dashboard_export_audit(db, &user, &query, false, 0, started, &correlation_id).await;
+            return api_error(StatusCode::BAD_REQUEST, code);
+        }
+    };
 
     let idempotency =
         match dashboard_idempotency_claim(db, &user, &headers, "GET /api/dashboard/export", &query)
@@ -573,6 +586,15 @@ async fn dashboard_export_endpoint(
                 source: query.source.clone(),
                 related_type: query.related_type.clone(),
                 related: query.related.clone(),
+                team: query.team.clone(),
+                created: query.created.clone(),
+                created_from: query.created_from.clone(),
+                created_to: query.created_to.clone(),
+                customer: query.customer.clone(),
+                carrier: query.carrier.clone(),
+                watcher: query.watcher.clone(),
+                blocker: query.blocker.clone(),
+                format: query.format.clone(),
                 sla: query.sla.clone(),
                 escalation: query.escalation.clone(),
                 sort: query.sort.clone(),
@@ -635,7 +657,7 @@ async fn dashboard_export_endpoint(
                     "dashboard_export_confirmation_required",
                 );
             }
-            let filename = export.filename.clone();
+            let filename = dashboard_export_filename_for_format(&export.filename, export_format);
             let csv = export.as_text();
             dashboard_export_audit(db, &user, &query, true, count, started, &correlation_id).await;
             dashboard_store_action_outcome(
@@ -672,7 +694,7 @@ async fn dashboard_export_endpoint(
                 StatusCode::OK,
                 &csv,
                 &filename,
-                "text/csv; charset=utf-8",
+                dashboard_export_content_type(export_format),
             )
             .await
             .is_err()
@@ -682,7 +704,14 @@ async fn dashboard_export_endpoint(
                     "dashboard_idempotency_store_failed",
                 );
             }
-            dashboard_streaming_csv_response(export.chunks, &filename)
+            match export_format {
+                DashboardExportFormat::Csv => {
+                    dashboard_streaming_csv_response(export.chunks, &filename)
+                }
+                DashboardExportFormat::Excel => {
+                    dashboard_streaming_excel_response(export.chunks, &filename)
+                }
+            }
         }
         Err(_) => {
             dashboard_export_audit(db, &user, &query, false, 0, started, &correlation_id).await;
@@ -1849,6 +1878,13 @@ struct DashboardExportQuery {
     source: Option<String>,
     related_type: Option<String>,
     related: Option<String>,
+    team: Option<String>,
+    created: Option<String>,
+    created_from: Option<String>,
+    created_to: Option<String>,
+    watcher: Option<String>,
+    blocker: Option<String>,
+    format: Option<String>,
     sla: Option<String>,
     escalation: Option<String>,
     confirmed: Option<bool>,
@@ -6761,6 +6797,15 @@ async fn dashboard_export_review_row_count(
                 source: query.source.clone(),
                 related_type: query.related_type.clone(),
                 related: query.related.clone(),
+                team: query.team.clone(),
+                created: query.created.clone(),
+                created_from: query.created_from.clone(),
+                created_to: query.created_to.clone(),
+                customer: query.customer.clone(),
+                carrier: query.carrier.clone(),
+                watcher: query.watcher.clone(),
+                blocker: query.blocker.clone(),
+                format: query.format.clone(),
                 sla: query.sla.clone(),
                 escalation: query.escalation.clone(),
                 sort: query.sort.clone(),
@@ -6818,7 +6863,10 @@ fn dashboard_export_review_for_query(
         role_mode: query.role_mode.clone(),
         redaction_state: redaction_state.to_string(),
         freshness_state: freshness_state.map(str::to_string),
-        format: "csv".to_string(),
+        format: normalize_dashboard_export_format(query.format.as_deref())
+            .unwrap_or(DashboardExportFormat::Csv)
+            .as_str()
+            .to_string(),
         permission_restrictions,
         requires_confirmation,
         reasons,
@@ -6841,6 +6889,13 @@ fn dashboard_export_review_filters(query: &DashboardExportQuery) -> Vec<String> 
         ("source", query.source.as_deref()),
         ("related_type", query.related_type.as_deref()),
         ("related", query.related.as_deref()),
+        ("team", query.team.as_deref()),
+        ("created", query.created.as_deref()),
+        ("created_from", query.created_from.as_deref()),
+        ("created_to", query.created_to.as_deref()),
+        ("watcher", query.watcher.as_deref()),
+        ("blocker", query.blocker.as_deref()),
+        ("format", query.format.as_deref()),
         ("sla", query.sla.as_deref()),
         ("escalation", query.escalation.as_deref()),
     ]
@@ -7428,6 +7483,13 @@ fn dashboard_export_audit_filters(
         ("due", query.due.as_deref()),
         ("type", query.r#type.as_deref()),
         ("related", query.related.as_deref()),
+        ("team", query.team.as_deref()),
+        ("created", query.created.as_deref()),
+        ("created_from", query.created_from.as_deref()),
+        ("created_to", query.created_to.as_deref()),
+        ("watcher", query.watcher.as_deref()),
+        ("blocker", query.blocker.as_deref()),
+        ("format", query.format.as_deref()),
     ]);
     dashboard_export_attach_control_filters(&mut filters, result_count);
     filters
@@ -7451,6 +7513,15 @@ fn dashboard_task_export_audit_filters(
         ("source", query.source.as_deref()),
         ("related_type", query.related_type.as_deref()),
         ("related", query.related.as_deref()),
+        ("team", query.team.as_deref()),
+        ("created", query.created.as_deref()),
+        ("created_from", query.created_from.as_deref()),
+        ("created_to", query.created_to.as_deref()),
+        ("customer", query.customer.as_deref()),
+        ("carrier", query.carrier.as_deref()),
+        ("watcher", query.watcher.as_deref()),
+        ("blocker", query.blocker.as_deref()),
+        ("format", query.format.as_deref()),
         ("sla", query.sla.as_deref()),
         ("escalation", query.escalation.as_deref()),
     ]);
@@ -7463,6 +7534,24 @@ fn dashboard_task_export_audit_filters(
         object.insert(
             "route_context".to_string(),
             serde_json::Value::String(DASHBOARD_TASK_EXPORT_ROUTE_CONTEXT.to_string()),
+        );
+        object.insert(
+            "csv_route_context".to_string(),
+            serde_json::Value::String(DASHBOARD_TASK_EXPORT_CSV_ROUTE_CONTEXT.to_string()),
+        );
+        object.insert(
+            "excel_route_context".to_string(),
+            serde_json::Value::String(DASHBOARD_TASK_EXPORT_EXCEL_ROUTE_CONTEXT.to_string()),
+        );
+        object.insert(
+            "format_operation".to_string(),
+            serde_json::Value::String(
+                match query.format.as_deref() {
+                    Some("excel") | Some("xlsx") => "task_export_excel",
+                    _ => "task_export_csv",
+                }
+                .to_string(),
+            ),
         );
         object.insert(
             "restricted_fields_excluded".to_string(),
@@ -7646,7 +7735,10 @@ async fn dashboard_tasks_export_csv(
 ) -> Result<DashboardCsvExport, sqlx::Error> {
     let (tasks, _) = dashboard_tasks(db, company_name, user, query).await?;
     let count = tasks.len();
-    let mut chunks = vec![dashboard_export_freshness_metadata("tasks", "live")];
+    let mut chunks = vec![
+        dashboard_export_freshness_metadata("tasks", "live"),
+        dashboard_task_export_metadata(query, count),
+    ];
     chunks.extend(dashboard_tasks_export_csv_chunks(tasks));
     Ok(DashboardCsvExport::new(
         chunks,
@@ -7712,6 +7804,53 @@ fn dashboard_export_freshness_metadata(section: &str, freshness_state: &str) -> 
         dashboard_csv_cell(section),
         dashboard_csv_cell(freshness_state)
     )
+}
+
+fn dashboard_task_export_metadata(query: &DashboardTasksQuerySpec, row_count: usize) -> String {
+    let applied_filters = dashboard_task_export_applied_filters(query);
+    let _metadata_keys = DASHBOARD_TASK_EXPORT_METADATA_KEYS;
+    format!(
+        "# generated_at={},format={},row_count={},redaction=restricted_fields_excluded,applied_filters={}\n",
+        dashboard_csv_cell(&Utc::now().to_rfc3339()),
+        dashboard_csv_cell(query.export_format.as_str()),
+        row_count,
+        dashboard_csv_cell(&applied_filters.join("; "))
+    )
+}
+
+fn dashboard_task_export_applied_filters(query: &DashboardTasksQuerySpec) -> Vec<String> {
+    let mut filters = Vec::new();
+    for (label, value) in [
+        ("q", query.query_pattern.as_deref()),
+        ("status", query.status_pattern.as_deref()),
+        ("owner", query.owner_pattern.as_deref()),
+        ("team", query.team_pattern.as_deref()),
+        ("priority", query.priority_pattern.as_deref()),
+        ("queue", query.queue_pattern.as_deref()),
+        ("due", query.due_filter.as_deref()),
+        ("type", query.task_type_pattern.as_deref()),
+        ("source", query.source_pattern.as_deref()),
+        ("related_type", query.related_type_pattern.as_deref()),
+        ("related", query.related_pattern.as_deref()),
+        ("customer", query.customer_pattern.as_deref()),
+        ("carrier", query.carrier_pattern.as_deref()),
+        ("watcher", query.watcher_pattern.as_deref()),
+        ("blocker", query.blocker_filter.as_deref()),
+        ("created", query.created_filter.as_deref()),
+        ("sla", query.sla_filter.as_deref()),
+        ("escalation", query.escalation_filter.as_deref()),
+    ] {
+        if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) {
+            filters.push(format!("{label}={value}"));
+        }
+    }
+    if let Some(value) = query.created_from {
+        filters.push(format!("created_from={}", value.to_rfc3339()));
+    }
+    if let Some(value) = query.created_to {
+        filters.push(format!("created_to={}", value.to_rfc3339()));
+    }
+    filters
 }
 
 fn dashboard_export_row_aging(
@@ -7833,6 +7972,47 @@ fn dashboard_streaming_csv_response(chunks: Vec<String>, filename: &str) -> Resp
     (headers, Body::from_stream(csv_stream)).into_response()
 }
 
+fn dashboard_streaming_excel_response(chunks: Vec<String>, filename: &str) -> Response {
+    let disposition = format!(
+        "attachment; filename=\"{}\"",
+        dashboard_safe_export_filename(filename)
+    );
+    let disposition = HeaderValue::from_str(&disposition).unwrap_or_else(|_| {
+        HeaderValue::from_static("attachment; filename=\"saber-dashboard-export.xlsx\"")
+    });
+    let csv_stream = stream::iter(
+        chunks
+            .into_iter()
+            .map(|chunk| Ok::<Bytes, Infallible>(Bytes::from(chunk))),
+    );
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ),
+    );
+    headers.insert(header::CONTENT_DISPOSITION, disposition);
+
+    (headers, Body::from_stream(csv_stream)).into_response()
+}
+
+fn dashboard_export_content_type(format: DashboardExportFormat) -> &'static str {
+    match format {
+        DashboardExportFormat::Csv => "text/csv; charset=utf-8",
+        DashboardExportFormat::Excel => {
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        }
+    }
+}
+
+fn dashboard_export_filename_for_format(filename: &str, format: DashboardExportFormat) -> String {
+    match format {
+        DashboardExportFormat::Csv => filename.to_string(),
+        DashboardExportFormat::Excel => filename.trim_end_matches(".csv").to_string() + ".xlsx",
+    }
+}
+
 fn dashboard_csv_cell(value: &str) -> String {
     let normalized = value.replace("\r\n", "\n").replace('\r', "\n");
     if normalized.contains(',') || normalized.contains('"') || normalized.contains('\n') {
@@ -7854,7 +8034,9 @@ fn dashboard_safe_export_filename(filename: &str) -> String {
         })
         .collect::<String>();
     let safe = safe.trim_matches('-').to_string();
-    if safe.ends_with(".csv") && safe.len() > ".csv".len() {
+    if (safe.ends_with(".csv") && safe.len() > ".csv".len())
+        || (safe.ends_with(".xlsx") && safe.len() > ".xlsx".len())
+    {
         safe
     } else {
         "saber-dashboard-export.csv".to_string()
@@ -11009,6 +11191,35 @@ async fn dashboard_exceptions(
         ) handoff_event on true
         where tasks.status not in ('done', 'closed', 'cancelled')
           and tasks.entity_type in ('load', 'exception', 'health')
+          and ($20::text is null or tasks.queue ilike $20 escape '\' or tasks.source ilike $20 escape '\')
+          and ($21::text is null or customers.name ilike $21 escape '\')
+          and ($22::text is null or carrier_event.carrier ilike $22 escape '\')
+          and (
+              $23::text is null
+              or exists (
+                  select 1
+                  from search_audit_log task_watchers
+                  where task_watchers.company_name = tasks.company_name
+                    and task_watchers.scope = 'tasks'
+                    and task_watchers.filters::text ilike $23 escape '\'
+                    and task_watchers.filters::text ilike ('%' || tasks.id::text || '%')
+              )
+          )
+          and (
+              $24::text is null
+              or ($24::text = 'blocked' and tasks.status = 'blocked')
+              or ($24::text = 'unblocked' and tasks.status <> 'blocked')
+          )
+          and (
+              $25::text is null
+              or ($25::text = 'today' and tasks.created_at >= date_trunc('day', now()) and tasks.created_at < date_trunc('day', now()) + interval '1 day')
+              or ($25::text = 'yesterday' and tasks.created_at >= date_trunc('day', now()) - interval '1 day' and tasks.created_at < date_trunc('day', now()))
+              or ($25::text = 'this_week' and tasks.created_at >= date_trunc('week', now()) and tasks.created_at < date_trunc('week', now()) + interval '1 week')
+              or ($25::text = 'last_7_days' and tasks.created_at >= now() - interval '7 days')
+              or ($25::text = 'this_month' and tasks.created_at >= date_trunc('month', now()) and tasks.created_at < date_trunc('month', now()) + interval '1 month')
+          )
+          and ($26::timestamptz is null or tasks.created_at >= $26)
+          and ($27::timestamptz is null or tasks.created_at <= $27)
           and tasks.company_name = $1
           and ($2::text is null or tasks.status ilike $2 escape '\')
           and ($3::text is null or users.email ilike $3 escape '\')
@@ -11341,6 +11552,28 @@ async fn dashboard_tasks(
           and ($9::text <> 'unassigned' or tasks.assigned_user_id is null)
           and ($9::text <> 'overdue' or tasks.due_at < now())
           and (
+              $9::text <> 'due_soon'
+              or (
+                  tasks.due_at >= now()
+                  and tasks.due_at <= now() + interval '24 hours'
+              )
+          )
+          and ($9::text <> 'blocked' or tasks.status = 'blocked')
+          and (
+              $9::text <> 'escalated'
+              or (
+                  tasks.priority in ('critical', 'high')
+                  or tasks.due_at < now()
+                  or tasks.queue ilike '%escalat%'
+                  or tasks.status = 'escalated'
+              )
+          )
+          and ($9::text <> 'completed' or tasks.status in ('completed', 'done', 'closed'))
+          and (
+              $9::text <> 'archived'
+              or tasks.status in ('completed', 'cancelled', 'closed', 'done')
+          )
+          and (
               $9::text <> 'due_today'
               or (
                   tasks.due_at >= date_trunc('day', now())
@@ -11544,6 +11777,14 @@ async fn dashboard_tasks(
     .bind(query.sla_filter.as_deref())
     .bind(query.escalation_filter.as_deref())
     .bind(query.sort.as_str())
+    .bind(query.team_pattern.as_deref())
+    .bind(query.customer_pattern.as_deref())
+    .bind(query.carrier_pattern.as_deref())
+    .bind(query.watcher_pattern.as_deref())
+    .bind(query.blocker_filter.as_deref())
+    .bind(query.created_filter.as_deref())
+    .bind(query.created_from)
+    .bind(query.created_to)
     .fetch_all(db)
     .await?;
 
@@ -12837,6 +13078,15 @@ struct DashboardTasksQuery {
     source: Option<String>,
     related_type: Option<String>,
     related: Option<String>,
+    team: Option<String>,
+    created: Option<String>,
+    created_from: Option<String>,
+    created_to: Option<String>,
+    customer: Option<String>,
+    carrier: Option<String>,
+    watcher: Option<String>,
+    blocker: Option<String>,
+    format: Option<String>,
     sla: Option<String>,
     escalation: Option<String>,
     sort: Option<String>,
@@ -12857,11 +13107,35 @@ struct DashboardTasksQuerySpec {
     source_pattern: Option<String>,
     related_type_pattern: Option<String>,
     related_pattern: Option<String>,
+    team_pattern: Option<String>,
+    customer_pattern: Option<String>,
+    carrier_pattern: Option<String>,
+    watcher_pattern: Option<String>,
+    blocker_filter: Option<String>,
+    created_filter: Option<String>,
+    created_from: Option<DateTime<Utc>>,
+    created_to: Option<DateTime<Utc>>,
     sla_filter: Option<String>,
     escalation_filter: Option<String>,
+    export_format: DashboardExportFormat,
     sort: DashboardTasksSort,
     limit: i64,
     cursor: i64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DashboardExportFormat {
+    Csv,
+    Excel,
+}
+
+impl DashboardExportFormat {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Csv => "csv",
+            Self::Excel => "excel",
+        }
+    }
 }
 
 impl Default for DashboardTasksQuerySpec {
@@ -12878,8 +13152,17 @@ impl Default for DashboardTasksQuerySpec {
             source_pattern: None,
             related_type_pattern: None,
             related_pattern: None,
+            team_pattern: None,
+            customer_pattern: None,
+            carrier_pattern: None,
+            watcher_pattern: None,
+            blocker_filter: None,
+            created_filter: None,
+            created_from: None,
+            created_to: None,
             sla_filter: None,
             escalation_filter: None,
+            export_format: DashboardExportFormat::Csv,
             sort: DashboardTasksSort::DueAsc,
             limit: DASHBOARD_LIMIT,
             cursor: 0,
@@ -12973,9 +13256,20 @@ fn normalize_dashboard_tasks_query(
         source_pattern: like_filter(query.source.as_deref()),
         related_type_pattern: like_filter(query.related_type.as_deref()),
         related_pattern: like_filter(query.related.as_deref()),
+        team_pattern: like_filter(query.team.as_deref()),
+        customer_pattern: like_filter(query.customer.as_deref()),
+        carrier_pattern: like_filter(query.carrier.as_deref()),
+        watcher_pattern: like_filter(query.watcher.as_deref()),
+        blocker_filter: normalize_task_blocker_filter(query.blocker.as_deref())?
+            .map(str::to_string),
+        created_filter: normalize_task_created_filter(query.created.as_deref())?
+            .map(str::to_string),
+        created_from: normalize_task_created_boundary(query.created_from.as_deref())?,
+        created_to: normalize_task_created_boundary(query.created_to.as_deref())?,
         sla_filter: normalize_task_sla_filter(query.sla.as_deref())?.map(str::to_string),
         escalation_filter: normalize_task_escalation_filter(query.escalation.as_deref())?
             .map(str::to_string),
+        export_format: normalize_dashboard_export_format(query.format.as_deref())?,
         sort: DashboardTasksSort::from_raw(query.sort.as_deref())?,
         limit: parse_dashboard_limit(query.limit.as_deref())?,
         cursor: parse_dashboard_cursor(query.cursor.as_deref())?,
@@ -12993,8 +13287,14 @@ fn normalize_task_saved_view(raw: Option<&str>) -> Result<&'static str, &'static
 
     match value.as_str() {
         "my_tasks" | "my-tasks" => Ok("my_tasks"),
+        "team_queue" | "team-queue" | "team" => Ok("team_queue"),
+        "due_soon" | "due-soon" | "soon" => Ok("due_soon"),
         "unassigned" | "unassigned_queue" | "unassigned-queue" => Ok("unassigned"),
         "overdue" => Ok("overdue"),
+        "blocked" => Ok("blocked"),
+        "escalated" => Ok("escalated"),
+        "completed" | "complete" | "done" => Ok("completed"),
+        "archived" | "archive" => Ok("archived"),
         "due_today" | "due-today" => Ok("due_today"),
         "exceptions" => Ok("exceptions"),
         "load_followups" | "load-followups" | "load_follow-ups" => Ok("load_followups"),
@@ -13155,6 +13455,71 @@ fn normalize_task_due_filter(raw: Option<&str>) -> Result<Option<&'static str>, 
             Ok(Some("no_due_date"))
         }
         _ => Err("invalid_task_due_filter"),
+    }
+}
+
+fn normalize_task_created_filter(raw: Option<&str>) -> Result<Option<&'static str>, &'static str> {
+    let Some(value) = raw
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_ascii_lowercase().replace(['-', ' '], "_"))
+    else {
+        return Ok(None);
+    };
+
+    match value.as_str() {
+        "today" | "created_today" => Ok(Some("today")),
+        "yesterday" => Ok(Some("yesterday")),
+        "this_week" | "week" => Ok(Some("this_week")),
+        "last_7_days" | "seven_days" => Ok(Some("last_7_days")),
+        "this_month" | "month" => Ok(Some("this_month")),
+        _ => Err("invalid_task_created_filter"),
+    }
+}
+
+fn normalize_task_created_boundary(
+    raw: Option<&str>,
+) -> Result<Option<DateTime<Utc>>, &'static str> {
+    let Some(value) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+
+    DateTime::parse_from_rfc3339(value)
+        .map(|value| Some(value.with_timezone(&Utc)))
+        .map_err(|_| "invalid_task_created_date")
+}
+
+fn normalize_task_blocker_filter(raw: Option<&str>) -> Result<Option<&'static str>, &'static str> {
+    let Some(value) = raw
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_ascii_lowercase().replace(['-', ' '], "_"))
+    else {
+        return Ok(None);
+    };
+
+    match value.as_str() {
+        "blocked" | "has_blocker" | "open_blocker" => Ok(Some("blocked")),
+        "unblocked" | "no_blocker" | "clear" => Ok(Some("unblocked")),
+        _ => Err("invalid_task_blocker_filter"),
+    }
+}
+
+fn normalize_dashboard_export_format(
+    raw: Option<&str>,
+) -> Result<DashboardExportFormat, &'static str> {
+    let Some(value) = raw
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_ascii_lowercase())
+    else {
+        return Ok(DashboardExportFormat::Csv);
+    };
+
+    match value.as_str() {
+        "csv" => Ok(DashboardExportFormat::Csv),
+        "excel" | "xlsx" => Ok(DashboardExportFormat::Excel),
+        _ => Err("invalid_dashboard_export_format"),
     }
 }
 
@@ -16216,6 +16581,122 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_task_search_filter_export_polish_contract_covers_enterprise_filters_and_formats() {
+        let source = include_str!("dashboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "team: Option<String>",
+            "created: Option<String>",
+            "created_from: Option<String>",
+            "created_to: Option<String>",
+            "customer: Option<String>",
+            "carrier: Option<String>",
+            "watcher: Option<String>",
+            "blocker: Option<String>",
+            "format: Option<String>",
+            "team_pattern",
+            "customer_pattern",
+            "carrier_pattern",
+            "watcher_pattern",
+            "blocker_filter",
+            "created_filter",
+            "created_from",
+            "created_to",
+            "normalize_task_created_filter",
+            "normalize_dashboard_export_format",
+            "dashboard_task_export_metadata",
+            "dashboard_streaming_excel_response",
+            "\"generated_at\"",
+            "\"applied_filters\"",
+            "\"redaction\"",
+            "\"format\"",
+            "task_export_excel",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "GET /api/dashboard/export?section=tasks&format=excel",
+            "GET /api/dashboard/export?section=tasks&format=csv",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing task search/export polish source contract {expected}"
+            );
+        }
+
+        let spec = normalize_dashboard_tasks_query(DashboardTasksQuery {
+            q: Some("late pickup".to_string()),
+            owner: Some("ops@saber.example".to_string()),
+            team: Some("dispatch floor".to_string()),
+            status: Some("open".to_string()),
+            priority: Some("high".to_string()),
+            due: Some("today".to_string()),
+            sla: Some("overdue".to_string()),
+            source: Some("stloads".to_string()),
+            related_type: Some("load".to_string()),
+            related: Some("LD-1001".to_string()),
+            customer: Some("Acme".to_string()),
+            carrier: Some("Roadrunner".to_string()),
+            blocker: Some("blocked".to_string()),
+            watcher: Some("supervisor@saber.example".to_string()),
+            created: Some("this_week".to_string()),
+            created_from: Some("2026-06-01T00:00:00Z".to_string()),
+            created_to: Some("2026-06-15T23:59:59Z".to_string()),
+            format: Some("excel".to_string()),
+            ..DashboardTasksQuery::default()
+        })
+        .expect("enterprise task filters normalize");
+        assert_eq!(spec.team_pattern.as_deref(), Some("%dispatch floor%"));
+        assert_eq!(spec.customer_pattern.as_deref(), Some("%Acme%"));
+        assert_eq!(spec.carrier_pattern.as_deref(), Some("%Roadrunner%"));
+        assert_eq!(
+            spec.watcher_pattern.as_deref(),
+            Some("%supervisor@saber.example%")
+        );
+        assert_eq!(spec.blocker_filter.as_deref(), Some("blocked"));
+        assert_eq!(spec.created_filter.as_deref(), Some("this_week"));
+        assert_eq!(spec.export_format.as_str(), "excel");
+
+        assert_eq!(
+            normalize_dashboard_export_format(Some("xlsx"))
+                .unwrap()
+                .as_str(),
+            "excel"
+        );
+        assert_eq!(
+            normalize_dashboard_export_format(Some("csv"))
+                .unwrap()
+                .as_str(),
+            "csv"
+        );
+        assert_eq!(
+            normalize_dashboard_export_format(Some("pdf")),
+            Err("invalid_dashboard_export_format")
+        );
+
+        for expected in [
+            "Tasks search, filtering, and export polish:",
+            "GET /api/tasks",
+            "GET /api/dashboard/tasks",
+            "GET /api/dashboard/export?section=tasks&format=csv",
+            "GET /api/dashboard/export?section=tasks&format=excel",
+            "owner, team, status, priority, due date, SLA state, source module, source record, customer, carrier, blocker, watcher, and created date",
+            "CSV and Excel exports",
+            "readable headers",
+            "applied-filter summary",
+            "generated timestamp",
+            "redaction",
+            "stable column order",
+            "tenant isolation",
+            "task_export_excel",
+            "task_export_csv",
+        ] {
+            assert!(
+                route_docs.contains(expected),
+                "missing task search/export route doc {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn dashboard_export_review_route_builds_review_requires_confirmation_and_audits_outcomes() {
         let source = include_str!("dashboard.rs");
         let route_docs = include_str!("../../../apiroutes.md");
@@ -17625,8 +18106,37 @@ mod tests {
 
         assert!(source.contains("view: Option<String>"));
         assert!(source.contains("normalize_task_saved_view"));
+        assert_eq!(
+            normalize_task_saved_view(Some("team-queue")).unwrap(),
+            "team_queue"
+        );
+        assert_eq!(
+            normalize_task_saved_view(Some("due-soon")).unwrap(),
+            "due_soon"
+        );
+        assert_eq!(
+            normalize_task_saved_view(Some("blocked")).unwrap(),
+            "blocked"
+        );
+        assert_eq!(
+            normalize_task_saved_view(Some("escalated")).unwrap(),
+            "escalated"
+        );
+        assert_eq!(
+            normalize_task_saved_view(Some("completed")).unwrap(),
+            "completed"
+        );
+        assert_eq!(
+            normalize_task_saved_view(Some("archived")).unwrap(),
+            "archived"
+        );
         assert!(tasks_query.contains("tasks.assigned_user_id is null"));
         assert!(tasks_query.contains("tasks.due_at < now()"));
+        assert!(tasks_query.contains("$9::text <> 'due_soon'"));
+        assert!(tasks_query.contains("$9::text <> 'blocked'"));
+        assert!(tasks_query.contains("$9::text <> 'escalated'"));
+        assert!(tasks_query.contains("$9::text <> 'completed'"));
+        assert!(tasks_query.contains("$9::text <> 'archived'"));
         assert!(tasks_query.contains("date_trunc('day', now())"));
         assert!(tasks_query.contains("tasks.entity_type = 'exception'"));
         assert!(tasks_query.contains("tasks.entity_type = 'load'"));

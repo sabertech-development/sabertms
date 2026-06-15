@@ -2667,6 +2667,20 @@ Selected task route: /tasks?selected_id={task_id}&inspector=open
 
 The `/tasks` browser route keeps the desktop operator view as a dense table plus inspector grid. Tablet widths keep the command bar usable by wrapping search, filters, bulk controls, export, refresh, and New Task controls without changing the backend contract. Narrow widths preserve the table as a wide, horizontally scrollable table instead of converting task rows into cards, and the open inspector becomes a full-height sheet scoped to the selected task. This layout work adds no backend route; it reuses `GET /api/auth/session`, `GET /api/dashboard/tasks`, `GET /api/dashboard/export?section=tasks`, and the existing/planned task action routes documented below. STLoads remains the loadboard of record; responsive layout changes only affect Saber TMS presentation and do not create, publish, withdraw, close, or mutate STLoads board state.
 
+Tasks visual contract and tablet behavior:
+
+```text
+Browser route:       /tasks
+No new API route
+Session route:       GET /api/auth/session
+Data route:          GET /api/dashboard/tasks
+Export route:        GET /api/dashboard/export?section=tasks
+Create route:        POST /api/dashboard/actions/create-task
+Selected task route: /tasks?selected_id={task_id}&inspector=open
+```
+
+The `/tasks` browser route uses the production visual contract for dense enterprise operations work: clear outlines, compact spacing, readable fixed-layout task tables, non-cartoon controls, command links styled as buttons, hover/focus/disabled/loading/success/error states, no raw API labels in visible cards, no overlapping text, stable row and column dimensions, and keyboard focus order that reaches command controls, table rows, pagination, inspector controls, and route actions. Desktop and tablet layouts keep the table horizontally scrollable with stable gutters instead of clipping columns, keep inspector content scrollable and accessible, wrap command controls before they overlap, and avoid broken horizontal scrolling. This visual contract adds no backend API route and depends on existing route-backed data from `GET /api/auth/session`, `GET /api/dashboard/tasks`, `GET /api/dashboard/export?section=tasks`, and `POST /api/dashboard/actions/create-task`. STLoads remains the loadboard of record; visual contract changes only affect Saber TMS presentation and do not create, publish, withdraw, close, requeue, or mutate STLoads board records.
+
 Tasks accessibility coverage:
 
 ```text
@@ -2712,7 +2726,26 @@ Dashboard actions:   POST /api/dashboard/actions/create-task, POST /api/dashboar
 Runbook:             docs/tasks-observability.md
 ```
 
-Task observability uses structured route events with source `saber_tms`, scope `tasks`, route, operation, company, actor, task id when available, correlation id, result, and duration in milliseconds. Metrics are `tasks_query_latency_ms`, `tasks_mutation_failures_total`, `tasks_overdue_count`, `tasks_unassigned_count`, `tasks_escalation_count`, and `tasks_bulk_action_failures_total`. Alert thresholds and response anchors are documented in `docs/tasks-observability.md` for slow queries, mutation failures, overdue spikes, unassigned backlog, escalation spikes, and bulk action failures. Logs and metrics must use redacted task audit values and must not include credentials, tokens, cookies, contact values, rates, margins, invoice values, restricted notes, or raw provider payloads. STLoads remains the loadboard of record; observability can record Saber task references to STLoads-origin issues but must not create, publish, withdraw, close, requeue, or mutate STLoads board records.
+Task observability uses structured route events with source `saber_tms`, scope `tasks`, route, operation, company, actor, task id when available, correlation id, result, and duration in milliseconds. Metrics are `tasks_query_latency_ms`, `tasks_mutation_failures_total`, `tasks_overdue_count`, `tasks_unassigned_count`, `tasks_escalation_count`, `tasks_bulk_action_failures_total`, `tasks_error_rate`, `tasks_queue_depth`, `tasks_notification_failures_total`, `tasks_import_failures_total`, `tasks_stale_updates_total`, and `tasks_permission_denials_total`. Dashboard-ready metric payloads carry source, scope, company, route, operation, metric, value, correlation id, and `dashboard_ready=true`. Alert thresholds and response anchors are documented in `docs/tasks-observability.md` for slow queries, mutation failures, overdue spikes, unassigned backlog, escalation spikes, and bulk action failures. Logs and metrics must use redacted task audit values and must not include credentials, tokens, cookies, contact values, rates, margins, invoice values, restricted notes, or raw provider payloads. STLoads remains the loadboard of record; observability can record Saber task references to STLoads-origin issues but must not create, publish, withdraw, close, requeue, or mutate STLoads board records.
+
+Tasks route failure matrix:
+
+```text
+Browser route:       /tasks
+Matrix document:     docs/tasks-route-failure-matrix.md
+Task list route:     GET /api/tasks
+Create route:        POST /api/tasks
+Detail route:        GET /api/tasks/:id
+Update route:        PATCH /api/tasks/:id
+Comments routes:     GET /api/tasks/:id/comments, POST /api/tasks/:id/comments
+Activity route:      GET /api/tasks/:id/activity
+Export route:        GET /api/dashboard/export?section=tasks
+Bulk route:          POST /api/dashboard/bulk
+Import route:        POST /api/tasks/import
+Notifications route: GET /api/tasks/notifications
+```
+
+Tasks route failure matrix documents normal permitted-user status expectations, stable machine errors, retryable errors, degraded states, correlation id handling, dashboard-ready metrics, and operator actions for task list, create, detail, update, comments, activity, export, bulk action, import, and notification routes. No normal permitted-user route should return 401, 403, or 500 for expected operational conditions; expected failures must use actionable validation, stale update, degraded, retryable, rate-limit, or not-found responses with correlation id evidence. Required metrics include `tasks_error_rate`, `tasks_queue_depth`, `tasks_notification_failures_total`, `tasks_import_failures_total`, `tasks_stale_updates_total`, and `tasks_permission_denials_total` in addition to the core Tasks observability metrics. STLoads remains the loadboard of record; task failure handling must not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records.
 
 Tasks monitoring alerts:
 
@@ -2852,9 +2885,12 @@ Task due-date route:     PATCH /api/tasks/:task_id/due-date (planned)
 Task status route:       PATCH /api/tasks/:task_id/status (planned)
 Dashboard refresh route: GET /api/dashboard/tasks?selected_id={task_id}
 Stale document:          docs/tasks-stale-data-protection.md
+Protected routes:        PATCH /api/tasks/:id, POST /api/tasks/:id/comments
+Conflict errors:         stale_task_update_conflict, task_concurrency_required, task_concurrency_conflict, task_source_record_deleted, task_source_record_archived, task_source_record_lookup_failed
+Idempotency header:      idempotency-key
 ```
 
-Tasks stale data protection requires task mutation requests to send the row timestamp the operator last reviewed, such as `expected_updated_at` on `PATCH /api/tasks/:id` and `expected_task_updated_at` on task comment creation. If another user has updated the task, the backend rejects the write with HTTP 409 `stale_task_update_conflict` and returns `current_updated_at` plus a `refresh_route`; the browser shows `Refresh required`, keeps the attempted draft, and offers Refresh and Reapply actions after the current task row is reloaded through `GET /api/tasks/:id` or `GET /api/dashboard/tasks?selected_id={task_id}`. STLoads remains the loadboard of record; stale-write protection guards Saber TMS task workflow state only and must not create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
+Tasks stale data protection requires task mutation requests to send the row timestamp the operator last reviewed, such as `expected_updated_at` on `PATCH /api/tasks/:id` and `expected_task_updated_at` on `POST /api/tasks/:id/comments`. If another user has updated the task, the backend rejects the write with HTTP 409 `stale_task_update_conflict` and returns `current_updated_at` plus a `refresh_route`; the browser shows `Refresh required`, preserves selected task context, and must preserve the operator draft while offering Refresh and Reapply actions after the current task row is reloaded through `GET /api/tasks/:id` or `GET /api/dashboard/tasks?selected_id={task_id}`. `PATCH /api/tasks/:id` also rechecks the linked source record after the timestamp guard and before idempotency reservation or task side effects; source records that changed, disappeared, or became archived/terminal are rejected with `task_source_record_deleted`, `task_source_record_archived`, or `task_source_record_lookup_failed`, and any retry must use a fresh source row plus a valid `idempotency-key`. STLoads remains the loadboard of record; stale-write protection guards Saber TMS task workflow state only and must not create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
 
 Tasks validation rules:
 
@@ -2995,7 +3031,7 @@ Tasks completion contract:
 ```text
 Browser route: /tasks
 Dense table plus inspector: frontend/src/pages/tasks.rs renders route-owned task rows, dense columns, saved view tabs, loading/empty/error states, selectable rows, and a scroll-contained inspector.
-Saved views: my tasks, unassigned, overdue, due today, exceptions, load follow-ups, document follow-ups, accounting follow-ups, and STLoads issues are browser routes over GET /api/dashboard/tasks and GET /api/tasks filters.
+Saved views: My Tasks, Team Queue, Due Soon, Overdue, Blocked, Unassigned, Escalated, Completed, and Archived are browser routes over GET /api/dashboard/tasks and GET /api/tasks filters, with the task-owned queue summary exposed by GET /api/tasks/queues.
 Filters: query, owner, status, priority, queue, due, type, source, related type, related id, SLA, escalation, sort, cursor, selected id, and inspector state round-trip through /tasks and the task list data routes.
 Inspector actions: create, assign, reassign, priority, due date, comment, link entity, complete, cancel, reopen, escalate, shift handoff, duplicate detection, attachment/document links, related record links, bulk review/actions, export, activity feed, and preferences are represented by permission-gated controls or route targets.
 Mutation safety: task-owned mutations require authenticated company scope, CSRF, idempotency keys, rate limits, concurrency protection where applicable, route-owned audit, stable machine errors, and plain operator-safe UI copy.
@@ -3003,6 +3039,7 @@ STLoads-origin task boundary: STLoads-origin tasks may be searched, linked, esca
 
 Implemented task-owned APIs:
 GET /api/tasks
+GET /api/tasks/queues
 POST /api/tasks
 GET /api/tasks/:id
 PATCH /api/tasks/:id
@@ -3689,12 +3726,28 @@ Tasks CSV export:
 Browser route:     /tasks
 List route:        GET /api/dashboard/tasks?q={query}&owner={owner}&status={status}&priority={priority}&queue={queue}&due={due}&type={task_type}&source={source}&related_type={related_type}&related={related}&sla={sla}&escalation={escalation}&view={view_id}&sort={sort_key}
 CSV export route:  GET /api/dashboard/export?section=tasks&q={query}&owner={owner}&status={status}&priority={priority}&queue={queue}&due={due}&type={task_type}&source={source}&related_type={related_type}&related={related}&sla={sla}&escalation={escalation}&view={view_id}&sort={sort_key}
+CSV format route:  GET /api/dashboard/export?section=tasks&format=csv
+Excel route:       GET /api/dashboard/export?section=tasks&format=excel
 Stream behavior:   one stable header chunk plus one CSV row chunk per exported task
 Permission gate:   tasks.export, search.export, or admin-compatible export permission
 Document:          docs/tasks-csv-export.md
 ```
 
 The `/tasks` export control sends the current filtered and sorted task result set to the existing `GET /api/dashboard/export?section=tasks` route. The backend normalizes the same task filters and sort keys used by `GET /api/dashboard/tasks`, caps output at `DASHBOARD_EXPORT_MAX_ROWS`, emits stable allowlisted CSV columns, excludes restricted fields, and streams task CSV rows as response chunks so browser download behavior stays separate from the interactive task table render. STLoads remains the loadboard of record; task CSV export only reads Saber TMS task workflow rows and must not create, publish, withdraw, close, requeue, or mutate STLoads board records.
+
+Tasks search, filtering, and export polish:
+
+```text
+Browser route:       /tasks
+Task API route:      GET /api/tasks
+Dashboard task API:  GET /api/dashboard/tasks
+CSV export route:    GET /api/dashboard/export?section=tasks&format=csv
+Excel export route:  GET /api/dashboard/export?section=tasks&format=excel
+Audit operations:    task_export_csv, task_export_excel, dashboard_export
+Audit sink:          search_audit_log
+```
+
+Tasks search, filtering, and export polish keeps `/tasks`, `GET /api/tasks`, `GET /api/dashboard/tasks`, and `GET /api/dashboard/export?section=tasks` aligned for owner, team, status, priority, due date, SLA state, source module, source record, customer, carrier, blocker, watcher, and created date filters. The dashboard task API and task export route accept `team`, `customer`, `carrier`, `blocker`, `watcher`, `created`, `created_from`, `created_to`, and `format` in addition to existing task filters. `format=csv` returns CSV; `format=excel` returns an Excel-compatible attachment using the same stable task columns and permission-aware data set. CSV and Excel exports include readable headers, applied-filter summary, generated timestamp, redaction metadata, stable column order, row caps, company scope, tenant isolation, and audit evidence. Stable errors include `invalid_task_created_filter`, `invalid_task_created_date`, `invalid_task_blocker_filter`, `invalid_dashboard_export_format`, `dashboard_export_confirmation_required`, and existing auth, CSRF, idempotency, rate-limit, permission, and query-failure errors. STLoads remains the loadboard of record; task search and export read local Saber TMS task workflow rows only and must not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records.
 
 Tasks export audit controls:
 
@@ -3716,14 +3769,18 @@ Tasks import validation:
 ```text
 Browser route:             /tasks
 Validation route:          POST /api/tasks/import/validate
+Execution route:           POST /api/tasks/import
 Single create route:       POST /api/tasks
 Task list route:           GET /api/tasks
 Compatibility list route:  GET /api/dashboard/tasks
 Audit sink:                search_audit_log
 Policy document:           docs/tasks-import-validation.md
+Legacy migration document: docs/tasks-legacy-migration-import.md
+Required execution header: idempotency-key
+Execution metadata:        migration_run_id, source_file, source_hash, rollback_plan
 ```
 
-`POST /api/tasks/import/validate` validates bulk task intake rows before task creation and creates no task records. The route requires authentication, non-empty company scope, `tasks.create` or task admin permission, `x-sabertms-csrf: tasks.v1`, and the Tasks write rate-limit bucket. Request rows validate task title, task type, owner, queue, due date, priority, and related entity. Invalid rows are rejected with row-level errors containing row number, field, and machine code; valid rows are accepted only for a later explicit creation workflow. The response reports `valid`, `accepted_count`, `rejected_count`, `created_count`, and `errors[]`, with `created_count: 0` for every validation response so partial unsafe tasks cannot be created through import validation. Every validation attempt writes `search_audit_log` with route `POST /api/tasks/import/validate`, operation `task_import_validate`, row count, accepted count, rejected count, error count, `created_count`, and `validation_only: true`; audit failure returns `task_import_audit_failed`. STLoads remains the loadboard of record; task import validation can reference STLoads-origin related metadata but must not create, publish, withdraw, close, requeue, or mutate STLoads board records.
+`POST /api/tasks/import/validate` validates bulk task intake rows before task creation and creates no task records. The route requires authentication, non-empty company scope, `tasks.create` or task admin permission, `x-sabertms-csrf: tasks.v1`, and the Tasks write rate-limit bucket. Request rows validate task title, task type, owner, queue, due date, priority, related entity, source lineage, duplicate rows, and tenant scope. Invalid rows are rejected with row-level errors containing row number, field, machine code, and plain-English message; valid rows are accepted only for an explicit import execution workflow. The response reports `valid`, `accepted_count`, `rejected_count`, `created_count`, `duplicate_count`, and `errors[]`, with `created_count: 0` for every validation response so partial unsafe tasks cannot be created through import validation. `POST /api/tasks/import` executes an approved all-or-none API import only when validation passes and the request includes `idempotency-key`, `migration_run_id`, `source_file`, `source_hash`, and `rollback_plan`; successful rows are inserted with `source = legacy_import`, same-company ownership, related-record company scope, source record lineage, created task ids, and rollback evidence. Stable import errors include `task_import_duplicate_row`, `task_import_duplicate_active_task`, `task_import_cross_company_row`, `task_import_related_entity_cross_company`, `task_import_owner_not_found_or_cross_company`, `task_import_rollback_plan_required`, `task_import_source_format_unsupported`, `task_import_execute_failed`, and `task_import_audit_failed`. Every validation attempt writes `search_audit_log` with route `POST /api/tasks/import/validate`, operation `task_import_validate`, row count, accepted count, rejected count, error count, `created_count`, and `validation_only: true`; successful execution writes route `POST /api/tasks/import`, operation `task_legacy_import_execute`, `migration_run_id`, `source_file`, `source_hash`, accepted count, rejected count, created count, duplicate count, created task ids, rollback plan presence, and correlation id. STLoads remains the loadboard of record; task import validation and execution can reference STLoads-origin related metadata but must not create, publish, withdraw, close, requeue, or mutate STLoads board records.
 
 Tasks release phasing:
 
@@ -3878,10 +3935,29 @@ Readiness review document:    docs/tasks-production-readiness-review.md
 
 Tasks production readiness review adds no backend route. It verifies no demo data or placeholder records appear, all routes are documented, tests, smoke checks, tenant isolation, permissions, observability, and rollback are complete, and signoff before the Tasks tab is considered production ready is recorded. Missing route evidence, stale tests, failed smoke checks, cross-company leakage, missing permission gates, missing observability, missing rollback evidence, open production blockers, or missing engineering, ops, dispatcher, or business signoff keeps the release blocked. STLoads remains the loadboard of record; readiness review can approve Saber TMS task workflow readiness only and must not authorize Tasks workflows to create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
 
+Tasks final production acceptance gate:
+
+```text
+Browser route:                /tasks
+Session route:                GET /api/auth/session
+Compatibility data route:     GET /api/dashboard/tasks
+Task-owned routes:            GET /api/tasks, POST /api/tasks, GET /api/tasks/:id, PATCH /api/tasks/:id
+Task comments routes:         GET /api/tasks/:id/comments, POST /api/tasks/:id/comments
+Task activity route:          GET /api/tasks/:id/activity
+Export route:                 GET /api/dashboard/export?section=tasks
+Import validation route:      POST /api/tasks/import/validate
+Dashboard action routes:      POST /api/dashboard/actions/create-task, POST /api/dashboard/actions/assign, POST /api/dashboard/actions/status, POST /api/dashboard/bulk
+Route impact:                 No new API route
+Acceptance gate document:     docs/tasks-final-production-acceptance-gate.md
+```
+
+Tasks final production acceptance gate adds no backend route and No new API route. It blocks production readiness unless route documentation, permission tests, smoke coverage, export verification, audit verification, notification verification, no demo rows, no raw API labels, no broken navigation, no inaccessible controls, and no failed permitted-user routes are all recorded with owner, route-family, and evidence. Acceptance evidence must cover desktop and tablet layouts, empty states, loading states, error states, queue views, detail views, source navigation, bulk actions, exports, and audit events. STLoads remains the loadboard of record; this gate can approve Saber TMS task workflow readiness only and must not authorize Tasks workflows to create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
+
 Tasks queue management:
 
 ```text
 Browser queue route:          /tasks?queue={queue}
+Task queue summary route:     GET /api/tasks/queues
 Compatibility data route:     GET /api/dashboard/tasks?queue={queue}
 Task-owned list route:        GET /api/tasks?queue={queue}
 Task queue move route:        PATCH /api/tasks/:id
@@ -3891,7 +3967,21 @@ Dashboard bulk route:         POST /api/dashboard/bulk
 Queue document:               docs/tasks-queue-management.md
 ```
 
-Tasks queue management uses existing routes and adds no standalone queue endpoint. Supported operational queues are dispatch, tracking, documents, billing, compliance, customer service, and STLoads exceptions. Task-owned create/update routes normalize supported queue aliases, reject invalid queue values with `invalid_task_queue`, require assignment authority for queue moves, and write queue-change audit events as `task_queue_move` with before/after queue state. Filter and report by queue through `/tasks?queue={queue}`, `GET /api/dashboard/tasks?queue={queue}`, `GET /api/tasks?queue={queue}`, and `GET /api/dashboard/export?section=tasks&queue={queue}`. STLoads remains the loadboard of record; queue management routes Saber TMS task workflow only and must not create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
+Tasks v1 production surface is route-backed by `/tasks`, `GET /api/tasks/queues`, `GET /api/tasks`, and the dashboard compatibility task list. `GET /api/tasks/queues` returns company-scoped counts and empty-state copy for My Tasks, Team Queue, Due Soon, Overdue, Blocked, Unassigned, Escalated, Completed, and Archived; it requires authenticated Tasks read permission, non-empty company scope, and the Tasks read rate-limit bucket, and it never falls back to demo, sample, placeholder, or cross-company rows. Supported operational queues are dispatch, tracking, documents, billing, compliance, customer service, and STLoads exceptions. Task-owned create/update routes normalize supported queue aliases, reject invalid queue values with `invalid_task_queue`, require assignment authority for queue moves, and write queue-change audit events as `task_queue_move` with before/after queue state. Filter and report by queue through `/tasks?queue={queue}`, `GET /api/dashboard/tasks?queue={queue}`, `GET /api/tasks?queue={queue}`, and `GET /api/dashboard/export?section=tasks&queue={queue}`. STLoads remains the loadboard of record; queue management routes Saber TMS task workflow only and must not create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
+
+Tasks saved views by role:
+
+```text
+Browser route:                /tasks
+Saved views read route:       GET /api/tasks/saved-views
+Saved views write route:      PUT /api/tasks/saved-views
+Saved views reset route:      DELETE /api/tasks/saved-views/:view_id
+Compatibility preferences:    GET /api/dashboard/preferences, PUT /api/dashboard/preferences
+Storage migration:            backend/migrations/0370_task_saved_views_by_role.sql
+Saved views document:         docs/tasks-saved-views-by-role.md
+```
+
+Tasks saved views by role add task-owned saved view routes for dispatcher, supervisor, billing, tracking, manager, and personal views. `GET /api/tasks/saved-views` returns immutable defaults plus permitted user scope and company scope custom views for the authenticated company. `PUT /api/tasks/saved-views` creates or updates a permitted saved view with `x-sabertms-csrf: tasks.v1` and `idempotency-key`; user scope views are owned by the authenticated user, while company scope views require `tasks.admin` or `search.admin`. `DELETE /api/tasks/saved-views/:view_id` resets only the permitted user-scoped or company-scoped custom view and returns the matching default view selection. Saved views persist filters, columns, sort order, queue, density, and visible modules without leaking another user's or company's preferences. Stable errors include `task_saved_views_query_failed`, `task_saved_view_id_required`, `task_saved_view_label_required`, `task_saved_view_role_invalid`, `task_saved_view_scope_invalid`, `task_saved_view_filters_invalid`, `task_saved_view_sort_invalid`, `task_saved_view_columns_required`, `task_saved_view_density_invalid`, `task_saved_view_visible_modules_required`, `task_saved_view_shared_not_permitted`, `task_saved_view_not_found`, `task_saved_view_write_failed`, and `task_saved_view_delete_failed`. Audit operations are `task_saved_view_upsert` and `task_saved_view_reset`. STLoads remains the loadboard of record; saved views only filter and present Saber TMS task workflow state and do not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records.
 
 Tasks team workload view:
 
@@ -3926,7 +4016,7 @@ Calendar document:          docs/tasks-calendar-view.md
 Route impact:               No new STLoads route and no STLoads mutation
 ```
 
-Tasks calendar view projects local task workflow dates into a compact calendar mode for the existing `/tasks` workspace. `GET /api/tasks/calendar` returns company-scoped entries for task due dates, recurring task next runs, escalation timestamps, and shift handoff timestamps. The route accepts `start`, `end`, `owner`, `queue`, `status`, `priority`, `type`, `related_type`, and `related` filters, requires task read permission, and links task-backed entries to `/tasks?selected_id={task_id}&inspector=open`. STLoads remains the loadboard of record; calendar entries are read-only Saber TMS task projections and must not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
+Tasks calendar view projects local task workflow dates into compact calendar and agenda views for the existing `/tasks` workspace. `GET /api/tasks/calendar` returns company-scoped entries for task due dates, due today, overdue, upcoming, SLA windows, appointments, recurring tasks, and escalation deadlines, plus recurring task next runs and shift handoff timestamps. The route accepts `start`, `end`, `owner`, `queue`, `status`, `priority`, `type`, `related_type`, and `related` filters, requires task read permission, and links task-backed entries to `/tasks?selected_id={task_id}&inspector=open`. Each entry includes route-owned `entry_kind`, `agenda_bucket`, `due_bucket`, `sla_window`, `business_calendar_key`, and `calendar_timezone` metadata so browser grouping stays timezone safe and aligned with business-hours SLA rules instead of inventing browser-local buckets. Empty results return an empty state with no placeholder events, demo rows, or STLoads stand-ins. STLoads remains the loadboard of record; calendar entries are read-only Saber TMS task projections and must not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
 
 Tasks business-hours SLA calendars:
 
@@ -3935,12 +4025,14 @@ Document:                  docs/tasks-business-hours-sla-calendars.md
 Browser route:             /tasks
 Compatibility data route:  GET /api/dashboard/tasks
 Task-owned list route:     GET /api/tasks
+SLA detail route:          GET /api/tasks/:id/sla
+Calendar route:            GET /api/tasks/calendar
 Service-level route:       GET /api/tasks/service-level-widgets
 Export route:              GET /api/dashboard/export?section=tasks
 Route impact:              No new STLoads route and no STLoads mutation
 ```
 
-Tasks business-hours SLA calendars calculate due soon and overdue states using company operating hours, weekends, holidays, timezone rules, and customer-specific SLA calendars where required. Calendar settings produce a stable recalculation key so SLA state can be recalculated when company or customer calendar settings change. The same calendar interpretation must drive `/tasks`, task list filters, service-level widgets, and task export SLA values. STLoads remains the loadboard of record; SLA calendars classify local Saber TMS task workflow pressure only and must not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
+Tasks SLA and business-hours rules support due dates, priorities, due-soon windows, overdue status, paused timers, customer-specific SLAs, team SLAs, and business-hours calendars. `GET /api/tasks/:id/sla` is authenticated, company-scoped, task-read permissioned, and rate-limited; it evaluates the selected task against the same SLA helper used by task list filters, `GET /api/tasks/service-level-widgets`, `GET /api/tasks/calendar`, notifications, exports through `GET /api/dashboard/export?section=tasks`, and Command Center summaries. The response returns due date, priority, queue, status, SLA state, paused flag, due-soon threshold, timezone, calendar recalculation key, route target, and plain-English explanations such as due soon, overdue, paused, no due date, or on track. SLA calculations are timezone safe for UTC and fixed-offset calendar settings, account for company, customer, and team business-hours calendars, and produce stable keys from calendar owner, timezone, operating hours, weekends, holidays, and version. Missing tasks return `not_found`; query failures return `task_sla_query_failed`. STLoads remains the loadboard of record; SLA calendars classify local Saber TMS task workflow pressure only and must not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
 
 Tasks shift handoff workflow:
 
@@ -3964,13 +4056,14 @@ Document:                  docs/tasks-duplicate-detection.md
 Browser route:             /tasks
 Create route:              POST /api/tasks
 Import validation route:   POST /api/tasks/import/validate
+Duplicate review route:    POST /api/tasks/:id/duplicate-review
 Task-owned search route:   GET /api/tasks
 Compatibility search route: GET /api/dashboard/tasks
 Conflict code:             duplicate_active_task
 Route impact:              No new STLoads route and no STLoads mutation
 ```
 
-Tasks duplicate detection blocks duplicate active tasks by company, task type, source, related entity, blocker category, and normalized title before `POST /api/tasks` inserts local task workflow rows. Active duplicate checks ignore completed and cancelled tasks, return `409 duplicate_active_task`, and run before notification or create-audit side effects. The `/tasks` browser warns users before creating likely duplicates by reading backend-owned rows from `GET /api/tasks` or `GET /api/dashboard/tasks`; import validation through `POST /api/tasks/import/validate` remains validation-only and must report duplicate risk without partial task creation. STLoads remains the loadboard of record; duplicate detection protects Saber TMS task rows only and must not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
+Tasks duplicate detection blocks duplicate active tasks by company, task type, source, related entity, blocker category, and normalized title before `POST /api/tasks` inserts local task workflow rows. Detect likely duplicate tasks by source record, task type, owner, due time, reference numbers, and open blocker state using route-owned scoring so the browser does not invent duplicate rows. Active duplicate checks ignore completed and cancelled tasks, return `409 duplicate_active_task`, and run before notification or create-audit side effects. The `/tasks` browser warns users before creating likely duplicates by reading backend-owned rows from `GET /api/tasks` or `GET /api/dashboard/tasks`; import validation through `POST /api/tasks/import/validate` remains validation-only and must report duplicate risk without partial task creation. Allow permitted users to merge, link, suppress, or keep duplicates with a reason through `POST /api/tasks/:id/duplicate-review`, which requires Tasks CSRF, idempotency, company scope, optional stale `expected_updated_at`, and candidate task validation. Duplicate review audit operations are `task_duplicate_review_merge`, `task_duplicate_review_link`, `task_duplicate_review_suppress`, and `task_duplicate_review_keep`; stable errors include `invalid_task_duplicate_review_decision`, `task_duplicate_review_reason_required`, `invalid_task_duplicate_candidate`, and `task_duplicate_review_audit_failed`. STLoads remains the loadboard of record; duplicate detection protects Saber TMS task rows only and must not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
 
 Tasks merge and link workflow:
 
@@ -3980,25 +4073,30 @@ Browser route:             /tasks?selected_id={task_id}&inspector=open
 Link list route:           GET /api/tasks/:id/links
 Link create route:         POST /api/tasks/:id/links
 Merge route:               POST /api/tasks/:id/merge
+Duplicate review route:    POST /api/tasks/:id/duplicate-review
 Activity route:            GET /api/tasks/:id/activity
 Comments route:            GET /api/tasks/:id/comments
 Attachments route:         GET /api/tasks/:id/attachments
 Route impact:              No new STLoads route and no STLoads mutation
 ```
 
-Tasks merge and link workflow allows authorized users to link related tasks and safely merge duplicate tasks into a single retained task. `POST /api/tasks/:id/links` creates a same-company `related` dependency row and writes `task_link_create`; `GET /api/tasks/:id/links` returns the active related task links for the inspector. `POST /api/tasks/:id/merge` moves comments, attachments, and related task links to the retained task, cancels the duplicate task, preserves activity history and audit records in `search_audit_log`, and writes `task_merge` with duplicate and retained task ids. STLoads remains the loadboard of record; merge and link actions mutate local Saber TMS task workflow only and must not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
+Tasks merge and link workflow allows authorized users to link related tasks and safely merge duplicate tasks into a single retained task. `POST /api/tasks/:id/links` creates a same-company `related` dependency row and writes `task_link_create`; `GET /api/tasks/:id/links` returns the active related task links for the inspector. Tasks source-record linking extends the same link routes so `POST /api/tasks/:id/links` can attach a task to a company-scoped load, tracking, document, EDI tender, load board post, LTL order, customer, carrier, shipper, location, asset, invoice, and claim where permitted. Source-link requests use `source_record_kind` and `source_record_id`; task-to-task links continue to use `related_task_id`. Unsupported kinds, missing records, cross-company records, self-links, or ambiguous task/source payloads return `invalid_task_link`; successful source links store the normalized kind and id on the related dependency row and audit `task_link_create`. The `/tasks` inspector renders plain-English labels and browser-safe route targets only when the actor has the matching source permission such as `search.loads`, `search.documents`, `search.network`, `search.assets`, or `search.accounting`; restricted records show `Not permitted` instead of raw ids, private notes, margin, financial details, internal API routes, or cross-company context. `POST /api/tasks/:id/merge` moves comments, attachments, and related task links to the retained task, cancels the duplicate task, preserves activity history and audit records in `search_audit_log`, and writes `task_merge` with duplicate and retained task ids. `POST /api/tasks/:id/duplicate-review` records merge, link, suppress, or keep duplicate decisions with a required reason and audit evidence before operators continue with merge/link actions or suppress/keep a duplicate warning. STLoads remains the loadboard of record; merge and link actions mutate local Saber TMS task workflow only and must not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
 
 Tasks bulk action review step:
 
 ```text
 Bulk review route:        POST /api/tasks/bulk/review
 Bulk assign route:        POST /api/dashboard/bulk
+Bulk reassign route:      PATCH /api/tasks/bulk/assignment
 Bulk status route:        POST /api/dashboard/bulk
 Bulk priority route:      PATCH /api/tasks/bulk/priority
+Bulk archive route:       PATCH /api/tasks/bulk/archive
+Bulk export route:        POST /api/tasks/bulk/export
+Bulk linked-task route:   POST /api/tasks/bulk/linked-task
 Bulk review document:     docs/tasks-bulk-action-review.md
 ```
 
-Tasks bulk action review step shows affected task count before bulk assign, status, priority, queue, due date, or escalation changes. `POST /api/tasks/bulk/review` is authenticated, task-read and task-bulk permissioned, company-scoped, and rate-limited in the Tasks read bucket. It returns selected count, affected count, blocked count, queue spread, related entity spread, warning codes, high-risk/confirmation flags, mutation route, and `per_task[]` eligibility results before the browser starts the existing mutation route. Cross-queue and cross-entity selected sets return warning codes; status, due-date, queue, escalation, large, cross-queue, and cross-entity changes require confirmation before mutation. STLoads remains the loadboard of record; bulk review is a read-only Saber TMS task preflight and must not create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
+Tasks bulk action review step shows affected task count before bulk assign, reassign, status update, priority change, due-date change, archive, export, and linked-task creation. `POST /api/tasks/bulk/review` is authenticated, task-read and task-bulk permissioned, company-scoped, and rate-limited in the Tasks read bucket. It returns selected count, affected count, failed count, skipped count, blocked count, stale count, permission-denied count, queue spread, related entity spread, warning codes, high-risk/confirmation flags, mutation route, `idempotency-key` requirement, audit operation `task_bulk_review`, and `per_task[]` eligibility results showing affected, skipped, blocked, stale, and permission-denied records before the browser starts the mutation route. Cross-queue and cross-entity selected sets return warning codes; status, due-date, queue, escalation, archive, linked-task creation, large, cross-queue, and cross-entity changes require confirmation before mutation. Applying bulk changes must use idempotent mutation routes that write `task_bulk_action` audit evidence for affected, skipped, blocked, stale, permission-denied, and partial-success rows. STLoads remains the loadboard of record; bulk review is a read-only Saber TMS task preflight and bulk task mutations must not create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
 
 Tasks assignment rules:
 
@@ -4016,6 +4114,8 @@ Tasks assignment rules add company-scoped backend records that route new `POST /
 
 Tasks templates:
 
+Tasks templates and recurrences enterprise workflow:
+
 ```text
 Template list route:          GET /api/tasks/templates
 Template create route:        POST /api/tasks/templates
@@ -4023,10 +4123,11 @@ Template update route:        PATCH /api/tasks/templates/:id
 Template delete route:        DELETE /api/tasks/templates/:id
 Template use route:           POST /api/tasks/templates/:id/create-task
 Template migration:           backend/migrations/0037_task_templates.sql
+Enterprise migration:         backend/migrations/0367_task_templates_recurrences_enterprise.sql
 Template document:            docs/tasks-templates.md
 ```
 
-Tasks templates add company-scoped reusable task blueprints for common operational tasks with title pattern, task type, default priority, default queue, due offset, and required related entity rules. Template management requires `tasks.templates`, `tasks.admin`, or `search.admin`, the Tasks CSRF token, company scope, and the Tasks write rate-limit bucket. `POST /api/tasks/templates/:id/create-task` creates a local Saber TMS task from an active template only after validating the required related entity rule and writes `task_created_from_template`; template management writes `task_template_create`, `task_template_update`, and `task_template_delete`. STLoads remains the loadboard of record; templates create local task workflow records only and must not create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
+Tasks templates add company-scoped reusable task blueprints for approved templates with name, scope, owner/team defaults, priority, SLA, checklist items, source module, and version plus title pattern, task type, default queue, due offset, and required related entity rules. Template management requires `tasks.templates`, `tasks.admin`, or `search.admin`, the Tasks CSRF token, company scope, and the Tasks write rate-limit bucket. `POST /api/tasks/templates/:id/create-task` creates a local Saber TMS task from an active approved template only after validating the required related entity rule and any owner default, applies template owner/queue/priority/SLA lineage, stores `source_record_ref` as `{template_id}:v{template_version}`, and writes `task_created_from_template`; template management writes `task_template_create`, `task_template_update`, and `task_template_delete`. Disabled templates preserve historical task lineage because prior created tasks keep their template version reference while new use attempts return `not_found`; disabled templates preserve historical task lineage. STLoads remains the loadboard of record; templates create local task workflow records only and must not create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
 
 Tasks recurrences:
 
@@ -4037,12 +4138,13 @@ Recurrence update route:      PATCH /api/tasks/recurrences/:id
 Recurrence pause route:       POST /api/tasks/recurrences/:id/pause
 Run due route:                POST /api/tasks/recurrences/run-due
 Recurrence migration:         backend/migrations/0038_task_recurrences.sql
+Enterprise migration:         backend/migrations/0367_task_templates_recurrences_enterprise.sql
 Recurrence document:          docs/tasks-recurrences.md
 ```
 
-Tasks recurrences add company-scoped daily, weekly, monthly, and custom schedules for local Saber TMS task generation. Recurrence management requires `tasks.recurrence`, `tasks.admin`, or `search.admin`, the Tasks CSRF token, company scope, and the Tasks write rate-limit bucket. `POST /api/tasks/recurrences/run-due` generates due task instances idempotently using `task_recurrence_generations` and a unique `(company_name, recurrence_id, generation_key)` key, updates `next_run_at`, and writes `task_recurrence_generated`; schedule changes write `task_recurrence_create`, `task_recurrence_update`, and `task_recurrence_pause`. STLoads remains the loadboard of record; recurring tasks create local workflow records only and must not create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
+Tasks recurrences add company-scoped daily, weekly, monthly, and custom schedules for operational follow-ups without creating stale or duplicate tasks. Recurrence management requires `tasks.recurrence`, `tasks.admin`, or `search.admin`, the Tasks CSRF token, company scope, and the Tasks write rate-limit bucket. `POST /api/tasks/recurrences/run-due` generates due task instances idempotently using `task_recurrence_generations` and a unique `(company_name, recurrence_id, generation_key)` key, suppresses duplicate recurrence generations through `on conflict (company_name, recurrence_id, generation_key) do nothing`, applies recurrence owner/source/version lineage to generated tasks, advances `next_run_at`, and writes `task_recurrence_generated`; schedule changes write `task_recurrence_create`, `task_recurrence_update`, and `task_recurrence_pause`. Paused or ended recurrences preserve historical generated task lineage and stop producing new rows. STLoads remains the loadboard of record; recurring tasks create local workflow records only and must not create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
 
-Tasks dependency and blocking logic:
+Tasks dependency and blocker workflow:
 
 ```text
 Dependency list route:        GET /api/tasks/:id/dependencies
@@ -4053,7 +4155,7 @@ Dependency migration:         backend/migrations/0039_task_dependencies.sql
 Dependency document:          docs/tasks-dependency-blocking.md
 ```
 
-Tasks dependency and blocking logic adds durable company-scoped task dependency rows so one task can block another task or a related workflow step. `GET /api/tasks/:id/dependencies` hydrates the inspector relationships, `POST /api/tasks/:id/dependencies` validates same-company blocker task references or related workflow step references, rejects self-dependencies, invalid references, and active dependency cycles, and writes `task_dependency_create`; `DELETE /api/tasks/:id/dependencies/:dependency_id` resolves the relationship and writes `task_dependency_delete`. `PATCH /api/tasks/:id` rejects completion with `blocked_by_open_dependency` while an active `blocks_completion` dependency points at an open blocker task. STLoads remains the loadboard of record; dependency rows gate local Saber TMS task workflow only and must not create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
+Tasks dependency and blocking logic: Tasks dependency and blocker workflow adds durable company-scoped task dependency rows so one task can block another task, source record states, missing documents, tracking updates, tender responses, billing holds, or approval steps. `GET /api/tasks/:id/dependencies` hydrates the inspector relationships, `POST /api/tasks/:id/dependencies` validates same-company blocker task references or related workflow step references, rejects self-dependencies, invalid references, and active dependency cycles, requires blocker reason and unblock criteria for hard blockers, tracks blocker reason, blocking source, unblock criteria, owner, due time, and resolution notes in redacted audit evidence, and writes `task_dependency_create`; `DELETE /api/tasks/:id/dependencies/:dependency_id` resolves the relationship, accepts bounded `resolution_notes`, records the resolver and resolved time, and writes `task_dependency_delete`. `PATCH /api/tasks/:id` rejects completion with `blocked_by_open_dependency` while an active `blocks_completion` dependency points at an open blocker task and returns `Task cannot be completed until blockers are resolved.` so operators know why completion is blocked. Invalid workflow metadata returns `invalid_task_dependency_reason`, `invalid_task_dependency_source`, `invalid_task_dependency_unblock_criteria`, `invalid_task_dependency_owner`, or `invalid_task_dependency_resolution`; active cycles return `task_dependency_cycle`. STLoads remains the loadboard of record; dependency rows gate local Saber TMS task workflow only and must not create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
 
 Tasks escalation policies:
 
@@ -4071,6 +4173,8 @@ Policy document:              docs/tasks-escalation-policies.md
 
 Tasks escalation policies define company-scoped escalation rules by priority, queue, task type, due date state, and SLA state. Policies can escalate matching tasks to configured users or queues. `POST /api/tasks/escalations/run-due` evaluates active policies, records `task_escalation_created`, and suppresses duplicate escalations through the `(company_name, task_id, condition_key)` history key; duplicate attempts are treated as `task_escalation_duplicate`. Policy mutations write `task_escalation_policy_create`, `task_escalation_policy_update`, and `task_escalation_policy_delete`, while `GET /api/tasks/:id/escalations` exposes route-owned escalation history for the inspector. STLoads remains the loadboard of record; escalation policies route local Saber TMS task workflow only and must not create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
 
+Tasks notifications and mentions enterprise workflow:
+
 Tasks notification preferences:
 
 ```text
@@ -4080,7 +4184,7 @@ Preference migration:         backend/migrations/0041_task_notification_preferen
 Preference document:          docs/tasks-notification-preferences.md
 ```
 
-Tasks notification preferences store per-user notification settings for assignments, mentions, due-soon tasks, overdue tasks, comments, escalations, and queue changes. `GET /api/tasks/notification-preferences` returns user preferences, company notification controls, effective enabled kinds, and channel readiness; `PUT /api/tasks/notification-preferences` normalizes quiet hours and kind tokens, stores the company-scoped user row, and writes `task_notification_preferences_update`. Preference reads require `tasks.notifications`, `tasks.admin`, or `search.admin` plus the Tasks read rate-limit bucket. Preference writes require the same permission, `x-sabertms-csrf: tasks.v1`, company scope, and the Tasks write rate-limit bucket. Company controls can disable notification categories tenant-wide, and effective preferences are always filtered through those controls. STLoads remains the loadboard of record; task notification preferences configure local Saber TMS task workflow only and must not create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
+Tasks notification preferences store per-user notification settings for in-app notifications, email notifications, watcher notifications, mentions, due-soon reminders, overdue reminders, escalation notices, assignment notices, comments, and queue changes. This workflow supports in-app notifications, email notifications, watcher notifications, mentions, due-soon reminders, overdue reminders, escalation notices, and assignment notices. `GET /api/tasks/notification-preferences` returns user preferences, company notification controls, effective enabled kinds, and channel readiness; `PUT /api/tasks/notification-preferences` normalizes quiet hours and kind tokens, stores the company-scoped user row, and writes `task_notification_preferences_update`. Preference reads require `tasks.notifications`, `tasks.admin`, or `search.admin` plus the Tasks read rate-limit bucket. Preference writes require the same permission, `x-sabertms-csrf: tasks.v1`, company scope, and the Tasks write rate-limit bucket. Company controls can disable notification categories tenant-wide, and effective preferences are always filtered through those controls. STLoads remains the loadboard of record; task notification preferences configure local Saber TMS task workflow only and must not create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
 
 Tasks in-app notifications:
 
@@ -4093,7 +4197,7 @@ Notification migration:       backend/migrations/0042_task_in_app_notifications.
 Notification document:        docs/tasks-in-app-notifications.md
 ```
 
-Tasks in-app notifications provide a company-scoped feed for the authenticated recipient and link each row directly to the task inspector through `route_target`. Task mutations create deduped in-app rows for assigned users when tasks are created, reassigned, commented on, escalated, completed, reopened, or due soon. `GET /api/tasks/notifications` supports `unread_only` and bounded `limit` query parameters; `PATCH /api/tasks/notifications/:id/read` and `PATCH /api/tasks/notifications/:id/unread` toggle read state only for the owning recipient and write `task_notification_mark_read` or `task_notification_mark_unread`. `POST /api/tasks/notifications/run-due` generates due-soon rows for assigned open tasks due within 24 hours. Notification creation respects task notification preferences and company controls, writes `task_notification_created`, and suppresses duplicate notification spam with the unique `(company_name, task_id, recipient_user_id, kind, dedupe_key)` key as `task_notification_duplicate_suppressed`. STLoads remains the loadboard of record; in-app task notifications configure local Saber TMS task workflow only and must not create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
+Tasks in-app notifications provide a company-scoped feed for the authenticated recipient and link each row directly to the task inspector through `route_target`. Task mutations create deduped in-app rows for assigned users, watchers where enabled, and mentioned users when tasks are created, reassigned, commented on, mentioned, escalated, completed, reopened, due soon, or overdue. `GET /api/tasks/notifications` supports `unread_only` and bounded `limit` query parameters; `PATCH /api/tasks/notifications/:id/read` and `PATCH /api/tasks/notifications/:id/unread` toggle read state only for the owning recipient and write `task_notification_mark_read` or `task_notification_mark_unread`. `POST /api/tasks/notifications/run-due` generates due-soon rows for assigned open tasks due within 24 hours and is the scheduled reminder route for `due_soon`, `overdue`, and `escalations`. Notification creation respects task notification preferences, quiet hours, and company controls, writes `task_notification_created`, and suppresses duplicate notification spam with the unique `(company_name, task_id, recipient_user_id, kind, dedupe_key)` key as `task_notification_duplicate_suppressed`. STLoads remains the loadboard of record; in-app task notifications configure local Saber TMS task workflow only and must not create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
 
 Tasks external notification channels:
 
@@ -4107,6 +4211,8 @@ Delivery migration:           backend/migrations/0052_task_external_notification
 Delivery document:            docs/tasks-external-notification-channels.md
 Route impact:                 No new STLoads route and no STLoads mutation
 ```
+
+Tasks external notification channels queue redacted payload delivery rows for email, SMS, and webhook channels through `GET /api/tasks/notifications/external-deliveries`. Delivery rows are company-scoped, recipient-scoped, filterable by channel/status, and audited through `task_notification_delivery_attempt` or `task_notification_delivery_suppressed`. Quiet hours suppress external delivery with `quiet_hours_active` rather than sending immediately, while in-app rows remain visible. External payloads use redacted payload fields and `task_redact_external_notification_text` so restricted task details, emails, tokens, credentials, private notes, and other sensitive values do not leave Saber TMS. Failed delivery state is visible without exposing provider secrets. STLoads remains the loadboard of record; task notification delivery configures local Saber TMS task workflow only and must not create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
 
 Tasks external notification channels queue delivery evidence for email, SMS, and webhook channels when enabled by recipient preferences and company controls. Quiet hours suppress external delivery while preserving a `suppressed` row and audit evidence; queued rows carry redacted payload fields only, task inspector route targets, channel, kind, and `tasks.v1` metadata. `GET /api/tasks/notifications/external-deliveries` exposes company-scoped delivery rows to notification operators with optional `status`, `channel`, and bounded `limit` filters. Delivery audit operations are `task_notification_delivery_attempt`, `task_notification_delivery_suppressed`, and `task_notification_delivery_failed`. STLoads remains the loadboard of record; external task notification delivery mutates local Saber TMS delivery evidence only and must not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
 
@@ -4123,16 +4229,31 @@ Tasks mentions are created through the existing task comment route. `POST /api/t
 
 Tasks attachments:
 
+Tasks attachments and evidence:
+
 ```text
 Attachment list route:        GET /api/tasks/:id/attachments
 Attachment create route:      POST /api/tasks/:id/attachments
 Attachment download route:    GET /api/tasks/:id/attachments/:attachment_id/download
 Attachment remove route:      DELETE /api/tasks/:id/attachments/:attachment_id
 Attachment migration:         backend/migrations/0045_task_attachments.sql
+Evidence migration:           backend/migrations/0368_task_attachments_evidence.sql
 Attachment document:          docs/tasks-attachments.md
 ```
 
-Tasks attachments store company-scoped metadata for permitted documents, images, and files already accepted by the storage and virus-scan path. `GET /api/tasks/:id/attachments` hydrates inspector metadata, `POST /api/tasks/:id/attachments` validates safe file name, allowed content type, 1 byte through 25 MB size, storage key, and `clean` virus scan state before writing `task_attachment_uploaded`, `GET /api/tasks/:id/attachments/:attachment_id/download` returns the permissioned metadata download target and writes `task_attachment_downloaded`, and `DELETE /api/tasks/:id/attachments/:attachment_id` soft-removes the metadata row and writes `task_attachment_removed`. All routes are company- and task-scoped; upload and removal require `tasks.comment`, `tasks.admin`, or `search.admin`, the Tasks CSRF token, and the Tasks write rate-limit bucket. STLoads remains the loadboard of record; task attachments are local Saber TMS task evidence and must not create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
+Tasks attachments store company-scoped metadata for permitted documents, photos, files, source links, and evidence references already accepted by the storage and virus-scan path. `GET /api/tasks/:id/attachments` hydrates inspector metadata including document state, source, uploaded by, upload time, and whether the file is safe to use before download or export. `POST /api/tasks/:id/attachments` validates safe file name, allowed content type, 1 byte through 25 MB size, storage key, attachment kind, source record kind, evidence reference, document state, and `clean` virus scan state before writing `task_attachment_uploaded`. `GET /api/tasks/:id/attachments/:attachment_id/download` returns the permissioned metadata download target and writes `task_attachment_downloaded`; unsafe rows return `unsafe_task_attachment_download` without exposing storage content. `DELETE /api/tasks/:id/attachments/:attachment_id` soft-removes the metadata row and writes `task_attachment_removed`. All routes are company- and task-scoped to prevent unauthorized upload, download, removal, or cross-company attachment access; upload and removal require `tasks.comment`, `tasks.admin`, or `search.admin`, the Tasks CSRF token, and the Tasks write rate-limit bucket. STLoads remains the loadboard of record; task attachments are local Saber TMS task evidence and must not create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
+
+Tasks cross-module workflows:
+
+```text
+Workflow document:        docs/tasks-cross-module-workflows.md
+Create routes:            POST /api/tasks, POST /api/tasks/documents/:document_id/tasks, POST /api/tasks/loads/:load_id/tasks, POST /api/tasks/accounting/:record_kind/:record_id/tasks, POST /api/tasks/tracking/:tracking_event_id/tasks, POST /api/tasks/loadboard/:loadboard_event_id/tasks, POST /api/dashboard/actions/create-task
+Complete routes:          PATCH /api/tasks/:id, POST /api/tasks/documents/:document_id/sync, POST /api/tasks/tracking/:tracking_event_id/sync, POST /api/tasks/accounting/:record_kind/:record_id/complete, POST /api/tasks/loadboard/:loadboard_event_id/retry, POST /api/dashboard/actions/status
+Browser route:            /tasks
+Route impact:             No new STLoads route and no STLoads mutation
+```
+
+Tasks cross-module workflows support task creation and completion from Loads, Tracking, Documents, EDI/Tenders, Load Boards, LTL Orders, Customers, Carriers, Shippers, Locations, Assets, Accounting, and Command Center. Create tasks from each supported source module uses the source-owned task route when one exists and otherwise uses `POST /api/tasks` with source record metadata; Complete tasks from each supported source module uses `PATCH /api/tasks/:id`, the source sync/complete route, or dashboard status compatibility. Source-specific actions include `request_tracking`, `resolve_missing_pod`, `review_tender`, `follow_up_with_carrier`, `clear_billing_hold`, and `confirm_appointment`. Workflow buttons must be functional, permission-aware, and hidden when the action is not allowed; denied or hidden states must not expose raw source ids, restricted route names, financial values, customer/carrier private data, credentials, tokens, provider payloads, audit internals, or cross-company context. Required permissions combine Tasks permission such as `tasks.create`, `tasks.update`, or `tasks.status` with the source visibility permission: `search.loads`, `search.documents`, `search.read`, `search.network`, `search.assets`, or `search.accounting`; `search.admin` keeps administrative compatibility. Route responses remain stable and route-owned, with created task rows and source link context where available, source sync completion state for completion routes, and closed permission failures for missing or cross-company source records. Audit operations include `task_create`, `task_update`, `task_document_task_created`, `task_load_task_created`, `task_accounting_task_created`, `task_accounting_task_completed`, `task_tracking_task_created`, `task_loadboard_task_created`, and `task_cross_module_workflow_action`. STLoads remains the loadboard of record; cross-module Tasks workflows create, complete, link, and audit local Saber TMS task workflow only and must not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records outside explicit loadboard-owned handoff routes.
 
 Tasks document workflow integration:
 
@@ -4332,14 +4453,17 @@ Tasks legacy migration and import path:
 
 ```text
 Migration/import document:      docs/tasks-legacy-migration-import.md
-Route impact:                   No new backend route
+Route impact:                   Adds POST /api/tasks/import execution route
 STLoads impact:                 No new STLoads route and no STLoads mutation
 Validation route:               POST /api/tasks/import/validate
+Execution route:                POST /api/tasks/import
 Approved creation route:        POST /api/tasks
 Verification routes:            GET /api/tasks, GET /api/tasks/:id, GET /api/tasks/:id/comments, GET /api/tasks/:id/activity, GET /api/dashboard/tasks
+Required execution header:      idempotency-key
+Execution metadata:             migration_run_id, source_file, source_hash, rollback_plan
 ```
 
-Tasks legacy migration and import path defines accepted source formats for open work items from legacy systems, including CSV, JSON Lines, XLSX, and legacy API export payloads. It maps legacy status, priority, owner, queue, due date, comments, and related entity fields into Saber TMS task records only after validation-only dry runs return row-level errors and `created_count: 0` through `POST /api/tasks/import/validate`. Production import execution must use a separately approved creation workflow, preserve `migration_run_id` audit evidence, prevent unsafe partial imports, and document rollback or correction procedures before release. This adds no backend route. STLoads remains the loadboard of record; legacy task import may reference STLoads-origin task context but must not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records.
+Tasks legacy migration and import path defines accepted source formats for open work items from legacy systems, including CSV, JSON Lines, XLSX, and legacy API export payloads. It maps legacy status, priority, owner, queue, due date, comments, and related entity fields into Saber TMS task records only after validation-only dry runs return row-level errors and `created_count: 0` through `POST /api/tasks/import/validate`. Production import execution uses `POST /api/tasks/import`, preserves `migration_run_id`, `source_file`, `source_hash`, rollback evidence, created task ids, and correlation id, prevents unsafe partial imports with all-or-none execution, and rejects duplicate, incomplete, unsupported, unsafe, or cross-company rows with stable errors such as `task_import_duplicate_row`, `task_import_duplicate_active_task`, `task_import_cross_company_row`, `task_import_related_entity_cross_company`, `task_import_owner_not_found_or_cross_company`, `task_import_rollback_plan_required`, and `task_import_execute_failed`. Successful execution audits `task_legacy_import_execute`. STLoads remains the loadboard of record; legacy task import may reference STLoads-origin task context but must not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records.
 
 Tasks deletion policy:
 
@@ -4359,9 +4483,10 @@ Tasks supervisor review queue:
 
 ```text
 Review queue document:          docs/tasks-supervisor-review-queue.md
-Route impact:                   No new backend route
 STLoads impact:                 No new STLoads route and no STLoads mutation
-Review queue route:             GET /api/tasks?view=supervisor_review
+Review queue route:             GET /api/tasks/review-queue
+Compatibility view route:       GET /api/tasks?view=supervisor_review
+Review decision routes:         GET /api/tasks/:id/review-decisions, POST /api/tasks/:id/review-decisions
 Review filter routes:           GET /api/tasks?priority=critical&status=blocked, GET /api/tasks?escalation=escalated
 Review detail route:            GET /api/tasks/:id
 Review activity route:          GET /api/tasks/:id/activity
@@ -4371,7 +4496,7 @@ Mutation routes:                PATCH /api/tasks/:id, POST /api/dashboard/action
 Export route:                   GET /api/dashboard/export?section=tasks
 ```
 
-Tasks supervisor review queue uses existing task routes to surface manager review, escalation approval, merge approval, blocked critical workflow review, and failed automation review. Supervisor actions are restricted by role and task permissions such as `tasks.escalate`, `tasks.assign`, `tasks.update`, `tasks.archive`, `tasks.export`, and `tasks.admin`. Review decisions must track review outcome, reviewer, timestamp, reason, route, operation, before/after state, and related entity context, then link results back to `GET /api/tasks/:id/activity` through durable activity or auditable route evidence. This adds no backend route. STLoads remains the loadboard of record; supervisor review governs local Saber TMS task workflow and must not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records.
+Tasks supervisor review queue uses task-owned routes to surface manager review, escalation approval, merge approval, blocked critical workflow review, failed automation review, overdue tasks, blocked tasks, disputed tasks, and escalated customer issues. `GET /api/tasks/review-queue` requires authenticated company scope plus `tasks.read` and supervisor review authority, accepts bounded pagination and sorts by urgency, SLA risk, customer priority, owner, and source module using `sort` values `urgency`, `sla_risk`, `customer_priority`, `owner`, and `source_module`, and returns route-owned review rows with task id, title, status, priority, queue, owner, source module, review category, risk scores, due date, and updated timestamp. `GET /api/tasks/:id/review-decisions` reads audit-backed decision history for a task. `POST /api/tasks/:id/review-decisions` requires the Tasks CSRF header, idempotency key, stale `expected_updated_at` guard, a non-empty reason, and the decision-specific permission before recording approve, reject, request changes, reassign, and resolve decisions. Stable failures include `invalid_task_supervisor_review_sort`, `invalid_task_supervisor_review_decision`, `task_supervisor_review_reason_required`, `task_concurrency_required`, `stale_task_update_conflict`, `task_idempotency_required`, `task_supervisor_review_queue_failed`, `task_supervisor_review_decisions_failed`, and `task_supervisor_review_audit_failed`. Successful decisions audit `task_review_approved`, `task_review_rejected`, `task_review_changes_requested`, `task_review_reassigned`, or `task_review_resolved` with reviewer, timestamp, reason, route, operation, before/after state, related entity context, and correlation id, then remain visible through decision history and task activity/audit evidence. STLoads remains the loadboard of record; supervisor review governs local Saber TMS task workflow and must not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records.
 
 Tasks data quality checks:
 
@@ -4558,15 +4683,33 @@ Archival document:      docs/tasks-archival-policy.md
 
 Tasks archival policy treats `completed`, `cancelled`, `closed`, and `done` task rows as archived for active operational views. `GET /api/tasks` defaults to `archive_scope=active`, excluding archived tasks unless the caller requests `archive_scope=archived` or `archive_scope=all`; archived/all scopes require archive permission and invalid values return `invalid_task_archive_scope`. Archived tasks remain searchable for authorized users through list, detail, comments, activity, and export routes, and archival never removes mutation audit rows, task comments, escalation history, related entity links, or notification evidence. This adds no backend mutation route. STLoads remains the loadboard of record; task archival changes local Saber TMS task visibility only and must not create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
 
+Tasks audit, retention, archival, and legal hold:
+
+```text
+Retention policy route:        GET /api/tasks/retention-policy
+Legal hold route:              PUT /api/tasks/:id/legal-hold
+Archive mutation route:        POST /api/tasks/:id/archive
+Restore mutation route:        POST /api/tasks/:id/restore
+Delete-attempt audit route:    POST /api/tasks/:id/delete-attempt
+Hard-delete route:             No DELETE /api/tasks/:id
+Archive scope read route:      GET /api/tasks?archive_scope={active|archived|all}
+```
+
+Tasks audit, retention, archival, and legal hold routes are authenticated, company-scoped, permission checked, rate limited, and audit-backed. `GET /api/tasks/retention-policy` returns the task retention contract with legal hold classes, audited operations, export audit retention, notification retention, `archive_scope` routing, and a null operator hard-delete allowance, then writes `task_retention_policy_read`. `PUT /api/tasks/:id/legal-hold` records `task_legal_hold_applied` or `task_legal_hold_released` with reason, hold class, task snapshot, and correlation id; legal hold and regulatory retention hold prevent cleanup, archive deletion, export evidence deletion, and hard delete. `POST /api/tasks/:id/archive` and `POST /api/tasks/:id/restore` require archive authority, CSRF, optional stale-write guard, and a reason, update task visibility state, and audit `task_archive` or `task_restore`. `POST /api/tasks/:id/delete-attempt` records every hard-delete request as `task_delete_denied` unless an approved cleanup workflow is explicitly recorded as `task_delete_approved_cleanup`; normal operators still receive `task_hard_delete_not_allowed`, and active legal hold returns `task_legal_hold_blocks_delete`. No DELETE /api/tasks/:id route exists. Retention applies consistently to UI, API, exports, background cleanup jobs, task comments, attachments, notifications, activity, and task-scoped audit rows. STLoads remains the loadboard of record; these routes govern local Saber TMS task workflow evidence and do not publish, withdraw, close, requeue, book, chat, or mutate STLoads board records.
+
 Tasks retention policy:
 
 ```text
 Policy doc:                    docs/tasks-retention-policy.md
+Retention policy route:        GET /api/tasks/retention-policy
 Task record routes:            GET /api/tasks, GET /api/tasks/:id, POST /api/tasks, PATCH /api/tasks/:id
 Task comment routes:           GET /api/tasks/:id/comments, POST /api/tasks/:id/comments
 Task activity route:           GET /api/tasks/:id/activity
 Task attachment routes:        GET /api/tasks/:id/attachments, POST /api/tasks/:id/attachments, GET /api/tasks/:id/attachments/:attachment_id/download, DELETE /api/tasks/:id/attachments/:attachment_id
 Task notification routes:      GET /api/tasks/notifications, PATCH /api/tasks/notifications/:id/read, PATCH /api/tasks/notifications/:id/unread, POST /api/tasks/notifications/run-due
+Legal hold route:              PUT /api/tasks/:id/legal-hold
+Archive/restore routes:        POST /api/tasks/:id/archive, POST /api/tasks/:id/restore
+Delete-attempt route:          POST /api/tasks/:id/delete-attempt
 Task export route:             GET /api/dashboard/export?section=tasks
 Compatibility assign route:    POST /api/dashboard/actions/assign
 Compatibility status route:    POST /api/dashboard/actions/status
@@ -4575,7 +4718,7 @@ Planned task export route:     GET /api/tasks/export
 Data classes:                  tasks, task_comments, task_attachments, task_notifications, activity events, search_audit_log export/audit rows
 ```
 
-Tasks retention policy is documented in `docs/tasks-retention-policy.md`. Retention classes cover task records in `tasks`, task comments in `task_comments`, task attachments in `task_attachments`, task notifications in `task_notifications`, future durable activity events, task export metadata, and task-scoped audit rows in `search_audit_log`. Cleanup is owned by a scheduled cleanup task outside request handling and must honor company and compliance requirements, legal hold, regulatory retention hold, related load/document/accounting/customer/carrier holds, open claims, billing disputes, customer disputes, insurance review, carrier settlement, document issues, and STLoads reconciliation. Held task data must not be deleted, anonymized, or detached from related records until the hold is released and audited. Prevent unauthorized hard deletion: normal task routes must not hard-delete retained task records, comments, attachments, notifications, audit rows, or export evidence outside an approved cleanup plan. Current route impact covers `GET /api/tasks`, `GET /api/tasks/:id`, `POST /api/tasks`, `PATCH /api/tasks/:id`, `GET /api/tasks/:id/comments`, `POST /api/tasks/:id/comments`, `GET /api/tasks/:id/activity`, `GET /api/tasks/:id/attachments`, `DELETE /api/tasks/:id/attachments/:attachment_id`, `GET /api/tasks/notifications`, `GET /api/dashboard/export?section=tasks`, `POST /api/dashboard/actions/assign`, `POST /api/dashboard/actions/status`, and `POST /api/dashboard/bulk`. This adds no backend route. STLoads remains the loadboard of record; task retention governs Saber TMS workflow evidence and never publishes, withdraws, closes, requeues, or otherwise mutates STLoads board records.
+Tasks retention policy is documented in `docs/tasks-retention-policy.md`. Retention classes cover task records in `tasks`, task comments in `task_comments`, task attachments in `task_attachments`, task notifications in `task_notifications`, future durable activity events, task export metadata, and task-scoped audit rows in `search_audit_log`. Cleanup is owned by a scheduled cleanup task outside request handling and must honor company and compliance requirements, legal hold, regulatory retention hold, related load/document/accounting/customer/carrier holds, open claims, billing disputes, customer disputes, insurance review, carrier settlement, document issues, and STLoads reconciliation. Held task data must not be deleted, anonymized, or detached from related records until the hold is released and audited. Prevent unauthorized hard deletion: normal task routes must not hard-delete retained task records, comments, attachments, notifications, audit rows, or export evidence outside an approved cleanup plan. Current route impact covers `GET /api/tasks/retention-policy`, `PUT /api/tasks/:id/legal-hold`, `POST /api/tasks/:id/archive`, `POST /api/tasks/:id/restore`, `POST /api/tasks/:id/delete-attempt`, `GET /api/tasks`, `GET /api/tasks/:id`, `POST /api/tasks`, `PATCH /api/tasks/:id`, `GET /api/tasks/:id/comments`, `POST /api/tasks/:id/comments`, `GET /api/tasks/:id/activity`, `GET /api/tasks/:id/attachments`, `DELETE /api/tasks/:id/attachments/:attachment_id`, `GET /api/tasks/notifications`, `GET /api/dashboard/export?section=tasks`, `POST /api/dashboard/actions/assign`, `POST /api/dashboard/actions/status`, and `POST /api/dashboard/bulk`. Audit operations include `task_retention_policy_read`, `task_legal_hold_applied`, `task_legal_hold_released`, `task_archive`, `task_restore`, `task_delete_denied`, and `task_delete_approved_cleanup`. STLoads remains the loadboard of record; task retention governs Saber TMS workflow evidence and never publishes, withdraws, closes, requeues, or otherwise mutates STLoads board records.
 
 Tasks sensitive data redaction:
 
@@ -4604,7 +4747,7 @@ Task status route:      PATCH /api/tasks/:task_id/status (planned)
 Task activity route:    GET /api/tasks/:task_id/activity (planned)
 ```
 
-Task lifecycle statuses are `open`, `in_progress`, `blocked`, `completed`, and `cancelled`. The `/tasks` inspector derives legal next actions from the state machine instead of showing unsafe status actions: open and in-progress tasks may complete or cancel, blocked tasks must move back to open/in-progress before completion, and completed/cancelled tasks may only reopen. Existing dashboard status routes validate task target statuses, reject unknown task status values with `invalid_task_status`, and check the current task status before writing single or bulk task status changes. Invalid lifecycle transitions do not update task rows and must be surfaced as failed status changes rather than silently mutating workflow state. Task-owned status routes must preserve the same permission, company-scope, CSRF, idempotency, audit/activity, and current-state validation behavior before replacing the dashboard compatibility route. STLoads remains the loadboard of record; task status changes represent Saber TMS operator workflow only and must not mutate STLoads board lifecycle state.
+Tasks lifecycle state machine is enforced on `PATCH /api/tasks/:id` for open, assigned, in progress, waiting, blocked, escalated, completed, canceled, and archived task states. The route requires an authenticated company-scoped actor with `tasks.update` before CSRF, rate-limit, idempotency, concurrency, validation, audit, notification, or task row writes; assignment or queue changes additionally require `tasks.assign`. Status transitions carry actor, company, timestamp, optional reason, source record context from the task row, idempotency key, and an audit event. Invalid transitions return HTTP 400 `invalid_task_status_transition`; stale writes return HTTP 409 `stale_task_update_conflict`; missing idempotency returns HTTP 400 `task_idempotency_required`; blocked task completion without a non-empty resolution reason returns `task_blocked_completion_reason_required`; open blocking dependencies still return HTTP 409 `blocked_by_open_dependency`. Successful status changes write `task_lifecycle_transition` audit events, while queue changes continue to write `task_queue_move`. STLoads remains the loadboard of record; lifecycle transitions mutate Saber TMS task workflow state only and must not publish, withdraw, close, requeue, or otherwise mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
 
 Tasks lifecycle state machine tests:
 
@@ -4617,7 +4760,7 @@ Dashboard bulk route:    POST /api/dashboard/bulk
 Lifecycle test document: docs/tasks-lifecycle-state-machine-tests.md
 ```
 
-Tasks lifecycle state machine tests cover create, assign, start, pause, complete, cancel, reopen, escalate, and close transitions through the backend helper `task_lifecycle_transition_is_valid`. The contract verifies invalid transitions such as blocked-to-completed and completed-to-cancelled, maps restricted actions to `TaskPermission::Create`, `TaskPermission::Assign`, `TaskPermission::Update`, or `TaskPermission::Escalate`, and pins audit operation names including `task_create`, `task_update`, and `task_escalation_created`. Existing dashboard compatibility status and bulk routes remain documented until task-owned status routes replace them. STLoads remains the loadboard of record; lifecycle tests guard Saber TMS task workflow state only and must not create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
+Tasks lifecycle state machine tests cover create, assign, start, pause, complete, cancel, reopen, escalate, and close transitions through the backend helper `task_lifecycle_transition_is_valid`. The contract verifies invalid transitions such as blocked-to-completed, blocked-to-archived, archived-to-open, and completed-to-canceled, maps restricted actions to `TaskPermission::Create`, `TaskPermission::Assign`, `TaskPermission::Update`, or `TaskPermission::Escalate`, and pins audit operation names including `task_create`, `task_lifecycle_transition`, and `task_escalation_created`. Existing dashboard compatibility status and bulk routes remain documented until task-owned status routes replace them. STLoads remains the loadboard of record; lifecycle tests guard Saber TMS task workflow state only and must not create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
 
 Tasks type taxonomy:
 
@@ -4802,6 +4945,19 @@ Delete route:  DELETE /api/tasks/:task_id/comments/:comment_id (planned)
 
 The `/tasks` inspector Comments section is route-owned by the selected task row already returned by `GET /api/dashboard/tasks`. The list/create routes are mounted in the backend, company-scoped, auth-gated, and backed by `task_comments` from migration `0034_task_comments.sql`; the list route returns durable `comments[]` rows ordered by backend time and stable id, while the create route validates the task/body and returns the inserted comment record. It does not render demo comments, seeded placeholder comments, or STLoads stand-in records. Comment rows show author, timestamp, redacted body, and a permissioned delete route. Comment create is permission-gated to readable task operators with `tasks.comment`, `tasks.admin`, `search.admin`, or legacy `search.read`; comment delete is admin-only until a narrower task-comment permission exists. Create mutations write audit records with actor, company, route, task id, comment id, correlation id, and redacted body values. Sensitive bodies, credentials, bearer tokens, session values, cookies, and secrets are redacted before display or audit. STLoads remains the loadboard of record; task comments are Saber TMS operator notes tied to the Saber task record and must not mutate STLoads board state.
 
+Tasks comments and internal notes:
+
+```text
+Browser route: /tasks?selected_id={task_id}&inspector=open
+List route:    GET /api/tasks/:id/comments
+Create route:  POST /api/tasks/:id/comments
+Edit route:    PATCH /api/tasks/:id/comments/:comment_id
+Redact route:  POST /api/tasks/:id/comments/:comment_id/redact
+Migration:     backend/migrations/0369_task_comments_internal_notes.sql
+```
+
+Task comments now support internal-only, customer-visible, carrier-visible, and accounting-only visibility lanes plus pinned comments, mentions, edit history, redaction state, and optional resolution notes. `POST /api/tasks/:id/comments`, `PATCH /api/tasks/:id/comments/:comment_id`, and `POST /api/tasks/:id/comments/:comment_id/redact` require an authenticated Saber session, company scope, `tasks.comment`, `x-sabertms-csrf: tasks.v1`, and the task comment rate-limit bucket; create still requires idempotency while edit and redact write route-level audit evidence. Non-internal visibility requires the matching allowlist (`search.read` or `search.loads` for customer/carrier visibility, `search.accounting` for accounting-only), and non-internal comment bodies are rejected when they contain margin, private contact details, audit metadata, restricted override details, credentials, tokens, financial values, or other sensitive text. Edit mutations store before/after body, visibility, pinned state, resolution note, editor, company, task id, comment id, and timestamp in `task_comment_edits`; redact mutations replace the body with `[redacted]`, force visibility back to internal, stamp `redacted_at` and `redacted_by_user_id`, and preserve the audit trail. Stable errors include `invalid_task_comment_visibility`, `task_comment_visibility_forbidden`, `task_comment_restricted_content`, `invalid_task_comment_resolution_note`, `task_comment_edit_history_failed`, `task_comment_update_failed`, and `task_comment_redact_failed`. STLoads remains the loadboard of record; task comments and internal notes are Saber TMS workflow evidence only and do not publish, withdraw, close, requeue, book, chat, or mutate STLoads board records.
+
 Tasks activity timeline:
 
 ```text
@@ -4833,13 +4989,13 @@ Tasks assignment history:
 ```text
 Browser route:      /tasks?selected_id={task_id}&inspector=open
 Data route:         GET /api/dashboard/tasks?limit={limit}&cursor={cursor}&view={view}
-History route:      GET /api/tasks/:task_id/assignments (planned)
-Reassignment route: PATCH /api/tasks/:task_id/assignment (planned)
-Activity route:     GET /api/tasks/:task_id/activity (planned)
+History route:      GET /api/tasks/:id/assignments
+Reassignment route: PATCH /api/tasks/:id/assignment
+Activity route:     GET /api/tasks/:id/activity
 Dashboard assign:   POST /api/dashboard/actions/assign
 ```
 
-The `/tasks` inspector Assignment section is route-owned by the selected task row already returned by `GET /api/dashboard/tasks`. It always shows the current owner and queue from the selected backend row. Until the dedicated assignment history route is implemented, it renders a true `No history` state plus the planned history and reassignment routes; it does not render demo assignment rows or inferred placeholder history. Future history rows show owner and queue changes, actor, backend timestamp, redacted reason, and the task activity route that records assignment changes. Reassignment is admin-gated until a narrower task assignment permission exists, must be company-scoped, must validate target user/queue visibility inside the same company, and must write task activity/audit records with actor, company, route, task id, old owner/queue, new owner/queue, reason, correlation id, backend timestamp, and redacted values. `POST /api/dashboard/actions/assign` remains the existing dashboard-wide assignment action route; the planned task-owned reassignment route should align with its permission, audit, CSRF, and idempotency behavior. STLoads remains the loadboard of record; task assignment changes are Saber TMS operator workflow state and must not mutate STLoads board ownership.
+Tasks assignment and ownership rules are implemented through `GET /api/tasks/:id/assignments` and `PATCH /api/tasks/:id/assignment`. The assignment surface supports owner, team, backup owner, watchers, supervisor, reassignment reason, assignment history, and unassigned queue handling. Reads require authenticated company scope and task read permission, then return the task-owned assignment audit history. Writes require `tasks.assign`, `x-sabertms-csrf: tasks.v1`, `idempotency-key`, the current `expected_updated_at`, same-company validation for assigned owner, backup owner, supervisor, and watchers, and a non-empty reassignment reason. Invalid or cross-company users return `invalid_task_assignment_owner`; unknown queues return `invalid_task_assignment_queue`; missing or oversized reasons return `invalid_task_assignment_reason`; missing idempotency returns `task_idempotency_required`; stale rows return `stale_task_update_conflict`. Successful assignment writes `task_assignment_update` with actor, company, task id, old owner/queue, new owner/queue, backup owner, supervisor, watchers, reason, route, timestamp, correlation id, and before/after task state, and sends assignment notification when the assigned owner changes. `POST /api/tasks/:id/handoffs` continues to cover shift/team handoff with receiver team or queue plus notes for high-risk tasks, while `GET /api/tasks/workload` exposes workload counts by owner, queue, and priority without restricted user/customer details. STLoads remains the loadboard of record; task assignment changes are Saber TMS operator workflow state and must not mutate STLoads board ownership.
 
 Tasks SLA and escalation:
 

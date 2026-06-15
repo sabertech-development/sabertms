@@ -8,6 +8,16 @@ Align retention with company and compliance requirements, including company and 
 
 STLoads remains the loadboard of record. Task retention governs Saber TMS workflow rows and does not publish, withdraw, close, requeue, or otherwise mutate STLoads board records.
 
+## Route Controls
+
+`GET /api/tasks/retention-policy` returns the task retention contract for authorized compliance users and records `task_retention_policy_read` audit evidence.
+
+`PUT /api/tasks/:id/legal-hold` applies or releases a task hold with a required reason and hold class. Applied holds write `task_legal_hold_applied`; releases write `task_legal_hold_released`. Supported classes include legal hold, customer hold, tax hold, billing hold, insurance hold, security hold, and regulatory retention hold.
+
+`POST /api/tasks/:id/archive` and `POST /api/tasks/:id/restore` require archive authority, CSRF, optional stale-write guard, and a reason before writing `task_archive` or `task_restore`.
+
+`POST /api/tasks/:id/delete-attempt` records attempted hard deletion without exposing a hard-delete route. Active legal hold writes `task_delete_denied` and returns `task_legal_hold_blocks_delete`; normal unapproved operator attempts write `task_delete_denied` and return `task_hard_delete_not_allowed`; approved cleanup evidence may be recorded as `task_delete_approved_cleanup` without adding `DELETE /api/tasks/:id`.
+
 ## Retention Classes
 
 Task records:
@@ -54,10 +64,10 @@ Task notifications:
 
 Audit rows:
 
-- Data: task-scoped `search_audit_log` rows for create, update, comment, rate-limit, export, dashboard compatibility actions, and planned task-owned assignment/status/priority/due-date/escalation/bulk routes.
+- Data: task-scoped `search_audit_log` rows for create, update, assign, reassign, comment, attach, escalate, complete, cancel, archive, restore, export, delete attempts, rate-limit, dashboard compatibility actions, and planned task-owned assignment/status/priority/due-date/escalation/bulk routes.
 - Retention: 7 years for mutation audit rows and 24 months for export-only or rate-limit-only audit rows unless a hold applies.
 - Reason: route accountability, operator action review, compliance support, security review, and incident response.
-- Affected routes: `POST /api/tasks`, `PATCH /api/tasks/:id`, `POST /api/tasks/:id/comments`, `GET /api/dashboard/export?section=tasks`, `POST /api/dashboard/actions/assign`, `POST /api/dashboard/actions/status`, and `POST /api/dashboard/bulk`.
+- Affected routes: `GET /api/tasks/retention-policy`, `PUT /api/tasks/:id/legal-hold`, `POST /api/tasks/:id/archive`, `POST /api/tasks/:id/restore`, `POST /api/tasks/:id/delete-attempt`, `POST /api/tasks`, `PATCH /api/tasks/:id`, `POST /api/tasks/:id/comments`, `GET /api/dashboard/export?section=tasks`, `POST /api/dashboard/actions/assign`, `POST /api/dashboard/actions/status`, and `POST /api/dashboard/bulk`.
 
 ## Holds
 

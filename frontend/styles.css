@@ -10262,6 +10262,41 @@ td {
   color: #f1fbff;
 }
 
+.tasks-command-actions a:hover,
+.tasks-command-actions button:hover {
+  border-color: #4b86a0;
+  background: #172633;
+  color: #f1fbff;
+}
+
+.tasks-command-actions a:active,
+.tasks-command-actions button:active {
+  border-color: #65acd0;
+  background: #0e2f42;
+}
+
+.tasks-command-actions a[aria-disabled="true"],
+.tasks-command-actions button:disabled,
+.tasks-command-actions .disabled-action {
+  background: var(--ops-control-disabled-bg);
+  color: var(--ops-text-disabled);
+  pointer-events: none;
+}
+
+.tasks-command-actions .loading {
+  background: var(--ops-control-loading-bg);
+}
+
+.tasks-command-actions .success {
+  background: var(--ops-control-success-bg);
+  border-color: #2f7d5a;
+}
+
+.tasks-command-actions .error {
+  background: var(--ops-control-error-bg);
+  border-color: var(--ops-border-warning);
+}
+
 .tasks-page:focus-visible,
 .tasks-command-bar button:focus-visible,
 .tasks-command-bar a:focus-visible,
@@ -10271,6 +10306,10 @@ td {
   outline: 2px solid #8ed7ff;
   outline-offset: 2px;
   box-shadow: 0 0 0 4px rgba(77, 159, 189, 0.24);
+}
+
+.tasks-visual-contract-no-raw-api {
+  display: none;
 }
 
 .tasks-advanced-filter-panel {
@@ -10548,6 +10587,7 @@ td {
 
 .tasks-table-panel {
   min-width: 0;
+  min-height: 420px;
 }
 
 .tasks-table-scroll {
@@ -10555,6 +10595,8 @@ td {
   min-height: 340px;
   max-height: min(68vh, 760px);
   overflow: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-gutter: stable;
 }
 
 .tasks-table-scroll:focus-visible {
@@ -10567,6 +10609,7 @@ td {
   min-width: 1840px;
   border-collapse: separate;
   border-spacing: 0;
+  table-layout: fixed;
 }
 
 .dense-tasks-table thead th {
@@ -10587,12 +10630,16 @@ td {
 
 .dense-tasks-table tbody td {
   height: 32px;
+  min-height: var(--ops-table-row-height);
+  max-width: 220px;
+  overflow: hidden;
   border-bottom: 1px solid #1f2b34;
   border-right: 1px solid #17232c;
   background: #0e151d;
   color: #c5d3dd;
   font-size: 0.78rem;
   font-weight: 700;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -10713,6 +10760,7 @@ td {
   display: flex;
   min-height: 40px;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
   padding: 8px 10px;
 }
@@ -10759,6 +10807,7 @@ td {
   display: flex;
   min-height: 112px;
   align-items: center;
+  flex-wrap: wrap;
   gap: 12px;
   padding: 0 14px;
 }
@@ -10919,9 +10968,16 @@ td {
   min-width: 0;
   margin: 0;
   overflow-wrap: anywhere;
+  word-break: break-word;
   color: #d4e4ed;
   font-size: 0.76rem;
   font-weight: 760;
+}
+
+.tasks-inspector-section :is(h3, dt, dd, a, button) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 @media (max-width: 900px) {
@@ -10932,6 +10988,20 @@ td {
   .tasks-inspector-drawer,
   .tasks-inspector-shell {
     max-height: none;
+  }
+}
+
+@media (min-width: 761px) and (max-width: 1120px) {
+  .tasks-command-actions {
+    flex: 1 1 280px;
+  }
+
+  .tasks-table-panel {
+    min-height: 420px;
+  }
+
+  .tasks-table-scroll {
+    max-height: min(62vh, 640px);
   }
 }
 
