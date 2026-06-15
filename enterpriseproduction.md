@@ -6,13 +6,6 @@ Command Center scope is frozen as of 2026-06-12. The freeze evidence is `docs/co
 
 Search scope is frozen as of 2026-06-13. The freeze evidence is `docs/search-scope-freeze.md`; Search feature changes after this point require production-blocker, security, tenant-isolation, auth, permission, CSRF, idempotency, data-loss, audit, export, compliance, migration-checksum, rollback, or live-stability classification.
 
-129. [ ] Add Loads customer portal contract.
-    - Define exactly which load fields future customer portal users may see for status, stops, appointments, documents, tracking, exceptions, accessorials, messages, and closeout.
-    - Define fields that must never be exposed, including margin, internal notes, private contacts, restricted audit, provider payloads, precise coordinates, sensitive documents, and override details.
-    - Align APIs, exports, notifications, generated documents, and future portal responses to the same allowlist and denylist.
-    - Add tests for customer visibility allowlists, denylists, export redaction, notification redaction, and cross-company isolation.
-    - Record every new or changed route in `apiroutes.md`.
-
 Loads planning coverage note:
 - Loads is complete at the planning level and should not receive more Loads planning tasks unless implementation exposes a concrete production gap.
 - Covered areas: real route-backed lifecycle, detail page, stops, carrier assignment, rate confirmation, accessorials, exceptions, appointments, generated documents, bulk operations, conflict handling, visibility/redaction, financial readiness, tracking readiness, STLoads readiness, audit timeline, filters/search, export review, route failure matrix, visual contract, templates, draft recovery, amendments, cancellation, closeout, reference governance, commodity/equipment validation, customer/facility rules, messaging/notifications, claims/OS&D, retention/legal hold, analytics, import quality, customer portal contract, tablet check, and final production gate.
