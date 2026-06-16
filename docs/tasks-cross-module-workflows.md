@@ -20,7 +20,8 @@ Each supported source can create tasks through a task-owned source route or the 
 - Locations: `POST /api/tasks`
 - Assets: `POST /api/tasks`
 - Accounting: `POST /api/tasks/accounting/:record_kind/:record_id/tasks`
-- Command Center: `POST /api/dashboard/actions/create-task`
+- Command Center: `POST /api/tasks`
+- Dashboard action: `POST /api/dashboard/actions/create-task`
 
 Each supported source can complete tasks through the task update path or a source sync/complete route:
 
@@ -29,6 +30,7 @@ Each supported source can complete tasks through the task update path or a sourc
 - `POST /api/tasks/tracking/:tracking_event_id/sync`
 - `POST /api/tasks/accounting/:record_kind/:record_id/complete`
 - `POST /api/tasks/loadboard/:loadboard_event_id/retry`
+- `POST /api/dashboard/actions/create-task`
 - `POST /api/dashboard/actions/status`
 
 ## Source Actions

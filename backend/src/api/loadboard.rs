@@ -45409,36 +45409,41 @@ fn load_csv_row_for_profile(load: &LoadRecord, profile: LoadCsvExportProfile) ->
         ]);
     }
 
-    row.extend([
-        csv_cell(if readiness.billing_ready {
-            "billing_ready"
-        } else {
-            "invoice_hold"
-        }),
-        csv_cell(&readiness.customer_billing_state),
-        csv_cell(&readiness.carrier_pay_state),
-        csv_cell(&readiness.accounting_handoff_state),
-        csv_cell(&readiness.export_state),
-        csv_cell(&readiness.blockers.join("; ")),
-    ]);
+    if matches!(profile, LoadCsvExportProfile::Standard { .. }) {
+        row.extend([
+            csv_cell(if readiness.billing_ready {
+                "billing_ready"
+            } else {
+                "invoice_hold"
+            }),
+            csv_cell(&readiness.customer_billing_state),
+            csv_cell(&readiness.carrier_pay_state),
+            csv_cell(&readiness.accounting_handoff_state),
+            csv_cell(&readiness.export_state),
+            csv_cell(&readiness.blockers.join("; ")),
+        ]);
+
+        row.extend([
+            csv_cell(&tracking_readiness.readiness_state),
+            csv_cell(&tracking_readiness.tracking_method),
+            csv_cell(&tracking_readiness.check_call_cadence),
+            csv_cell(&tracking_readiness.provider_health),
+            csv_cell(&tracking_readiness.stale_update_state),
+            csv_cell(&tracking_readiness.eta_risk),
+            csv_cell(&tracking_readiness.appointment_risk),
+            csv_cell(&tracking_readiness.customer_update_readiness),
+            csv_cell(&tracking_readiness.tracking_exception_state),
+            csv_cell(&tracking_readiness.export_state),
+            csv_cell(&tracking_readiness.blockers.join("; ")),
+        ]);
+
+        row.extend([
+            csv_cell(&load_audit_timeline_export_summary(load)),
+            csv_cell(&format!("/api/loadboard/loads/{}/audit-timeline", load.id)),
+        ]);
+    }
 
     row.extend([
-        csv_cell(&tracking_readiness.readiness_state),
-        csv_cell(&tracking_readiness.tracking_method),
-        csv_cell(&tracking_readiness.check_call_cadence),
-        csv_cell(&tracking_readiness.provider_health),
-        csv_cell(&tracking_readiness.stale_update_state),
-        csv_cell(&tracking_readiness.eta_risk),
-        csv_cell(&tracking_readiness.appointment_risk),
-        csv_cell(&tracking_readiness.customer_update_readiness),
-        csv_cell(&tracking_readiness.tracking_exception_state),
-        csv_cell(&tracking_readiness.export_state),
-        csv_cell(&tracking_readiness.blockers.join("; ")),
-    ]);
-
-    row.extend([
-        csv_cell(&load_audit_timeline_export_summary(load)),
-        csv_cell(&format!("/api/loadboard/loads/{}/audit-timeline", load.id)),
         csv_optional(load.references.as_deref()),
         csv_optional(load.documents.as_deref()),
         csv_optional(load.tracking.as_deref()),
@@ -45522,33 +45527,31 @@ fn loads_export_headers_for_profile(profile: LoadCsvExportProfile) -> Vec<&'stat
         ]);
     }
 
-    headers.extend([
-        "Financial Readiness",
-        "Customer Billing State",
-        "Carrier Pay State",
-        "Accounting Handoff State",
-        "Financial Export State",
-        "Financial Blockers",
-        "Tracking Readiness",
-        "Tracking Method",
-        "Check Call Cadence",
-        "Provider Health",
-        "Stale Update State",
-        "ETA Risk",
-        "Appointment Risk",
-        "Customer Update Readiness",
-        "Tracking Exception State",
-        "Tracking Export State",
-        "Tracking Blockers",
-        "Audit Timeline",
-        "Audit Support Evidence",
-        "Refs",
-        "Docs",
-        "Track",
-        "Board",
-        "Updated",
-        "Owner",
-    ]);
+    if matches!(profile, LoadCsvExportProfile::Standard { .. }) {
+        headers.extend([
+            "Financial Readiness",
+            "Customer Billing State",
+            "Carrier Pay State",
+            "Accounting Handoff State",
+            "Financial Export State",
+            "Financial Blockers",
+            "Tracking Readiness",
+            "Tracking Method",
+            "Check Call Cadence",
+            "Provider Health",
+            "Stale Update State",
+            "ETA Risk",
+            "Appointment Risk",
+            "Customer Update Readiness",
+            "Tracking Exception State",
+            "Tracking Export State",
+            "Tracking Blockers",
+            "Audit Timeline",
+            "Audit Support Evidence",
+        ]);
+    }
+
+    headers.extend(["Refs", "Docs", "Track", "Board", "Updated", "Owner"]);
     headers
 }
 
@@ -61535,9 +61538,9 @@ mod tests {
                 "bulk_loads",
                 vec![
                     "required_company_scope(&user)",
-                    "bulk_loads_update_status(\n                db,\n                company_name",
-                    "bulk_loads_push_stloads(\n                db,\n                company_name",
-                    "bulk_loads_withdraw_stloads(\n                db,\n                company_name",
+                    "bulk_loads_update_status(\n                    db,\n                    company_name",
+                    "bulk_loads_push_stloads(\n                    db,\n                    company_name",
+                    "bulk_loads_withdraw_stloads(\n                    db,\n                    company_name",
                 ],
             ),
         ] {
@@ -71193,7 +71196,7 @@ mod tests {
 
         for (function_name, bucket) in [
             ("async fn list_loads", "LoadsRateLimitBucket::Read"),
-            ("async fn get_load", "LoadsRateLimitBucket::Read"),
+            ("async fn get_load(", "LoadsRateLimitBucket::Read"),
             ("async fn get_load_events", "LoadsRateLimitBucket::Read"),
             ("async fn get_load_notes", "LoadsRateLimitBucket::Read"),
             (
@@ -76633,8 +76636,7 @@ mod tests {
         assert!(restricted.redacted);
         assert_eq!(restricted.tracking_method, "restricted");
 
-        let tracking_csv =
-            loads_csv_with_profile(vec![load].as_slice(), LoadCsvExportProfile::Tracking);
+        let tracking_csv = loads_csv(vec![load].as_slice(), true);
         assert!(tracking_csv.contains("Tracking Readiness"));
         assert!(tracking_csv.contains("Provider Health"));
         assert!(tracking_csv.contains("Customer Update Readiness"));

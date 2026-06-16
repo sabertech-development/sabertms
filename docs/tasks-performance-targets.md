@@ -1,6 +1,6 @@
 # Tasks performance targets
 
-Tasks performance targets define the maximum acceptable latency, tested data volumes, load test scenarios, evidence requirements, and production readiness blockers for the `/tasks` workspace and task API routes. STLoads remains the loadboard of record; these targets govern Saber TMS task workflow reads and mutations only and do not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records.
+Tasks performance targets define the maximum acceptable latency, enforced production targets, tested data volumes, load test scenarios, evidence requirements, and production readiness blockers for the `/tasks` workspace and task API routes. STLoads remains the loadboard of record; these targets govern Saber TMS task workflow reads and mutations only and do not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records.
 
 Missing evidence, unexplained latency regression, elevated error rate, cross-company leakage, unbounded export behavior, browser layout instability, or Code Engine resource pressure is a release blocker.
 
@@ -18,6 +18,7 @@ Performance evidence must cover these browser workflows and backend routes:
 - `GET /api/tasks/:id/activity`
 - `GET /api/tasks/calendar`
 - `GET /api/tasks/service-level-widgets`
+- `GET /api/tasks/performance-targets`
 - `POST /api/tasks`
 - `PATCH /api/tasks/:id`
 - `POST /api/tasks/:id/comments`
@@ -25,6 +26,24 @@ Performance evidence must cover these browser workflows and backend routes:
 - `GET /api/dashboard/export?section=tasks`
 
 Mutation routes are tested in staging with bounded records, idempotency checks where applicable, permission checks, tenant isolation, audit verification, and no external STLoads mutation.
+
+`GET /api/tasks/performance-targets` exposes the current task performance contract to authenticated, company-scoped users with Tasks read permission. The route is read-only, rate-limited, and returns `tasks.performance.v1` targets, safeguards, observability metrics, query limits, payload caps, pagination requirements, query plan requirements, timeout behavior, and index evidence.
+
+## Enforced production targets
+
+| Workflow | Route | p95 target | p99 target | Enforcement |
+| --- | --- | --- | --- | --- |
+| queue load | `GET /api/tasks` | 750 ms | 1500 ms | `limit` is capped at 100, `cursor` is capped at 5000, stable `updated_at desc, id desc` pagination is required, and `tasks_perf_company_updated_idx` backs large queues. |
+| search | `GET /api/tasks` | 900 ms | 2000 ms | Free-text search keeps company scope, uses bounded pagination, and requires query plans that use trigram/search plus company/update indexes. |
+| filter apply | `GET /api/tasks` | 900 ms | 2000 ms | Status, priority, owner, queue, due, type, source, related, SLA, escalation, blocker, watcher, and archive filters remain bounded and company-scoped. |
+| inspector load | `GET /api/tasks/:id`, comments, activity, links, SLA, attachments metadata | 1000 ms | 2500 ms | Single-task hydration is company-scoped and must use task id lookup plus bounded related collections. |
+| bulk preview | `POST /api/tasks/bulk/review` | 1000 ms | 2500 ms | Preview accepts at most 500 task ids and the payload cap is 1 MiB; oversized requests fail before any database query. |
+| bulk apply | dashboard task bulk apply route | 1500 ms | 3000 ms | Confirmed execution must reuse the bounded preview contract, idempotency, permission gates, audit evidence, and per-record failure handling. |
+| export generation | `GET /api/dashboard/export?section=tasks` | 2000 ms start | 5000 ms p99 start | Exports are capped at 10,000 task rows, permissioned, redacted, audited, and timeout-bound. |
+| saved view load | `GET /api/tasks/saved-views` | 500 ms | 1200 ms | Saved views are company/role scoped, bounded to 100 rows, and backed by `task_saved_views_perf_company_role_idx`. |
+| calendar load | `GET /api/tasks/calendar` | 1000 ms | 2500 ms | Calendar windows are bounded, response entries are capped at 500, and due date plus handoff evidence indexes are required. |
+
+Large companies must keep route latency, pagination stability, export limits, query plans, and timeout evidence current before release signoff. Query plans must show company-scoped index use for queue load, search, filter apply, inspector load, bulk preview, bulk apply, export generation, saved view load, and calendar load.
 
 ## Maximum acceptable latency
 
@@ -113,6 +132,8 @@ Tasks release readiness is blocked until:
 - no UI remediation violates the dense enterprise Tasks visual contract
 - no placeholder rows or demo values are introduced
 - route documentation in `apiroutes.md` is current
+- `GET /api/tasks/performance-targets` reflects the active p95/p99 targets, caps, pagination requirements, payload caps, query-plan requirements, timeout behavior, and index evidence
+- `backend/migrations/0377_task_performance_indexes.sql` is applied or otherwise covered by equivalent production indexes
 - query-plan evidence in `docs/tasks-query-plans.md` is reviewed for slow routes
 - monitoring thresholds in `docs/tasks-monitoring-alerts.md` are aligned to observed latency
 

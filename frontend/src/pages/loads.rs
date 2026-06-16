@@ -8559,10 +8559,6 @@ fn load_push_stloads_disabled_reason(load: &LoadRecord, permissions: &[String]) 
         return "Not permitted".to_string();
     }
 
-    if !load_stloads_is_push_eligible(load) {
-        return "Not eligible".to_string();
-    }
-
     let state = load
         .stloads_records
         .first()
@@ -8575,6 +8571,8 @@ fn load_push_stloads_disabled_reason(load: &LoadRecord, permissions: &[String]) 
         "Queued".to_string()
     } else if text_has_any(state, &["rate limit", "unavailable"]) {
         "Retry later".to_string()
+    } else if !load_stloads_is_push_eligible(load) {
+        "Not eligible".to_string()
     } else {
         String::new()
     }
@@ -23096,6 +23094,19 @@ mod tests {
             "Not permitted"
         );
 
+        let allowed_missing_docs = load_permission_policy(
+            Some(&load),
+            &[
+                "search.loads".to_string(),
+                "search.documents".to_string(),
+                "search.accounting".to_string(),
+                "search.export".to_string(),
+            ],
+        );
+
+        assert!(allowed_missing_docs.can_upload_documents);
+
+        load.documents = Some("Ready".to_string());
         let allowed = load_permission_policy(
             Some(&load),
             &[
@@ -23110,7 +23121,7 @@ mod tests {
         assert!(allowed.can_update_load);
         assert!(allowed.can_export);
         assert!(allowed.can_view_accounting);
-        assert!(allowed.can_upload_documents);
+        assert!(!allowed.can_upload_documents);
         assert!(allowed.can_assign_carrier);
         assert!(allowed.can_push_stloads);
         assert!(!allowed.hidden_fields.contains(&"accounting"));
@@ -25339,6 +25350,9 @@ mod tests {
                 "Readiness",
                 "Action",
                 "Records",
+                "Generated",
+                "Generate",
+                "Exports",
                 "Stops",
                 "Print",
                 "Blockers"

@@ -14,6 +14,13 @@
     "test:e2e:post-deploy:dashboard:browser": "playwright test e2e/dashboard_post_deploy_smoke.spec.ts",
     "test:e2e:post-deploy:search": "powershell -ExecutionPolicy Bypass -File scripts/search-post-deploy-browser-smoke-check.ps1",
     "test:e2e:post-deploy:search:browser": "playwright test e2e/search_post_deploy_smoke.spec.ts",
+    "test:tasks:negative": "powershell -ExecutionPolicy Bypass -File scripts/tasks-negative-tests.ps1",
+    "test:tasks:runbook": "powershell -ExecutionPolicy Bypass -File scripts/tasks-runbook-recovery-check.ps1",
+    "test:tasks:signoff": "powershell -ExecutionPolicy Bypass -File scripts/tasks-production-signoff-check.ps1",
+    "test:tasks:counts": "powershell -ExecutionPolicy Bypass -File scripts/tasks-count-reconciliation-check.ps1",
+    "test:tasks:detail": "powershell -ExecutionPolicy Bypass -File scripts/tasks-detail-route-check.ps1",
+    "test:tasks:quick-create": "powershell -ExecutionPolicy Bypass -File scripts/tasks-quick-create-check.ps1",
+    "test:tasks:customer-escalation": "powershell -ExecutionPolicy Bypass -File scripts/tasks-customer-escalation-rules-check.ps1",
     "test:search:release-gate": "powershell -ExecutionPolicy Bypass -File scripts/search-production-acceptance-gate.ps1",
     "test:command-center:release-gate": "powershell -ExecutionPolicy Bypass -File scripts/command-center-final-release-acceptance-gate.ps1",
     "test:e2e:post-deploy:ltl": "playwright test e2e/ltl_post_deploy_smoke.spec.ts"

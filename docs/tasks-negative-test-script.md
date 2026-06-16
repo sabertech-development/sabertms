@@ -6,6 +6,11 @@ Tasks negative test script defines required denial, conflict, and redaction chec
 
 This script adds no runtime route. No new backend route is introduced for negative testing; the script verifies existing task, dashboard compatibility, escalation, bulk, export, activity, comment, and session routes.
 
+Runnable script:
+
+- `scripts/tasks-negative-tests.ps1`
+- `npm run test:tasks:negative`
+
 Covered routes:
 
 - `GET /api/auth/session`
@@ -17,6 +22,7 @@ Covered routes:
 - `POST /api/tasks/:id/comments`
 - `GET /api/tasks/:id/activity`
 - `POST /api/tasks/:id/escalations`
+- `POST /api/tasks/bulk/review`
 - `POST /api/dashboard/bulk`
 - `GET /api/dashboard/export?section=tasks`
 
@@ -36,6 +42,10 @@ Each test records:
 - actual result
 - response status
 - response machine code
+- expected error envelopes
+- correlation IDs
+- redaction assertions
+- no accidental 500 responses
 - audit or activity evidence
 - pass/fail decision
 - remediation owner for failures
@@ -82,6 +92,39 @@ Required checks:
   - expected result: HTTP 409 with `stale_task_update_conflict`, current update metadata, a refresh route, and no lost update.
 - Repeat for status, owner, priority, due date, and queue changes where the route supports them.
   - expected result: stale writes fail consistently and activity/audit shows only the successful newer write.
+
+## Invalid transition denial
+
+Verify invalid transitions fail.
+
+Required checks:
+
+- Attempt to move a task into an unsupported or policy-blocked status through `PATCH /api/tasks/:id`.
+  - expected result: HTTP 400, HTTP 409, or HTTP 422 with an expected error envelope such as `invalid_task_status`, `invalid_task_transition`, or `task_validation_failed`; no accidental 500 responses and no status change.
+- Attempt completion against a task with required checklist, required evidence, legal hold, blocked source record, or unresolved dependency when a fixture is available.
+  - expected result: blocked completion fails with `task_completion_blocked`, `task_required_checklist_incomplete`, `task_validation_failed`, or an equivalent stable route-owned code.
+
+## Duplicate bulk submit
+
+Verify duplicate bulk submit fails safely.
+
+Required checks:
+
+- Submit `POST /api/tasks/bulk/review` with a stable `idempotency-key` and the same selected task ids.
+  - expected result: duplicate bulk preview returns a deterministic preview, idempotent replay, HTTP 409, or HTTP 422, but never creates duplicate task side effects and never returns an accidental 500 response.
+- Submit the related dashboard bulk compatibility route with insufficient permission.
+  - expected result: HTTP 401, HTTP 403, HTTP 409, or HTTP 422 with no duplicate mutation and no unrestricted audit payload.
+
+## Source link validation
+
+Verify missing source record fails and invalid source link fails.
+
+Required checks:
+
+- Attempt `POST /api/tasks` with a valid UUID for a source record that does not exist in the company.
+  - expected result: HTTP 400, HTTP 404, HTTP 409, or HTTP 422 with `task_source_record_not_found`, `not_found`, `task_validation_failed`, or route-owned equivalent; no dangling task is created.
+- Attempt `POST /api/tasks` with an invalid source id or invalid source module linkage.
+  - expected result: HTTP 400, HTTP 404, or HTTP 422 with `invalid_task_source_record`, `invalid_entity_id`, `task_source_link_invalid`, or route-owned equivalent; no database internals or stack traces are exposed.
 
 ## Duplicate active task conflict
 

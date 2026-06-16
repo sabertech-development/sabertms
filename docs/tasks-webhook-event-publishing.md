@@ -6,6 +6,8 @@ Tasks webhook and event publishing defines the outbound event contract for Saber
 
 No new inbound webhook route is added for this task. Task events are emitted by existing authenticated task mutation routes and consumed asynchronously by the publishing worker or integration delivery layer.
 
+Task events are persisted in `task_event_outbox` from migration `0376_task_event_outbox.sql`. The outbox is tenant-scoped by `company_name`, deduped by `company_name`, `event_type`, `task_id`, and `idempotency_key`, and stores `event_id`, `event_type`, `schema_version`, `task_id`, redacted `payload`, producer `route`, producer `operation`, `correlation_id`, delivery status, attempt count, next attempt time, last error class, and dead-letter reason.
+
 Routes that can produce task workflow events:
 
 - `POST /api/tasks`
@@ -74,11 +76,13 @@ Delivery requirements:
 
 - Event creation is idempotent by `event_id` and `idempotency_key`.
 - Consumers must treat `event_id` as the idempotency key for dedupe.
+- Producer duplicate suppression uses `task_event_outbox_company_idempotency_unique`.
 - Publishing retries use bounded exponential backoff.
 - Retry state records attempt count, next attempt time, last error class, last attempted route or endpoint, and delivery status.
 - Dead-letter rows retain the redacted event payload, final error class, attempt count, first failure time, last failure time, and remediation owner.
 - Replay from dead-letter must preserve the original `event_id`.
 - A failed outbound webhook delivery must not roll back the task mutation after the task transaction commits.
+- If event outbox persistence fails after the task mutation commits, write sanitized audit operation `task_event_publish_failed` and surface the failure through monitoring instead of exposing raw webhook errors to operators.
 - A failed delivery must surface to monitoring and task activity evidence without exposing secrets.
 
 ## Production readiness

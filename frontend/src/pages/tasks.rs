@@ -9,12 +9,16 @@ use wasm_bindgen_futures::spawn_local;
 
 const TASK_TABLE_ROUTE: &str = "/api/dashboard/tasks";
 const TASK_SERVICE_LEVEL_WIDGETS_ROUTE: &str = "/api/tasks/service-level-widgets";
+const TASK_DATA_QUALITY_ROUTE: &str = "/api/tasks/data-quality";
+const TASK_AUTOMATION_KILL_SWITCH_ROUTE: &str = "/api/tasks/automation-kill-switch";
 const TASK_CALENDAR_ROUTE: &str = "/api/tasks/calendar";
+const TASK_QUICK_CREATE_ROUTE: &str = "/api/tasks";
 const TASK_BULK_REVIEW_ROUTE: &str = "/api/tasks/bulk/review";
 const TASK_SESSION_ROUTE: &str = "/api/auth/session";
 const TASK_PREFERENCES_ROUTE: &str = "/api/dashboard/preferences";
 const TASK_CSRF_HEADER: &str = "x-sabertms-csrf";
-const TASK_CSRF_TOKEN: &str = "dashboard.v1";
+const TASK_CSRF_TOKEN: &str = "tasks.v1";
+const TASK_DASHBOARD_CSRF_TOKEN: &str = "dashboard.v1";
 const TASK_IDEMPOTENCY_HEADER: &str = "idempotency-key";
 const DEFAULT_TASK_PAGE_LIMIT: &str = "50";
 const DEFAULT_TASK_SAVED_VIEW_ID: &str = "my_tasks";
@@ -156,6 +160,8 @@ struct TaskListRecord {
     updated_at: Option<String>,
     #[serde(default)]
     sla_state: Option<String>,
+    #[serde(default)]
+    sensitivity_labels: Vec<String>,
     route_target: String,
 }
 
@@ -172,6 +178,55 @@ struct TaskServiceLevelWidgetContract {
     count: i64,
     severity: String,
     route_target: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct TaskDataQualityDashboardContract {
+    issue_count: i64,
+    high_severity_count: i64,
+    route: String,
+    bulk_review_route: String,
+    audit_operation: String,
+    #[serde(default)]
+    issues: Vec<TaskDataQualityIssueContract>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct TaskDataQualityIssueContract {
+    rule_code: String,
+    severity: String,
+    task_id: String,
+    title: String,
+    status: String,
+    priority: String,
+    #[serde(default)]
+    queue: Option<String>,
+    route_target: String,
+    remediation_action: String,
+    remediation_route: String,
+    bulk_review_action: String,
+    false_positive_suppression_key: String,
+    audit_reference: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct TaskAutomationKillSwitchContract {
+    company_scope: String,
+    #[serde(default)]
+    paused: Vec<TaskAutomationKillSwitchStatusContract>,
+    manual_task_continuity: bool,
+    redaction_state: String,
+    route: String,
+    update_route: String,
+    audit_operation: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct TaskAutomationKillSwitchStatusContract {
+    automation: String,
+    enabled: bool,
+    paused_by_scope: Option<String>,
+    reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
@@ -244,6 +299,7 @@ struct TaskTableRow {
     created_by_label: String,
     updated_label: String,
     sla_label: String,
+    sensitivity_labels: Vec<String>,
     route_target: String,
 }
 
@@ -398,6 +454,14 @@ struct TaskCommandPermissions {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 struct TaskCreateCommandPayload {
     title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    entity_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    task_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    priority: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    queue: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     source_record_kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -597,6 +661,8 @@ pub fn TasksPage() -> impl IntoView {
     let navigation_token = create_rw_signal(0_u64);
     let permissions = create_rw_signal(Vec::<String>::new());
     let service_level_widgets = create_rw_signal(Vec::<TaskServiceLevelWidgetContract>::new());
+    let data_quality_dashboard = create_rw_signal(None::<TaskDataQualityDashboardContract>);
+    let automation_kill_switch = create_rw_signal(None::<TaskAutomationKillSwitchContract>);
     let bulk_review = create_rw_signal(None::<TaskBulkReviewState>);
     let mutation_feedback = create_rw_signal(None::<TaskMutationFeedback>);
     let command_filters = create_rw_signal(task_filters_with_stored_sort(
@@ -625,7 +691,7 @@ pub fn TasksPage() -> impl IntoView {
                 kind: "error",
                 message: "Task not created",
                 detail: "New Task requires permission".to_string(),
-                route: "POST /api/dashboard/actions/create-task".to_string(),
+                route: format!("POST {TASK_QUICK_CREATE_ROUTE}"),
                 draft: None,
             }));
             return;
@@ -634,14 +700,15 @@ pub fn TasksPage() -> impl IntoView {
         mutation_feedback.set(Some(TaskMutationFeedback {
             kind: "pending",
             message: "Creating task",
-            detail: "Posting New task to the task action route".to_string(),
-            route: "POST /api/dashboard/actions/create-task".to_string(),
+            detail: "Posting New task to the task quick-create route".to_string(),
+            route: format!("POST {TASK_QUICK_CREATE_ROUTE}"),
             draft: None,
         }));
 
+        let filters = command_filters.get_untracked();
         spawn_local(async move {
-            let payload = task_create_command_payload();
-            let request = Request::post("/api/dashboard/actions/create-task")
+            let payload = task_create_command_payload(&filters);
+            let request = Request::post(TASK_QUICK_CREATE_ROUTE)
                 .header(TASK_CSRF_HEADER, TASK_CSRF_TOKEN)
                 .header(
                     TASK_IDEMPOTENCY_HEADER,
@@ -656,7 +723,7 @@ pub fn TasksPage() -> impl IntoView {
                         kind: "error",
                         message: "Task not created",
                         detail: "The create request could not be prepared".to_string(),
-                        route: "POST /api/dashboard/actions/create-task".to_string(),
+                        route: format!("POST {TASK_QUICK_CREATE_ROUTE}"),
                         draft: None,
                     }));
                     return;
@@ -669,7 +736,7 @@ pub fn TasksPage() -> impl IntoView {
                         kind: "success",
                         message: "Task created",
                         detail: "New task was created and the task list is refreshing".to_string(),
-                        route: "POST /api/dashboard/actions/create-task".to_string(),
+                        route: format!("POST {TASK_QUICK_CREATE_ROUTE}"),
                         draft: None,
                     }));
                     let _ = refresh_token.try_update(|token| *token += 1);
@@ -679,7 +746,7 @@ pub fn TasksPage() -> impl IntoView {
                         kind: "error",
                         message: "Task not created",
                         detail: "New Task requires permission".to_string(),
-                        route: "POST /api/dashboard/actions/create-task".to_string(),
+                        route: format!("POST {TASK_QUICK_CREATE_ROUTE}"),
                         draft: None,
                     }));
                 }
@@ -688,7 +755,7 @@ pub fn TasksPage() -> impl IntoView {
                         kind: "error",
                         message: "Task not created",
                         detail: "The create task action failed".to_string(),
-                        route: "POST /api/dashboard/actions/create-task".to_string(),
+                        route: format!("POST {TASK_QUICK_CREATE_ROUTE}"),
                         draft: None,
                     }));
                 }
@@ -773,6 +840,8 @@ pub fn TasksPage() -> impl IntoView {
     create_effect(move |_| {
         if !tasks_command_permissions(&permissions.get()).can_filter {
             service_level_widgets.set(Vec::new());
+            data_quality_dashboard.set(None);
+            automation_kill_switch.set(None);
             return;
         }
 
@@ -784,6 +853,30 @@ pub fn TasksPage() -> impl IntoView {
                     }
                 }
                 _ => service_level_widgets.set(Vec::new()),
+            }
+        });
+
+        spawn_local(async move {
+            match Request::get(TASK_DATA_QUALITY_ROUTE).send().await {
+                Ok(response) if response.ok() => {
+                    if let Ok(envelope) = response.json::<TaskDataQualityDashboardContract>().await
+                    {
+                        data_quality_dashboard.set(Some(envelope));
+                    }
+                }
+                _ => data_quality_dashboard.set(None),
+            }
+        });
+
+        spawn_local(async move {
+            match Request::get(TASK_AUTOMATION_KILL_SWITCH_ROUTE).send().await {
+                Ok(response) if response.ok() => {
+                    if let Ok(envelope) = response.json::<TaskAutomationKillSwitchContract>().await
+                    {
+                        automation_kill_switch.set(Some(envelope));
+                    }
+                }
+                _ => automation_kill_switch.set(None),
             }
         });
     });
@@ -890,6 +983,7 @@ pub fn TasksPage() -> impl IntoView {
 
     view! {
         <section
+            id="tasks-main"
             class="feature-page tasks-page tasks-visual-contract"
             tabindex="0"
             on:keydown=move |event| {
@@ -945,6 +1039,16 @@ pub fn TasksPage() -> impl IntoView {
                 }
             }
         >
+            <a class="tasks-skip-link" href="#tasks-table-region">"Skip to task table"</a>
+            <p class="sr-only" aria-live="polite" aria-atomic="true">
+                {move || task_accessibility_status_message(
+                    loading.get(),
+                    error.get().as_ref(),
+                    rows.get().len(),
+                    selected_task_id.get().as_deref(),
+                    task_inspector_is_open(&command_filters.get()),
+                )}
+            </p>
             <header class="feature-header">
                 <div>
                     <p class="eyebrow">"Operations"</p>
@@ -1091,6 +1195,95 @@ pub fn TasksPage() -> impl IntoView {
                                 }).collect_view()}
                             </div>
                         }.into_view()
+                    }
+                }}
+                {move || {
+                    match data_quality_dashboard.get() {
+                        Some(dashboard) if dashboard.issue_count > 0 => {
+                            let summary = task_data_quality_summary(&dashboard);
+                            let top_issues = task_data_quality_top_issues(&dashboard);
+                            view! {
+                                <section
+                                    class="tasks-data-quality-dashboard"
+                                    aria-label="Tasks data quality dashboard"
+                                    data-route=dashboard.route.clone()
+                                    data-audit=dashboard.audit_operation.clone()
+                                    data-bulk-review=dashboard.bulk_review_route.clone()
+                                >
+                                    <header>
+                                        <span>{summary}</span>
+                                        <a href="/tasks?view=data_quality">"Review"</a>
+                                    </header>
+                                    <div>
+                                        {top_issues.into_iter().map(|issue| {
+                                            let class_name = format!(
+                                                "tasks-data-quality-issue tasks-quality-{}",
+                                                task_data_quality_severity_class(&issue.severity),
+                                            );
+                                            view! {
+                                                <a
+                                                    class=class_name
+                                                    href=issue.route_target.clone()
+                                                    data-rule=issue.rule_code.clone()
+                                                    data-remediation=issue.remediation_action.clone()
+                                                    data-remediation-route=issue.remediation_route.clone()
+                                                    data-bulk-action=issue.bulk_review_action.clone()
+                                                    data-suppression=issue.false_positive_suppression_key.clone()
+                                                    data-audit-reference=issue.audit_reference.clone()
+                                                >
+                                                    <span>{task_data_quality_rule_label(&issue.rule_code)}</span>
+                                                    <strong>{issue.severity}</strong>
+                                                </a>
+                                            }
+                                        }).collect_view()}
+                                    </div>
+                                </section>
+                            }.into_view()
+                        }
+                        _ => view! {}.into_view(),
+                    }
+                }}
+                {move || {
+                    match automation_kill_switch.get() {
+                        Some(contract) if !contract.paused.is_empty() => {
+                            let summary = task_automation_kill_switch_summary(&contract);
+                            view! {
+                                <section
+                                    class="tasks-automation-kill-switch"
+                                    aria-label="Tasks automation paused"
+                                    data-route=contract.route.clone()
+                                    data-update-route=contract.update_route.clone()
+                                    data-audit=contract.audit_operation.clone()
+                                    data-redaction=contract.redaction_state.clone()
+                                >
+                                    <header>
+                                        <span>{summary}</span>
+                                        <small>{task_manual_task_continuity_label(contract.manual_task_continuity)}</small>
+                                    </header>
+                                    <div>
+                                        {contract.paused.into_iter().map(|status| {
+                                            let automation = status.automation.clone();
+                                            let label = task_automation_label(&automation);
+                                            let scope = status.paused_by_scope.unwrap_or_default();
+                                            let title = status
+                                                .reason
+                                                .unwrap_or_else(|| "Automation paused".to_string());
+                                            view! {
+                                                <span
+                                                    class="tasks-automation-pause-chip"
+                                                    data-automation=automation
+                                                    data-scope=scope
+                                                    title=title
+                                                >
+                                                    {label}
+                                                </span>
+                                            }
+                                        }).collect_view()}
+                                    </div>
+                                </section>
+                            }.into_view()
+                        }
+                        _ => view! {}.into_view(),
                     }
                 }}
                 <div class="tasks-command-bar" aria-label="Tasks command bar">
@@ -1431,14 +1624,14 @@ pub fn TasksPage() -> impl IntoView {
                         <button
                             type="button"
                             class="primary-action"
-                            data-route="POST /api/dashboard/actions/create-task"
+                            data-route=format!("POST {TASK_QUICK_CREATE_ROUTE}")
                             data-duplicate-route=move || task_duplicate_warning_route(&command_filters.get())
                             aria-label="Create task"
                             disabled=move || !tasks_command_permissions(&permissions.get()).can_create
                             on:click=move |_| create_task_from_command_bar()
                             title=move || {
                                 if tasks_command_permissions(&permissions.get()).can_create {
-                                    "POST /api/dashboard/actions/create-task"
+                                    "POST /api/tasks"
                                 } else {
                                     "New Task requires permission"
                                 }
@@ -1858,6 +2051,7 @@ pub fn TasksPage() -> impl IntoView {
                                         <span>{state.message}</span>
                                         <button
                                             type="button"
+                                            aria-label="Retry loading tasks"
                                             on:click=move |_| {
                                                 loading_trigger.set(TaskLoadTrigger::Refresh);
                                                 refresh_token.update(|token| *token += 1);
@@ -1873,11 +2067,14 @@ pub fn TasksPage() -> impl IntoView {
                         }}
 
                         <div
+                            id="tasks-table-region"
                             class=move || format!("tasks-table-scroll dense-tasks-table density-{}", task_density.get())
                             tabindex="0"
                             aria-label="Tasks table"
+                            aria-describedby="tasks-table-description"
                         >
                             <table role="grid" aria-rowcount=move || (rows.get().len() + 1).to_string()>
+                                <caption class="sr-only">"Tasks queue table"</caption>
                                 <thead>
                                     <tr>
                                         {move || visible_task_table_columns_for_preferences(&permissions.get(), &preferred_task_columns.get()).into_iter().map(|column| {
@@ -1938,6 +2135,9 @@ pub fn TasksPage() -> impl IntoView {
                                     }}
                                 </tbody>
                             </table>
+                            <p id="tasks-table-description" class="sr-only">
+                                "Use arrow keys to move between task rows, Enter to open the inspector, and Escape to close the inspector."
+                            </p>
                         </div>
                         <div class="tasks-pagination-footer" aria-label="Tasks pagination">
                             <button
@@ -3067,6 +3267,39 @@ fn task_row_accessible_label(row: &TaskTableRow) -> String {
     )
 }
 
+fn task_accessibility_status_message(
+    loading: bool,
+    error: Option<&TaskErrorState>,
+    row_count: usize,
+    selected_id: Option<&str>,
+    inspector_open: bool,
+) -> String {
+    if loading {
+        return "Loading tasks".to_string();
+    }
+    if let Some(error) = error {
+        return format!("{}: {}", error.label, error.message);
+    }
+    let selected = selected_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("none");
+    let inspector = if inspector_open {
+        "inspector open"
+    } else {
+        "inspector closed"
+    };
+    format!("{row_count} task rows loaded, selected task {selected}, {inspector}")
+}
+
+fn task_inspector_focus_trap_mode(is_open: bool) -> &'static str {
+    if is_open {
+        "none-non-modal"
+    } else {
+        "none"
+    }
+}
+
 fn open_task_inspector(filters: &mut TaskCommandFilters) {
     if !filters.selected_id.trim().is_empty() {
         filters.inspector = "open".to_string();
@@ -3172,7 +3405,7 @@ fn task_action_buttons(
         task_action_button(
             "create",
             "New",
-            "POST /api/dashboard/actions/create-task".to_string(),
+            format!("POST {TASK_QUICK_CREATE_ROUTE}"),
             task_action_allowed(
                 true,
                 permissions,
@@ -3235,6 +3468,32 @@ fn task_action_buttons(
             "task_action_audit",
         ),
         task_action_button(
+            "block",
+            "Block",
+            format!("PATCH /api/tasks/{task_id}/status"),
+            task_lifecycle_action_allowed(
+                selected,
+                permissions,
+                "blocked",
+                "Requires task status permission",
+            ),
+            true,
+            "task_action_audit",
+        ),
+        task_action_button(
+            "unblock",
+            "Unblock",
+            format!("PATCH /api/tasks/{task_id}/status"),
+            task_lifecycle_action_allowed(
+                selected,
+                permissions,
+                "open",
+                "Requires task status permission",
+            ),
+            true,
+            "task_action_audit",
+        ),
+        task_action_button(
             "change_priority",
             "Priority",
             format!("PATCH /api/tasks/{task_id}/priority"),
@@ -3269,6 +3528,19 @@ fn task_action_buttons(
                 permissions,
                 "tasks.comment",
                 "Requires task comment permission",
+            ),
+            true,
+            "task_action_audit",
+        ),
+        task_action_button(
+            "attach_evidence",
+            "Attach",
+            format!("POST /api/tasks/{task_id}/attachments"),
+            task_selected_action_allowed(
+                selected,
+                permissions,
+                "tasks.update",
+                "Requires task update permission",
             ),
             true,
             "task_action_audit",
@@ -3334,6 +3606,45 @@ fn task_action_buttons(
             "task_action_audit",
         ),
         task_action_button(
+            "archive",
+            "Archive",
+            format!("POST /api/tasks/{task_id}/archive"),
+            task_selected_action_allowed(
+                selected,
+                permissions,
+                "tasks.archive",
+                "Requires task archive permission",
+            ),
+            true,
+            "task_action_audit",
+        ),
+        task_action_button(
+            "print_summary",
+            "Print",
+            format!("GET /api/tasks/{task_id}/print-summary"),
+            task_selected_action_allowed(
+                selected,
+                permissions,
+                "tasks.read",
+                "Requires task read permission",
+            ),
+            false,
+            "task_print_summary_read",
+        ),
+        task_action_button(
+            "pdf_summary",
+            "PDF",
+            format!("GET /api/tasks/{task_id}/pdf-summary"),
+            task_selected_action_allowed(
+                selected,
+                permissions,
+                "tasks.export",
+                "Requires task export permission",
+            ),
+            false,
+            "task_pdf_summary_export",
+        ),
+        task_action_button(
             "export",
             "Export",
             "GET /api/dashboard/export?section=tasks".to_string(),
@@ -3349,6 +3660,39 @@ fn task_action_buttons(
     ]
     .into_iter()
     .collect()
+}
+
+fn task_mobile_action_bar_buttons(
+    selected: Option<&TaskTableRow>,
+    permissions: &[String],
+) -> Vec<TaskActionButton> {
+    const MOBILE_ACTION_IDS: [&str; 10] = [
+        "assign",
+        "reassign",
+        "update_status",
+        "block",
+        "unblock",
+        "add_comment",
+        "attach_evidence",
+        "escalate",
+        "complete",
+        "archive",
+    ];
+
+    let all_actions = task_action_buttons(selected, permissions);
+    MOBILE_ACTION_IDS
+        .iter()
+        .filter_map(|id| all_actions.iter().find(|action| action.id == *id).cloned())
+        .collect()
+}
+
+fn task_mobile_action_bar_summary(
+    selected: Option<&TaskTableRow>,
+    permissions: &[String],
+) -> String {
+    let actions = task_mobile_action_bar_buttons(selected, permissions);
+    let enabled = actions.iter().filter(|action| action.enabled).count();
+    format!("{enabled}/{} actions available", actions.len())
 }
 
 fn task_cross_module_workflow_buttons(
@@ -4810,11 +5154,210 @@ fn tasks_command_permissions(permissions: &[String]) -> TaskCommandPermissions {
     }
 }
 
-fn task_create_command_payload() -> TaskCreateCommandPayload {
+fn task_create_command_payload(filters: &TaskCommandFilters) -> TaskCreateCommandPayload {
+    let context = task_quick_create_context(filters);
     TaskCreateCommandPayload {
-        title: "New task".to_string(),
-        source_record_kind: None,
-        source_record_id: None,
+        title: task_quick_create_title(&context),
+        entity_type: context.source_record_kind.clone(),
+        task_type: Some(context.task_type),
+        priority: Some(context.priority),
+        queue: Some(context.queue),
+        source_record_kind: context.source_record_kind,
+        source_record_id: context.source_record_id,
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TaskQuickCreateContext {
+    source_record_kind: Option<String>,
+    source_record_id: Option<String>,
+    task_type: String,
+    priority: String,
+    queue: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct TaskQuickCreateEntryContext {
+    id: &'static str,
+    label: &'static str,
+    source: &'static str,
+}
+
+fn task_quick_create_contexts() -> &'static [TaskQuickCreateEntryContext] {
+    &[
+        TaskQuickCreateEntryContext {
+            id: "global_header",
+            label: "global header",
+            source: "task",
+        },
+        TaskQuickCreateEntryContext {
+            id: "command_center",
+            label: "Command Center",
+            source: "task",
+        },
+        TaskQuickCreateEntryContext {
+            id: "loads",
+            label: "Loads",
+            source: "load",
+        },
+        TaskQuickCreateEntryContext {
+            id: "tracking",
+            label: "Tracking",
+            source: "tracking",
+        },
+        TaskQuickCreateEntryContext {
+            id: "documents",
+            label: "Documents",
+            source: "document",
+        },
+        TaskQuickCreateEntryContext {
+            id: "edi_tenders",
+            label: "EDI/Tenders",
+            source: "edi_tender",
+        },
+        TaskQuickCreateEntryContext {
+            id: "load_boards",
+            label: "Load Boards",
+            source: "loadboard",
+        },
+        TaskQuickCreateEntryContext {
+            id: "ltl_orders",
+            label: "LTL Orders",
+            source: "ltl_order",
+        },
+        TaskQuickCreateEntryContext {
+            id: "customers",
+            label: "Customers",
+            source: "customer",
+        },
+        TaskQuickCreateEntryContext {
+            id: "carriers",
+            label: "Carriers",
+            source: "carrier",
+        },
+        TaskQuickCreateEntryContext {
+            id: "shippers",
+            label: "Shippers",
+            source: "shipper",
+        },
+        TaskQuickCreateEntryContext {
+            id: "locations",
+            label: "Locations",
+            source: "location",
+        },
+        TaskQuickCreateEntryContext {
+            id: "assets",
+            label: "Assets",
+            source: "asset",
+        },
+        TaskQuickCreateEntryContext {
+            id: "search",
+            label: "Search",
+            source: "task",
+        },
+    ]
+}
+
+fn task_quick_create_context(filters: &TaskCommandFilters) -> TaskQuickCreateContext {
+    let source = task_quick_create_source_kind(filters).unwrap_or_else(|| "task".to_string());
+    let source_id = task_quick_create_source_id(filters);
+    let (task_type, priority, queue) = task_quick_create_defaults(&source);
+
+    TaskQuickCreateContext {
+        source_record_kind: Some(source),
+        source_record_id: source_id,
+        task_type: task_type.to_string(),
+        priority: priority.to_string(),
+        queue: queue.to_string(),
+    }
+}
+
+fn task_quick_create_source_kind(filters: &TaskCommandFilters) -> Option<String> {
+    let source = filters.source.trim().to_ascii_lowercase();
+    let related = filters.related_type.trim().to_ascii_lowercase();
+    let selected = filters.selected_id.trim();
+
+    if !selected.is_empty() {
+        return Some("task".to_string());
+    }
+
+    for value in [source.as_str(), related.as_str()] {
+        let mapped = match value {
+            "global_header" | "global" | "header" | "command_center" | "command-center"
+            | "operations" | "operation" | "search" => Some("task"),
+            "loads" | "load" => Some("load"),
+            "tracking" => Some("tracking"),
+            "documents" | "document" => Some("document"),
+            "edi" | "edi_tenders" | "tenders" | "tender" => Some("edi_tender"),
+            "loadboards" | "loadboard" | "load_boards" | "stloads" => Some("loadboard"),
+            "ltl" | "ltl_orders" | "ltl_order" => Some("ltl_order"),
+            "customers" | "customer" => Some("customer"),
+            "carriers" | "carrier" => Some("carrier"),
+            "shippers" | "shipper" => Some("shipper"),
+            "locations" | "location" => Some("location"),
+            "assets" | "asset" => Some("asset"),
+            _ => None,
+        };
+        if let Some(mapped) = mapped {
+            return Some(mapped.to_string());
+        }
+    }
+
+    None
+}
+
+fn task_quick_create_source_id(filters: &TaskCommandFilters) -> Option<String> {
+    task_selected_id_option(&filters.selected_id)
+        .or_else(|| non_empty_string(&filters.related))
+        .filter(|value| value.len() <= 120)
+}
+
+fn task_quick_create_defaults(source: &str) -> (&'static str, &'static str, &'static str) {
+    match source {
+        "tracking" => ("tracking_check", "high", "tracking"),
+        "document" => ("document_request", "normal", "documents"),
+        "edi_tender" => ("tender_follow_up", "high", "tenders"),
+        "loadboard" => ("stloads_sync_issue", "high", "stloads_exceptions"),
+        "ltl_order" => ("ltl_follow_up", "normal", "ltl"),
+        "customer" => ("customer_update", "normal", "customer_service"),
+        "carrier" => ("carrier_call", "normal", "carrier"),
+        "shipper" => ("general_follow_up", "normal", "general"),
+        "location" => ("general_follow_up", "normal", "general"),
+        "asset" => ("compliance_review", "high", "compliance"),
+        "load" => ("load_follow_up", "normal", "dispatch"),
+        _ => ("general_follow_up", "normal", "general"),
+    }
+}
+
+fn task_quick_create_title(context: &TaskQuickCreateContext) -> String {
+    match context.source_record_kind.as_deref() {
+        Some("tracking") => "New tracking follow-up".to_string(),
+        Some("document") => "New document request".to_string(),
+        Some("edi_tender") => "New tender follow-up".to_string(),
+        Some("loadboard") => "New load board follow-up".to_string(),
+        Some("ltl_order") => "New LTL follow-up".to_string(),
+        Some("customer") => "New customer follow-up".to_string(),
+        Some("carrier") => "New carrier follow-up".to_string(),
+        Some("shipper") => "New shipper follow-up".to_string(),
+        Some("location") => "New location follow-up".to_string(),
+        Some("asset") => "New asset follow-up".to_string(),
+        Some("load") => "New load follow-up".to_string(),
+        _ => "New task".to_string(),
+    }
+}
+
+fn non_empty_string(value: &str) -> Option<String> {
+    let value = value
+        .trim()
+        .split_once('?')
+        .map(|(id, _)| id)
+        .unwrap_or_else(|| value.trim())
+        .trim_matches('/')
+        .trim();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.to_string())
     }
 }
 
@@ -4849,6 +5392,68 @@ fn task_service_level_widget_href(widget: &TaskServiceLevelWidgetContract) -> St
     }
 }
 
+fn task_data_quality_summary(dashboard: &TaskDataQualityDashboardContract) -> String {
+    format!(
+        "{} data quality issues, {} high severity",
+        dashboard.issue_count, dashboard.high_severity_count
+    )
+}
+
+fn task_data_quality_top_issues(
+    dashboard: &TaskDataQualityDashboardContract,
+) -> Vec<TaskDataQualityIssueContract> {
+    dashboard.issues.iter().take(6).cloned().collect()
+}
+
+fn task_automation_kill_switch_summary(contract: &TaskAutomationKillSwitchContract) -> String {
+    format!("{} task automation controls paused", contract.paused.len())
+}
+
+fn task_manual_task_continuity_label(enabled: bool) -> &'static str {
+    if enabled {
+        "Manual tasks available"
+    } else {
+        "Manual tasks paused"
+    }
+}
+
+fn task_automation_label(value: &str) -> String {
+    match value.trim() {
+        "auto_created_tasks" => "Auto-created tasks",
+        "escalation_automation" => "Escalations",
+        "recurrence_generation" => "Recurrences",
+        "webhook_publishing" => "Webhooks",
+        "notification_automation" => "Notifications",
+        _ => "Automation",
+    }
+    .to_string()
+}
+
+fn task_data_quality_severity_class(severity: &str) -> &'static str {
+    match severity.trim().to_ascii_lowercase().as_str() {
+        "critical" => "critical",
+        "high" => "high",
+        "medium" => "medium",
+        _ => "low",
+    }
+}
+
+fn task_data_quality_rule_label(value: &str) -> String {
+    match value.trim() {
+        "missing_owner" => "Missing owner",
+        "missing_due_date" => "Missing due",
+        "invalid_source_link" => "Invalid source",
+        "orphaned_task" => "Orphaned task",
+        "stale_blocked_state" => "Stale blocked",
+        "overdue_without_owner" => "Overdue owner",
+        "duplicate_candidate" => "Duplicate",
+        "missing_required_evidence" => "Missing evidence",
+        "failed_notification" => "Failed notify",
+        _ => "Data quality",
+    }
+    .to_string()
+}
+
 fn task_widget_severity_class(severity: &str) -> &'static str {
     match severity.trim().to_ascii_lowercase().as_str() {
         "critical" => "critical",
@@ -4865,6 +5470,7 @@ fn builtin_task_saved_views() -> Vec<TaskSavedView> {
         ("due_soon", "Due Soon"),
         ("overdue", "Overdue"),
         ("blocked", "Blocked"),
+        ("stloads_issues", "STLoads Issues"),
         ("unassigned", "Unassigned"),
         ("escalated", "Escalated"),
         ("completed", "Completed"),
@@ -5265,7 +5871,7 @@ fn persist_task_user_preferences(user_email: Option<&str>, preferences: &TaskUse
     let payload = task_preferences_to_dashboard(preferences);
     spawn_local(async move {
         let Ok(request) = Request::put(TASK_PREFERENCES_ROUTE)
-            .header(TASK_CSRF_HEADER, TASK_CSRF_TOKEN)
+            .header(TASK_CSRF_HEADER, TASK_DASHBOARD_CSRF_TOKEN)
             .json(&payload)
         else {
             return;
@@ -5428,8 +6034,34 @@ impl From<TaskListRecord> for TaskTableRow {
                 .as_deref()
                 .map(task_sla_label)
                 .unwrap_or_else(|| "-".to_string()),
+            sensitivity_labels: task_visible_sensitivity_labels(&record.sensitivity_labels),
             route_target: record.route_target,
         }
+    }
+}
+
+fn task_visible_sensitivity_labels(labels: &[String]) -> Vec<String> {
+    labels
+        .iter()
+        .filter_map(|label| task_sensitivity_label(label).map(str::to_string))
+        .collect()
+}
+
+fn task_sensitivity_label(value: &str) -> Option<&'static str> {
+    match value
+        .trim()
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_")
+        .as_str()
+    {
+        "strategic" | "strategic_account" => Some("Strategic"),
+        "vip" => Some("VIP"),
+        "restricted" => Some("Restricted"),
+        "escalated" => Some("Escalated"),
+        "payment_risk" | "payment" => Some("Payment risk"),
+        "compliance_sensitive" | "compliance" => Some("Compliance"),
+        "privacy_sensitive" | "privacy" => Some("Privacy"),
+        _ => None,
     }
 }
 
@@ -5916,6 +6548,7 @@ fn task_table_body(
                                 view! {
                                     <button
                                         type="button"
+                                        aria-label="Clear all task filters"
                                         class="tasks-clear-results"
                                         data-route=state.clear_route.clone().unwrap_or_default()
                                         on:click=move |_| clear_filters()
@@ -5936,15 +6569,18 @@ fn task_table_body(
 
     let selected_id = selected_id.unwrap_or_default();
     rows.into_iter()
-        .map(|row| {
+        .enumerate()
+        .map(|(index, row)| {
             let row_id = row.id.clone();
             let class = selectable_task_row_class(&row, &selected_id);
             let is_selected = row.id == selected_id;
             let select_task = select_task.clone();
+            let row_index = (index + 2).to_string();
             view! {
                 <tr
                     class=class
                     tabindex="0"
+                    aria-rowindex=row_index
                     aria-selected=is_selected.to_string()
                     aria-label=task_row_accessible_label(&row)
                     on:click=move |_| select_task(row_id.clone())
@@ -5960,7 +6596,22 @@ fn task_table_body(
 fn task_table_cell(row: &TaskTableRow, column: &TaskTableColumn) -> View {
     match column.id {
         "id" => view! { <td data-label="Task ID"><a href=row.route_target.clone()>{row.id.clone()}</a></td> }.into_view(),
-        "title" => view! { <td data-label="Title">{row.title.clone()}</td> }.into_view(),
+        "title" => view! {
+            <td data-label="Title">
+                <span class="tasks-title-cell-text">{row.title.clone()}</span>
+                {if row.sensitivity_labels.is_empty() {
+                    view! {}.into_view()
+                } else {
+                    view! {
+                        <span class="tasks-sensitivity-labels" aria-label="Task sensitivity labels">
+                            {row.sensitivity_labels.iter().map(|label| view! {
+                                <span class="tasks-sensitivity-label">{label.clone()}</span>
+                            }).collect_view()}
+                        </span>
+                    }.into_view()
+                }}
+            </td>
+        }.into_view(),
         "status" => view! { <td data-label="Status"><span class="tasks-status-chip">{row.status.clone()}</span></td> }.into_view(),
         "task_type" => view! { <td data-label="Type">{row.task_type_label.clone()}</td> }.into_view(),
         "priority" => view! { <td data-label="Priority">{row.priority_label.clone()}</td> }.into_view(),
@@ -5989,6 +6640,8 @@ fn task_inspector_drawer(
     let title = task_inspector_title(row_ref);
     let state = task_inspector_state_label(row_ref);
     let sections = task_inspector_sections(row_ref, &permissions);
+    let mobile_actions = task_mobile_action_bar_buttons(row_ref, &permissions);
+    let action_summary = task_mobile_action_bar_summary(row_ref, &permissions);
     let class = if is_open && row_ref.is_some() && is_stale {
         "tasks-inspector-drawer inspector-open inspector-stale"
     } else if is_open && row_ref.is_some() {
@@ -5998,7 +6651,12 @@ fn task_inspector_drawer(
     };
 
     view! {
-        <aside class=class aria-label="Task inspector">
+        <aside
+            class=class
+            aria-label="Task inspector"
+            aria-modal="false"
+            data-focus-trap=task_inspector_focus_trap_mode(is_open)
+        >
             <div class="tasks-inspector-shell">
                 <header class="tasks-inspector-header">
                     <div>
@@ -6015,6 +6673,48 @@ fn task_inspector_drawer(
                         "Close"
                     </button>
                 </header>
+                <nav
+                    class="tasks-mobile-action-bar"
+                    aria-label="Selected task actions"
+                    data-route-family="task-owned-actions"
+                >
+                    <span class="tasks-mobile-action-summary">{action_summary}</span>
+                    <div>
+                        {mobile_actions.into_iter().map(|action| {
+                            let id = action.id;
+                            let label = action.label.to_string();
+                            let aria = format!("{label} selected task");
+                            let title = action
+                                .disabled_reason
+                                .clone()
+                                .unwrap_or_else(|| action.route.clone());
+                            let route = action.route.clone();
+                            let mutation = action.mutation.to_string();
+                            let idempotency = action.requires_idempotency_key.to_string();
+                            let audit = action.audit;
+                            let destructive = id == "archive";
+                            let enabled = action.enabled;
+                            view! {
+                                <button
+                                    type="button"
+                                    class="tasks-mobile-action"
+                                    class:tasks-mobile-destructive=destructive
+                                    disabled=!enabled
+                                    aria-label=aria
+                                    title=title
+                                    aria-busy="false"
+                                    data-action=id
+                                    data-route=route
+                                    data-mutation=mutation
+                                    data-idempotency=idempotency
+                                    data-audit=audit
+                                >
+                                    {label}
+                                </button>
+                            }
+                        }).collect_view()}
+                    </div>
+                </nav>
                 <div class="tasks-inspector-body">
                     {if let Some(state) = loading_state {
                         view! {
@@ -6102,6 +6802,7 @@ mod tests {
                 "Due Soon",
                 "Overdue",
                 "Blocked",
+                "STLoads Issues",
                 "Unassigned",
                 "Escalated",
                 "Completed",
@@ -6840,15 +7541,27 @@ mod tests {
         let routes = include_str!("../../../apiroutes.md");
 
         for expected in [
+            "tasks-skip-link",
+            "Skip to task table",
+            "task_accessibility_status_message",
             "role=\"grid\"",
             "aria-rowcount",
+            "aria-rowindex",
+            "<caption class=\"sr-only\">",
+            "aria-describedby=\"tasks-table-description\"",
             "aria-label=task_row_accessible_label(&row)",
             "scope=\"col\"",
             "aria-label=\"Export tasks\"",
             "aria-label=\"Bulk export selected tasks\"",
             "aria-label=\"Create task\"",
             "aria-label=\"Clear task filters\"",
+            "aria-label=\"Clear all task filters\"",
+            "aria-label=\"Retry loading tasks\"",
             "aria-live=\"polite\"",
+            "aria-atomic=\"true\"",
+            "aria-modal=\"false\"",
+            "data-focus-trap",
+            "task_inspector_focus_trap_mode",
             "task_row_accessible_label",
         ] {
             assert!(
@@ -6858,12 +7571,19 @@ mod tests {
         }
 
         for expected in [
+            ".tasks-skip-link",
             ".tasks-page:focus-visible",
+            ".tasks-saved-views button:focus-visible",
+            ".tasks-command-bar input:focus-visible",
+            ".tasks-command-bar select:focus-visible",
             ".tasks-command-bar button:focus-visible",
             ".tasks-command-bar a:focus-visible",
+            ".tasks-table-scroll:focus-visible",
             ".tasks-filter-chip-row button:focus-visible",
             ".tasks-pagination-footer button:focus-visible",
             ".tasks-inspector-header button:focus-visible",
+            ".tasks-mobile-action:focus-visible",
+            "@media (prefers-reduced-motion: reduce)",
             "outline: 2px solid #8ed7ff",
             "color: #d7e5ee",
             "color: #c5d3dd",
@@ -6876,10 +7596,11 @@ mod tests {
 
         for expected in [
             "Tasks accessibility coverage:",
-            "Browser route:       /tasks",
-            "Session route:       GET /api/auth/session",
-            "Data route:          GET /api/dashboard/tasks",
-            "Export route:        GET /api/dashboard/export?section=tasks",
+            "docs/tasks-accessibility-pass.md",
+            "Browser route:          /tasks",
+            "Session route:          GET /api/auth/session",
+            "Primary data route:     GET /api/dashboard/tasks",
+            "Export route:           GET /api/dashboard/export?section=tasks",
             "STLoads remains the loadboard of record",
         ] {
             assert!(
@@ -6893,6 +7614,16 @@ mod tests {
             task_row_accessible_label(&row),
             "Task task-1001, Resolve STLoads exception, open, high, owner ops@saber.example, due 2026-05-24 14:00, source stloads"
         );
+        assert_eq!(
+            task_accessibility_status_message(false, None, 3, Some("task-1001"), true),
+            "3 task rows loaded, selected task task-1001, inspector open"
+        );
+        assert_eq!(
+            task_accessibility_status_message(true, None, 0, None, false),
+            "Loading tasks"
+        );
+        assert_eq!(task_inspector_focus_trap_mode(true), "none-non-modal");
+        assert_eq!(task_inspector_focus_trap_mode(false), "none");
     }
 
     #[test]
@@ -6937,6 +7668,195 @@ mod tests {
 
         assert!(routes.contains("GET /api/tasks/service-level-widgets"));
         assert!(routes.contains("STLoads remains the loadboard of record"));
+    }
+
+    #[test]
+    fn tasks_data_quality_dashboard_uses_route_owned_issues_remediation_and_audit() {
+        let source = include_str!("tasks.rs");
+        let styles = include_str!("../../styles.css");
+        let routes = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "TASK_DATA_QUALITY_ROUTE",
+            "GET /api/tasks/data-quality",
+            "TaskDataQualityDashboardContract",
+            "TaskDataQualityIssueContract",
+            "data_quality_dashboard",
+            "tasks-data-quality-dashboard",
+            "data-remediation-route",
+            "data-bulk-action",
+            "data-suppression",
+            "data-audit-reference",
+            "task_data_quality_summary",
+            "task_data_quality_top_issues",
+            "task_data_quality_rule_label",
+            "task_data_quality_severity_class",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing Tasks data quality dashboard source {expected}"
+            );
+        }
+
+        for expected in [
+            ".tasks-data-quality-dashboard",
+            ".tasks-data-quality-issue",
+            ".tasks-quality-critical",
+            ".tasks-quality-high",
+            ".tasks-quality-medium",
+            ".tasks-quality-low",
+            "grid-template-columns: repeat(auto-fit, minmax(132px, 1fr))",
+        ] {
+            assert!(
+                styles.contains(expected),
+                "missing Tasks data quality dashboard style {expected}"
+            );
+        }
+
+        for expected in [
+            "GET /api/tasks/data-quality",
+            "GET /api/tasks/data-quality?queue={queue}&rule={rule}",
+            "POST /api/tasks/bulk/review",
+            "task_data_quality_dashboard_read",
+            "invalid_task_data_quality_rule",
+            "missing owner",
+            "missing due date",
+            "invalid source link",
+            "orphaned task",
+            "stale blocked state",
+            "overdue without owner",
+            "duplicate candidate",
+            "missing required evidence",
+            "failed notification",
+        ] {
+            assert!(
+                routes.contains(expected),
+                "missing Tasks data quality route documentation {expected}"
+            );
+        }
+
+        let dashboard = TaskDataQualityDashboardContract {
+            issue_count: 7,
+            high_severity_count: 3,
+            route: "GET /api/tasks/data-quality".to_string(),
+            bulk_review_route: "POST /api/tasks/bulk/review".to_string(),
+            audit_operation: "task_data_quality_dashboard_read".to_string(),
+            issues: vec![TaskDataQualityIssueContract {
+                rule_code: "missing_owner".to_string(),
+                severity: "high".to_string(),
+                task_id: "task-174".to_string(),
+                title: "Assign task".to_string(),
+                status: "open".to_string(),
+                priority: "high".to_string(),
+                queue: None,
+                route_target: "/tasks?selected_id=task-174&inspector=open".to_string(),
+                remediation_action: "assign_owner_or_queue".to_string(),
+                remediation_route: "PATCH /api/tasks/task-174/assignment".to_string(),
+                bulk_review_action: "assign".to_string(),
+                false_positive_suppression_key: "task-174:missing_owner".to_string(),
+                audit_reference: "task_data_quality_missing_owner:task-174".to_string(),
+            }],
+        };
+
+        assert_eq!(
+            task_data_quality_summary(&dashboard),
+            "7 data quality issues, 3 high severity"
+        );
+        assert_eq!(task_data_quality_top_issues(&dashboard).len(), 1);
+        assert_eq!(
+            task_data_quality_rule_label("failed_notification"),
+            "Failed notify"
+        );
+        assert_eq!(task_data_quality_severity_class("critical"), "critical");
+    }
+
+    #[test]
+    fn tasks_automation_kill_switch_shows_paused_controls_without_raw_configuration() {
+        let source = include_str!("tasks.rs");
+        let styles = include_str!("../../styles.css");
+        let routes = include_str!("../../../apiroutes.md");
+
+        for expected in [
+            "TASK_AUTOMATION_KILL_SWITCH_ROUTE",
+            "GET /api/tasks/automation-kill-switch",
+            "TaskAutomationKillSwitchContract",
+            "TaskAutomationKillSwitchStatusContract",
+            "automation_kill_switch",
+            "tasks-automation-kill-switch",
+            "tasks-automation-pause-chip",
+            "task_automation_kill_switch_summary",
+            "task_manual_task_continuity_label",
+            "task_automation_label",
+            "data-redaction",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing Tasks automation kill switch frontend contract {expected}"
+            );
+        }
+
+        for expected in [
+            ".tasks-automation-kill-switch",
+            ".tasks-automation-pause-chip",
+            "border-left: 3px solid #db8c57",
+        ] {
+            assert!(
+                styles.contains(expected),
+                "missing Tasks automation kill switch style {expected}"
+            );
+        }
+
+        for expected in [
+            "Tasks automation kill switch:",
+            "GET /api/tasks/automation-kill-switch",
+            "PUT /api/tasks/automation-kill-switch",
+            "task_automation_kill_switch_read",
+            "task_automation_kill_switch_updated",
+            "task_automation_suppressed",
+            "task_event_publish_suppressed",
+        ] {
+            assert!(
+                routes.contains(expected),
+                "missing Tasks automation kill switch route documentation {expected}"
+            );
+        }
+
+        let contract = TaskAutomationKillSwitchContract {
+            company_scope: "Acme".to_string(),
+            paused: vec![
+                TaskAutomationKillSwitchStatusContract {
+                    automation: "webhook_publishing".to_string(),
+                    enabled: false,
+                    paused_by_scope: Some("system".to_string()),
+                    reason: Some("Restricted reason redacted".to_string()),
+                },
+                TaskAutomationKillSwitchStatusContract {
+                    automation: "notification_automation".to_string(),
+                    enabled: false,
+                    paused_by_scope: Some("company".to_string()),
+                    reason: Some("Quiet period".to_string()),
+                },
+            ],
+            manual_task_continuity: true,
+            redaction_state: "restricted_configuration_redacted".to_string(),
+            route: "GET /api/tasks/automation-kill-switch".to_string(),
+            update_route: "PUT /api/tasks/automation-kill-switch".to_string(),
+            audit_operation: "task_automation_kill_switch_read".to_string(),
+        };
+
+        assert_eq!(
+            task_automation_kill_switch_summary(&contract),
+            "2 task automation controls paused"
+        );
+        assert_eq!(
+            task_manual_task_continuity_label(contract.manual_task_continuity),
+            "Manual tasks available"
+        );
+        assert_eq!(task_automation_label("webhook_publishing"), "Webhooks");
+        assert_eq!(
+            task_automation_label("notification_automation"),
+            "Notifications"
+        );
     }
 
     #[test]
@@ -7954,32 +8874,44 @@ mod tests {
                 "refresh",
                 "reassign",
                 "update_status",
+                "block",
+                "unblock",
                 "change_priority",
                 "change_due_date",
                 "add_comment",
+                "attach_evidence",
                 "link_entity",
                 "complete",
                 "cancel",
                 "reopen",
                 "escalate",
+                "archive",
+                "print_summary",
+                "pdf_summary",
                 "export",
             ]
         );
 
         for expected in [
-            ("create", "POST /api/dashboard/actions/create-task"),
+            ("create", "POST /api/tasks"),
             ("assign", "POST /api/dashboard/actions/assign"),
             ("refresh", "GET /api/dashboard/tasks?selected_id=task-127"),
             ("reassign", "PATCH /api/tasks/task-127/assignment"),
             ("update_status", "POST /api/dashboard/actions/status"),
+            ("block", "PATCH /api/tasks/task-127/status"),
+            ("unblock", "PATCH /api/tasks/task-127/status"),
             ("change_priority", "PATCH /api/tasks/task-127/priority"),
             ("change_due_date", "PATCH /api/tasks/task-127/due-date"),
             ("add_comment", "POST /api/tasks/task-127/comments"),
+            ("attach_evidence", "POST /api/tasks/task-127/attachments"),
             ("link_entity", "POST /api/tasks/task-127/links"),
             ("complete", "PATCH /api/tasks/task-127/status"),
             ("cancel", "PATCH /api/tasks/task-127/status"),
             ("reopen", "PATCH /api/tasks/task-127/status"),
             ("escalate", "POST /api/tasks/task-127/escalations"),
+            ("archive", "POST /api/tasks/task-127/archive"),
+            ("print_summary", "GET /api/tasks/task-127/print-summary"),
+            ("pdf_summary", "GET /api/tasks/task-127/pdf-summary"),
             ("export", "GET /api/dashboard/export?section=tasks"),
         ] {
             let action = actions
@@ -7987,7 +8919,7 @@ mod tests {
                 .find(|action| action.id == expected.0)
                 .expect("missing action");
             assert_eq!(action.route, expected.1);
-            if action.id != "reopen" {
+            if !matches!(action.id, "reopen" | "unblock") {
                 assert!(action.enabled, "{} should be enabled", action.id);
             }
         }
@@ -8008,6 +8940,114 @@ mod tests {
                 .unwrap()
                 .requires_idempotency_key
         );
+        assert_eq!(
+            actions
+                .iter()
+                .find(|action| action.id == "print_summary")
+                .unwrap()
+                .audit,
+            "task_print_summary_read"
+        );
+        assert_eq!(
+            actions
+                .iter()
+                .find(|action| action.id == "pdf_summary")
+                .unwrap()
+                .audit,
+            "task_pdf_summary_export"
+        );
+    }
+
+    #[test]
+    fn tasks_mobile_tablet_action_bar_keeps_high_use_actions_reachable_and_wrapping() {
+        let source = include_str!("tasks.rs");
+        let styles = include_str!("../../styles.css");
+        let routes = include_str!("../../../apiroutes.md");
+        let row = test_task_table_row("task-172");
+        let actions = task_mobile_action_bar_buttons(Some(&row), &task_all_action_permissions());
+        let ids: Vec<&str> = actions.iter().map(|action| action.id).collect();
+
+        assert_eq!(
+            ids,
+            vec![
+                "assign",
+                "reassign",
+                "update_status",
+                "block",
+                "unblock",
+                "add_comment",
+                "attach_evidence",
+                "escalate",
+                "complete",
+                "archive",
+            ]
+        );
+        assert_eq!(
+            task_mobile_action_bar_summary(Some(&row), &task_all_action_permissions()),
+            "9/10 actions available"
+        );
+        assert!(actions.iter().all(|action| action.mutation));
+        assert!(actions.iter().all(|action| action.requires_idempotency_key));
+        assert!(actions.iter().any(|action| {
+            action.id == "attach_evidence" && action.route == "POST /api/tasks/task-172/attachments"
+        }));
+        assert!(actions.iter().any(|action| {
+            action.id == "archive" && action.route == "POST /api/tasks/task-172/archive"
+        }));
+
+        for expected in [
+            "tasks-mobile-action-bar",
+            "aria-label=\"Selected task actions\"",
+            "data-route-family=\"task-owned-actions\"",
+            "aria-busy=\"false\"",
+            "data-idempotency",
+            "data-audit",
+            "tasks-mobile-destructive",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing Tasks mobile action bar source {expected}"
+            );
+        }
+
+        for expected in [
+            ".tasks-mobile-action-bar",
+            ".tasks-mobile-action-summary",
+            ".tasks-mobile-action",
+            "grid-template-columns: repeat(auto-fit, minmax(88px, 1fr))",
+            "min-height: 44px",
+            "overflow-wrap: anywhere",
+            ".tasks-mobile-action:disabled",
+            ".tasks-mobile-action[aria-busy=\"true\"]",
+            ".tasks-mobile-action.tasks-mobile-destructive",
+            "@media (min-width: 761px) and (max-width: 1120px)",
+            "grid-template-columns: repeat(5, minmax(88px, 1fr))",
+            "@media (max-width: 760px)",
+            "grid-template-columns: repeat(2, minmax(0, 1fr))",
+        ] {
+            assert!(
+                styles.contains(expected),
+                "missing Tasks mobile action bar style {expected}"
+            );
+        }
+
+        for expected in [
+            "Tasks mobile and tablet action bar:",
+            "Browser route:       /tasks",
+            "No new API route",
+            "PATCH /api/tasks/:id/assignment",
+            "PATCH /api/tasks/:id/status",
+            "POST /api/tasks/:id/comments",
+            "POST /api/tasks/:id/attachments",
+            "POST /api/tasks/:id/escalations",
+            "POST /api/tasks/:id/archive",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                routes.contains(expected),
+                "missing Tasks mobile action bar route documentation {expected}"
+            );
+        }
     }
 
     #[test]
@@ -8069,14 +9109,20 @@ mod tests {
             "assign",
             "reassign",
             "update_status",
+            "block",
+            "unblock",
             "change_priority",
             "change_due_date",
             "add_comment",
+            "attach_evidence",
             "link_entity",
             "complete",
             "cancel",
             "reopen",
             "escalate",
+            "archive",
+            "print_summary",
+            "pdf_summary",
         ] {
             assert_eq!(
                 no_selection
@@ -8625,7 +9671,7 @@ mod tests {
             "Session route:       GET /api/auth/session",
             "Data route:          GET /api/dashboard/tasks",
             "Export route:        GET /api/dashboard/export?section=tasks",
-            "Create route:        POST /api/dashboard/actions/create-task",
+            "Create route:        POST /api/tasks",
             "STLoads remains the loadboard of record",
         ] {
             assert!(
@@ -8731,7 +9777,7 @@ mod tests {
             "aria-label=\"Related entity\"",
             "tasks_command_permissions",
             "tasks_export_url",
-            "POST /api/dashboard/actions/create-task",
+            "POST /api/tasks",
             "data-duplicate-route",
             "task_bulk_actions",
             "Bulk assign",
@@ -8748,6 +9794,12 @@ mod tests {
         assert!(
             production_source.contains("on:click=move |_| create_task_from_command_bar()"),
             "New Task button must invoke the create-task action"
+        );
+        assert!(
+            production_source.contains("Request::post(TASK_QUICK_CREATE_ROUTE)")
+                && production_source.contains("x-sabertms-csrf")
+                && production_source.contains("idempotency-key"),
+            "New Task quick create must use the canonical task create route with CSRF and idempotency"
         );
 
         assert!(styles.contains(".tasks-command-bar"));
@@ -8768,12 +9820,291 @@ mod tests {
     }
 
     #[test]
-    fn tasks_command_bar_create_payload_uses_dashboard_task_action_defaults() {
-        let payload = task_create_command_payload();
+    fn tasks_command_bar_create_payload_uses_task_quick_create_defaults() {
+        let payload = task_create_command_payload(&TaskCommandFilters::default());
 
         assert_eq!(payload.title, "New task");
-        assert_eq!(payload.source_record_kind, None);
+        assert_eq!(payload.entity_type.as_deref(), Some("task"));
+        assert_eq!(payload.task_type.as_deref(), Some("general_follow_up"));
+        assert_eq!(payload.priority.as_deref(), Some("normal"));
+        assert_eq!(payload.queue.as_deref(), Some("general"));
+        assert_eq!(payload.source_record_kind.as_deref(), Some("task"));
         assert_eq!(payload.source_record_id, None);
+
+        let mut filters = TaskCommandFilters::default();
+        filters.source = "edi_tenders".to_string();
+        filters.related = "TENDER-42".to_string();
+        let tender_payload = task_create_command_payload(&filters);
+
+        assert_eq!(tender_payload.title, "New tender follow-up");
+        assert_eq!(tender_payload.entity_type.as_deref(), Some("edi_tender"));
+        assert_eq!(
+            tender_payload.task_type.as_deref(),
+            Some("tender_follow_up")
+        );
+        assert_eq!(tender_payload.priority.as_deref(), Some("high"));
+        assert_eq!(tender_payload.queue.as_deref(), Some("tenders"));
+        assert_eq!(
+            tender_payload.source_record_id.as_deref(),
+            Some("TENDER-42")
+        );
+
+        let mut selected_filters = TaskCommandFilters::default();
+        selected_filters.selected_id = "/tasks/task-1001?inspector=open".to_string();
+        let selected_payload = task_create_command_payload(&selected_filters);
+
+        assert_eq!(selected_payload.title, "New task");
+        assert_eq!(selected_payload.source_record_kind.as_deref(), Some("task"));
+        assert_eq!(
+            selected_payload.source_record_id.as_deref(),
+            Some("task-1001")
+        );
+    }
+
+    #[test]
+    fn tasks_quick_create_covers_enterprise_entry_contexts_and_route_docs() {
+        let source = include_str!("tasks.rs");
+        let routes = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tasks-quick-create.md");
+        let script = include_str!("../../../scripts/tasks-quick-create-check.ps1");
+        let package_json = include_str!("../../../package.json");
+
+        for expected in [
+            "TASK_QUICK_CREATE_ROUTE",
+            "Request::post(TASK_QUICK_CREATE_ROUTE)",
+            "x-sabertms-csrf",
+            "idempotency-key",
+            "task_quick_create_contexts",
+            "task_quick_create_source_kind",
+            "task_quick_create_defaults",
+            "task_create_command_payload",
+            "duplicate_active_task",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing quick-create frontend contract {expected}"
+            );
+        }
+
+        for (context, source, task_type, priority, queue, title) in [
+            (
+                "global_header",
+                "task",
+                "general_follow_up",
+                "normal",
+                "general",
+                "New task",
+            ),
+            (
+                "command_center",
+                "task",
+                "general_follow_up",
+                "normal",
+                "general",
+                "New task",
+            ),
+            (
+                "loads",
+                "load",
+                "load_follow_up",
+                "normal",
+                "dispatch",
+                "New load follow-up",
+            ),
+            (
+                "tracking",
+                "tracking",
+                "tracking_check",
+                "high",
+                "tracking",
+                "New tracking follow-up",
+            ),
+            (
+                "documents",
+                "document",
+                "document_request",
+                "normal",
+                "documents",
+                "New document request",
+            ),
+            (
+                "edi_tenders",
+                "edi_tender",
+                "tender_follow_up",
+                "high",
+                "tenders",
+                "New tender follow-up",
+            ),
+            (
+                "load_boards",
+                "loadboard",
+                "stloads_sync_issue",
+                "high",
+                "stloads_exceptions",
+                "New load board follow-up",
+            ),
+            (
+                "ltl_orders",
+                "ltl_order",
+                "ltl_follow_up",
+                "normal",
+                "ltl",
+                "New LTL follow-up",
+            ),
+            (
+                "customers",
+                "customer",
+                "customer_update",
+                "normal",
+                "customer_service",
+                "New customer follow-up",
+            ),
+            (
+                "carriers",
+                "carrier",
+                "carrier_call",
+                "normal",
+                "carrier",
+                "New carrier follow-up",
+            ),
+            (
+                "shippers",
+                "shipper",
+                "general_follow_up",
+                "normal",
+                "general",
+                "New shipper follow-up",
+            ),
+            (
+                "locations",
+                "location",
+                "general_follow_up",
+                "normal",
+                "general",
+                "New location follow-up",
+            ),
+            (
+                "assets",
+                "asset",
+                "compliance_review",
+                "high",
+                "compliance",
+                "New asset follow-up",
+            ),
+            (
+                "search",
+                "task",
+                "general_follow_up",
+                "normal",
+                "general",
+                "New task",
+            ),
+        ] {
+            let mut filters = TaskCommandFilters::default();
+            filters.source = context.to_string();
+            filters.related = format!("{context}-123");
+            let payload = task_create_command_payload(&filters);
+            assert_eq!(payload.entity_type.as_deref(), Some(source), "{context}");
+            assert_eq!(payload.task_type.as_deref(), Some(task_type), "{context}");
+            assert_eq!(payload.priority.as_deref(), Some(priority), "{context}");
+            assert_eq!(payload.queue.as_deref(), Some(queue), "{context}");
+            assert_eq!(payload.title, title, "{context}");
+            assert_eq!(
+                payload.source_record_id.as_deref(),
+                Some(format!("{context}-123").as_str()),
+                "{context}"
+            );
+        }
+
+        let contexts = task_quick_create_contexts();
+        for expected in [
+            "global header",
+            "Command Center",
+            "Loads",
+            "Tracking",
+            "Documents",
+            "EDI/Tenders",
+            "Load Boards",
+            "LTL Orders",
+            "Customers",
+            "Carriers",
+            "Shippers",
+            "Locations",
+            "Assets",
+            "Search",
+        ] {
+            assert!(
+                contexts.iter().any(|context| context.label == expected),
+                "missing quick-create context {expected}"
+            );
+        }
+
+        for expected in [
+            "Tasks quick create:",
+            "POST /api/tasks",
+            "docs/tasks-quick-create.md",
+            "scripts/tasks-quick-create-check.ps1",
+            "npm run test:tasks:quick-create",
+            "global header",
+            "Command Center",
+            "Load Boards",
+            "duplicate_active_task",
+            "task_create",
+        ] {
+            assert!(
+                routes.contains(expected),
+                "missing quick-create route doc {expected}"
+            );
+        }
+
+        for expected in [
+            "Tasks quick create",
+            "POST /api/tasks",
+            "global header",
+            "Command Center",
+            "Loads",
+            "Tracking",
+            "Documents",
+            "EDI/Tenders",
+            "Load Boards",
+            "LTL Orders",
+            "Customers",
+            "Carriers",
+            "Shippers",
+            "Locations",
+            "Assets",
+            "Search",
+            "required-field validation",
+            "source prefill",
+            "owner defaults",
+            "permission denial",
+            "duplicate prevention",
+            "idempotency",
+            "audit events",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                docs.contains(expected),
+                "missing quick-create doc {expected}"
+            );
+        }
+
+        for expected in [
+            "Tasks quick create validation",
+            "GET /api/auth/session",
+            "POST /api/tasks",
+            "docs/tasks-quick-create.md",
+            "apiroutes.md",
+            "Tasks quick create validation passed.",
+        ] {
+            assert!(
+                script.contains(expected),
+                "missing quick-create script {expected}"
+            );
+        }
+
+        assert!(package_json.contains("\"test:tasks:quick-create\""));
+        assert!(package_json.contains("scripts/tasks-quick-create-check.ps1"));
     }
 
     #[test]
@@ -8830,11 +10161,14 @@ mod tests {
         for route in [
             "GET /api/auth/session",
             "GET /api/dashboard/tasks",
+            "GET /api/tasks/data-quality",
             "GET /api/tasks/:id",
             "POST /api/tasks",
             "PATCH /api/tasks/:id/assignment",
             "PATCH /api/tasks/:id/status",
             "POST /api/tasks/:id/comments",
+            "GET /api/tasks/:id/print-summary",
+            "GET /api/tasks/:id/pdf-summary",
             "POST /api/tasks/bulk/review",
             "POST /api/dashboard/bulk",
             "GET /api/dashboard/export?section=tasks",
@@ -8998,6 +10332,9 @@ mod tests {
 
     #[test]
     fn tasks_table_rows_come_only_from_backend_contract() {
+        let source = include_str!("tasks.rs");
+        let styles = include_str!("../../styles.css");
+        let routes = include_str!("../../../apiroutes.md");
         let response = TaskListContract {
             tasks: vec![TaskListRecord {
                 id: "task-1001".to_string(),
@@ -9014,6 +10351,7 @@ mod tests {
                 created_by: Some("dispatcher@saber.example".to_string()),
                 updated_at: Some("2026-05-24T13:30:00Z".to_string()),
                 sla_state: Some("due_soon".to_string()),
+                sensitivity_labels: vec!["vip".to_string(), "payment-risk".to_string()],
                 route_target: "/tasks/task-1001".to_string(),
             }],
             next_cursor: None,
@@ -9037,6 +10375,26 @@ mod tests {
         assert_eq!(rows[0].created_by_label, "dispatcher@saber.example");
         assert_eq!(rows[0].updated_label, "2026-05-24 13:30");
         assert_eq!(rows[0].sla_label, "due soon");
+        assert_eq!(
+            rows[0].sensitivity_labels,
+            vec!["VIP".to_string(), "Payment risk".to_string()]
+        );
+        for expected in [
+            "sensitivity_labels",
+            "task_visible_sensitivity_labels",
+            "task_sensitivity_label",
+            "tasks-sensitivity-labels",
+            "tasks-sensitivity-label",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing task sensitivity frontend source {expected}"
+            );
+        }
+        assert!(styles.contains(".tasks-sensitivity-labels"));
+        assert!(styles.contains(".tasks-sensitivity-label"));
+        assert!(routes.contains("GET /api/tasks/:id/sensitivity-labels"));
+        assert!(routes.contains("PUT /api/tasks/:id/sensitivity-labels"));
     }
 
     #[test]
@@ -9222,6 +10580,7 @@ mod tests {
             created_by_label: "dispatcher@saber.example".to_string(),
             updated_label: "2026-05-24 13:30".to_string(),
             sla_label: "due soon".to_string(),
+            sensitivity_labels: Vec::new(),
             route_target: format!("/tasks/{id}"),
         }
     }

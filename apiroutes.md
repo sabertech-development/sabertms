@@ -16,6 +16,8 @@ Dashboard visual contract cleanup changes `/dashboard` browser styling and relea
 
 Dashboard route failure map changes the `/dashboard` browser surface and adds no backend API route, migration, mutation permission, STLoads behavior, IBM deployment route, build step, commit, deploy, or git push behavior. It is documented in `docs/dashboard-route-failure-map.md` and renders a permission-aware route health matrix for summary, loads, tasks, exceptions, health, activity, preferences, layouts, refresh, record inspector, actions, bulk, stream, and export. The map derives state from existing Dashboard section errors, refresh state, and authenticated permissions, then displays only plain-English states: Healthy, Degraded, Failed, or Permission hidden. Failed or degraded route families link to safe Dashboard retry targets and, for permitted admin operators only, release evidence at `docs/dashboard-route-failure-map.md`. The map never renders database internals, stack traces, credentials, hostnames, raw provider payloads, raw API copy, tokens, SQLSTATE values, database URLs, bearer values, or unrestricted audit payloads. Covered existing route families are `/dashboard`, `GET /api/auth/session`, `GET /api/dashboard`, `GET /api/dashboard/summary`, `GET /api/dashboard/loads`, `GET /api/dashboard/tasks`, `GET /api/dashboard/exceptions`, `GET /api/dashboard/health`, `GET /api/dashboard/activity`, `GET /api/dashboard/preferences`, `PUT /api/dashboard/preferences`, `GET /api/dashboard/layouts`, `POST /api/dashboard/layouts`, `POST /api/dashboard/refresh`, `GET /api/dashboard/records/:record_kind/:record_id`, Dashboard action routes, `POST /api/dashboard/bulk/review`, `POST /api/dashboard/bulk`, `GET /api/dashboard/stream`, `GET /api/dashboard/export`, and `POST /api/dashboard/export/review`. The route-doc key for this coverage is `dashboard_route_failure_map`.
 
+Tasks shift handoff view: `GET /api/tasks/shift-handoff` and `POST /api/tasks/shift-handoff` are documented in `docs/tasks-shift-handoff.md` and persisted in additive migration `0374_task_shift_handoff_notes.sql`. Reads require an authenticated Saber session, company scope, `tasks.read` or `search.read`, and the Tasks read rate-limit bucket; they return company-scoped open tasks with blocked state, overdue state, unresolved escalation state, owner email, queue, source module, high-risk customer signal, redacted owner note, and next safe action. Supported filters are `owner=me|unassigned|{email}`, `queue={queue}`, `risk=all|blocked|overdue|escalated|high_risk_customer`, and `limit=1..100`. Note creation requires task update/admin permission, `x-sabertms-csrf: tasks.v1`, `idempotency-key`, company scope, and the Tasks write rate-limit bucket; it accepts `task_id`, `note`, optional `visibility=team|supervisor|restricted`, and optional `next_safe_action`. Notes and next actions reject restricted internal, financial, sensitive contact, credential, or cross-company data; restricted/supervisor owner notes return `[restricted]` unless the viewer has admin, audit, or `tasks.shift_handoff_restricted` permission, and high-risk customer names are hidden from non-restricted viewers while preserving risk and action context. Successful reads audit `task_shift_handoff_view_read`; successful writes audit `task_shift_handoff_note_added` without copying note bodies into audit filters. Stable errors include authentication, company scope, permission, CSRF, idempotency, rate limit, invalid filters, invalid note/visibility/action, resolved task, missing task, database query/write, audit, and idempotency-store failures. This shift handoff view adds no IBM deployment route, STLoads mutation route, build step, commit, deploy, or git push.
+
 Dashboard action outcome history changes the `/dashboard` browser surface and the existing Dashboard API response contract without adding a new backend route, IBM deployment route, build step, commit, deploy, or git push behavior. It is documented in `docs/dashboard-action-outcome-history.md` and persisted in additive migration `0359_dashboard_action_outcomes.sql`. Existing routes `GET /api/dashboard`, `POST /api/dashboard/refresh`, `GET /api/dashboard/stream`, and `GET /api/dashboard/records/:record_kind/:record_id` now return `latest_action_outcome` on load, task, and exception rows when available, plus `latest_action_outcomes` for recent Dashboard-wide action evidence. Existing action routes `POST /api/dashboard/actions/create-task`, `POST /api/dashboard/actions/assign`, `POST /api/dashboard/actions/status`, `POST /api/dashboard/actions/escalate`, `POST /api/dashboard/actions/shift-handoff`, `POST /api/dashboard/actions/push-loadboard`, `POST /api/dashboard/bulk`, and `GET /api/dashboard/export` store safe outcome rows after their normal sanitized `search_audit_log` writes. Outcome fields are `action`, `actor`, `occurred_at`, `result`, `affected_count`, `skipped_count`, `failed_count`, `reason`, `correlation_id`, and `audit_reference`; users without Dashboard admin permission receive redacted actor, correlation id, and audit reference while counts and plain result state remain visible. Outcome copy must never expose database URLs, SQLSTATE values, stack traces, bearer tokens, credentials, hostnames, raw provider payloads, private notes, margin, cost, or unrestricted audit payloads. The route-doc key for this coverage is `dashboard_action_outcome_history`.
 
 Dashboard pinned critical work changes the `/dashboard` browser surface, adds `POST /api/dashboard/actions/pin`, and extends existing Dashboard response routes with `pinned_critical_work`. It is documented in `docs/dashboard-pinned-critical-work.md` and persisted in additive migration `0360_dashboard_pinned_critical_work.sql`. The new pin route requires an authenticated Saber session, company scope, `x-sabertms-csrf: dashboard.v1`, `idempotency-key`, Dashboard admin permission, and the Dashboard action rate-limit bucket; it accepts `record_kind`, `record_id`, `reason`, `owner_email`, optional `expires_at`, and `audit_reference`. Supported source records are `load`, `task`, and `exception`; owner email must resolve to a user in the same company, source records must be company-scoped, reasons and audit references are required, and future expirations are optional. Changed routes `GET /api/dashboard`, `POST /api/dashboard/refresh`, `GET /api/dashboard/stream`, and `GET /api/dashboard/records/:record_kind/:record_id` return active pins as top-level `pinned_critical_work` and row-level `pinned_critical_work` on loads, tasks, and exceptions with `pin_id`, `source_record_kind`, `source_record_id`, `reason`, `owner`, `expires_at`, `audit_reference`, and `created_at`. Expired pins are marked removed before active pins are read, so they no longer remain visible across filters, role modes, refreshes, or shift handoffs. Successful pinning writes sanitized audit operation `inspector_pin` on route `POST /api/dashboard/actions/pin`; stable failures include authentication, company scope, CSRF, idempotency, permission, invalid record kind/id, invalid pin payload, missing owner/source record, rate-limit, database, and idempotency-store errors. This task adds no IBM deployment route, STLoads mutation route, build step, commit, deploy, or git push. The route-doc key for this coverage is `dashboard_pinned_critical_work`.
@@ -2652,7 +2654,7 @@ Tracking GPS refresh and retry action uses planned mutation routes `POST /api/lo
 
 Tasks command bar:
 
-The `/tasks` browser route renders a compact command bar for task search, assignee, status, priority, due date, sort, task type, related entity, refresh, export, and New Task. Advanced filters add queue, source, related entity type, SLA state, and escalation state without adding a new route. Filter and sort state is preserved in the `/tasks` URL using `q`, `owner`, `status`, `priority`, `queue`, `due`, `type`, `source`, `related_type`, `related`, `sla`, `escalation`, and `sort`, and those values are forwarded to `GET /api/dashboard/tasks` with the selected saved-view `view` value. Supported due values are `overdue`, `due_soon`, `today`, `tomorrow`, `this_week`, and `no_due_date`; supported SLA values are `overdue`, `due_soon`, `stale`, `blocked`, and `open`; supported escalation values are `escalated` and `normal`. Supported sort values are `priority_desc`, `priority_asc`, `due_asc`, `due_desc`, `status_asc`, `status_desc`, `owner_asc`, `owner_desc`, `queue_asc`, `queue_desc`, `related_asc`, `related_desc`, `source_asc`, `source_desc`, `updated_desc`, `updated_asc`, `sla_desc`, and `sla_asc`; invalid backend sort tokens return `invalid_sort`. Active filter chips show the applied filters and can clear one filter or all filters. Filter controls require `search.read`; assignee filtering and the owner chip require `search.admin`; export requires `search.export` or `search.admin` and uses the existing dashboard CSV route with `section=tasks`; New Task is permission-gated to `search.read` and records the existing create action route `POST /api/dashboard/actions/create-task`. STLoads remains represented as the task source/loadboard-of-record filter path through the `STLoads Issues` saved view and task `source` data returned by the backend.
+The `/tasks` browser route renders a compact command bar for task search, assignee, status, priority, due date, sort, task type, related entity, refresh, export, and New Task. Advanced filters add queue, source, related entity type, SLA state, and escalation state without adding a new route. Filter and sort state is preserved in the `/tasks` URL using `q`, `owner`, `status`, `priority`, `queue`, `due`, `type`, `source`, `related_type`, `related`, `sla`, `escalation`, and `sort`, and those values are forwarded to `GET /api/dashboard/tasks` with the selected saved-view `view` value. Supported due values are `overdue`, `due_soon`, `today`, `tomorrow`, `this_week`, and `no_due_date`; supported SLA values are `overdue`, `due_soon`, `stale`, `blocked`, and `open`; supported escalation values are `escalated` and `normal`. Supported sort values are `priority_desc`, `priority_asc`, `due_asc`, `due_desc`, `status_asc`, `status_desc`, `owner_asc`, `owner_desc`, `queue_asc`, `queue_desc`, `related_asc`, `related_desc`, `source_asc`, `source_desc`, `updated_desc`, `updated_asc`, `sla_desc`, and `sla_asc`; invalid backend sort tokens return `invalid_sort`. Active filter chips show the applied filters and can clear one filter or all filters. Filter controls require `search.read`; assignee filtering and the owner chip require `search.admin`; export requires `search.export` or `search.admin` and uses the existing dashboard CSV route with `section=tasks`; New Task is permission-gated to `tasks.create`, `tasks.admin`, or `search.admin` and posts to the existing task-owned create route `POST /api/tasks`. STLoads remains represented as the task source/loadboard-of-record filter path through the `STLoads Issues` saved view and task `source` data returned by the backend.
 
 Tasks responsive layout:
 
@@ -2661,11 +2663,30 @@ Browser route:       /tasks
 Session route:       GET /api/auth/session
 Data route:          GET /api/dashboard/tasks
 Export route:        GET /api/dashboard/export?section=tasks
-Create route:        POST /api/dashboard/actions/create-task
+Create route:        POST /api/tasks
 Selected task route: /tasks?selected_id={task_id}&inspector=open
 ```
 
 The `/tasks` browser route keeps the desktop operator view as a dense table plus inspector grid. Tablet widths keep the command bar usable by wrapping search, filters, bulk controls, export, refresh, and New Task controls without changing the backend contract. Narrow widths preserve the table as a wide, horizontally scrollable table instead of converting task rows into cards, and the open inspector becomes a full-height sheet scoped to the selected task. This layout work adds no backend route; it reuses `GET /api/auth/session`, `GET /api/dashboard/tasks`, `GET /api/dashboard/export?section=tasks`, and the existing/planned task action routes documented below. STLoads remains the loadboard of record; responsive layout changes only affect Saber TMS presentation and do not create, publish, withdraw, close, or mutate STLoads board state.
+
+Tasks mobile and tablet action bar:
+
+```text
+Browser route:       /tasks
+Selected route:      /tasks?selected_id={task_id}&inspector=open
+No new API route
+Assign route:        POST /api/dashboard/actions/assign
+Dashboard status:    POST /api/dashboard/actions/status
+Reassign route:      PATCH /api/tasks/:id/assignment
+Status route:        PATCH /api/tasks/:id/status
+Comment route:       POST /api/tasks/:id/comments
+Attachment route:    POST /api/tasks/:id/attachments
+Escalation route:    POST /api/tasks/:id/escalations
+Archive route:       POST /api/tasks/:id/archive
+Document:            docs/tasks-mobile-tablet-action-bar.md
+```
+
+The `/tasks` inspector renders a selected-task action bar for tablet and mobile operators. It keeps assign, reassign, update status, block, unblock, comment, attach evidence, escalate, complete, and archive reachable without relying on horizontal-only controls. Buttons expose route, mutation, idempotency, and audit metadata while visible text stays operator-facing. Disabled states remain visible with a reason, busy states keep stable dimensions through `aria-busy`, destructive archive styling is distinct, and labels wrap inside 44px-or-larger touch targets to prevent clipping or overlap. This action bar adds no backend API route, IBM deployment route, STLoads mutation route, build step, deploy, commit, or git push.
 
 Tasks visual contract and tablet behavior:
 
@@ -2675,7 +2696,7 @@ No new API route
 Session route:       GET /api/auth/session
 Data route:          GET /api/dashboard/tasks
 Export route:        GET /api/dashboard/export?section=tasks
-Create route:        POST /api/dashboard/actions/create-task
+Create route:        POST /api/tasks
 Selected task route: /tasks?selected_id={task_id}&inspector=open
 ```
 
@@ -2684,15 +2705,19 @@ The `/tasks` browser route uses the production visual contract for dense enterpr
 Tasks accessibility coverage:
 
 ```text
-Browser route:       /tasks
-Session route:       GET /api/auth/session
-Data route:          GET /api/dashboard/tasks
-Export route:        GET /api/dashboard/export?section=tasks
-Create route:        POST /api/dashboard/actions/create-task
-Selected task route: /tasks?selected_id={task_id}&inspector=open
+Accessibility document: docs/tasks-accessibility-pass.md
+Browser route:          /tasks
+Session route:          GET /api/auth/session
+Primary data route:     GET /api/dashboard/tasks
+Task-owned data routes: GET /api/tasks, GET /api/tasks/:id, GET /api/tasks/:id/comments, GET /api/tasks/:id/attachments, GET /api/tasks/:id/checklist
+Task mutation routes:   POST /api/tasks, POST /api/tasks/:id/comments, POST /api/tasks/:id/attachments, POST /api/tasks/:id/checklist, PATCH /api/tasks/:id/checklist/:checklist_item_id, POST /api/tasks/bulk/review
+Export route:           GET /api/dashboard/export?section=tasks
+Selected task route:    /tasks?selected_id={task_id}&inspector=open
+Route impact:           No new backend route
+STLoads impact:         No new STLoads route and no STLoads mutation
 ```
 
-The `/tasks` browser route keeps native table semantics for the production task board with scoped column headers, a named grid, keyboard-focusable task rows, selected-row state, concise row labels, and live alert summary updates. Command, bulk, export, create, filter-clear, pagination, saved-view, and inspector controls expose accessible labels while preserving terse visible operator copy. Dark-theme focus-visible styling is explicit for the Tasks page root, command controls, filter chips, pagination controls, table rows, and inspector controls, and task table text/chips retain contrast-safe foreground colors against the existing dark operational palette. This task adds no backend route; it documents accessibility behavior over `GET /api/auth/session`, `GET /api/dashboard/tasks`, `GET /api/dashboard/export?section=tasks`, and the existing/planned task action routes. STLoads remains the loadboard of record; accessibility changes only affect Saber TMS browser semantics and do not create, publish, withdraw, close, or mutate STLoads board state.
+The `/tasks` browser route keeps native table semantics for the production task board with scoped column headers, a named grid, a table caption, table keyboard instructions, keyboard-focusable task rows, row `aria-rowindex`, selected-row state, concise row labels, a skip link, and screen-reader status updates for loading, errors, selected rows, and inspector state. Command, filter, saved-view, bulk, export, create, filter-clear, pagination, error retry, mobile action, and inspector controls expose accessible labels while preserving terse visible operator copy. Keyboard-only workflows cover queue navigation, filters, selected task detail/inspector route, quick create, bulk review, comments, attachments, checklist completion, and exports. Dark-theme focus-visible styling covers the page root, saved views, preference controls, filters, command controls, table scroll region, filter chips, pagination controls, task rows, error controls, mobile actions, and inspector controls. Reduced motion is handled with `prefers-reduced-motion: reduce` for the Tasks surface. The inspector is non-modal and declares no focus trap, with Escape closing the inspector through the selected task route state. This task adds no backend route; it documents accessibility behavior over `GET /api/auth/session`, `GET /api/dashboard/tasks`, the task-owned read/mutation routes listed above, and `GET /api/dashboard/export?section=tasks`. STLoads remains the loadboard of record; accessibility changes only affect Saber TMS browser semantics and do not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board state.
 
 Tasks user preference persistence:
 
@@ -2781,17 +2806,25 @@ Update route:        PATCH /api/tasks/:id
 Comments route:      GET /api/tasks/:id/comments
 Comment route:       POST /api/tasks/:id/comments
 Activity route:      GET /api/tasks/:id/activity
+Performance route:   GET /api/tasks/performance-targets
+Degradation route:   GET /api/tasks/degradation-policy
+Notification routes: GET /api/tasks/notifications, GET /api/tasks/notification-preferences, POST /api/tasks/notifications/run-due
+Saved view route:    GET /api/tasks/saved-views
+Calendar route:      GET /api/tasks/calendar
 Dashboard actions:   POST /api/dashboard/actions/create-task, POST /api/dashboard/actions/assign, POST /api/dashboard/actions/status, POST /api/dashboard/bulk
 Runbook:             docs/tasks-runbook.md
+Validation script:   scripts/tasks-runbook-recovery-check.ps1
+Validation command:  npm run test:tasks:runbook
 ```
 
-The Tasks incident runbook covers auth failure, queue backlog, task mutation failure, export failure, and database issue recovery actions plus rollback steps and smoke test commands. Rollback guidance requires identifying the last known good Code Engine revision/image, checking schema compatibility before traffic changes, using task migration rollback notes only when compatible, and rerunning task smoke tests before marking recovery complete. STLoads remains the loadboard of record; runbook actions may triage STLoads-origin follow-up tasks but must not create, publish, withdraw, close, requeue, or mutate STLoads board records.
+The Tasks incident runbook covers auth failure, task queues stop updating, task counts disagree, notification failure, task mutation failure, export failure, background job stall, source link break, database issue recovery actions, route checks, diagnosis commands, rollback links, monitoring labels, known safe retries, escalation owner, customer communication guidance, and smoke test commands. Validation uses `scripts/tasks-runbook-recovery-check.ps1` through `npm run test:tasks:runbook` and confirms route references, smoke commands, monitoring labels, rollback links, package wiring, and route documentation. Recovery labels include `task_queue_stale`, `task_count_mismatch`, `task_notifications_unavailable`, `task_export_unavailable`, `task_event_outbox_stalled`, and `related_load_unavailable`. Rollback guidance requires identifying the last known good Code Engine revision/image, checking schema compatibility before traffic changes, using task migration rollback notes only when compatible, and rerunning task smoke tests before marking recovery complete. STLoads remains the loadboard of record; runbook actions may triage STLoads-origin follow-up tasks but must not create, publish, withdraw, close, requeue, or mutate STLoads board records.
 
 Tasks API contract versioning:
 
 ```text
 Contract version:    tasks.v1
 Browser route:       /tasks
+Contract route:      GET /api/tasks/contract
 List route:          GET /api/tasks
 Create route:        POST /api/tasks
 Detail route:        GET /api/tasks/:id
@@ -2804,7 +2837,7 @@ Compatibility list:  GET /api/dashboard/tasks
 Contract document:   docs/tasks-api-contract-versioning.md
 ```
 
-Contract version: tasks.v1. Task API responses use `contract_version: "tasks.v1"` for list, create, detail, update, comments, comment create, activity, and task export contracts. `GET /api/tasks` also returns contract metadata naming stable read models, mutation models, backward-compatible fields, and breaking-change rules. Detail, create, update, and comment-create responses keep existing record fields at the top level while adding `contract_version` as additive metadata, so older supported clients can keep reading the same v1 field names. Breaking changes require a new contract version and route documentation before deployment; v1 permits additive optional fields, ignorable metadata, and new routes that preserve existing behavior. Older supported clients may omit or ignore `contract_version` and `contract`, and Tasks consumers must treat omitted version metadata as `tasks.v1` while v1 is the only supported Tasks contract. STLoads remains the loadboard of record; Tasks API contract versioning governs Saber TMS task workflow responses only and does not create, publish, withdraw, close, requeue, or mutate STLoads board records.
+Contract version: tasks.v1. Task API responses use `contract_version: "tasks.v1"` for contract, list, create, detail, update, comments, comment create, activity, and task export contracts. `GET /api/tasks/contract` is a read-only company-scoped contract inventory for Tasks, Command Center, Dashboard, Search, Loads, Tracking, Documents, EDI/Tenders, Load Boards, LTL, and Accounting consumers; it requires authenticated task read permission or the supported read compatibility permission and the Tasks read rate-limit bucket. `GET /api/tasks` also returns contract metadata naming stable read models, mutation models, request models, response envelopes, required fields, optional fields, deprecated fields, backward-compatible fields, stable error codes, pagination, sorting, filtering, idempotency-key behavior, x-correlation-id behavior, and breaking-change rules. Detail, create, update, and comment-create responses keep existing record fields at the top level while adding `contract_version` as additive metadata, so older supported clients can keep reading the same v1 field names. Breaking changes require a new contract version and route documentation before deployment; v1 permits additive optional fields, ignorable metadata, and new routes that preserve existing behavior. Older supported clients may omit or ignore `contract_version` and `contract`, and Tasks consumers must treat omitted version metadata as `tasks.v1` while v1 is the only supported Tasks contract. Stable error codes include authentication, company scope, forbidden, not found, database unavailable, validation, CSRF, idempotency, stale conflict, and rate-limit envelopes. STLoads remains the loadboard of record; Tasks API contract versioning governs Saber TMS task workflow responses only and does not create, publish, withdraw, close, requeue, or mutate STLoads board records.
 
 Tasks command and event boundaries:
 
@@ -2866,13 +2899,15 @@ Task due-date route:      PATCH /api/tasks/:task_id/due-date
 Task status route:        PATCH /api/tasks/:task_id/status
 Task comment route:       POST /api/tasks/:task_id/comments
 Task escalation route:    POST /api/tasks/:task_id/escalations
+Task undo route:          POST /api/tasks/:id/undo
 Dashboard assign route:   POST /api/dashboard/actions/assign
 Dashboard status route:   POST /api/dashboard/actions/status
 Dashboard bulk route:     POST /api/dashboard/bulk
 Feedback document:        docs/tasks-undo-safe-mutation-feedback.md
+Migration:                0375_task_undo_attempts.sql
 ```
 
-Tasks undo-safe mutation feedback shows clear success and failure states after task actions. The `/tasks` browser route keeps route-scoped feedback for successful actions, backend rejection, validation failure, rate limit, conflict, and network failure. Optimistic row updates roll back to the pre-mutation snapshot when the backend rejects the change, while validation failures preserve the attempted field/value draft so operators can correct input without losing table, filter, selection, or inspector context. All affected routes must surface `Action saved`, `Action failed`, or `Validation failed`; silent mutation failure is not an acceptable state. STLoads remains the loadboard of record; undo-safe feedback is local Saber TMS presentation state and must not create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
+Tasks undo-safe mutation feedback shows clear success and failure states after task actions. The `/tasks` browser route keeps route-scoped feedback for successful actions, backend rejection, validation failure, rate limit, conflict, and network failure. Optimistic row updates roll back to the pre-mutation snapshot when the backend rejects the change, while validation failures preserve the attempted field/value draft so operators can correct input without losing table, filter, selection, or inspector context. Changed task mutation responses return `mutation_feedback` with `feedback_state`, `mutation_kind`, `route`, safe `changed_fields`, `next_safe_action`, `undo_available`, optional `undo_route`, optional `corrective_action`, and optional `operator_message` after assignment, status change, due-date update, priority update, comment, attachment, and bulk action workflows. `POST /api/tasks/:id/undo` requires authenticated Saber session, company scope, task update/admin permission, `x-sabertms-csrf: tasks.v1`, `idempotency-key`, and the Tasks write rate-limit bucket; it accepts `mutation_kind`, `expected_current_updated_at`, `restore_to`, and `reason`, updates only the current company task when the expected timestamp still matches, stores the attempt in `task_undo_attempts`, and returns the restored task plus mutation feedback. Successful undo writes `task_undo_applied`; unsafe undo writes `task_undo_denied`; stale undo writes `task_stale_undo_denied`. Stable errors include authentication, company scope, forbidden, CSRF, idempotency, rate limit, validation, not found, stale undo, unsafe undo, database update, undo-attempt store, audit, and idempotency-store failures. All affected routes must surface `Action saved`, `Action failed`, or `Validation failed`; silent mutation failure is not an acceptable state. STLoads remains the loadboard of record; undo-safe feedback is local Saber TMS presentation state and must not create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
 
 Tasks stale data protection:
 
@@ -2951,18 +2986,25 @@ Tasks feature degradation policy:
 
 ```text
 Browser route:              /tasks?selected_id={task_id}&inspector=open
+Policy route:               GET /api/tasks/degradation-policy
 Task list routes:           GET /api/dashboard/tasks, GET /api/tasks
 Task detail route:          GET /api/tasks/:id
 Comments routes:            GET /api/tasks/:id/comments, POST /api/tasks/:id/comments
 Activity route:             GET /api/tasks/:id/activity
+Notifications routes:       GET /api/tasks/notifications, GET /api/tasks/notification-preferences, PUT /api/tasks/notification-preferences, POST /api/tasks/notifications/run-due
+Attachments routes:         GET /api/tasks/:id/attachments, POST /api/tasks/:id/attachments, GET /api/tasks/:id/attachments/:attachment_id/download, DELETE /api/tasks/:id/attachments/:attachment_id
+Saved views routes:         GET /api/tasks/saved-views, PUT /api/tasks/saved-views, DELETE /api/tasks/saved-views/:view_id
+Calendar route:             GET /api/tasks/calendar
+Search route family:        GET /api/search, GET /api/tasks?q={query}
 Export route:               GET /api/dashboard/export?section=tasks
 Related load routes:        /loads/:load_id, /load-boards/stloads/:record_id
 Related document route:     /documents/:document_id
 Related invoice route:      /invoices/:invoice_id
+Webhook publishing store:   task_event_outbox
 Policy document:            docs/tasks-feature-degradation-policy.md
 ```
 
-Tasks degradation keeps unaffected task workflows usable when related entity, comments, or export dependencies fail. Related load data unavailable surfaces `related_load_unavailable`, marks only the Related inspector section unavailable, and uses `Retry related load` while list, detail, task mutations, comments, activity, refresh, filters, and export remain usable when their own routes are healthy. Comments failures surface `task_comments_unavailable`, mark only the Comments inspector section unavailable, preserve local draft text, and use `Retry comments` while list, detail, updates, activity, export, filters, and saved views remain usable. Export failures surface `task_export_unavailable`, disable only export controls, and use `Retry export` while task reads, updates, comments, activity, filters, refresh, and inspector workflows remain usable. All degraded states preserve table rows, selected task, filters, pagination, and inspector context when usable rows already exist; initial hard failure may show `Tasks unavailable` only when no usable task rows exist. Error copy must not expose SQL, stack traces, credentials, tokens, connection strings, raw provider payloads, or STLoads internals. STLoads remains the loadboard of record; degradation states may mark STLoads-origin related links unavailable but must not create, publish, withdraw, close, requeue, or mutate STLoads board records.
+Tasks degradation keeps unaffected task workflows usable when notifications, export, search, attachments, saved views, calendar, webhook publishing, linked-source fetches, related entity, comments, or export dependencies fail. `GET /api/tasks/degradation-policy` is a read-only company-scoped policy route that requires task read permission or compatible read permission and the Tasks read rate-limit bucket; it returns dependency names, degraded states, plain-English operator messages, retry labels, disabled actions, fallback loading behavior, permission-safe errors, and observability signals. Notifications failures surface `task_notifications_unavailable`, disable only notification preferences and send-notification actions, and use `Retry notifications`. Related load or linked source data unavailable surfaces `related_load_unavailable`, marks only the Related inspector section unavailable, and uses `Retry related load` or `Retry related source` while list, detail, task mutations, comments, activity, refresh, filters, and export remain usable when their own routes are healthy. Comments failures surface `task_comments_unavailable`, mark only the Comments inspector section unavailable, preserve local draft text, and use `Retry comments` while list, detail, updates, activity, export, filters, and saved views remain usable. Export failures surface `task_export_unavailable`, disable only export controls, and use `Retry export` while task reads, updates, comments, activity, filters, refresh, and inspector workflows remain usable. Search failures surface `task_search_unavailable`, disable global search and saved-search apply, and fall back to default queues or already loaded filters. Attachments failures surface `task_attachments_unavailable`, disable upload/download/remove attachment actions, and keep comments, activity, updates, assignment, and status changes usable. Saved view failures surface `task_saved_views_unavailable`, disable save/apply/delete saved-view actions, and keep active unsaved filters. Calendar failures surface `task_calendar_unavailable`, disable calendar actions, and fall back to due-date list filters. Webhook publishing degradation surfaces `task_webhook_publishing_degraded`, keeps committed task mutations local and audited through `task_event_outbox`, and disables replay/force-publish actions unless a recovery route is explicitly available. All degraded states preserve table rows, selected task, filters, pagination, and inspector context when usable rows already exist; initial hard failure may show `Tasks unavailable` only when no usable task rows exist. Observability signals include `tasks_degraded_dependency_total`, `tasks_disabled_action_total`, `tasks_degraded_retry_total`, and `tasks_permission_safe_error_total`. Error copy must not expose SQL, stack traces, credentials, tokens, connection strings, raw provider payloads, hidden route details, financial data, cross-company rows, or STLoads internals. STLoads remains the loadboard of record; degradation states may mark STLoads-origin related links unavailable but must not create, publish, withdraw, close, requeue, or mutate STLoads board records.
 
 Tasks permission-aware UI:
 
@@ -3025,6 +3067,9 @@ STLoads handoff route: POST /api/dashboard/actions/push-loadboard
 ```
 
 The task-owned backend API is mounted under `/api/tasks` for company-scoped task operations. `GET /api/tasks` returns a bounded `tasks[]` response with optional `next_cursor`; it validates `limit` to 1-100, `cursor` to 0-5000, normalizes status, priority, task type, due, SLA, escalation, and sort tokens, and supports search plus owner, queue, source, related type, and related record filters. `POST /api/tasks` creates a Saber TMS task row with normalized task type and priority and writes a route-level audit row with actor, company, route, operation, task id, related entity, correlation id, and after state. `GET /api/tasks/:id` returns a single task detail row. `PATCH /api/tasks/:id` updates task title, status, type, priority, queue, assignee, due date, and timestamp for the current company only and writes a route-level audit row with before and after state. `GET /api/tasks/:id/comments` is a durable route-owned read that verifies the task exists in the current company and returns comments ordered by `created_at asc, id asc`; each comment includes id, task id, author user id/email when available, body, created_at, and updated_at. `POST /api/tasks/:id/comments` authenticates, validates a non-empty body, enforces task comment permissions with legacy read/admin compatibility, verifies tenant-scoped task ownership, inserts a durable comment, and writes redacted audit metadata with actor, company, route, task id, comment id, and correlation id. `GET /api/tasks/:id/activity` remains a route-owned read that verifies the task exists in the current company and returns an empty collection until the later activity storage task adds persisted rows. Existing dashboard routes remain compatibility routes for the current UI and bulk workflows. STLoads remains the loadboard of record; task-owned routes create and mutate Saber TMS task workflow state only and do not publish, withdraw, close, requeue, or otherwise mutate STLoads board records.
+
+Tasks checklists:
+`GET /api/tasks/:id/checklist` lists task-level checklist items for the current company task with required steps, optional steps, owner, due time, evidence requirement, completion blocker, completion state, and audit history. `POST /api/tasks/:id/checklist` creates a checklist item and requires authenticated session, company scope, `tasks.update`, `x-sabertms-csrf: tasks.v1`, `idempotency-key`, and the Tasks write rate-limit bucket; successful creates write `task_checklist_item_created`. `PATCH /api/tasks/:id/checklist/:checklist_item_id` updates the checklist item, requires authenticated session, company scope, `tasks.update`, `x-sabertms-csrf: tasks.v1`, `idempotency-key`, `expected_updated_at`, and the Tasks write rate-limit bucket; successful updates write `task_checklist_item_updated` or `task_checklist_item_completed`. `PATCH /api/tasks/:id` blocks completion when any required checklist item with `completion_blocker=true` remains incomplete or when required evidence is missing, returning `task_required_checklist_item_incomplete` or `task_required_checklist_evidence_missing` and writing `task_checklist_completion_blocked`. Behavior documentation: `docs/tasks-checklists.md`.
 
 Tasks completion contract:
 
@@ -3909,13 +3954,17 @@ Compatibility data route:     GET /api/dashboard/tasks
 Task-owned routes:            GET /api/tasks, POST /api/tasks, GET /api/tasks/:id, PATCH /api/tasks/:id
 Task comments routes:         GET /api/tasks/:id/comments, POST /api/tasks/:id/comments
 Task activity route:          GET /api/tasks/:id/activity
+Performance route:            GET /api/tasks/performance-targets
+Degradation policy route:     GET /api/tasks/degradation-policy
 Export route:                 GET /api/dashboard/export?section=tasks
 Import validation route:      POST /api/tasks/import/validate
 Dashboard action routes:      POST /api/dashboard/actions/create-task, POST /api/dashboard/actions/assign, POST /api/dashboard/actions/status, POST /api/dashboard/bulk
 Signoff checklist document:   docs/tasks-production-signoff-checklist.md
+Signoff validation script:    scripts/tasks-production-signoff-check.ps1
+Signoff validation command:   npm run test:tasks:signoff
 ```
 
-Tasks production signoff checklist adds no backend route. It requires engineering signoff for tests, migrations, route contracts, tenant isolation, rollback, and STLoads side-effect safety; ops signoff for Code Engine, secrets, monitoring, smoke tests, and rollback command paths; dispatcher signoff for workflow correctness, queue usability, comments, activity, import/export, and related links; and business signoff for production risk, accepted deferrals, release documentation, and signoff status before deployment. STLoads remains the loadboard of record; signoff can approve Saber TMS task workflow readiness only and must not authorize Tasks workflows to create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
+Tasks production signoff checklist adds no backend route. It requires engineering signoff for tests, migrations, route contracts, route documentation, permissions, tenant isolation, rollback, and STLoads side-effect safety; ops signoff for Code Engine, secrets, monitoring, smoke tests, observability, and rollback command paths; dispatcher signoff for workflow correctness, queue usability, comments, activity, import/export, visual checks, accessibility, no demo data, no raw API labels, and related links; and business signoff for production risk, accepted deferrals, release documentation, owner approval, and signoff status before deployment. The executable validation gate is `scripts/tasks-production-signoff-check.ps1` through `npm run test:tasks:signoff`; it verifies checklist evidence categories, route documentation, package wiring, signoff pass, signoff failure, stale evidence, missing owner, missing route docs, and release blocker reporting. Production signoff is blocked when evidence is missing, stale, or inconsistent with implemented routes, including missing route docs, missing owner approval, stale smoke tests, failed exports, broken performance target evidence, missing observability, absent rollback evidence, demo data, raw API labels, or unresolved release blockers. STLoads remains the loadboard of record; signoff can approve Saber TMS task workflow readiness only and must not authorize Tasks workflows to create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
 
 Tasks production readiness review:
 
@@ -3981,7 +4030,7 @@ Storage migration:            backend/migrations/0370_task_saved_views_by_role.s
 Saved views document:         docs/tasks-saved-views-by-role.md
 ```
 
-Tasks saved views by role add task-owned saved view routes for dispatcher, supervisor, billing, tracking, manager, and personal views. `GET /api/tasks/saved-views` returns immutable defaults plus permitted user scope and company scope custom views for the authenticated company. `PUT /api/tasks/saved-views` creates or updates a permitted saved view with `x-sabertms-csrf: tasks.v1` and `idempotency-key`; user scope views are owned by the authenticated user, while company scope views require `tasks.admin` or `search.admin`. `DELETE /api/tasks/saved-views/:view_id` resets only the permitted user-scoped or company-scoped custom view and returns the matching default view selection. Saved views persist filters, columns, sort order, queue, density, and visible modules without leaking another user's or company's preferences. Stable errors include `task_saved_views_query_failed`, `task_saved_view_id_required`, `task_saved_view_label_required`, `task_saved_view_role_invalid`, `task_saved_view_scope_invalid`, `task_saved_view_filters_invalid`, `task_saved_view_sort_invalid`, `task_saved_view_columns_required`, `task_saved_view_density_invalid`, `task_saved_view_visible_modules_required`, `task_saved_view_shared_not_permitted`, `task_saved_view_not_found`, `task_saved_view_write_failed`, and `task_saved_view_delete_failed`. Audit operations are `task_saved_view_upsert` and `task_saved_view_reset`. STLoads remains the loadboard of record; saved views only filter and present Saber TMS task workflow state and do not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records.
+Tasks saved views by role add task-owned saved view routes for dispatcher, supervisor, billing, tracking, manager, and personal views. `GET /api/tasks/saved-views` returns immutable defaults plus permitted user scope and company scope custom views for the authenticated company. `PUT /api/tasks/saved-views` creates or updates a permitted saved view with `x-sabertms-csrf: tasks.v1` and `idempotency-key`; user scope views are owned by the authenticated user, while company scope views require `tasks.admin` or `search.admin`. `DELETE /api/tasks/saved-views/:view_id` resets only the permitted user-scoped or company-scoped custom view and returns the matching default view selection. Saved views persist filters, columns, sort order, queue, density, and visible modules without leaking another user's or company's preferences. The reset behavior deletes permitted custom views only and returns the matching default selection. Stable errors include `task_saved_views_query_failed`, `task_saved_view_id_required`, `task_saved_view_label_required`, `task_saved_view_role_invalid`, `task_saved_view_scope_invalid`, `task_saved_view_filters_invalid`, `task_saved_view_sort_invalid`, `task_saved_view_columns_required`, `task_saved_view_density_invalid`, `task_saved_view_visible_modules_required`, `task_saved_view_shared_not_permitted`, `task_saved_view_not_found`, `task_saved_view_write_failed`, and `task_saved_view_delete_failed`. Audit operations are `task_saved_view_upsert` and `task_saved_view_reset`. STLoads remains the loadboard of record; saved views only filter and present Saber TMS task workflow state and do not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records.
 
 Tasks team workload view:
 
@@ -4005,6 +4054,48 @@ Widgets document:            docs/tasks-service-level-widgets.md
 ```
 
 Tasks service-level dashboard widgets show overdue tasks, due-today tasks, unassigned high-priority tasks, escalated tasks, blocked tasks, and queue backlog in the `/tasks` workspace. `GET /api/tasks/service-level-widgets` is authenticated, task-read-permissioned, company-scoped, and rate-limited in the Tasks read bucket. It drives widgets from backend aggregates, excludes completed/cancelled/closed work, joins escalation and dependency state for escalated and blocked counts, and returns filter links back to task views such as `/tasks?due=overdue`, `/tasks?due=today`, `/tasks?priority=high`, `/tasks?escalation=escalated`, `/tasks?status=blocked`, and `/tasks?queue={queue}`. The browser hides widgets the user cannot access by rendering them only for task read/filter permission. STLoads remains the loadboard of record; service-level widgets are read-only local Saber TMS task pressure indicators and must not create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
+
+Tasks count reconciliation:
+
+```text
+Count reconciliation route:    GET /api/tasks/count-reconciliation
+Document:                      docs/tasks-count-reconciliation.md
+Validation script:             scripts/tasks-count-reconciliation-check.ps1
+Validation command:            npm run test:tasks:counts
+Compared count surfaces:       sidebar badges, queue cards, table totals, Dashboard counts, Command Center counts, API totals
+Degraded warning code:         task_count_mismatch
+```
+
+Tasks count reconciliation keeps sidebar badges, queue cards, table totals, Dashboard counts, Command Center counts, and API totals aligned for the same authenticated company and filter scope. `GET /api/tasks/count-reconciliation` requires an authenticated Saber session, company scope, Tasks read permission, and the Tasks read rate-limit bucket. It returns the task-owned canonical count, count source rows, reconciliation checks, a count refresh route, and a state of `matching` or `degraded`; optional filters include `queue` and `priority`. Stale counts, filtered count mismatches, cross-module count mismatches, or unavailable count sources must show a degraded-state warning instead of silently showing conflicting totals. The task-owned API total is the source of record while counts refresh. Release evidence must cover matching counts, filtered counts, stale counts, cross-module counts, tenant isolation, and count refresh behavior. The route adds no mutation, IBM deployment route, STLoads mutation route, build step, commit, or git push.
+
+Tasks detail route:
+
+```text
+Detail route:                  GET /api/tasks/:id/detail
+Print summary route:           GET /api/tasks/:id/print-summary
+PDF summary route:             GET /api/tasks/:id/pdf-summary
+Browser direct route:          /tasks/{task_id}
+Existing task summary route:   GET /api/tasks/:id
+Checklist route:               GET /api/tasks/:id/checklist
+Comments route:                GET /api/tasks/:id/comments
+Attachments route:             GET /api/tasks/:id/attachments
+Audit route:                   GET /api/tasks/:id/activity
+Document:                      docs/tasks-detail-route.md
+Summary document:              docs/tasks-print-pdf-summary.md
+Validation script:             scripts/tasks-detail-route-check.ps1
+Validation command:            npm run test:tasks:detail
+Stable restricted error:        task_detail_forbidden
+Stable deleted-source state:    task_source_record_deleted
+Stable summary error:           task_printable_summary_forbidden
+Print audit operation:          task_print_summary_read
+PDF export audit operation:     task_pdf_summary_export
+```
+
+Tasks detail route adds `GET /api/tasks/:id/detail` as the reload-safe bundle for a single task. It requires an authenticated Saber session, company scope, Tasks read permission, and the Tasks read rate-limit bucket. The response includes summary, source links, checklist, comments, attachments, audit, available actions, plain-English states, direct browser route, and reload API route so `/tasks/{task_id}` can load directly, reload from a copied URL, and navigate to linked source records without depending on a previously loaded table row. Missing tasks return `not_found`; restricted task types return `task_detail_forbidden`; archived or terminal tasks return `task_archived_read_only`; restricted source records return a restricted source-link state; deleted, archived, merged, or unavailable source records return `task_source_record_deleted` while preserving task history. Available actions include assign, comment, attach, complete, and archive, with disabled reasons for permission denial, terminal task state, or unavailable source records. Release evidence must cover direct URL load, reload, source navigation, missing task, restricted task, archived task, permissions, deleted source record, and route documentation. The route is read-only and adds no mutation, IBM deployment route, STLoads mutation route, build step, commit, or git push.
+
+Tasks source deletion and archive behavior is documented in `docs/tasks-source-deletion-archive-behavior.md` and uses existing APIs without adding a new route. Covered API routes are `GET /api/tasks/:id/detail`, `GET /api/tasks/:id`, `PATCH /api/tasks/:id`, `GET /api/tasks/:id/activity`, `GET /api/tasks/:id/links`, `POST /api/tasks/:id/links`, `POST /api/tasks/:id/duplicate-review`, `POST /api/tasks/:id/merge`, `POST /api/tasks/:id/archive`, and `GET /api/tasks/data-quality`. Supported source families are loads, documents, EDI tenders, tracking records, load board posts, LTL orders, customers, carriers, shippers, locations, assets, invoices, and claims. Active source records keep links enabled; archived or canceled source records preserve task history but block unsafe completion until reviewed; deleted or unavailable source records hide unavailable routes and block stale actions; merged records require retained-record review; restricted records redact source routes and sensitive context. Stable source errors remain `task_source_record_deleted`, `task_source_record_archived`, and `task_source_record_lookup_failed`; detail state messages include `task_detail_restricted` and `task_source_record_deleted`, and completion is disabled with `source_record_unavailable`. Audit references include `task_source_record_available`, `task_source_record_restricted`, `task_source_record_deleted`, `task_source_record_archived`, `task_source_record_canceled`, `task_source_record_merged`, and `task_source_lifecycle_state_recorded` without exposing restricted customer, carrier, financial, personal, provider, source, or cross-company details. This behavior adds no IBM deployment route, STLoads mutation route, build step, commit, deploy, or git push.
+
+Tasks print and PDF summary adds `GET /api/tasks/:id/print-summary` and `GET /api/tasks/:id/pdf-summary` for shift handoff, supervisor review, customer issue review, and internal operations review. The print route requires Tasks read permission and the read rate-limit bucket; the PDF-ready route requires Tasks export permission and the export rate-limit bucket. Both routes are authenticated, company scoped, source-record permission aware, and return a redaction-safe summary with readable headers, task context, source state, owner, due state, checklist rows, audience-allowed comments, attachment rows, audit references, explicit empty sections, and route references. Restricted source records hide identifiers, redacted comments are omitted, restricted comments require export/admin authority, and sensitive internal, financial, personal, customer, carrier, audit, credential, and cross-company strings become `[redacted]`. `task_print_summary_read` and `task_pdf_summary_export` audit events record route, format, audience, source state, redaction state, empty sections, and section counts without storing task titles, comment bodies, attachment names, raw source data, or provider payloads. The summary routes add no mutation, IBM deployment route, STLoads mutation route, build step, commit, or git push.
 
 Tasks calendar view:
 
@@ -4032,7 +4123,7 @@ Export route:              GET /api/dashboard/export?section=tasks
 Route impact:              No new STLoads route and no STLoads mutation
 ```
 
-Tasks SLA and business-hours rules support due dates, priorities, due-soon windows, overdue status, paused timers, customer-specific SLAs, team SLAs, and business-hours calendars. `GET /api/tasks/:id/sla` is authenticated, company-scoped, task-read permissioned, and rate-limited; it evaluates the selected task against the same SLA helper used by task list filters, `GET /api/tasks/service-level-widgets`, `GET /api/tasks/calendar`, notifications, exports through `GET /api/dashboard/export?section=tasks`, and Command Center summaries. The response returns due date, priority, queue, status, SLA state, paused flag, due-soon threshold, timezone, calendar recalculation key, route target, and plain-English explanations such as due soon, overdue, paused, no due date, or on track. SLA calculations are timezone safe for UTC and fixed-offset calendar settings, account for company, customer, and team business-hours calendars, and produce stable keys from calendar owner, timezone, operating hours, weekends, holidays, and version. Missing tasks return `not_found`; query failures return `task_sla_query_failed`. STLoads remains the loadboard of record; SLA calendars classify local Saber TMS task workflow pressure only and must not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
+Tasks SLA and business-hours rules support due dates, priorities, due-soon windows, overdue status, paused timers, customer-specific SLAs, team SLAs, and business-hours calendars, including company operating hours. `GET /api/tasks/:id/sla` is authenticated, company-scoped, task-read permissioned, and rate-limited; it evaluates the selected task against the same SLA helper used by task list filters, `GET /api/tasks/service-level-widgets`, `GET /api/tasks/calendar`, notifications, exports through `GET /api/dashboard/export?section=tasks`, and Command Center summaries. The response returns due date, priority, queue, status, SLA state, paused flag, due-soon threshold, timezone, calendar recalculation key, route target, and plain-English explanations such as due soon, overdue, paused, no due date, or on track. SLA calculations are timezone safe for UTC and fixed-offset calendar settings, account for company, customer, and team business-hours calendars, and produce stable keys from calendar owner, timezone, operating hours, weekends, holidays, and version. Missing tasks return `not_found`; query failures return `task_sla_query_failed`. STLoads remains the loadboard of record; SLA calendars classify local Saber TMS task workflow pressure only and must not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
 
 Tasks shift handoff workflow:
 
@@ -4105,12 +4196,16 @@ Rule list route:              GET /api/tasks/assignment-rules
 Rule create route:            POST /api/tasks/assignment-rules
 Rule update route:            PATCH /api/tasks/assignment-rules/:id
 Rule delete route:            DELETE /api/tasks/assignment-rules/:id
+Deactivated owner route:      POST /api/tasks/reassign-deactivated-users
 Task create route:            POST /api/tasks
 Rule migration:               backend/migrations/0044_task_assignment_rules.sql
+Fallback migration:           backend/migrations/0379_task_deactivated_user_reassignment.sql
 Rule document:                docs/tasks-assignment-rules.md
 ```
 
 Tasks assignment rules add company-scoped backend records that route new `POST /api/tasks` work to a default owner or queue by task type, source, customer, lane, or related entity when the create request does not explicitly choose an owner or queue. Rule changes require `tasks.rules`, `tasks.admin`, or `search.admin`, the Tasks CSRF token, company scope, and the Tasks write rate-limit bucket. Rule creation, update, and deletion write task audit events as `task_assignment_rule_create`, `task_assignment_rule_update`, and `task_assignment_rule_delete`. If no active rule matches, task creation falls back to the `unassigned` queue with no owner. STLoads remains the loadboard of record; assignment rules route Saber TMS task workflow only and must not create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
+
+Tasks deactivated-user reassignment uses `POST /api/tasks/reassign-deactivated-users` to detect open company tasks assigned to deactivated, suspended, removed, or permission-reduced users and safely reassign them. The route requires authenticated company scope, `tasks.assign`, `x-sabertms-csrf: tasks.v1`, `idempotency-key`, and the Tasks write rate-limit bucket. Request fields are `reason`, optional `fallback_owner_id`, optional `fallback_queue`, and optional `limit=1..500`. Reassignment target resolution uses latest assignment-history backup owner, latest assignment-history supervisor, configured supervisor, request fallback owner, configured fallback owner from `task_reassignment_fallbacks`, then configured/request fallback queue or `unassigned`. Owner targets must be active, same-company users with task/search read, update, assign, or admin permission. Successful changes write audit operation `task_deactivated_user_reassignment`, create assignment notifications for new owners, and appear in `GET /api/tasks/:id/assignments` alongside manual assignment history. Stable errors include `invalid_task_deactivated_user_reassignment_reason`, `invalid_task_deactivated_user_reassignment_queue`, `invalid_task_deactivated_user_reassignment_owner`, `task_deactivated_user_reassignment_query_failed`, `task_deactivated_user_reassignment_failed`, and `task_deactivated_user_reassignment_audit_failed`. This route adds no IBM deployment route, STLoads mutation route, build step, deploy, commit, or git push.
 
 Tasks templates:
 
@@ -4168,10 +4263,13 @@ Run due route:                POST /api/tasks/escalations/run-due
 Task history route:           GET /api/tasks/:id/escalations
 Manual escalation route:      POST /api/tasks/:id/escalations
 Policy migration:             backend/migrations/0040_task_escalation_policies.sql
+Customer rule migration:      backend/migrations/0378_task_customer_escalation_rules.sql
 Policy document:              docs/tasks-escalation-policies.md
 ```
 
 Tasks escalation policies define company-scoped escalation rules by priority, queue, task type, due date state, and SLA state. Policies can escalate matching tasks to configured users or queues. `POST /api/tasks/escalations/run-due` evaluates active policies, records `task_escalation_created`, and suppresses duplicate escalations through the `(company_name, task_id, condition_key)` history key; duplicate attempts are treated as `task_escalation_duplicate`. Policy mutations write `task_escalation_policy_create`, `task_escalation_policy_update`, and `task_escalation_policy_delete`, while `GET /api/tasks/:id/escalations` exposes route-owned escalation history for the inspector. STLoads remains the loadboard of record; escalation policies route local Saber TMS task workflow only and must not create, publish, withdraw, close, requeue, or mutate STLoads board records outside explicit STLoads handoff routes documented under Loads.
+
+Tasks customer-specific escalation rules: existing escalation policy routes `GET /api/tasks/escalation-policies`, `POST /api/tasks/escalation-policies`, `PATCH /api/tasks/escalation-policies/:id`, `DELETE /api/tasks/escalation-policies/:id`, `POST /api/tasks/escalations/run-due`, `GET /api/tasks/:id/escalations`, and `POST /api/tasks/:id/escalations` now include customer escalation metadata without adding a new HTTP route. Additive migration `backend/migrations/0378_task_customer_escalation_rules.sql` extends `task_escalation_policies` with `match_customer_id`, `match_customer_tier`, `match_customer_risk`, `response_window_minutes`, `notification_recipient_user_ids`, `supervisor_user_id`, and `restricted_visibility`, plus `task_customer_escalation_profiles` for company-scoped customer tier/risk defaults. Supported customer paths include VIP, strategic, restricted, high-risk, and customer-id-specific escalation rules. Due escalation matching applies customer id, tier, risk, response-window, priority, queue, type, due-state, and SLA-state conditions before writing `task_escalation_created`; duplicate policy/customer/window matches are suppressed by the existing history key. Notifications route to the configured escalation user, supervisor, and notification recipients through existing task notification preferences and controls. Restricted customer fields are represented by `restricted_visibility` and must stay redacted in queues, detail view, Command Center, Dashboard, notifications, exports, and shift handoff unless the viewer has an allowed supervisor/admin/restricted permission. Stable validation errors include `invalid_task_customer_escalation_rule`, `invalid_task_customer_escalation_response_window`, and `invalid_task_customer_escalation_recipients`. This customer-specific escalation work adds no IBM deployment route, STLoads mutation route, build step, deploy, commit, or git push.
 
 Tasks notifications and mentions enterprise workflow:
 
@@ -4428,26 +4526,29 @@ Tasks performance targets:
 
 ```text
 Performance target document:    docs/tasks-performance-targets.md
-Route impact:                   No new backend route
+Route impact:                   Adds read-only GET /api/tasks/performance-targets
+Migration:                      backend/migrations/0377_task_performance_indexes.sql
 STLoads impact:                 No new STLoads route and no STLoads mutation
-Covered read routes:            GET /api/tasks, GET /api/tasks/:id, GET /api/tasks/:id/comments, GET /api/tasks/:id/activity, GET /api/tasks/calendar, GET /api/tasks/service-level-widgets
+Covered read routes:            GET /api/tasks, GET /api/tasks/:id, GET /api/tasks/:id/comments, GET /api/tasks/:id/activity, GET /api/tasks/calendar, GET /api/tasks/service-level-widgets, GET /api/tasks/saved-views, GET /api/tasks/performance-targets
 Covered mutation routes:        POST /api/tasks, PATCH /api/tasks/:id, POST /api/tasks/:id/comments, POST /api/tasks/bulk/review
 Covered export route:           GET /api/dashboard/export?section=tasks
 ```
 
-Tasks performance targets define maximum acceptable list load time, filter response time, sort response time, mutation latency, inspector hydration time, and export generation time for the `/tasks` workspace and task API routes. The document records the tested maximum queue size and task volume, load-test scenarios for common task views and high-volume queues, evidence fields, and the production readiness gate that blocks release when targets are not met. This is governance documentation only and does not add a backend route. STLoads remains the loadboard of record; task performance testing may include STLoads-origin issue references but must not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records.
+Tasks performance targets define and expose maximum acceptable queue load, search, filter apply, inspector load, bulk preview, bulk apply, export generation, saved view load, and calendar load targets for the `/tasks` workspace and task API routes. `GET /api/tasks/performance-targets` requires an authenticated Saber session, company scope, Tasks read permission, and the Tasks read rate-limit bucket, then returns `tasks.performance.v1` p95/p99 targets, query limits, payload caps, pagination requirements, query-plan requirements, timeout behavior, observability keys, and index evidence. `POST /api/tasks/bulk/review` now rejects more than 500 selected ids with stable error `task_bulk_review_too_many_ids` before querying task rows. `backend/migrations/0377_task_performance_indexes.sql` adds company-scoped performance indexes for queue load, filter apply, calendar, comments/activity hydration, saved view load, and webhook/outbox delivery checks. STLoads remains the loadboard of record; task performance testing may include STLoads-origin issue references but must not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records.
 
 Tasks webhook and event publishing:
 
 ```text
 Event contract document:        docs/tasks-webhook-event-publishing.md
+Outbox migration:               0376_task_event_outbox.sql
+Outbox table:                   task_event_outbox
 Route impact:                   No new inbound webhook route
 STLoads impact:                 No new STLoads route and no STLoads mutation
 Event evidence read route:      GET /api/tasks/:id/activity
 Event producer routes:          POST /api/tasks, PATCH /api/tasks/:id, POST /api/tasks/:id/comments, POST /api/tasks/:id/escalations, POST /api/tasks/:id/handoffs, POST /api/tasks/bulk/review, POST /api/dashboard/actions/assign, POST /api/dashboard/actions/status, POST /api/dashboard/bulk
 ```
 
-Tasks webhook and event publishing emits outbound integration events for task.created, task.assigned, task.updated, task.commented, task.escalated, task.completed, task.canceled, task.reopened, task.archived, task.merged, and task.deleted where supported by the underlying workflow. Events use tenant-safe `tasks.v1` payloads with stable `event_id`, `event_type`, `company_name`, `task_id`, `occurred_at`, route, operation, correlation id, and idempotency metadata. Delivery must support retry, dead-letter handling, idempotent consumers, redacted payloads, and duplicate suppression without rolling back committed task mutations after an outbound delivery failure. This adds no inbound webhook route. STLoads remains the loadboard of record; task event publishing may reference STLoads-origin task context but must not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records.
+Tasks webhook and event publishing emits outbound integration events for task.created, task.assigned, task.updated, task.commented, task.escalated, task.completed, task.canceled, task.reopened, task.archived, task.merged, and task.deleted where supported by the underlying workflow. Events use tenant-safe `tasks.v1` payloads with stable `event_id`, `event_type`, `company_name`, `task_id`, `occurred_at`, route, operation, correlation id, and idempotency metadata. Events are persisted in `task_event_outbox` with company scope, redacted JSON payload, producer route/operation, delivery status, attempt count, next attempt time, last error class, and dead-letter reason. Producer retries are deduped by `task_event_outbox_company_idempotency_unique`; consumer retries use bounded retry state and preserve the original event id through dead-letter replay. Delivery must support retry, dead-letter handling, idempotent consumers, redacted payloads, and duplicate suppression without rolling back committed task mutations after an outbound delivery failure. If outbox persistence fails after a task mutation commits, the backend writes sanitized audit operation `task_event_publish_failed` without exposing webhook secrets, raw payloads, SQL, stack traces, financial data, restricted notes, credentials, or cross-company rows. This adds no inbound webhook route. STLoads remains the loadboard of record; task event publishing may reference STLoads-origin task context but must not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records.
 
 Tasks legacy migration and import path:
 
@@ -4502,17 +4603,26 @@ Tasks data quality checks:
 
 ```text
 Data quality document:          docs/tasks-data-quality-checks.md
-Route impact:                   No new backend route
+Dashboard route:                GET /api/tasks/data-quality
+Filtered dashboard route:       GET /api/tasks/data-quality?queue={queue}&rule={rule}
 STLoads impact:                 No new STLoads route and no STLoads mutation
 Quality view route:             GET /api/tasks?view=data_quality
 Quality filter route:           GET /api/tasks?queue={queue}&quality={rule}
 Correction route:               PATCH /api/tasks/:id
+Assignment route:               PATCH /api/tasks/:id/assignment
+Link route:                     POST /api/tasks/:id/links
+Attachment route:               POST /api/tasks/:id/attachments
+Duplicate route:                POST /api/tasks/:id/duplicate-review
+Bulk review route:              POST /api/tasks/bulk/review
+Notification delivery route:    GET /api/tasks/notifications/external-deliveries
 Evidence route:                 GET /api/tasks/:id/activity
 Export route:                   GET /api/dashboard/export?section=tasks
 Admin health route:             GET /api/dashboard/health
+Audit operation:                task_data_quality_dashboard_read
+Stable errors:                  invalid_task_data_quality_rule, task_data_quality_query_failed, task_data_quality_audit_failed
 ```
 
-Tasks data quality checks detect missing owner or queue, impossible due dates, orphaned related entities, invalid source records, invalid status values, and stale unresolved blockers. Findings are reported by company and queue through existing task list/report views, corrected through authorized task update/assignment/escalation/archive workflows, and linked back to task activity or audit evidence. Scheduled checks must run company-scoped, emit stable rule codes such as `task_data_quality_missing_owner_queue`, `task_data_quality_impossible_due_date`, `task_data_quality_orphaned_related_entity`, `task_data_quality_invalid_source_record`, `task_data_quality_invalid_status`, and `task_data_quality_stale_unresolved_blocker`, and include tests for each quality rule. This adds no backend route. STLoads remains the loadboard of record; task data quality checks may reference STLoads-origin task context but must not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records.
+Tasks data quality dashboard adds `GET /api/tasks/data-quality` to surface missing owner, missing due date, invalid source link, orphaned task, stale blocked state, overdue without owner, duplicate candidate, missing required evidence, and failed notification states. The route requires authenticated company scope, Tasks read permission, and the Tasks read rate-limit bucket; it accepts optional `queue`, optional `rule`, and bounded `limit`, and returns issue counts, high-severity counts, backend-owned issue rows, remediation metadata, false-positive suppression keys, audit references, and `POST /api/tasks/bulk/review` action names. Safe remediation routes include `PATCH /api/tasks/:id`, `PATCH /api/tasks/:id/assignment`, `POST /api/tasks/:id/links`, `POST /api/tasks/:id/attachments`, `POST /api/tasks/:id/duplicate-review`, `GET /api/tasks/notifications/external-deliveries`, and `GET /api/tasks/:id/activity`; every mutation remains permission-gated by its owning route and the dashboard itself is read-only. `task_data_quality_dashboard_read` audit evidence records scope, issue counts, high-severity counts, rule counts, bulk review route, redaction state, and false-positive suppression policy without task titles, raw source values, notification payloads, attachment names, or restricted customer/carrier data. STLoads remains the loadboard of record; task data quality checks may reference STLoads-origin task context but must not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records.
 
 Tasks automation guardrails:
 
@@ -4526,6 +4636,43 @@ Automation export route:        GET /api/dashboard/export?section=tasks
 ```
 
 Tasks automation guardrails require source links, confidence indicators, and audit records for automated task creation, automated task updates, automated summaries, and automated recommendations. Human override is required before automation-created recommendations become operator workflow mutations unless an explicit approved policy allows otherwise. Automation may not complete, delete, export, or escalate tasks without explicit policy. Failures and rejected recommendations write sanitized audit evidence. This adds no backend route. STLoads remains the loadboard of record; task automation guardrails govern local Saber TMS task workflow and must not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records.
+
+Tasks automation kill switch:
+
+```text
+Automation kill switch document: docs/tasks-automation-kill-switch.md
+Migration:                        backend/migrations/0380_task_automation_kill_switch.sql
+Read route:                       GET /api/tasks/automation-kill-switch
+Update route:                     PUT /api/tasks/automation-kill-switch
+Suppressed automation routes:     POST /api/tasks/notifications/run-due, POST /api/tasks/recurrences/run-due, POST /api/tasks/escalations/run-due
+Webhook suppression surface:      task_event_outbox publishing after task mutations
+Permissions:                      read requires tasks.read/search.read; company updates require tasks.rules/tasks.admin/search.admin; system updates require tasks.admin/search.admin
+Mutation guards:                  x-sabertms-csrf: tasks.v1 and idempotency-key
+Audit operations:                 task_automation_kill_switch_read, task_automation_kill_switch_updated, task_automation_suppressed, task_event_publish_suppressed
+Stable errors:                    invalid_task_automation_kill_switch_scope, task_automation_kill_switch_query_failed, task_automation_kill_switch_update_failed, task_automation_kill_switch_audit_failed, task_csrf_required, task_idempotency_required, task_idempotency_conflict
+STLoads impact:                   No STLoads route and no STLoads mutation
+```
+
+Tasks automation kill switch adds durable company-scoped and system-scoped controls in `task_automation_kill_switches` for auto-created tasks, escalation automation, recurrence generation, webhook publishing, and notification automation. `GET /api/tasks/automation-kill-switch` shows operators which automation is paused, the pause scope, sanitized reason text, effective controls, redaction state, and manual task continuity without exposing restricted configuration details. `PUT /api/tasks/automation-kill-switch` updates either company or system scope with CSRF, idempotency, permission checks, rate limiting, stable validation, and audit evidence. Due notification, recurrence, and escalation automation return zero-count `suppressed: true` responses when paused; webhook publishing writes `task_event_publish_suppressed` audit evidence instead of enqueueing `task_event_outbox`. Manual task creation through `POST /api/tasks` remains available. STLoads remains the loadboard of record; this kill switch governs local Saber TMS task automation only and must not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records.
+
+Tasks customer and account sensitivity labels:
+
+```text
+Sensitivity labels document: docs/tasks-customer-account-sensitivity-labels.md
+Migration:                   backend/migrations/0381_task_sensitivity_labels.sql
+Read route:                  GET /api/tasks/:id/sensitivity-labels
+Update route:                PUT /api/tasks/:id/sensitivity-labels
+List filter route:           GET /api/tasks?sensitivity_label={label}
+Supported labels:            strategic_account, vip, restricted, escalated, payment_risk, compliance_sensitive, privacy_sensitive
+Read permissions:            tasks.read/search.read plus company scope; restricted labels require tasks.sensitivity, tasks.compliance, tasks.review, tasks.supervisor_review, tasks.admin, or search.admin
+Update permissions:          tasks.sensitivity, tasks.compliance, tasks.admin, or search.admin
+Mutation guards:             x-sabertms-csrf: tasks.v1 and idempotency-key
+Audit operations:            task_sensitivity_labels_read, task_sensitivity_labels_updated
+Stable errors:               invalid_task_sensitivity_label, invalid_task_sensitivity_visibility, too_many_task_sensitivity_labels, task_sensitivity_labels_query_failed, task_sensitivity_labels_update_failed, task_sensitivity_labels_audit_failed, task_csrf_required, task_idempotency_required, task_idempotency_conflict, forbidden, missing_company_scope, not_found, database_unconfigured
+STLoads impact:              No STLoads route and no STLoads mutation
+```
+
+Tasks customer and account sensitivity labels add `task_sensitivity_labels` for company-scoped task labels without exposing restricted private account details. The task-owned read route returns visible label rows plus safe operational hints for effective priority, escalation, saved view filtering, shift handoff risk, supervisor review category, redaction state, and route metadata. The task-owned update route replaces labels for a single task with CSRF, idempotency, permission checks, stable validation, tenant isolation through `(company_name, task_id)`, and audit evidence. `GET /api/tasks?sensitivity_label={label}` supports saved views and queue filters for strategic account, VIP, restricted, escalated, payment-risk, compliance-sensitive, and privacy-sensitive work. Due escalation matching can use label tokens through customer tier/risk policy fields, shift handoff high-risk selection includes sensitive labels, and unauthorized readers see restricted label counts redacted rather than raw private details. Audit payloads record counts and safe label tokens only, not private contacts, payment details, restricted reasons, credentials, tokens, raw provider payloads, or account internals. STLoads remains the loadboard of record; sensitivity labels govern local Saber TMS task workflow only and must not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records.
 
 Tasks disaster recovery validation:
 
@@ -4598,16 +4745,18 @@ Tasks negative test script:
 
 ```text
 Negative test document:        docs/tasks-negative-test-script.md
+Negative test script:          scripts/tasks-negative-tests.ps1
+CI/pre-release command:        npm run test:tasks:negative
 Route impact:                  No new backend route
 STLoads impact:                No new STLoads route and no STLoads mutation
 Session route:                 GET /api/auth/session
 Task read routes:              GET /api/tasks, GET /api/tasks/:id, GET /api/tasks/:id/comments, GET /api/tasks/:id/activity
-Task mutation routes:          POST /api/tasks, PATCH /api/tasks/:id, POST /api/tasks/:id/comments, POST /api/tasks/:id/escalations
+Task mutation routes:          POST /api/tasks, PATCH /api/tasks/:id, POST /api/tasks/:id/comments, POST /api/tasks/:id/escalations, POST /api/tasks/bulk/review
 Bulk compatibility route:      POST /api/dashboard/bulk
 Export route:                  GET /api/dashboard/export?section=tasks
 ```
 
-Tasks negative test script verifies cross-company access fails, unauthorized actions fail, stale writes fail, duplicate active task creation is blocked, and exports redact restricted fields. Expected results include tenant-safe HTTP 401, HTTP 403, HTTP 404, and HTTP 409 responses with stable machine codes such as `task_permission_denied`, `stale_task_update_conflict`, and `duplicate_active_task`. This adds no backend route. STLoads remains the loadboard of record; negative tests validate local Saber TMS task safety and must not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records.
+Tasks negative test script verifies unauthorized access, cross-company access, stale update conflicts, invalid transitions, duplicate bulk submit behavior, missing source record denial, invalid source link denial, restricted export redaction, blocked completion, duplicate active task creation, and safe export failures. Expected results include tenant-safe HTTP 401, HTTP 403, HTTP 404, HTTP 409, and HTTP 422 responses with stable machine codes such as `task_permission_denied`, `stale_task_update_conflict`, `duplicate_active_task`, `task_source_record_not_found`, `invalid_task_source_record`, and `task_completion_blocked`. Evidence records expected error envelopes, correlation IDs, redaction assertions, no accidental 500 responses, release blockers, and remediation owners. This adds no backend route. STLoads remains the loadboard of record; negative tests validate local Saber TMS task safety and must not create, publish, withdraw, close, requeue, book, chat, or mutate STLoads board records.
 
 Tasks post-deploy monitoring checklist:
 
@@ -4769,10 +4918,12 @@ Browser route:       /tasks?type={task_type}
 Data route:          GET /api/dashboard/tasks?type={task_type}
 Export route:        GET /api/dashboard/export?section=tasks&type={task_type}
 Task detail route:   GET /api/tasks/:id
-Migration:           0033_task_type_taxonomy.sql
+Taxonomy route:      GET /api/tasks/type-taxonomy
+Mutation routes:     POST /api/tasks, PATCH /api/tasks/:id, POST /api/tasks/templates, POST /api/tasks/import/validate
+Migration:           0033_task_type_taxonomy.sql, 0372_task_type_taxonomy_enterprise.sql
 ```
 
-Task types are stable operator workflow tokens: `load_follow_up`, `carrier_call`, `customer_update`, `tracking_check`, `document_request`, `billing_review`, `rate_confirmation`, `stloads_sync_issue`, `exception_resolution`, `claim_osd_follow_up`, and `internal_admin`. The dashboard task list and export routes normalize `type` query aliases such as `load follow-up`, `claim/OS&D follow-up`, and `STLoads sync issue`; unknown values return `invalid_task_type`. `GET /api/dashboard/tasks` returns `task_type` for each task and falls back to deterministic type classification from task source, title, and related entity when older rows were created before the migration. `GET /api/tasks/:id` includes `task_type` in the task detail response and rejects restricted task types with `task_type_forbidden` when the operator lacks the required permission. Type-specific filters and detail reads are permission-gated: document requests require `search.documents` or admin, billing review and claim/OS&D follow-up require `search.accounting` or admin, STLoads sync issue, exception resolution, and rate confirmation require `search.loads` or admin, and internal admin tasks require admin. STLoads remains the loadboard of record; `stloads_sync_issue` is a Saber TMS follow-up task type and does not mutate STLoads board state.
+Task types are stable operator workflow tokens for tracking, document, billing, carrier, customer, tender, load, LTL, exception, compliance, and follow-up work. `GET /api/tasks/type-taxonomy` returns permitted taxonomy entries with allowed source modules, required fields, default priority, default SLA minutes, default queue, default owner rule, available actions, and required permission. Standard task types include `tracking_check`, `document_request`, `billing_review`, `carrier_call`, `customer_update`, `tender_follow_up`, `load_follow_up`, `ltl_follow_up`, `exception_resolution`, `compliance_review`, and `general_follow_up`; legacy-compatible tokens such as `rate_confirmation`, `stloads_sync_issue`, `claim_osd_follow_up`, and `internal_admin` remain readable for migration compatibility. `POST /api/tasks` and `PATCH /api/tasks/:id` normalize aliases, reject unsupported source/type combinations with `invalid_task_type_source`, reject missing required related source records with `task_type_required_related_entity`, apply taxonomy default priority and queue when omitted, and reject restricted types with `task_type_forbidden`. `POST /api/tasks/templates` inherits taxonomy default priority, queue, and SLA, and rejects incompatible template source modules. `POST /api/tasks/import/validate` validates rows against standardized task type aliases before import execution. The dashboard task list and export routes normalize `type` query aliases such as `load follow-up`, `claim/OS&D follow-up`, and `STLoads sync issue`; unknown values return `invalid_task_type`. `GET /api/dashboard/tasks` returns `task_type` for each task and falls back to deterministic type classification from task source, title, and related entity when older rows were created before the migration. `GET /api/tasks/:id` includes `task_type` in the task detail response and rejects restricted task types with `task_type_forbidden` when the operator lacks the required permission. Behavior documentation: `docs/tasks-type-taxonomy.md`. STLoads remains the loadboard of record; task type taxonomy governs Saber TMS follow-up tasks and does not mutate STLoads board state.
 
 Tasks priority rules:
 
@@ -4780,12 +4931,13 @@ Tasks priority rules:
 Browser route:       /tasks?priority={priority}&sort={priority_desc|priority_asc}
 Data route:          GET /api/dashboard/tasks?priority={priority}&sort={priority_desc|priority_asc}
 Export route:        GET /api/dashboard/export?section=tasks&priority={priority}&sort={priority_desc|priority_asc}
+Priority rules route: GET /api/tasks/priority-rules
 Bulk priority route: POST /api/dashboard/bulk
 Task priority route: PATCH /api/tasks/:task_id/priority (planned)
 Bulk task route:     PATCH /api/tasks/bulk/priority (planned)
 ```
 
-Task priority values are `critical`, `high`, `normal`, and `low`. The `/tasks` route keeps priority filter and priority sort state in the URL and forwards it to `GET /api/dashboard/tasks` and the task export route. The dashboard task list and export routes normalize aliases such as `urgent`, `P1`, and `medium`; unknown priority values return `invalid_task_priority`. Priority sort rank is critical, high, normal, low, with stable task due date, updated time, and id tie breakers. The `/tasks` table marks high or critical unassigned tasks with a compact left-edge priority indicator without changing the dense table contract. `POST /api/dashboard/bulk` now accepts `action=priority`, `record_kind=task`, selected task ids, and a normalized priority; it is company-scoped, permission-gated through the dashboard bulk action policy, CSRF-protected with `dashboard.v1`, idempotency-key protected, rate-limited in the dashboard bulk bucket, and audited through `dashboard_bulk_audit_filters` with the target priority. Planned task-owned priority routes must preserve the same validation, company scope, permission, CSRF, idempotency, rate-limit, and audit semantics before replacing the dashboard compatibility route. STLoads remains the loadboard of record; task priority is Saber TMS operator workflow state and does not mutate STLoads board state.
+Task priority values are `normal`, `high`, `critical`, `revenue_risk`, `customer_risk`, and `sla_risk`; legacy `low` remains accepted for compatibility but does not outrank active work. `GET /api/tasks/priority-rules` returns rank, sort bucket, escalation behavior, notification behavior, bulk action rule, and downgrade requirements for each active priority class. The `/tasks` route keeps priority filter and priority sort state in the URL and forwards it to `GET /api/dashboard/tasks` and the task export route. The task list and export routes normalize aliases such as `urgent`, `P1`, `Revenue Risk`, `Customer Risk`, `SLA risk`, and `medium`; unknown priority values return `invalid_task_priority`. Priority sort rank is critical, customer risk, revenue risk, SLA risk, high, normal, low, with stable task due date, updated time, and id tie breakers. `PATCH /api/tasks/:id` updates priority through the existing task update route and writes `task_priority_change`. Downgrades from critical, revenue-risk, customer-risk, or SLA-risk work require a nonblank reason and `tasks.priority_downgrade`, `tasks.admin`, or `search.admin`; missing approval or permission returns `task_priority_downgrade_approval_required`, `task_priority_downgrade_permission_required`, or `task_priority_customer_risk_downgrade_denied`, and writes `task_priority_downgrade_denied`. Priority audit metadata includes `task_priority_escalation_required`, `task_priority_notification_required`, and `task_priority_bulk_confirmation_required` so escalation, notification, and bulk safety behavior can be verified. `POST /api/dashboard/bulk` compatibility priority actions and planned `PATCH /api/tasks/bulk/priority` must require confirmation, reason, permission, idempotency, rate limits, and audit evidence for risk-priority downgrades. Behavior documentation: `docs/tasks-priority-rules.md`. STLoads remains the loadboard of record; task priority is Saber TMS operator workflow state and does not mutate STLoads board state.
 
 Tasks due date rules:
 
@@ -4991,11 +5143,12 @@ Browser route:      /tasks?selected_id={task_id}&inspector=open
 Data route:         GET /api/dashboard/tasks?limit={limit}&cursor={cursor}&view={view}
 History route:      GET /api/tasks/:id/assignments
 Reassignment route: PATCH /api/tasks/:id/assignment
+Deactivated route:  POST /api/tasks/reassign-deactivated-users
 Activity route:     GET /api/tasks/:id/activity
 Dashboard assign:   POST /api/dashboard/actions/assign
 ```
 
-Tasks assignment and ownership rules are implemented through `GET /api/tasks/:id/assignments` and `PATCH /api/tasks/:id/assignment`. The assignment surface supports owner, team, backup owner, watchers, supervisor, reassignment reason, assignment history, and unassigned queue handling. Reads require authenticated company scope and task read permission, then return the task-owned assignment audit history. Writes require `tasks.assign`, `x-sabertms-csrf: tasks.v1`, `idempotency-key`, the current `expected_updated_at`, same-company validation for assigned owner, backup owner, supervisor, and watchers, and a non-empty reassignment reason. Invalid or cross-company users return `invalid_task_assignment_owner`; unknown queues return `invalid_task_assignment_queue`; missing or oversized reasons return `invalid_task_assignment_reason`; missing idempotency returns `task_idempotency_required`; stale rows return `stale_task_update_conflict`. Successful assignment writes `task_assignment_update` with actor, company, task id, old owner/queue, new owner/queue, backup owner, supervisor, watchers, reason, route, timestamp, correlation id, and before/after task state, and sends assignment notification when the assigned owner changes. `POST /api/tasks/:id/handoffs` continues to cover shift/team handoff with receiver team or queue plus notes for high-risk tasks, while `GET /api/tasks/workload` exposes workload counts by owner, queue, and priority without restricted user/customer details. STLoads remains the loadboard of record; task assignment changes are Saber TMS operator workflow state and must not mutate STLoads board ownership.
+Tasks assignment and ownership rules are implemented through `GET /api/tasks/:id/assignments`, `PATCH /api/tasks/:id/assignment`, and `POST /api/tasks/reassign-deactivated-users`. The assignment surface supports owner, team, backup owner, watchers, supervisor, reassignment reason, assignment history, and unassigned queue handling. Reads require authenticated company scope and task read permission, then return the task-owned assignment audit history, including manual `task_assignment_update` rows and automated `task_deactivated_user_reassignment` rows. Writes require `tasks.assign`, `x-sabertms-csrf: tasks.v1`, `idempotency-key`, the current `expected_updated_at` for single-task changes, same-company validation for assigned owner, backup owner, supervisor, and watchers, and a non-empty reassignment reason. Invalid or cross-company users return `invalid_task_assignment_owner`; unknown queues return `invalid_task_assignment_queue`; missing or oversized reasons return `invalid_task_assignment_reason`; missing idempotency returns `task_idempotency_required`; stale rows return `stale_task_update_conflict`. Successful assignment writes `task_assignment_update` with actor, company, task id, old owner/queue, new owner/queue, backup owner, supervisor, watchers, reason, route, timestamp, correlation id, and before/after task state, and sends assignment notification when the assigned owner changes. Deactivated-user reassignment writes `task_deactivated_user_reassignment` with the same before/after evidence and fallback source. `POST /api/tasks/:id/handoffs` continues to cover shift/team handoff with receiver team or queue plus notes for high-risk tasks, while `GET /api/tasks/workload` exposes workload counts by owner, queue, and priority without restricted user/customer details. STLoads remains the loadboard of record; task assignment changes are Saber TMS operator workflow state and must not mutate STLoads board ownership.
 
 Tasks SLA and escalation:
 
@@ -7911,6 +8064,21 @@ GET /api/tasks
 
 POST /api/tasks
   -> authenticated task create; requires `tasks.create` or task/search admin, rejects missing or blank company scope, requires `x-sabertms-csrf: tasks.v1`, enforces the task write user/company rate-limit bucket before idempotency reservation or task database work, requires `idempotency-key`, replays exact duplicate JSON responses with `x-sabertms-idempotency-replay`, rejects conflicting retries with `task_idempotency_conflict`, validates title, task type, priority, optional source record fields, assignee id, and due date JSON, inserts a company-scoped Saber TMS task row with source `tasks_api`, writes `task_create` audit metadata with route/task/related/after/correlation context, returns retryable `429 rate_limited` when limited, returns `task_create_audit_failed` if audit persistence fails, and does not mutate STLoads
+
+Tasks quick create:
+
+```text
+Session route:                GET /api/auth/session
+Canonical create route:       POST /api/tasks
+Browser entry points:         global header, Command Center, Loads, Tracking, Documents, EDI/Tenders, Load Boards, LTL Orders, Customers, Carriers, Shippers, Locations, Assets, Search
+Document:                     docs/tasks-quick-create.md
+Validation script:            scripts/tasks-quick-create-check.ps1
+Validation command:           npm run test:tasks:quick-create
+Duplicate prevention error:   duplicate_active_task
+Audit operation:              task_create
+```
+
+Tasks quick create uses the existing task-owned `POST /api/tasks` route from the `/tasks` browser command bar and as the canonical route for global header, Command Center, Loads, Tracking, Documents, EDI/Tenders, Load Boards, LTL Orders, Customers, Carriers, Shippers, Locations, Assets, and Search task creation entry points. The quick-create client sends `x-sabertms-csrf: tasks.v1`, `idempotency-key`, title, source record kind/id when available, entity type, task type, priority, and queue defaults derived from current context. Company scope, owner defaults, team defaults, assignment-rule fallback, required-field validation, source prefill, source-type validation, permission denial, duplicate active task prevention with `duplicate_active_task`, idempotency replay/conflict handling, rate limiting, and `task_create` audit events remain enforced by `POST /api/tasks`. Release evidence must cover required-field validation, source prefill, owner defaults, permission denial, duplicate prevention, idempotency, audit events, route documentation, and every listed entry context. This quick-create work changes no backend route path, database schema, IBM deployment route, STLoads mutation route, build step, deploy, commit, or git push.
 
 GET /api/tasks/:id
   -> authenticated task detail; requires `tasks.read` or legacy `search.read`, rejects missing or blank company scope, enforces the task read user/company rate-limit bucket before task database work, scopes lookup by task id and `company_name = user.company_name`, returns not_found for cross-company task ids, includes company_name, entity_type, entity_id, title, status, task_type, assigned_user_id, due_at, created_at, and updated_at, returns retryable `429 rate_limited` when limited, and rejects restricted task types with task_type_forbidden

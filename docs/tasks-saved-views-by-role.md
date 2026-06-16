@@ -1,5 +1,9 @@
 # Tasks saved views by role
 
+Tasks saved views by role:
+
+Document: docs/tasks-saved-views-by-role.md
+
 Tasks saved views by role are task-owned saved-view records for the `/tasks` workspace. They add the task API routes below and keep STLoads as the loadboard of record.
 
 ```text
@@ -14,7 +18,7 @@ The required defaults are dispatcher, supervisor, billing, tracking, manager, an
 
 ## Persistence
 
-Each saved view persists filters, columns, sort order, queue, density, and visible modules. The response also carries default view selection through `default_view_id` so the frontend can restore the active saved view without reading another user's or company's preferences. Reset behavior deletes only the permitted user-scoped or company-scoped custom view and returns operators to the matching default view.
+Each saved view persists filters, columns, sort order, queue, density, and visible modules. The response also carries default view selection through `default_view_id` so the frontend can restore the active saved view without reading another user's or company's preferences. The reset behavior deletes only the permitted user-scoped or company-scoped custom view and returns operators to the matching default view.
 
 ## Security
 
