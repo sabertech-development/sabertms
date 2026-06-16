@@ -71566,6 +71566,78 @@ mod tests {
     }
 
     #[test]
+    fn load_boards_v1_production_surface_views_are_documented_and_route_backed() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let scope_docs = include_str!("../../../docs/loadboards-v1-production-scope.md");
+        let frontend_source = include_str!("../../../frontend/src/pages/load_boards.rs");
+
+        for required in [
+            "Load Boards v1 production surface",
+            "docs/loadboards-v1-production-scope.md",
+            "Posted, Queued, Booked, Failed, Withdrawn, Closed, Needs Action, and Webhook Issues",
+            "/load-boards",
+            "GET /api/auth/session",
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/stloads/events",
+            "GET /api/loadboard/stloads/health",
+            "GET /api/loadboard/loads/:id/events?category=stloads",
+            "company-scoped",
+            "permission-aware",
+            "empty-state safe",
+            "no demo rows",
+            "no placeholder records",
+            "route-backed views",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards v1 production surface route doc {required}"
+            );
+        }
+
+        for required in [
+            "Load Boards v1 production surface",
+            "Posted",
+            "Queued",
+            "Booked",
+            "Failed",
+            "Withdrawn",
+            "Closed",
+            "Needs Action",
+            "Webhook Issues",
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/stloads/events",
+            "GET /api/auth/session",
+            "company-scoped",
+            "permission-aware",
+            "empty-state safe",
+            "no demo rows",
+            "no placeholder records",
+        ] {
+            assert!(
+                scope_docs.contains(required),
+                "missing Load Boards v1 production scope doc {required}"
+            );
+        }
+
+        for required in [
+            "LoadBoardView::Queued",
+            "LoadBoardView::Posted",
+            "LoadBoardView::Booked",
+            "LoadBoardView::Failed",
+            "LoadBoardView::Withdrawn",
+            "LoadBoardView::Closed",
+            "LoadBoardView::NeedsAction",
+            "LoadBoardView::WebhookEvents",
+            "load_boards_v1_production_surface_has_required_route_backed_views",
+        ] {
+            assert!(
+                frontend_source.contains(required),
+                "missing Load Boards v1 production surface frontend contract {required}"
+            );
+        }
+    }
+
+    #[test]
     fn load_boards_completion_contract_is_documented_and_ui_backed() {
         let route_docs = include_str!("../../../apiroutes.md");
         let frontend_source = include_str!("../../../frontend/src/pages/load_boards.rs");
@@ -71819,6 +71891,69 @@ mod tests {
             assert!(
                 boundary_docs.contains(required),
                 "missing Load Boards provider boundary doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_stloads_integration_contract_covers_actions_status_errors_and_redaction() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let contract_docs =
+            include_str!("../../../docs/loadboards-stloads-integration-contract.md");
+
+        for required in [
+            "Load Boards STLoads integration contract",
+            "docs/loadboards-stloads-integration-contract.md",
+            "create, update, withdraw, retry, close, webhook, status mapping, payload redaction, and provider error behavior",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/withdraw?load_id={load_id}",
+            "POST /api/loadboard/stloads/close?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "POST /api/loadboard/stloads/errors/:id/retry",
+            "POST /api/loadboard/stloads/errors/:id/resolve",
+            "POST /api/loadboard/stloads/errors/:id/dismiss",
+            "POST /api/loadboard/stloads/webhooks/status",
+            "GET /api/loadboard/stloads/events",
+            "GET /api/loadboard/stloads/handoffs",
+            "GET /api/loadboard/stloads/errors",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing STLoads integration contract route doc {required}"
+            );
+        }
+
+        for required in [
+            "Create contract",
+            "Update contract",
+            "Withdraw contract",
+            "Retry contract",
+            "Close contract",
+            "Webhook contract",
+            "Status mapping",
+            "Payload redaction",
+            "Provider error behavior",
+            "Authentication, permissions, CSRF, idempotency, rate limits, and audit",
+            "No direct STLoads database writes",
+            "raw provider payloads",
+            "credentials",
+            "tokens",
+            "stloads_push_queued",
+            "stloads_withdraw_queued",
+            "stloads_close_queued",
+            "stloads_requeue_requested",
+            "stloads_sync_error_retry_requested",
+            "stloads_webhook_status_received",
+            "provider_unavailable",
+            "provider_timeout",
+            "provider_rate_limited",
+            "provider_validation_rejected",
+        ] {
+            assert!(
+                contract_docs.contains(required),
+                "missing STLoads integration contract doc {required}"
             );
         }
     }

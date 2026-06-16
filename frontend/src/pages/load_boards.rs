@@ -251,9 +251,11 @@ enum LoadBoardView {
     PostingQueue,
     SyncErrors,
     WebhookEvents,
+    Queued,
     Posted,
     Booked,
     Failed,
+    Withdrawn,
     Closed,
 }
 
@@ -801,7 +803,7 @@ fn load_board_confirm_message(message: Option<String>) -> bool {
 }
 
 impl LoadBoardView {
-    fn all() -> [Self; 10] {
+    fn all() -> [Self; 12] {
         [
             Self::All,
             Self::NeedsAction,
@@ -809,9 +811,11 @@ impl LoadBoardView {
             Self::PostingQueue,
             Self::SyncErrors,
             Self::WebhookEvents,
+            Self::Queued,
             Self::Posted,
             Self::Booked,
             Self::Failed,
+            Self::Withdrawn,
             Self::Closed,
         ]
     }
@@ -824,9 +828,11 @@ impl LoadBoardView {
             Self::PostingQueue => "Posting Queue",
             Self::SyncErrors => "Sync Errors",
             Self::WebhookEvents => "Webhook Events",
+            Self::Queued => "Queued",
             Self::Posted => "Posted",
             Self::Booked => "Booked",
             Self::Failed => "Failed",
+            Self::Withdrawn => "Withdrawn",
             Self::Closed => "Closed",
         }
     }
@@ -840,10 +846,12 @@ impl LoadBoardView {
             Self::PostingQueue => load_board_in_posting_queue(load),
             Self::SyncErrors => load_board_has_sync_error(load),
             Self::WebhookEvents => false,
+            Self::Queued => state == "queued",
             Self::Posted => state == "posted",
             Self::Booked => state == "booked",
             Self::Failed => state == "failed",
-            Self::Closed => state == "closed" || state == "withdrawn",
+            Self::Withdrawn => state == "withdrawn",
+            Self::Closed => state == "closed",
         }
     }
 }
@@ -2001,7 +2009,7 @@ fn builtin_load_board_saved_views() -> Vec<LoadBoardSavedView> {
         load_board_saved_view(
             "queued",
             "Queued",
-            LoadBoardView::PostingQueue,
+            LoadBoardView::Queued,
             "Waiting for STLoads",
         ),
         load_board_saved_view("posted", "Posted", LoadBoardView::Posted, "Posted"),
@@ -2011,7 +2019,13 @@ fn builtin_load_board_saved_views() -> Vec<LoadBoardSavedView> {
             LoadBoardView::Booked,
             "Booked on STLoads",
         ),
-        load_board_saved_view("withdrawn", "Withdrawn", LoadBoardView::Closed, "Withdrawn"),
+        load_board_saved_view("failed", "Failed", LoadBoardView::Failed, "Push failed"),
+        load_board_saved_view(
+            "withdrawn",
+            "Withdrawn",
+            LoadBoardView::Withdrawn,
+            "Withdrawn",
+        ),
         load_board_saved_view("closed", "Closed", LoadBoardView::Closed, "Closed"),
         load_board_saved_view(
             "webhook-issues",
@@ -4431,11 +4445,12 @@ fn load_board_export_sort(filters: &LoadBoardFilters) -> String {
 
 fn load_board_export_state(view: LoadBoardView) -> &'static str {
     match view {
-        LoadBoardView::PostingQueue => "queued",
+        LoadBoardView::PostingQueue | LoadBoardView::Queued => "queued",
         LoadBoardView::Posted => "posted",
         LoadBoardView::Booked => "booked",
         LoadBoardView::Failed | LoadBoardView::SyncErrors => "failed",
-        LoadBoardView::Closed => "withdrawn",
+        LoadBoardView::Withdrawn => "withdrawn",
+        LoadBoardView::Closed => "closed",
         _ => "",
     }
 }
@@ -4858,9 +4873,25 @@ fn load_board_empty_state(
     }
 
     match view {
-        LoadBoardView::PostingQueue => LoadBoardEmptyState {
+        LoadBoardView::PostingQueue | LoadBoardView::Queued => LoadBoardEmptyState {
             title: "No queued posts",
             message: "Loads waiting for STLoads appear here after an operator queues a handoff.",
+        },
+        LoadBoardView::Posted => LoadBoardEmptyState {
+            title: "No posted loads",
+            message: "Posted STLoads records appear here after the board confirms publication.",
+        },
+        LoadBoardView::Booked => LoadBoardEmptyState {
+            title: "No booked loads",
+            message: "Booked STLoads records appear here after a carrier books a posted load.",
+        },
+        LoadBoardView::Withdrawn => LoadBoardEmptyState {
+            title: "No withdrawn loads",
+            message: "Withdrawn STLoads records appear here after an operator removes a posting.",
+        },
+        LoadBoardView::Closed => LoadBoardEmptyState {
+            title: "No closed loads",
+            message: "Closed STLoads records appear here after board work is complete.",
         },
         LoadBoardView::Reconciliation => LoadBoardEmptyState {
             title: "No reconciliation review",
@@ -9853,6 +9884,7 @@ mod tests {
                 "Queued",
                 "Posted",
                 "Booked",
+                "Failed",
                 "Withdrawn",
                 "Closed",
                 "Webhook Issues",
@@ -9874,12 +9906,49 @@ mod tests {
     }
 
     #[test]
+    fn load_boards_v1_production_surface_has_required_route_backed_views() {
+        let required_views = [
+            ("posted", "Posted", LoadBoardView::Posted),
+            ("queued", "Queued", LoadBoardView::Queued),
+            ("booked", "Booked", LoadBoardView::Booked),
+            ("failed", "Failed", LoadBoardView::Failed),
+            ("withdrawn", "Withdrawn", LoadBoardView::Withdrawn),
+            ("closed", "Closed", LoadBoardView::Closed),
+            ("needs-action", "Needs Action", LoadBoardView::NeedsAction),
+            (
+                "webhook-issues",
+                "Webhook Issues",
+                LoadBoardView::WebhookEvents,
+            ),
+        ];
+        let all_views = LoadBoardView::all();
+        let saved_views = builtin_load_board_saved_views();
+
+        for (id, label, expected_view) in required_views {
+            assert!(
+                all_views.contains(&expected_view),
+                "missing first-class Load Boards v1 view {label}"
+            );
+            let saved_view = saved_views
+                .iter()
+                .find(|view| view.id == id)
+                .unwrap_or_else(|| panic!("missing saved view {id}"));
+            assert_eq!(saved_view.label, label);
+            assert_eq!(saved_view.view, expected_view);
+            assert_eq!(
+                load_board_saved_view_route_contract(saved_view),
+                "GET /api/loadboard/loads?archive_scope=all&limit=75&sort=stloads_desc"
+            );
+        }
+    }
+
+    #[test]
     fn saved_views_apply_specific_filters_without_new_routes() {
         let withdrawn = load_board_saved_view_by_id("withdrawn");
         let closed = load_board_saved_view_by_id("closed");
         let queued = load_board_saved_view_by_id("queued");
 
-        assert_eq!(withdrawn.view, LoadBoardView::Closed);
+        assert_eq!(withdrawn.view, LoadBoardView::Withdrawn);
         assert_eq!(withdrawn.filters.board_status, "Withdrawn");
         assert_eq!(closed.filters.board_status, "Closed");
         assert_eq!(queued.filters.board_status, "Waiting for STLoads");
@@ -10516,7 +10585,7 @@ mod tests {
         assert_eq!(filtered, vec![target.clone()]);
 
         let queued_view = load_board_saved_view_by_id("queued");
-        assert_eq!(queued_view.view, LoadBoardView::PostingQueue);
+        assert_eq!(queued_view.view, LoadBoardView::Queued);
         assert_eq!(
             load_board_saved_view_route_contract(&queued_view),
             "GET /api/loadboard/loads?archive_scope=all&limit=75&sort=stloads_desc"

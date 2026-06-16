@@ -317,12 +317,24 @@ async fn dashboard(
         return response;
     }
 
+    let correlation_id = dashboard_correlation_id(&headers);
+    let requested_sections =
+        match dashboard_root_sections_from_query(query.section.as_deref(), &user) {
+            Ok(sections) => sections,
+            Err(code) => return api_error(StatusCode::BAD_REQUEST, code),
+        };
+    if let Some(sections) = requested_sections {
+        let response =
+            dashboard_refresh_response_from_db(&state, db, &user, &sections, Some(&correlation_id))
+                .await;
+        return Json(filter_dashboard_response_for_user(response, &user)).into_response();
+    }
+
     let query = match normalize_dashboard_loads_query(query) {
         Ok(query) => query,
         Err(code) => return api_error(StatusCode::BAD_REQUEST, code),
     };
 
-    let correlation_id = dashboard_correlation_id(&headers);
     match dashboard_response_from_db(&state, db, &user, &query).await {
         Ok(mut response) => {
             if let Ok(company_name) = dashboard_company_scope(&user) {
@@ -356,7 +368,24 @@ async fn dashboard(
             }
             Json(filter_dashboard_response_for_user(response, &user)).into_response()
         }
-        Err(_) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "dashboard_query_failed"),
+        Err(error) => {
+            tracing::warn!(
+                target: "dashboard",
+                error = %error,
+                correlation_id = %correlation_id,
+                "dashboard full response failed; returning degraded section response"
+            );
+            let sections = normalize_dashboard_refresh_sections(&[], &user).unwrap_or_default();
+            let response = dashboard_refresh_response_from_db(
+                &state,
+                db,
+                &user,
+                &sections,
+                Some(&correlation_id),
+            )
+            .await;
+            Json(filter_dashboard_response_for_user(response, &user)).into_response()
+        }
     }
 }
 
@@ -532,6 +561,7 @@ async fn dashboard_export_endpoint(
     let export = match section {
         "loads" | "load-console" => {
             let export_query = DashboardLoadsQuery {
+                section: None,
                 q: query.q.clone(),
                 status: query.status.clone(),
                 customer: query.customer.clone(),
@@ -6755,6 +6785,7 @@ async fn dashboard_export_review_row_count(
     let export = match section {
         "loads" | "load-console" => {
             let spec = normalize_dashboard_loads_query(DashboardLoadsQuery {
+                section: None,
                 q: query.q.clone(),
                 status: query.status.clone(),
                 customer: query.customer.clone(),
@@ -12691,6 +12722,7 @@ fn json_vec_strings(value: serde_json::Value) -> Vec<String> {
 
 #[derive(Debug, Default, Deserialize)]
 struct DashboardLoadsQuery {
+    section: Option<String>,
     q: Option<String>,
     status: Option<String>,
     customer: Option<String>,
@@ -12703,6 +12735,25 @@ struct DashboardLoadsQuery {
     cursor: Option<String>,
     sort: Option<String>,
     selected_id: Option<String>,
+}
+
+fn dashboard_root_sections_from_query(
+    section: Option<&str>,
+    user: &AuthUser,
+) -> Result<Option<Vec<&'static str>>, &'static str> {
+    let Some(section) = section.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let requested_sections = section
+        .split(',')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    if requested_sections.is_empty() {
+        return Ok(None);
+    }
+    normalize_dashboard_refresh_sections(&requested_sections, user).map(Some)
 }
 
 #[derive(Debug)]
@@ -15144,6 +15195,24 @@ mod tests {
             normalize_dashboard_refresh_sections(&["unknown".to_string()], &admin),
             Err("invalid_dashboard_refresh_section")
         );
+    }
+
+    #[test]
+    fn dashboard_root_section_query_uses_degraded_section_loader() {
+        let source = include_str!("dashboard.rs");
+        let dashboard_handler = source
+            .split("async fn dashboard(")
+            .nth(1)
+            .and_then(|body| body.split("async fn dashboard_summary_endpoint").next())
+            .expect("dashboard handler source");
+
+        assert!(source.contains("section: Option<String>"));
+        assert!(source.contains("dashboard_root_sections_from_query"));
+        assert!(dashboard_handler
+            .contains("dashboard_root_sections_from_query(query.section.as_deref(), &user)"));
+        assert!(dashboard_handler.contains("dashboard_refresh_response_from_db("));
+        assert!(dashboard_handler
+            .contains("Json(filter_dashboard_response_for_user(response, &user)).into_response()"));
     }
 
     #[test]

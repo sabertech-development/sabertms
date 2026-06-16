@@ -4,9 +4,16 @@ Document: `docs/loadboards-v1-production-scope.md`
 
 Load Boards v1 production scope defines what must be complete for the first production release and what can remain as later hardening. This adds no backend route.
 
+## Load Boards v1 production surface
+
+The `/load-boards` browser route exposes route-backed views for Posted, Queued, Booked, Failed, Withdrawn, Closed, Needs Action, and Webhook Issues. These views are backed by `GET /api/loadboard/loads`, `GET /api/loadboard/stloads/events`, `GET /api/loadboard/stloads/health`, `GET /api/auth/session`, and selected-row hydration through `GET /api/loadboard/loads/:id/events?category=stloads`.
+
+Each view must be company-scoped, permission-aware, empty-state safe, and free of no demo rows, no placeholder records, fake counters, browser-invented provider state, or raw provider payloads outside approved demo accounts. View counts, filters, empty states, permissions, tenant isolation, and route documentation are covered by focused frontend and backend contract tests.
+
 ## V1 Release Requirements
 
 - `/load-boards` renders the operator Load Boards workspace with no demo rows, fake counters, placeholder records, or computer-speak.
+- Posted, Queued, Booked, Failed, Withdrawn, Closed, Needs Action, and Webhook Issues render as route-backed views, not local placeholder tabs.
 - Operators can review company-scoped STLoads handoffs, webhook events, failed sync items, selected-load details, and board health.
 - STLoads remains the load board of record for public marketplace state, remote board identity, carrier visibility, booking state, and provider-side status.
 - Saber TMS owns local review state, handoff intent, retry decisions, resolution, dismissal, audit evidence, and plain English operator workflow.
@@ -20,7 +27,9 @@ Load Boards v1 production scope defines what must be complete for the first prod
 ## V1 Route Surface
 
 - `/load-boards`
+- `GET /api/auth/session`
 - `GET /api/loadboard/loads`
+- `GET /api/loadboard/loads/:id/events?category=stloads`
 - `GET /api/loadboard/stloads/health`
 - `GET /api/loadboard/stloads/handoffs`
 - `GET /api/loadboard/stloads/handoffs/:id`

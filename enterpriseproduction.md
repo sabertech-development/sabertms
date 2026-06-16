@@ -6,22 +6,15 @@ Command Center scope is frozen as of 2026-06-12. The freeze evidence is `docs/co
 
 Search scope is frozen as of 2026-06-13. The freeze evidence is `docs/search-scope-freeze.md`; Search feature changes after this point require production-blocker, security, tenant-isolation, auth, permission, CSRF, idempotency, data-loss, audit, export, compliance, migration-checksum, rollback, or live-stability classification.
 
+Dashboard scope is frozen as of 2026-06-16. The freeze evidence is `docs/dashboard-scope-freeze.md`; Dashboard feature changes after this point require production-blocker, security, tenant-isolation, auth, permission, CSRF, idempotency, data-loss, audit, export, compliance, migration-checksum, rollback, visual-regression, accessibility, or live-stability classification.
+
+Tasks scope is frozen as of 2026-06-16. The freeze evidence is `docs/tasks-scope-freeze.md`; Tasks feature changes after this point require production-blocker, security, tenant-isolation, auth, permission, CSRF, idempotency, data-loss, audit, export, import, queue-workflow, compliance, migration-checksum, rollback, STLoads-safety, or live-stability classification.
+
 Loads planning coverage note:
 - Loads is complete at the planning level and should not receive more Loads planning tasks unless implementation exposes a concrete production gap.
 - Covered areas: real route-backed lifecycle, detail page, stops, carrier assignment, rate confirmation, accessorials, exceptions, appointments, generated documents, bulk operations, conflict handling, visibility/redaction, financial readiness, tracking readiness, STLoads readiness, audit timeline, filters/search, export review, route failure matrix, visual contract, templates, draft recovery, amendments, cancellation, closeout, reference governance, commodity/equipment validation, customer/facility rules, messaging/notifications, claims/OS&D, retention/legal hold, analytics, import quality, customer portal contract, tablet check, and final production gate.
 - Do not add duplicate Loads tasks for these items; continue by implementing the existing Loads tasks or adding only newly discovered defects.
-
-179. [ ] Add Load Boards v1 production surface.
-    - Build route-backed views for Posted, Queued, Booked, Failed, Withdrawn, Closed, Needs Action, and Webhook Issues.
-    - Ensure each view is company-scoped, permission-aware, empty-state safe, and free of placeholder or demo rows outside approved demo accounts.
-    - Add tests for view counts, filters, empty states, permissions, tenant isolation, and route documentation.
-    - Record every new or changed route in `apiroutes.md`.
-
-180. [ ] Add STLoads integration contract.
-    - Define exact create, update, withdraw, retry, close, webhook, status mapping, payload redaction, and provider error behavior.
-    - Keep STLoads as the loadboard of record while preventing provider internals and raw payloads from leaking into operator UI.
-    - Add tests for request contracts, response contracts, status mapping, error mapping, idempotency, redaction, and route documentation.
-    - Record every new or changed route in `apiroutes.md`.
+- Loads scope is not frozen as of 2026-06-16 because Load Boards/STLoads posting scope remains open in tasks 179-213. Do not freeze Loads until the Load Boards production surface, STLoads integration contract, posting lifecycle, webhooks, emergency stop, reconciliation, diagnostics, export controls, and accessibility work are finalized.
 
 181. [ ] Add Load Boards posting readiness.
     - Block unsafe posts when carrier, customer, equipment, lane, rate, appointment, document, compliance, customer rule, facility rule, or visibility data is incomplete.
