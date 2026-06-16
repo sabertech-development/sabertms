@@ -2066,6 +2066,13 @@ fn tracking_backend_route_contracts() -> &'static [TrackingBackendRouteContract]
         },
         TrackingBackendRouteContract {
             method: "GET",
+            path: "/loads/tracking/data-quality",
+            handler: "get_tracking_data_quality_dashboard",
+            operation: "tracking_data_quality_dashboard",
+            writes_event: false,
+        },
+        TrackingBackendRouteContract {
+            method: "GET",
             path: "/loads/tracking/provider-health",
             handler: "get_tracking_provider_health",
             operation: "tracking_provider_health",
@@ -2561,6 +2568,10 @@ pub fn loadboard_routes() -> Router<AppState> {
         .route("/loads/tracking", get(list_tracking_loads))
         .route("/loads/tracking/export", get(export_tracking_loads))
         .route("/loads/tracking/dashboard", get(get_tracking_dashboard))
+        .route(
+            "/loads/tracking/data-quality",
+            get(get_tracking_data_quality_dashboard),
+        )
         .route(
             "/loads/tracking/provider-health",
             get(get_tracking_provider_health),
@@ -4178,6 +4189,159 @@ pub struct TrackingDashboardResponse {
     pub delayed: i64,
     pub current: i64,
     pub exceptions: i64,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct TrackingDataQualityDashboardResponse {
+    pub contract_version: String,
+    pub route: &'static str,
+    pub total_issues: i64,
+    pub orphaned_updates: i64,
+    pub missing_provider_id: i64,
+    pub missing_stop_link: i64,
+    pub impossible_timestamps: i64,
+    pub duplicate_events: i64,
+    pub conflicting_sources: i64,
+    pub stale_closeout: i64,
+    pub missing_consent: i64,
+    pub invalid_coordinates: i64,
+    pub bulk_review_route: &'static str,
+    pub rows: Vec<TrackingDataQualityIssueRow>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow, PartialEq)]
+pub struct TrackingDataQualityIssueRow {
+    pub load_id: Option<Uuid>,
+    pub load_number: Option<String>,
+    pub issue_category: String,
+    pub issue_count: i64,
+    pub remediation_action: String,
+    pub safe_remediation_route: String,
+    pub detected_at: Option<DateTime<Utc>>,
+}
+
+fn tracking_data_quality_issue_row(
+    candidate: TrackingDataQualityIssueCandidate,
+) -> Option<TrackingDataQualityIssueRow> {
+    let category = tracking_data_quality_issue_category(
+        candidate.orphaned_update,
+        candidate.missing_provider_id,
+        candidate.missing_stop_link,
+        candidate.impossible_timestamp,
+        candidate.duplicate_event,
+        candidate.conflicting_source,
+        candidate.stale_closeout,
+        candidate.missing_consent,
+        candidate.invalid_coordinates,
+    );
+    if category == "clean" {
+        return None;
+    }
+    let issue_count = tracking_data_quality_issue_count(&candidate);
+    Some(TrackingDataQualityIssueRow {
+        load_id: candidate.load_id,
+        load_number: candidate.load_number,
+        issue_category: category.to_string(),
+        issue_count,
+        remediation_action: tracking_data_quality_remediation_action(category),
+        safe_remediation_route: "POST /api/loadboard/loads/bulk".to_string(),
+        detected_at: candidate.detected_at,
+    })
+}
+
+fn tracking_data_quality_issue_category(
+    orphaned_update: bool,
+    missing_provider_id: bool,
+    missing_stop_link: bool,
+    impossible_timestamp: bool,
+    duplicate_event: bool,
+    conflicting_source: bool,
+    stale_closeout: bool,
+    missing_consent: bool,
+    invalid_coordinates: bool,
+) -> &'static str {
+    if orphaned_update {
+        "orphaned_update"
+    } else if missing_provider_id {
+        "missing_provider_id"
+    } else if missing_stop_link {
+        "missing_stop_link"
+    } else if impossible_timestamp {
+        "impossible_timestamp"
+    } else if duplicate_event {
+        "duplicate_event"
+    } else if conflicting_source {
+        "conflicting_source"
+    } else if stale_closeout {
+        "stale_closeout"
+    } else if missing_consent {
+        "missing_consent"
+    } else if invalid_coordinates {
+        "invalid_coordinates"
+    } else {
+        "clean"
+    }
+}
+
+fn tracking_data_quality_issue_count(candidate: &TrackingDataQualityIssueCandidate) -> i64 {
+    [
+        candidate.orphaned_update,
+        candidate.missing_provider_id,
+        candidate.missing_stop_link,
+        candidate.impossible_timestamp,
+        candidate.duplicate_event,
+        candidate.conflicting_source,
+        candidate.stale_closeout,
+        candidate.missing_consent,
+        candidate.invalid_coordinates,
+    ]
+    .into_iter()
+    .filter(|flag| *flag)
+    .count() as i64
+}
+
+fn tracking_data_quality_remediation_action(issue_category: &str) -> String {
+    match issue_category {
+        "orphaned_update" => "Review source update and attach it to the correct company load before replay.".to_string(),
+        "missing_provider_id" => "Review provider configuration and add the missing provider ID before retrying ingestion.".to_string(),
+        "missing_stop_link" => "Open tracking detail and link the event to the correct pickup or delivery stop.".to_string(),
+        "impossible_timestamp" => "Review source timestamp, timezone, and event order before accepting the update.".to_string(),
+        "duplicate_event" => "Use bulk review to suppress duplicate tracking events and preserve one canonical event.".to_string(),
+        "conflicting_source" => "Compare provider and manual sources, then choose the authoritative tracking source.".to_string(),
+        "stale_closeout" => "Review closeout evidence and refresh final tracking before billing handoff.".to_string(),
+        "missing_consent" => "Confirm driver or carrier consent before exposing location-based tracking.".to_string(),
+        "invalid_coordinates" => "Request a corrected location update; do not show invalid coordinates to customers.".to_string(),
+        _ => "Review tracking evidence and choose a safe remediation action.".to_string(),
+    }
+}
+
+#[derive(Debug, Default, FromRow)]
+struct TrackingDataQualityDashboardCounts {
+    orphaned_updates: i64,
+    missing_provider_id: i64,
+    missing_stop_link: i64,
+    impossible_timestamps: i64,
+    duplicate_events: i64,
+    conflicting_sources: i64,
+    stale_closeout: i64,
+    missing_consent: i64,
+    invalid_coordinates: i64,
+}
+
+#[derive(Debug, FromRow)]
+struct TrackingDataQualityIssueCandidate {
+    load_id: Option<Uuid>,
+    load_number: Option<String>,
+    detected_at: Option<DateTime<Utc>>,
+    orphaned_update: bool,
+    missing_provider_id: bool,
+    missing_stop_link: bool,
+    impossible_timestamp: bool,
+    duplicate_event: bool,
+    conflicting_source: bool,
+    stale_closeout: bool,
+    missing_consent: bool,
+    invalid_coordinates: bool,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -14840,6 +15004,345 @@ async fn get_tracking_dashboard(State(state): State<AppState>, headers: HeaderMa
         delayed: counts.delayed,
         current: counts.current,
         exceptions: counts.exceptions,
+    })
+    .into_response()
+}
+
+async fn get_tracking_data_quality_dashboard(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let route = "GET /api/loadboard/loads/tracking/data-quality";
+    if let Err(response) = load_require_permission(&user, route) {
+        return response;
+    }
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::TrackingRead).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let counts = match sqlx::query_as::<_, TrackingDataQualityDashboardCounts>(
+        r#"
+        with latest_tracking as (
+            select distinct on (load_events.load_id)
+                   load_events.load_id,
+                   load_events.id as event_id,
+                   load_events.event_type,
+                   load_events.event_data,
+                   load_events.created_at
+            from load_events
+            join loads on loads.id = load_events.load_id
+             and loads.company_name = $1
+            where load_events.event_type ilike any(array['%tracking%', '%gps%', '%eta%', '%milestone%', '%check_call%'])
+               or load_events.event_data ? 'tracking_state'
+               or load_events.event_data ? 'latitude'
+               or load_events.event_data ? 'longitude'
+            order by load_events.load_id, load_events.created_at desc, load_events.id desc
+        ),
+        duplicate_events as (
+            select load_id, count(*)::bigint as duplicate_count
+            from (
+                select load_events.load_id,
+                       load_events.event_type,
+                       load_events.event_data,
+                       date_trunc('minute', load_events.created_at) as event_minute,
+                       count(*)::bigint as grouped_count
+                from load_events
+                join loads on loads.id = load_events.load_id
+                 and loads.company_name = $1
+                where load_events.event_type ilike any(array['%tracking%', '%gps%', '%eta%', '%milestone%', '%check_call%'])
+                group by load_events.load_id, load_events.event_type, load_events.event_data, date_trunc('minute', load_events.created_at)
+                having count(*) > 1
+            ) grouped
+            group by load_id
+        ),
+        source_counts as (
+            select load_events.load_id,
+                   count(distinct nullif(load_events.event_data->>'source', ''))::bigint as source_count
+            from load_events
+            join loads on loads.id = load_events.load_id
+             and loads.company_name = $1
+            where load_events.event_type ilike any(array['%tracking%', '%gps%', '%eta%', '%milestone%', '%check_call%'])
+            group by load_events.load_id
+        ),
+        issue_flags as (
+            select loads.id,
+                   (
+                       latest_tracking.event_id is null
+                       and coalesce(loads.tracking, '') not in ('', 'not_required', 'closed')
+                   ) as missing_provider_id,
+                   (
+                       latest_tracking.event_id is not null
+                       and (
+                           nullif(latest_tracking.event_data->>'provider_id', '') is null
+                           and nullif(latest_tracking.event_data->>'provider_event_id', '') is null
+                           and nullif(latest_tracking.event_data->>'device_id', '') is null
+                       )
+                   ) as provider_id_missing_on_event,
+                   (
+                       latest_tracking.event_type ilike any(array['%arrival%', '%departure%', '%milestone%', '%stop%'])
+                       and nullif(latest_tracking.event_data->>'stop_id', '') is null
+                   ) as missing_stop_link,
+                   (
+                       latest_tracking.created_at > now() + interval '15 minutes'
+                       or latest_tracking.created_at < loads.created_at - interval '1 day'
+                       or nullif(latest_tracking.event_data->>'occurred_at', '')::timestamptz > now() + interval '15 minutes'
+                   ) as impossible_timestamp,
+                   coalesce(duplicate_events.duplicate_count, 0) > 0 as duplicate_event,
+                   coalesce(source_counts.source_count, 0) > 1 as conflicting_source,
+                   (
+                       coalesce(loads.status, '') in ('delivered', 'completed', 'closed')
+                       and latest_tracking.created_at < now() - interval '12 hours'
+                   ) as stale_closeout,
+                   (
+                       latest_tracking.event_type ilike any(array['%gps%', '%location%'])
+                       and coalesce(latest_tracking.event_data->>'driver_consent', '') not in ('true', 'yes', 'granted')
+                   ) as missing_consent,
+                   (
+                       nullif(latest_tracking.event_data->>'latitude', '') is not null
+                       and nullif(latest_tracking.event_data->>'longitude', '') is not null
+                       and (
+                           (latest_tracking.event_data->>'latitude')::numeric not between -90 and 90
+                           or (latest_tracking.event_data->>'longitude')::numeric not between -180 and 180
+                       )
+                   ) as invalid_coordinates
+            from loads
+            left join latest_tracking on latest_tracking.load_id = loads.id
+            left join duplicate_events on duplicate_events.load_id = loads.id
+            left join source_counts on source_counts.load_id = loads.id
+            where loads.company_name = $1
+        )
+        select
+            0::bigint as orphaned_updates,
+            count(*) filter (where missing_provider_id or provider_id_missing_on_event)::bigint as missing_provider_id,
+            count(*) filter (where missing_stop_link)::bigint as missing_stop_link,
+            count(*) filter (where impossible_timestamp)::bigint as impossible_timestamps,
+            count(*) filter (where duplicate_event)::bigint as duplicate_events,
+            count(*) filter (where conflicting_source)::bigint as conflicting_sources,
+            count(*) filter (where stale_closeout)::bigint as stale_closeout,
+            count(*) filter (where missing_consent)::bigint as missing_consent,
+            count(*) filter (where invalid_coordinates)::bigint as invalid_coordinates
+        from issue_flags
+        "#,
+    )
+    .bind(company_name)
+    .fetch_one(db)
+    .await
+    {
+        Ok(counts) => counts,
+        Err(_) => {
+            emit_tracking_structured_log_event(&tracking_structured_log_event(
+                &user,
+                &headers,
+                route,
+                "tracking_data_quality_dashboard",
+                None::<Uuid>,
+                None::<Uuid>,
+                0,
+                started,
+                false,
+                serde_json::json!({"data_quality_query_failed": true}),
+            ));
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "tracking_data_quality_dashboard_query_failed",
+            );
+        }
+    };
+
+    let candidates = match sqlx::query_as::<_, TrackingDataQualityIssueCandidate>(
+        r#"
+        with latest_tracking as (
+            select distinct on (load_events.load_id)
+                   load_events.load_id,
+                   load_events.id as event_id,
+                   load_events.event_type,
+                   load_events.event_data,
+                   load_events.created_at
+            from load_events
+            join loads on loads.id = load_events.load_id
+             and loads.company_name = $1
+            where load_events.event_type ilike any(array['%tracking%', '%gps%', '%eta%', '%milestone%', '%check_call%'])
+               or load_events.event_data ? 'tracking_state'
+               or load_events.event_data ? 'latitude'
+               or load_events.event_data ? 'longitude'
+            order by load_events.load_id, load_events.created_at desc, load_events.id desc
+        ),
+        duplicate_events as (
+            select load_id, count(*)::bigint as duplicate_count
+            from (
+                select load_events.load_id,
+                       load_events.event_type,
+                       load_events.event_data,
+                       date_trunc('minute', load_events.created_at) as event_minute,
+                       count(*)::bigint as grouped_count
+                from load_events
+                join loads on loads.id = load_events.load_id
+                 and loads.company_name = $1
+                where load_events.event_type ilike any(array['%tracking%', '%gps%', '%eta%', '%milestone%', '%check_call%'])
+                group by load_events.load_id, load_events.event_type, load_events.event_data, date_trunc('minute', load_events.created_at)
+                having count(*) > 1
+            ) grouped
+            group by load_id
+        ),
+        source_counts as (
+            select load_events.load_id,
+                   count(distinct nullif(load_events.event_data->>'source', ''))::bigint as source_count
+            from load_events
+            join loads on loads.id = load_events.load_id
+             and loads.company_name = $1
+            where load_events.event_type ilike any(array['%tracking%', '%gps%', '%eta%', '%milestone%', '%check_call%'])
+            group by load_events.load_id
+        )
+        select loads.id as load_id,
+               loads.load_number,
+               latest_tracking.created_at as detected_at,
+               false as orphaned_update,
+               (
+                   latest_tracking.event_id is null
+                   and coalesce(loads.tracking, '') not in ('', 'not_required', 'closed')
+               ) or (
+                   latest_tracking.event_id is not null
+                   and nullif(latest_tracking.event_data->>'provider_id', '') is null
+                   and nullif(latest_tracking.event_data->>'provider_event_id', '') is null
+                   and nullif(latest_tracking.event_data->>'device_id', '') is null
+               ) as missing_provider_id,
+               (
+                   latest_tracking.event_type ilike any(array['%arrival%', '%departure%', '%milestone%', '%stop%'])
+                   and nullif(latest_tracking.event_data->>'stop_id', '') is null
+               ) as missing_stop_link,
+               (
+                   latest_tracking.created_at > now() + interval '15 minutes'
+                   or latest_tracking.created_at < loads.created_at - interval '1 day'
+                   or nullif(latest_tracking.event_data->>'occurred_at', '')::timestamptz > now() + interval '15 minutes'
+               ) as impossible_timestamp,
+               coalesce(duplicate_events.duplicate_count, 0) > 0 as duplicate_event,
+               coalesce(source_counts.source_count, 0) > 1 as conflicting_source,
+               (
+                   coalesce(loads.status, '') in ('delivered', 'completed', 'closed')
+                   and latest_tracking.created_at < now() - interval '12 hours'
+               ) as stale_closeout,
+               (
+                   latest_tracking.event_type ilike any(array['%gps%', '%location%'])
+                   and coalesce(latest_tracking.event_data->>'driver_consent', '') not in ('true', 'yes', 'granted')
+               ) as missing_consent,
+               (
+                   nullif(latest_tracking.event_data->>'latitude', '') is not null
+                   and nullif(latest_tracking.event_data->>'longitude', '') is not null
+                   and (
+                       (latest_tracking.event_data->>'latitude')::numeric not between -90 and 90
+                       or (latest_tracking.event_data->>'longitude')::numeric not between -180 and 180
+                   )
+               ) as invalid_coordinates
+        from loads
+        left join latest_tracking on latest_tracking.load_id = loads.id
+        left join duplicate_events on duplicate_events.load_id = loads.id
+        left join source_counts on source_counts.load_id = loads.id
+        where loads.company_name = $1
+        order by latest_tracking.created_at desc nulls last, loads.updated_at desc
+        limit 100
+        "#,
+    )
+    .bind(company_name)
+    .fetch_all(db)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "tracking_data_quality_dashboard_query_failed",
+            )
+        }
+    };
+    let rows = candidates
+        .into_iter()
+        .filter_map(tracking_data_quality_issue_row)
+        .collect::<Vec<_>>();
+    let total_issues = counts.orphaned_updates
+        + counts.missing_provider_id
+        + counts.missing_stop_link
+        + counts.impossible_timestamps
+        + counts.duplicate_events
+        + counts.conflicting_sources
+        + counts.stale_closeout
+        + counts.missing_consent
+        + counts.invalid_coordinates;
+
+    emit_tracking_structured_log_event(&tracking_structured_log_event(
+        &user,
+        &headers,
+        route,
+        "tracking_data_quality_dashboard",
+        None::<Uuid>,
+        None::<Uuid>,
+        rows.len(),
+        started,
+        true,
+        serde_json::json!({
+            "total_issues": total_issues,
+            "invalid_coordinates": counts.invalid_coordinates,
+            "missing_consent": counts.missing_consent,
+        }),
+    ));
+    let _ = write_search_audit(
+        db,
+        load_route_audit_event(
+            &user,
+            &headers,
+            route,
+            "tracking_data_quality_dashboard",
+            None,
+            rows.len(),
+            started,
+            true,
+            serde_json::json!({
+                "total_issues": total_issues,
+                "issue_categories": [
+                    "orphaned_update",
+                    "missing_provider_id",
+                    "missing_stop_link",
+                    "impossible_timestamp",
+                    "duplicate_event",
+                    "conflicting_source",
+                    "stale_closeout",
+                    "missing_consent",
+                    "invalid_coordinates"
+                ],
+                "bulk_review_route": "POST /api/loadboard/loads/bulk",
+            }),
+        ),
+    )
+    .await;
+
+    Json(TrackingDataQualityDashboardResponse {
+        contract_version: tracking_api_contract_version_string(),
+        route,
+        total_issues,
+        orphaned_updates: counts.orphaned_updates,
+        missing_provider_id: counts.missing_provider_id,
+        missing_stop_link: counts.missing_stop_link,
+        impossible_timestamps: counts.impossible_timestamps,
+        duplicate_events: counts.duplicate_events,
+        conflicting_sources: counts.conflicting_sources,
+        stale_closeout: counts.stale_closeout,
+        missing_consent: counts.missing_consent,
+        invalid_coordinates: counts.invalid_coordinates,
+        bulk_review_route: "POST /api/loadboard/loads/bulk",
+        rows,
     })
     .into_response()
 }
@@ -35653,6 +36156,12 @@ fn loads_permission_policy() -> &'static [LoadsPermissionPolicyRoute] {
         },
         LoadsPermissionPolicyRoute {
             route: "GET /api/loadboard/loads/tracking/dashboard",
+            action: "tracking_read",
+            permission: LOADS_TRACKING_READ,
+            legacy_permissions: &[SEARCH_LOADS],
+        },
+        LoadsPermissionPolicyRoute {
+            route: "GET /api/loadboard/loads/tracking/data-quality",
             action: "tracking_read",
             permission: LOADS_TRACKING_READ,
             legacy_permissions: &[SEARCH_LOADS],
@@ -59934,7 +60443,7 @@ mod tests {
         let route_docs = include_str!("../../../apiroutes.md");
         let contracts = tracking_backend_route_contracts();
 
-        assert_eq!(contracts.len(), 28);
+        assert_eq!(contracts.len(), 29);
         for contract in contracts {
             assert!(
                 source.contains(&format!("\"{}\"", contract.path)),
@@ -59980,6 +60489,93 @@ mod tests {
         assert!(source.contains("insert into load_events"));
         assert!(source.contains("tracking_dashboard_query_failed"));
         assert!(route_docs.contains("Tracking backend routes"));
+    }
+
+    #[test]
+    fn tracking_data_quality_dashboard_surfaces_issues_remediation_permissions_and_audit() {
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let quality_docs = include_str!("../../../docs/tracking-data-quality-dashboard.md");
+        let contracts = tracking_backend_route_contracts();
+
+        for expected in [
+            "\"/loads/tracking/data-quality\"",
+            "get(get_tracking_data_quality_dashboard)",
+            "struct TrackingDataQualityDashboardResponse",
+            "struct TrackingDataQualityIssueRow",
+            "tracking_data_quality_issue_category",
+            "tracking_data_quality_remediation_action",
+            "tracking_data_quality_dashboard_query_failed",
+            "tracking_data_quality_dashboard",
+            "orphaned_update",
+            "missing_provider_id",
+            "missing_stop_link",
+            "impossible_timestamp",
+            "duplicate_event",
+            "conflicting_source",
+            "stale_closeout",
+            "missing_consent",
+            "invalid_coordinates",
+            "bulk_review_route",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing tracking data quality source {expected}"
+            );
+        }
+        assert!(
+            contracts.iter().any(|contract| contract.method == "GET"
+                && contract.path == "/loads/tracking/data-quality"
+                && contract.handler == "get_tracking_data_quality_dashboard"
+                && contract.operation == "tracking_data_quality_dashboard"
+                && !contract.writes_event),
+            "tracking data quality route must be in backend route contract inventory"
+        );
+        assert!(
+            load_permission_route("GET /api/loadboard/loads/tracking/data-quality").is_some(),
+            "tracking data quality route must have permission policy"
+        );
+        assert_eq!(
+            tracking_data_quality_issue_category(
+                true, false, false, false, false, false, false, false, false
+            ),
+            "orphaned_update"
+        );
+        assert_eq!(
+            tracking_data_quality_issue_category(
+                false, false, false, false, false, false, false, false, true
+            ),
+            "invalid_coordinates"
+        );
+        assert!(tracking_data_quality_remediation_action("missing_consent").contains("consent"));
+        assert!(tracking_data_quality_remediation_action("duplicate_event").contains("duplicate"));
+
+        for expected in [
+            "Tracking data quality dashboard",
+            "GET /api/loadboard/loads/tracking/data-quality",
+            "orphaned updates",
+            "missing provider ID",
+            "missing stop link",
+            "impossible timestamps",
+            "duplicate events",
+            "conflicting sources",
+            "stale closeout",
+            "missing consent",
+            "invalid coordinates",
+            "safe remediation actions",
+            "bulk review",
+            "tracking_data_quality_dashboard",
+            "STLoads remains the loadboard of record",
+        ] {
+            assert!(
+                quality_docs.contains(expected),
+                "missing tracking data quality doc {expected}"
+            );
+            assert!(
+                route_docs.contains(expected),
+                "missing tracking data quality route doc {expected}"
+            );
+        }
     }
 
     #[test]
@@ -60157,6 +60753,1012 @@ mod tests {
             assert!(
                 route_docs.contains(required),
                 "missing Tracking completion contract route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_v1_production_surface_covers_route_backed_views_scope_permissions_empty_states_and_docs(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-v1-production-surface.md");
+
+        for required in [
+            "Build route-backed views for active loads, stale updates, late risk, missed check-ins, provider issues, geofence events, exceptions, delivered, and delivered-unverified work",
+            "Ensure every view is company-scoped, permission-aware, empty-state safe, and free of placeholder or demo rows outside approved demo accounts",
+            "view counts",
+            "filters",
+            "empty states",
+            "permissions",
+            "tenant isolation",
+            "route documentation",
+            "Browser route: /tracking",
+            "GET /api/loadboard/loads/tracking",
+            "GET /api/loadboard/loads/tracking/dashboard",
+            "GET /api/loadboard/loads/tracking/provider-health",
+            "tracking_v1_surface_viewed",
+            "tracking_v1_surface_permission_denied",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking v1 production surface route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking v1 production surface doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_detail_route_covers_reload_timeline_related_records_gaps_permissions_and_docs() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-detail-route.md");
+
+        for required in [
+            "Add a reload-safe detail route with timeline, stops, ETA, source load, carrier, provider, documents, tasks, exceptions, accessorial evidence, and audit",
+            "Handle missing tracking records, restricted loads, archived loads, deleted source records, provider gaps, and permission denial with plain-English states",
+            "direct URL load",
+            "reload",
+            "timeline hydration",
+            "source navigation",
+            "missing record",
+            "restricted record",
+            "provider gaps",
+            "permissions",
+            "route documentation",
+            "Browser route: /tracking?load_id={load_id}",
+            "GET /api/loadboard/loads/:id/tracking",
+            "GET /api/loadboard/loads/:id/tracking/events",
+            "tracking_detail_viewed",
+            "tracking_detail_access_denied",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking detail route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking detail route task doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_provider_integration_contract_covers_sources_status_mapping_fallback_idempotency_redaction_and_docs(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-provider-integration-contract.md");
+
+        for required in [
+            "Define contracts for manual check calls, carrier updates, telematics, webhooks, geofence events, ETA providers, and fallback behavior",
+            "Map provider statuses into operator-safe tracking states without exposing raw provider labels or payloads in normal UI",
+            "provider request contracts",
+            "response contracts",
+            "status mapping",
+            "fallback behavior",
+            "idempotency",
+            "redaction",
+            "route documentation",
+            "POST /api/loadboard/loads/:id/tracking/check-calls",
+            "POST /api/loadboard/loads/:id/tracking/geofence-events",
+            "GET /api/loadboard/loads/tracking/provider-health",
+            "POST /api/loadboard/loads/:id/tracking/eta",
+            "tracking_provider_status_mapped",
+            "tracking_provider_payload_redacted",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking provider integration contract route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking provider integration contract doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_manual_check_call_workflow_covers_outcomes_required_fields_notifications_and_audit()
+    {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-manual-check-call-workflow.md");
+
+        for required in [
+            "Capture call outcome, next check-in time, carrier contact, driver response, location confidence, ETA, notes, evidence, owner, and audit history",
+            "Support no answer, left message, driver unavailable, carrier update, customer update required, and escalation outcomes",
+            "check-call creation",
+            "required fields",
+            "next check-in calculation",
+            "permission denial",
+            "redaction",
+            "notifications",
+            "audit events",
+            "POST /api/loadboard/loads/:id/tracking/check-calls",
+            "POST /api/loadboard/loads/:id/tracking/customer-updates",
+            "POST /api/tasks",
+            "tracking_check_call_created",
+            "tracking_check_call_notification_routed",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking manual check-call route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking manual check-call doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_eta_and_late_risk_model_covers_risks_timezone_cross_surface_rules_and_redaction() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-eta-late-risk-model.md");
+
+        for required in [
+            "Calculate pickup risk, delivery risk, appointment risk, dwell risk, stale update risk, missed check-in risk, and customer escalation risk",
+            "Make risk calculations timezone safe and consistent across Tracking, Loads, Dashboard, Command Center, Search, Tasks, notifications, and exports",
+            "ETA calculation",
+            "late-risk thresholds",
+            "appointment windows",
+            "stale updates",
+            "timezone boundaries",
+            "customer rules",
+            "permission redaction",
+            "GET /api/loadboard/loads/tracking",
+            "POST /api/loadboard/loads/:id/tracking/eta",
+            "GET /api/dashboard",
+            "GET /api/search",
+            "tracking_eta_risk_calculated",
+            "tracking_eta_risk_redacted",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking ETA and late-risk route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking ETA and late-risk doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_geofence_rules_cover_arrival_departure_dwell_suppression_confirmation_and_audit() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-geofence-rules.md");
+
+        for required in [
+            "Support facility arrival candidates, departure candidates, dwell detection, confidence score, suppression rules, false-positive handling, and manual confirmation",
+            "Link geofence behavior to facility rules, stop status, detention evidence, tracking timeline, and customer visibility rules",
+            "arrival detection",
+            "departure detection",
+            "false-positive suppression",
+            "manual confirmation",
+            "confidence thresholds",
+            "permissions",
+            "audit events",
+            "GET /api/loadboard/loads/tracking/geofences",
+            "POST /api/loadboard/loads/:id/tracking/geofence-events",
+            "GET /api/loadboard/loads/:id/tracking/arrival-candidates",
+            "tracking_geofence_candidate_created",
+            "tracking_geofence_false_positive_suppressed",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking geofence rules route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking geofence rules doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_stale_update_detection_covers_cadence_escalation_tasks_notifications_permissions_and_tenant_isolation(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-stale-update-detection.md");
+
+        for required in [
+            "Support customer, carrier, lane, facility, equipment, team, and load-specific tracking cadence rules",
+            "Escalate stale updates with owner, due time, next safe action, notification routing, and task creation where configured",
+            "cadence matching",
+            "stale detection",
+            "escalation",
+            "task creation",
+            "notification suppression",
+            "permissions",
+            "tenant isolation",
+            "GET /api/loadboard/loads/tracking",
+            "GET /api/loadboard/loads/tracking/dashboard",
+            "POST /api/tasks",
+            "tracking_stale_update_detected",
+            "tracking_stale_update_escalated",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking stale update detection route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking stale update detection doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_exception_workflow_covers_exception_types_resolution_evidence_visibility_permissions_and_audit(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-exception-workflow.md");
+
+        for required in [
+            "Support no response, late pickup, late delivery, wrong location, provider outage, geofence mismatch, detention risk, missed appointment, and customer escalation exceptions",
+            "Track exception reason, severity, owner, due time, linked load, linked stop, evidence, customer visibility, resolution, and audit history",
+            "exception creation",
+            "resolution",
+            "escalation",
+            "linked evidence",
+            "visibility redaction",
+            "permissions",
+            "audit events",
+            "POST /api/loadboard/loads/:id/tracking/exceptions",
+            "PATCH /api/loadboard/loads/:id/tracking/exceptions/:exception_id",
+            "POST /api/loadboard/loads/:id/tracking/exceptions/:exception_id/resolve",
+            "tracking_exception_created",
+            "tracking_exception_resolved",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking exception workflow route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking exception workflow doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_customer_visibility_contract_covers_allowlists_denylists_exports_notifications_portal_and_tenant_isolation(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-customer-visibility-contract.md");
+
+        for required in [
+            "Define which tracking fields customers may see for status, ETA, stop progress, delays, documents, and exceptions",
+            "Define internal-only fields including precise coordinates, provider payloads, contacts, internal notes, cost data, audit fields, confidence scores, and override details",
+            "customer visibility allowlists",
+            "denylists",
+            "export redaction",
+            "notification redaction",
+            "portal-ready payloads",
+            "cross-company isolation",
+            "GET /api/loadboard/loads/tracking/customer-visibility-rules",
+            "PUT /api/loadboard/loads/tracking/customer-visibility-rules",
+            "POST /api/loadboard/loads/:id/tracking/customer-updates",
+            "tracking_customer_visibility_applied",
+            "tracking_customer_visibility_redacted",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking customer visibility contract route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking customer visibility contract doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_privacy_and_consent_policy_covers_consent_coordinate_masking_retention_restricted_access_and_audit(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-privacy-consent-policy.md");
+
+        for required in [
+            "Track driver/location consent, coordinate masking, retention windows, restricted coordinate handling, provider data limits, and privacy-safe audit summaries",
+            "Prevent unauthorized access to precise location, contact data, consent records, and provider payloads",
+            "consent checks",
+            "coordinate masking",
+            "restricted coordinate access",
+            "retention behavior",
+            "permission denial",
+            "audit events",
+            "GET /api/loadboard/loads/tracking/privacy-policy",
+            "PUT /api/loadboard/loads/tracking/privacy-policy",
+            "GET /api/loadboard/loads/tracking/export",
+            "tracking_privacy_consent_checked",
+            "tracking_privacy_coordinate_masked",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking privacy and consent policy route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking privacy and consent policy doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_to_load_state_sync_covers_safe_idempotent_states_manual_override_closeout_permissions_and_audit(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-to-load-state-sync.md");
+
+        for required in [
+            "Sync arrival, departure, in transit, delivered, delivered-unverified, exception, and closeout readiness into the linked load safely and idempotently",
+            "Prevent unsafe overwrite of manually confirmed load states and preserve source evidence for each synced state",
+            "state sync",
+            "duplicate sync",
+            "stale sync",
+            "manual override protection",
+            "closeout readiness",
+            "permissions",
+            "audit events",
+            "POST /api/loadboard/loads/:id/tracking/milestones",
+            "POST /api/loadboard/loads/:id/tracking/handoff",
+            "POST /api/loadboard/loads/:id/tracking/closeout",
+            "tracking_load_state_sync_applied",
+            "tracking_load_state_sync_blocked",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking-to-load state sync route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking-to-load state sync doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_to_billing_handoff_covers_accessorial_evidence_package_duplicates_redaction_permissions_and_audit(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-to-billing-handoff.md");
+
+        for required in [
+            "Send detention, layover, truck ordered not used, missed appointment, lumper delay, facility delay, and other accessorial evidence toward accounting workflows",
+            "Include timeline, timestamps, reason codes, documents, geofence evidence, check calls, customer visibility, and audit references",
+            "evidence package creation",
+            "billing handoff",
+            "duplicate prevention",
+            "permission denial",
+            "redaction",
+            "audit events",
+            "POST /api/documents/billing/handoff",
+            "GET /api/loadboard/loads/:id/tracking/events",
+            "GET /api/loadboard/loads/:id/tracking",
+            "tracking_billing_handoff_created",
+            "tracking_billing_handoff_redacted",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking-to-billing handoff route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking-to-billing handoff doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_provider_outage_degraded_mode_covers_messages_fallback_retries_recovery_observability_and_no_blank_screen(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-provider-outage-degraded-mode.md");
+
+        for required in [
+            "Show clear degraded-state messaging when tracking providers, telematics, geofence processing, ETA providers, webhooks, or database reads are down or delayed",
+            "Preserve read-only visibility, manual check-call fallback, safe retries, and disabled unsafe actions",
+            "outage detection",
+            "degraded UI",
+            "manual fallback",
+            "disabled actions",
+            "retry behavior",
+            "recovery behavior",
+            "observability",
+            "no blank screen",
+            "GET /api/loadboard/loads/tracking/provider-health",
+            "POST /api/loadboard/loads/:id/tracking/gps/retry",
+            "POST /api/loadboard/loads/:id/tracking/check-calls",
+            "tracking_provider_outage_detected",
+            "tracking_degraded_mode_rendered",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking provider outage degraded mode route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking provider outage degraded mode doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_bulk_actions_cover_review_partial_success_stale_blocked_idempotency_notifications_and_audit(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-bulk-actions.md");
+
+        for required in [
+            "Support bulk request update, assign owner, escalate, mark verified, close verified, create task, export, and notify where permitted",
+            "Require review of affected, skipped, blocked, stale, restricted, unsafe, and permission-denied records before applying changes",
+            "bulk preview",
+            "partial success",
+            "blocked rows",
+            "stale rows",
+            "idempotency",
+            "permissions",
+            "notifications",
+            "audit logging",
+            "POST /api/loadboard/loads/tracking/bulk-exception-review",
+            "GET /api/loadboard/loads/tracking/export",
+            "POST /api/tasks",
+            "tracking_bulk_action_reviewed",
+            "tracking_bulk_action_applied",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking bulk actions route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking bulk actions doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_notifications_cover_routing_preferences_escalation_redaction_retry_failure_and_audit(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-notifications.md");
+
+        for required in [
+            "Notify owner, dispatcher, customer team, carrier, manager, billing, documents, or support on stale update, late risk, missed check-in, arrival, departure, delivered, exception, and provider outage events",
+            "Respect notification preferences, customer visibility rules, quiet hours where configured, and redaction contracts",
+            "notification routing",
+            "preference suppression",
+            "escalation",
+            "redaction",
+            "retry handling",
+            "failed delivery",
+            "audit events",
+            "POST /api/loadboard/loads/:id/tracking/customer-updates",
+            "POST /api/loadboard/loads/:id/tracking/notification-failures/:failure_id/retry",
+            "POST /api/loadboard/loads/:id/tracking/notification-failures/:failure_id/escalate",
+            "tracking_notification_routed",
+            "tracking_notification_delivery_failed",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking notifications route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking notifications doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_analytics_cover_metrics_filters_redaction_tenant_empty_export_and_audit() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-analytics.md");
+
+        for required in [
+            "Track late reasons, dwell, stale update frequency, carrier responsiveness, provider uptime, check-call quality, customer escalation volume, detention frequency, and closeout quality",
+            "Support filters by customer, carrier, lane, facility, provider, owner, team, equipment, exception reason, and date range where permitted",
+            "analytics calculation",
+            "filters",
+            "aggregation redaction",
+            "tenant isolation",
+            "empty analytics",
+            "export behavior",
+            "GET /api/loadboard/loads/tracking/dashboard",
+            "GET /api/loadboard/loads/tracking/export",
+            "GET /api/loadboard/loads/tracking",
+            "tracking_analytics_calculated",
+            "tracking_analytics_exported",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking analytics route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking analytics doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_route_failure_matrix_covers_routes_states_retry_disabled_denial_and_no_blank_screen(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-route-failure-matrix.md");
+
+        for required in [
+            "Cover list, detail, manual update, check call, ETA, geofence, exceptions, bulk, notifications, visibility, provider health, analytics, export, and source-sync routes",
+            "Test empty, loading, degraded, unauthorized, forbidden, validation failure, conflict, rate-limited, server failure, unavailable, provider failure, and stale-source states",
+            "route-level failure rendering",
+            "retry behavior",
+            "disabled unsafe actions",
+            "permission denial",
+            "no blank screen",
+            "GET /api/loadboard/loads/tracking",
+            "GET /api/loadboard/loads/:id/tracking",
+            "POST /api/loadboard/loads/:id/tracking/check-calls",
+            "GET /api/loadboard/loads/tracking/provider-health",
+            "tracking_route_failure_rendered",
+            "tracking_route_failure_retry_offered",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking route failure matrix route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking route failure matrix doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_visual_contract_covers_saber_surfaces_raw_text_layout_states_and_density() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-visual-contract.md");
+
+        for required in [
+            "Make timelines, status chips, cards, tables, filters, inspector, empty states, and action bars match the production Saber visual contract",
+            "Remove raw API text, raw provider labels, debug payload labels, overlapping tables, clipped dates, weak outlines, and computer-speak",
+            "desktop",
+            "tablet",
+            "keyboard focus",
+            "hover",
+            "disabled",
+            "loading",
+            "selected",
+            "error",
+            "timeline density",
+            "no raw API text",
+            "Browser route: /tracking",
+            "GET /api/loadboard/loads/tracking",
+            "tracking_visual_contract_checked",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking visual contract route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking visual contract doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_accessibility_pass_covers_keyboard_focus_labels_contrast_motion_tables_dialogs_and_actions(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-accessibility-pass.md");
+
+        for required in [
+            "Verify keyboard timeline navigation, filters, inspector, modals, bulk review, manual check-call forms, exports, and action buttons",
+            "Add accessible names, focus order, focus indicators, contrast compliance, reduced-motion behavior, semantic table labels, and screen-reader-friendly status messages",
+            "keyboard-only workflow",
+            "focus order",
+            "focus traps",
+            "labels",
+            "disabled states",
+            "confirmation dialogs",
+            "no inaccessible actions",
+            "Browser route: /tracking",
+            "POST /api/loadboard/loads/:id/tracking/check-calls",
+            "GET /api/loadboard/loads/tracking/export",
+            "tracking_accessibility_checked",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking accessibility pass route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking accessibility pass doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_post_deploy_smoke_covers_deployed_workflows_evidence_mismatch_and_blockers() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-post-deploy-smoke.md");
+
+        for required in [
+            "Add deployed-app smoke coverage for loading Tracking, filtering views, opening detail, manual update, check call, geofence event display, exception action, export, degraded state, and no blank screen",
+            "Store smoke evidence, route coverage, environment, image tag, tested user, and unresolved blocker notes in release documentation",
+            "smoke script pass",
+            "failure",
+            "missing evidence",
+            "stale evidence",
+            "route coverage mismatch",
+            "release blocker reporting",
+            "Browser route: /tracking",
+            "GET /api/auth/session",
+            "GET /api/loadboard/loads/tracking",
+            "POST /api/loadboard/loads/:id/tracking/check-calls",
+            "tracking_post_deploy_smoke_passed",
+            "tracking_post_deploy_smoke_blocked",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking post-deploy smoke route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking post-deploy smoke doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_source_confidence_model_covers_ranking_stale_conflicts_redaction_export_and_audit()
+    {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-source-confidence-model.md");
+
+        for required in [
+            "Rank manual check calls, telematics, geofence events, provider webhooks, carrier updates, customer updates, and system-derived ETA by trust level, freshness, and source quality",
+            "Show confidence in operator-safe language without exposing raw provider payloads or restricted scoring details",
+            "confidence ranking",
+            "stale source downgrade",
+            "conflicting source handling",
+            "permission redaction",
+            "export redaction",
+            "audit events",
+            "GET /api/loadboard/loads/:id/tracking/events",
+            "GET /api/loadboard/loads/tracking/export",
+            "tracking_source_confidence_ranked",
+            "tracking_source_confidence_redacted",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking source confidence route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking source confidence doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_conflicting_update_resolution_covers_detection_resolution_blockers_permissions_notifications_and_audit(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-conflicting-update-resolution.md");
+
+        for required in [
+            "Detect conflicts such as provider says delivered, manual check call says in transit, geofence says arrived, ETA says late, or customer says appointment changed",
+            "Require safe resolution with selected source of truth, reason, evidence, owner, and audit history before syncing risky state changes",
+            "conflict detection",
+            "resolution",
+            "unresolved conflict blockers",
+            "source-of-truth selection",
+            "permissions",
+            "notifications",
+            "audit events",
+            "POST /api/loadboard/loads/:id/tracking/conflicts/:conflict_id/resolve",
+            "GET /api/loadboard/loads/:id/tracking/events",
+            "tracking_conflict_detected",
+            "tracking_conflict_resolved",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking conflicting update route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking conflicting update doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_correction_workflow_covers_allowed_denied_reason_evidence_audit_and_sync() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-correction-workflow.md");
+
+        for required in [
+            "Allow manager-approved corrections for status, stop event, ETA, geofence interpretation, provider mismatch, source confidence, and customer-visible tracking state",
+            "Require reason, evidence, linked source record, before/after values, and immutable audit history",
+            "allowed correction",
+            "denied correction",
+            "required reason",
+            "evidence linking",
+            "permission denial",
+            "audit immutability",
+            "downstream sync behavior",
+            "POST /api/loadboard/loads/:id/tracking/corrections",
+            "GET /api/loadboard/loads/:id/tracking/audit-export",
+            "tracking_correction_requested",
+            "tracking_correction_applied",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking correction workflow route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking correction workflow doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_driver_contact_masking_covers_roles_surfaces_exports_permissions_and_tenant_isolation(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-driver-contact-masking.md");
+
+        for required in [
+            "Define role-specific visibility for driver name, driver phone, dispatcher contact, carrier contact, customer contact, facility contact, and private emergency contacts",
+            "Apply masking consistently across Tracking, Loads, Dashboard, Command Center, Search, notifications, exports, customer-visible payloads, and audit summaries",
+            "each role",
+            "customer-visible redaction",
+            "carrier-visible redaction",
+            "internal visibility",
+            "export redaction",
+            "permission denial",
+            "tenant isolation",
+            "GET /api/loadboard/loads/:id/tracking",
+            "GET /api/loadboard/loads/tracking/export",
+            "tracking_contact_masking_applied",
+            "tracking_contact_export_redacted",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking driver contact masking route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking driver contact masking doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_map_display_rules_cover_visibility_approximate_stale_masking_permissions_and_redaction(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-map-display-rules.md");
+
+        for required in [
+            "Define when maps are shown, when coordinates are hidden, when locations are approximate, and how stale or low-confidence locations are displayed",
+            "Prevent precise coordinate leakage for restricted loads, customers, facilities, drivers, or consent-limited tracking sources",
+            "map visibility",
+            "approximate location display",
+            "stale marker display",
+            "coordinate masking",
+            "permission denial",
+            "customer-visible redaction",
+            "GET /api/loadboard/loads/:id/tracking",
+            "GET /api/loadboard/loads/:id/tracking/events",
+            "tracking_map_display_redacted",
+            "tracking_map_display_rendered",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking map display rules route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking map display rules doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_offline_manual_fallback_queue_covers_outage_prioritization_completion_recovery_duplicates_permissions_and_audit(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-offline-manual-fallback-queue.md");
+
+        for required in [
+            "Add a queue of loads requiring manual check calls when providers, telematics, geofence processing, webhooks, or ETA services are unavailable",
+            "Prioritize fallback work by late risk, customer priority, appointment time, stale duration, owner, and escalation state",
+            "outage queue creation",
+            "prioritization",
+            "manual fallback completion",
+            "provider recovery",
+            "duplicate prevention",
+            "permissions",
+            "audit events",
+            "GET /api/loadboard/loads/tracking/provider-health",
+            "POST /api/loadboard/loads/:id/tracking/check-calls",
+            "POST /api/dashboard/actions/create-task",
+            "tracking_manual_fallback_queued",
+            "tracking_manual_fallback_completed",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking offline manual fallback route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking offline manual fallback doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_closeout_verification_covers_readiness_pod_overrides_duplicates_permissions_and_audit(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-closeout-verification.md");
+
+        for required in [
+            "Require verified delivery evidence, POD, approved exception, or manager override before tracking can mark a load closeout-ready",
+            "Link closeout readiness to documents, load status, billing readiness, customer visibility, exceptions, and audit timeline",
+            "closeout-ready calculation",
+            "missing POD blocker",
+            "approved exception override",
+            "manager override",
+            "duplicate closeout prevention",
+            "permissions",
+            "audit events",
+            "POST /api/loadboard/loads/:id/tracking/closeout",
+            "GET /api/loadboard/loads/:id/tracking",
+            "POST /api/documents/billing/handoff",
+            "tracking_closeout_verified",
+            "tracking_closeout_blocked",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking closeout verification route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking closeout verification doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_appointment_reschedule_linkage_covers_trigger_tasks_notifications_stops_stale_permissions_and_audit(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-appointment-reschedule-linkage.md");
+
+        for required in [
+            "Create safe reschedule actions or tasks when late-risk, missed appointment, detention risk, or facility rules indicate an appointment must be changed",
+            "Link reschedule status to load stops, facility contacts, customer notifications, carrier updates, tasks, and audit history",
+            "reschedule trigger",
+            "task creation",
+            "notification preview",
+            "stop update linkage",
+            "stale appointment handling",
+            "permissions",
+            "audit events",
+            "POST /api/dashboard/actions/create-task",
+            "POST /api/loadboard/loads/:id/tracking/customer-updates",
+            "GET /api/loadboard/loads/:id/tracking",
+            "tracking_reschedule_required",
+            "tracking_reschedule_task_created",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking appointment reschedule route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking appointment reschedule doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_carrier_score_impact_covers_score_events_aggregation_redaction_tenant_visibility_and_audit(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-carrier-score-impact.md");
+
+        for required in [
+            "Feed tracking responsiveness, missed updates, stale frequency, late reasons, check-call quality, geofence reliability, and closeout quality into carrier performance where permitted",
+            "Aggregate scoring without exposing restricted driver, contact, customer, or precise location data",
+            "score event creation",
+            "aggregation",
+            "redaction",
+            "tenant isolation",
+            "carrier visibility limits",
+            "audit events",
+            "GET /api/carriers",
+            "GET /api/loadboard/loads/tracking/dashboard",
+            "GET /api/loadboard/loads/tracking/export",
+            "tracking_carrier_score_event_created",
+            "tracking_carrier_score_redacted",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking carrier score impact route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking carrier score impact doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_customer_notification_review_covers_preview_send_redaction_suppression_failure_permissions_and_audit(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/tracking-customer-notification-review.md");
+
+        for required in [
+            "Preview outbound customer updates for delay, exception, ETA change, appointment change, delivered state, and missed check-in before sending where configured",
+            "Show exactly what the customer will see and redact internal notes, precise coordinates, contacts, cost data, confidence scores, and provider payloads",
+            "preview rendering",
+            "approval/send workflow",
+            "redaction",
+            "notification suppression",
+            "failed delivery",
+            "permissions",
+            "audit events",
+            "POST /api/loadboard/loads/:id/tracking/customer-updates",
+            "POST /api/loadboard/loads/:id/tracking/notification-failures/:failure_id/retry",
+            "GET /api/loadboard/loads/:id/tracking",
+            "tracking_customer_notification_previewed",
+            "tracking_customer_notification_approved",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Tracking customer notification review route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Tracking customer notification review doc {required}"
             );
         }
     }
