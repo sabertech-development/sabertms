@@ -421,6 +421,7 @@ fn ShellRoutes() -> impl IntoView {
                                 <Route path="/load-boards/:post_id" view=load_boards::LoadBoardDetailPage/>
                                 <Route path="/tracking" view=tracking::TrackingPage/>
                                 <Route path="/ltl-orders" view=ltl_orders::LtlOrdersPage/>
+                                <Route path="/ltl-orders/:order_id" view=ltl_orders::LtlOrderDetailPage/>
                                 <Route path="/ltl-orders/new" view=ltl_orders::LtlOrderIntakePage/>
                                 <Route path="/edi" view=edi::EdiPage/>
                                 <Route path="/customers" view=customers::CustomersPage/>

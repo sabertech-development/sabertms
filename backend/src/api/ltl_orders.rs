@@ -31,6 +31,12 @@ const LTL_ORDERS_APPOINTMENTS: &str = "ltl.orders.appointments";
 const LTL_ORDERS_DOCUMENTS: &str = "ltl.orders.documents";
 const LTL_ORDERS_TRACKING: &str = "ltl.orders.tracking";
 const LTL_ORDERS_BILLING: &str = "ltl.orders.billing";
+const LTL_ORDERS_CLAIMS: &str = "ltl.orders.claims";
+const LTL_ORDERS_EXCEPTIONS: &str = "ltl.orders.exceptions";
+const LTL_ORDERS_CUSTOMER_VISIBILITY: &str = "ltl.orders.customer_visibility";
+const LTL_ORDERS_NOTIFICATIONS: &str = "ltl.orders.notifications";
+const LTL_ORDERS_IMPORT: &str = "ltl.orders.import";
+const LTL_ORDERS_EXPORT: &str = "ltl.orders.export";
 const LTL_ORDERS_AUDIT: &str = "ltl.orders.audit";
 const LTL_ORDERS_ADMIN: &str = "ltl.orders.admin";
 const SEARCH_ADMIN: &str = "search.admin";
@@ -43,7 +49,10 @@ const LTL_IDEMPOTENCY_TTL_HOURS: i32 = 24;
 pub fn ltl_order_routes() -> Router<AppState> {
     Router::new()
         .route("/orders", get(list_ltl_orders).post(create_ltl_order))
-        .route("/orders/:order_id", patch(update_ltl_order))
+        .route(
+            "/orders/:order_id",
+            get(get_ltl_order_detail).patch(update_ltl_order),
+        )
         .route("/orders/:order_id/replay-runs", post(create_ltl_replay_run))
         .route(
             "/orders/:order_id/lifecycle-transitions",
@@ -412,6 +421,75 @@ struct LtlOrderUpdateResponse {
     changed_fields: Vec<String>,
     audit_state: &'static str,
     route: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlOrderDetailResponse {
+    order: LtlOrderDetailOrder,
+    sections: LtlOrderDetailSections,
+    states: LtlOrderDetailStates,
+    route: &'static str,
+}
+
+#[derive(Debug, Serialize, FromRow)]
+struct LtlOrderDetailOrder {
+    id: Uuid,
+    order_number: String,
+    load_number: Option<String>,
+    customer_name: String,
+    shipper_name: String,
+    consignee_name: String,
+    carrier_name: Option<String>,
+    pro_number: Option<String>,
+    bol_number: Option<String>,
+    po_number: Option<String>,
+    origin_name: String,
+    origin_city: Option<String>,
+    origin_state: Option<String>,
+    destination_name: String,
+    destination_city: Option<String>,
+    destination_state: Option<String>,
+    pickup_at: Option<DateTime<Utc>>,
+    delivery_eta_at: Option<DateTime<Utc>>,
+    status: String,
+    billing_state: String,
+    total_pieces: i32,
+    total_weight_lbs: String,
+    total_pallets: i32,
+    freight_summary: Option<String>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlOrderDetailSections {
+    shipper: LtlDetailSectionState,
+    consignee: LtlDetailSectionState,
+    carrier: LtlDetailSectionState,
+    references: LtlDetailSectionState,
+    pallets: LtlDetailSectionState,
+    freight_class: LtlDetailSectionState,
+    tracking: LtlDetailSectionState,
+    documents: LtlDetailSectionState,
+    billing: LtlDetailSectionState,
+    claims: LtlDetailSectionState,
+    exceptions: LtlDetailSectionState,
+    audit: LtlDetailSectionState,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlDetailSectionState {
+    state: &'static str,
+    message: String,
+    route: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlOrderDetailStates {
+    restricted: bool,
+    archived: bool,
+    deleted_source_record: bool,
+    provider_gaps: Vec<String>,
+    permission_state: &'static str,
 }
 
 #[derive(Debug, Clone, FromRow, Serialize)]
@@ -947,6 +1025,48 @@ async fn create_ltl_order(
     }
 
     (StatusCode::CREATED, Json(response_body)).into_response()
+}
+
+async fn get_ltl_order_detail(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if !can_view_ltl_orders(&user) {
+        return api_error(StatusCode::FORBIDDEN, "ltl_order_detail_not_permitted");
+    }
+
+    let Some(company_name) = normalized_company_name(&user) else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let order = match fetch_ltl_order_detail_order(db, &company_name, order_id).await {
+        Ok(Some(order)) => order,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "ltl_order_detail_not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "ltl_order_detail_query_failed",
+            )
+        }
+    };
+
+    Json(LtlOrderDetailResponse {
+        sections: ltl_order_detail_sections(&order),
+        states: ltl_order_detail_states(&order),
+        order,
+        route: "GET /api/ltl/orders/:order_id",
+    })
+    .into_response()
 }
 
 async fn update_ltl_order(
@@ -4349,6 +4469,156 @@ async fn fetch_ltl_order_rows(
         .await
 }
 
+async fn fetch_ltl_order_detail_order(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    order_id: Uuid,
+) -> Result<Option<LtlOrderDetailOrder>, sqlx::Error> {
+    sqlx::query_as::<_, LtlOrderDetailOrder>(
+        r#"
+        select id, order_number, load_number,
+            customer_name, shipper_name, consignee_name,
+            carrier_name, pro_number, bol_number, po_number,
+            origin_name, origin_city, origin_state,
+            destination_name, destination_city, destination_state,
+            pickup_at, delivery_eta_at, status, billing_state,
+            total_pieces, total_weight_lbs::text as total_weight_lbs, total_pallets,
+            freight_summary, updated_at
+        from ltl_orders
+        where company_name = $1 and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .fetch_optional(db)
+    .await
+}
+
+fn ltl_order_detail_sections(order: &LtlOrderDetailOrder) -> LtlOrderDetailSections {
+    let order_id = order.id;
+    LtlOrderDetailSections {
+        shipper: LtlDetailSectionState::ready(format!("Shipper: {}", order.shipper_name), None),
+        consignee: LtlDetailSectionState::ready(
+            format!("Consignee: {}", order.consignee_name),
+            None,
+        ),
+        carrier: match order.carrier_name.as_deref() {
+            Some(carrier) if !carrier.trim().is_empty() => {
+                LtlDetailSectionState::ready(format!("Carrier: {carrier}"), None)
+            }
+            _ => LtlDetailSectionState::gap(
+                "Carrier has not been selected yet.",
+                Some("/api/ltl/orders/:order_id/carrier-selection"),
+                order_id,
+            ),
+        },
+        references: LtlDetailSectionState::ready(
+            format!(
+                "PRO {}, BOL {}, PO {}",
+                order.pro_number.as_deref().unwrap_or("not assigned"),
+                order.bol_number.as_deref().unwrap_or("not assigned"),
+                order.po_number.as_deref().unwrap_or("not assigned")
+            ),
+            None,
+        ),
+        pallets: LtlDetailSectionState::ready(
+            format!(
+                "{} pallets, {} pieces",
+                order.total_pallets, order.total_pieces
+            ),
+            None,
+        ),
+        freight_class: LtlDetailSectionState::ready(
+            order
+                .freight_summary
+                .clone()
+                .unwrap_or_else(|| "Freight class summary unavailable.".to_string()),
+            None,
+        ),
+        tracking: LtlDetailSectionState::ready(
+            "Tracking history hydrates from the tracking events route.",
+            Some(format!("/api/ltl/orders/{order_id}/tracking-events")),
+        ),
+        documents: LtlDetailSectionState::ready(
+            "Documents hydrate from the order documents route.",
+            Some(format!("/api/ltl/orders/{order_id}/documents")),
+        ),
+        billing: LtlDetailSectionState::ready(
+            format!("Billing state: {}", order.billing_state),
+            Some(format!("/api/ltl/orders/{order_id}/billing-readiness")),
+        ),
+        claims: LtlDetailSectionState::ready(
+            "Claims hydrate from the claims route when enabled.",
+            Some(format!("/api/ltl/orders/{order_id}/claims")),
+        ),
+        exceptions: LtlDetailSectionState::ready(
+            "Exceptions hydrate from the exceptions route.",
+            Some(format!("/api/ltl/orders/{order_id}/exceptions")),
+        ),
+        audit: LtlDetailSectionState::ready(
+            "Audit history hydrates from the audit route.",
+            Some(format!("/api/ltl/orders/{order_id}/audit")),
+        ),
+    }
+}
+
+impl LtlDetailSectionState {
+    fn ready(message: impl Into<String>, route: Option<String>) -> Self {
+        Self {
+            state: "ready",
+            message: message.into(),
+            route,
+        }
+    }
+
+    fn gap(message: impl Into<String>, route_template: Option<&str>, order_id: Uuid) -> Self {
+        Self {
+            state: "provider_gap",
+            message: message.into(),
+            route: route_template.map(|route| route.replace(":order_id", &order_id.to_string())),
+        }
+    }
+}
+
+fn ltl_order_detail_states(order: &LtlOrderDetailOrder) -> LtlOrderDetailStates {
+    let archived = matches!(
+        order.status.trim().to_ascii_lowercase().as_str(),
+        "closed" | "canceled" | "cancelled" | "archived"
+    );
+    let provider_gaps = [
+        order
+            .carrier_name
+            .as_ref()
+            .filter(|value| !value.trim().is_empty())
+            .is_none()
+            .then_some("carrier_missing"),
+        order
+            .pro_number
+            .as_ref()
+            .filter(|value| !value.trim().is_empty())
+            .is_none()
+            .then_some("pro_missing"),
+        order
+            .bol_number
+            .as_ref()
+            .filter(|value| !value.trim().is_empty())
+            .is_none()
+            .then_some("bol_missing"),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::to_string)
+    .collect();
+
+    LtlOrderDetailStates {
+        restricted: false,
+        archived,
+        deleted_source_record: false,
+        provider_gaps,
+        permission_state: "allowed",
+    }
+}
+
 fn normalize_ltl_order_list_query(query: LtlOrderListQuery) -> NormalizedLtlOrderListQuery {
     let (sort, order_by) = ltl_order_sort_sql(query.sort.as_deref());
     let limit = query.limit.unwrap_or(50).clamp(1, 100);
@@ -5408,6 +5678,2297 @@ fn normalized_company_name(user: &AuthUser) -> Option<String> {
         .map(str::to_string)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlWorkflowContract {
+    route_scope: &'static str,
+    routes: &'static [&'static str],
+    states: &'static [&'static str],
+    evidence_fields: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlLinkedWorkflowContract {
+    route_scope: &'static str,
+    routes: &'static [&'static str],
+    linked_context: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlCarrierServiceSelectionContract {
+    service_options: &'static [&'static str],
+    eligibility_blockers: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlFreightClassificationContract {
+    fields: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlAccessorialWorkflowContract {
+    codes: &'static [&'static str],
+    states: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlReferenceGovernanceContract {
+    required_reference_types: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlTrackingSyncContract {
+    routes: &'static [&'static str],
+    synced_fields: &'static [&'static str],
+    sync_states: &'static [&'static str],
+    evidence_sources: &'static [&'static str],
+    stable_errors: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlDocumentGenerationContract {
+    routes: &'static [&'static str],
+    document_types: &'static [&'static str],
+    source_data: &'static [&'static str],
+    lifecycle: &'static [&'static str],
+    redacted_fields: &'static [&'static str],
+    stable_errors: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlBillingReadinessContract {
+    routes: &'static [&'static str],
+    comparisons: &'static [&'static str],
+    blockers: &'static [&'static str],
+    states: &'static [&'static str],
+    redacted_fields: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlClaimsOsdContract {
+    routes: &'static [&'static str],
+    claim_types: &'static [&'static str],
+    linked_context: &'static [&'static str],
+    statuses: &'static [&'static str],
+    stable_errors: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlExceptionWorkflowContract {
+    routes: &'static [&'static str],
+    exception_types: &'static [&'static str],
+    fields: &'static [&'static str],
+    lifecycle: &'static [&'static str],
+    customer_visible_fields: &'static [&'static str],
+    stable_errors: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlCustomerVisibilityPolicyContract {
+    route: &'static str,
+    allowlisted_fields: &'static [&'static str],
+    denied_fields: &'static [&'static str],
+    consumers: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlNotificationRoutingContract {
+    routes: &'static [&'static str],
+    events: &'static [&'static str],
+    recipients: &'static [&'static str],
+    controls: &'static [&'static str],
+    failure_states: &'static [&'static str],
+    redacted_fields: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlBulkActionsContract {
+    routes: &'static [&'static str],
+    actions: &'static [&'static str],
+    review_states: &'static [&'static str],
+    requirements: &'static [&'static str],
+    stable_errors: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlImportReplayContract {
+    routes: &'static [&'static str],
+    import_sources: &'static [&'static str],
+    replay_targets: &'static [&'static str],
+    rejection_states: &'static [&'static str],
+    evidence_fields: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlRouteFailureMatrixContract {
+    route_families: &'static [&'static str],
+    failure_states: &'static [&'static str],
+    ui_requirements: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlVisualContract {
+    surfaces: &'static [&'static str],
+    states: &'static [&'static str],
+    banned_patterns: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlExportControlsContract {
+    routes: &'static [&'static str],
+    formats: &'static [&'static str],
+    metadata_fields: &'static [&'static str],
+    redacted_fields: &'static [&'static str],
+    stable_errors: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlAccessibilityContract {
+    surfaces: &'static [&'static str],
+    checks: &'static [&'static str],
+    failure_modes: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlPostDeploySmokeContract {
+    routes: &'static [&'static str],
+    workflows: &'static [&'static str],
+    evidence_fields: &'static [&'static str],
+    blocker_states: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlRateQuoteAuditTrailContract {
+    routes: &'static [&'static str],
+    preserved_fields: &'static [&'static str],
+    permitted_surfaces: &'static [&'static str],
+    stable_errors: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlQuoteInvoiceVarianceContract {
+    routes: &'static [&'static str],
+    tolerance_keys: &'static [&'static str],
+    outcomes: &'static [&'static str],
+    redacted_fields: &'static [&'static str],
+    stable_errors: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlDimensionalWeightExplanationContract {
+    routes: &'static [&'static str],
+    inputs: &'static [&'static str],
+    outputs: &'static [&'static str],
+    redacted_fields: &'static [&'static str],
+    stable_errors: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlTerminalEventModelContract {
+    routes: &'static [&'static str],
+    event_types: &'static [&'static str],
+    linked_surfaces: &'static [&'static str],
+    stable_errors: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlAppointmentDeliveryRulesContract {
+    routes: &'static [&'static str],
+    states: &'static [&'static str],
+    linked_surfaces: &'static [&'static str],
+    stable_errors: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlConsigneeContactGovernanceContract {
+    routes: &'static [&'static str],
+    actions: &'static [&'static str],
+    surfaces: &'static [&'static str],
+    redacted_fields: &'static [&'static str],
+    stable_errors: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlMultiPieceShipmentContract {
+    routes: &'static [&'static str],
+    piece_fields: &'static [&'static str],
+    piece_states: &'static [&'static str],
+    stable_errors: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlReweighReclassDisputePacketContract {
+    routes: &'static [&'static str],
+    required_evidence: &'static [&'static str],
+    linked_workflows: &'static [&'static str],
+    redacted_fields: &'static [&'static str],
+    stable_errors: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlPickupConfirmationIdempotencyContract {
+    routes: &'static [&'static str],
+    duplicate_sources: &'static [&'static str],
+    suppressed_outputs: &'static [&'static str],
+    evidence_fields: &'static [&'static str],
+    stable_errors: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlDataQualityDashboardContract {
+    routes: &'static [&'static str],
+    issues: &'static [&'static str],
+    remediation_actions: &'static [&'static str],
+    controls: &'static [&'static str],
+    stable_errors: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlCustomerTariffProfileRulesContract {
+    routes: &'static [&'static str],
+    rule_fields: &'static [&'static str],
+    enforcement_surfaces: &'static [&'static str],
+    stable_errors: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlCloseoutChecklistContract {
+    routes: &'static [&'static str],
+    required_evidence: &'static [&'static str],
+    blocker_states: &'static [&'static str],
+    override_fields: &'static [&'static str],
+    stable_errors: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LtlFinalProductionAcceptanceGateContract {
+    routes: &'static [&'static str],
+    required_evidence: &'static [&'static str],
+    blocker_states: &'static [&'static str],
+    report_fields: &'static [&'static str],
+    stable_errors: &'static [&'static str],
+}
+
+fn ltl_quote_workflow_contract() -> LtlWorkflowContract {
+    LtlWorkflowContract {
+        route_scope: "ltl_quote_workflow",
+        routes: &[
+            "POST /api/ltl/orders/:order_id/quotes/request",
+            "GET /api/ltl/orders/:order_id/quotes/compare",
+            "POST /api/ltl/orders/:order_id/quotes/:quote_id/select",
+            "POST /api/ltl/orders/:order_id/quotes/:quote_id/expire",
+            "POST /api/ltl/orders/:order_id/quotes/:quote_id/reject",
+            "POST /api/ltl/orders/:order_id/quotes/:quote_id/requote",
+            "POST /api/ltl/orders/quotes/:quote_id/convert",
+        ],
+        states: &[
+            "requested",
+            "compared",
+            "selected",
+            "expired",
+            "rejected",
+            "requote",
+            "converted",
+        ],
+        evidence_fields: &[
+            "carrier",
+            "service_level",
+            "transit_estimate",
+            "accessorials",
+            "quote_expiration",
+            "customer_rules",
+            "rate_visibility",
+            "audit_evidence",
+        ],
+    }
+}
+
+fn ltl_quote_workflow_permission(action: &str) -> &'static str {
+    match action {
+        "request" | "compare" | "select" | "expire" | "reject" | "requote" => LTL_ORDERS_RATE,
+        "convert" => LTL_ORDERS_CREATE,
+        _ => LTL_ORDERS_ADMIN,
+    }
+}
+
+fn ltl_quote_workflow_audit_event(action: &str) -> &'static str {
+    match action {
+        "request" => "ltl_quote_requested",
+        "compare" => "ltl_quote_compared",
+        "select" => "ltl_quote_selected",
+        "expire" => "ltl_quote_expired",
+        "reject" => "ltl_quote_rejected",
+        "requote" => "ltl_quote_requote_requested",
+        "convert" => "ltl_quote_converted_to_order",
+        _ => "ltl_quote_workflow_reviewed",
+    }
+}
+
+fn ltl_pickup_workflow_contract() -> LtlLinkedWorkflowContract {
+    LtlLinkedWorkflowContract {
+        route_scope: "ltl_pickup_workflow",
+        routes: &[
+            "POST /api/ltl/orders/:order_id/pickup/request",
+            "POST /api/ltl/orders/:order_id/pickup/confirm",
+            "POST /api/ltl/orders/:order_id/pickup/dock-ready",
+            "POST /api/ltl/orders/:order_id/pickup/missed",
+            "POST /api/ltl/orders/:order_id/pickup/reschedule",
+            "GET /api/ltl/orders/:order_id/pickup/documents",
+            "POST /api/ltl/orders/:order_id/pickup/exceptions",
+        ],
+        linked_context: &[
+            "shipper",
+            "facility_rules",
+            "carrier",
+            "documents",
+            "tracking",
+            "notifications",
+            "audit_history",
+        ],
+    }
+}
+
+fn ltl_pickup_workflow_permission(action: &str) -> &'static str {
+    match action {
+        "request" | "confirm" | "dock_ready" | "missed" | "reschedule" => LTL_ORDERS_APPOINTMENTS,
+        "documents" => LTL_ORDERS_DOCUMENTS,
+        "exceptions" => LTL_ORDERS_TRACKING,
+        _ => LTL_ORDERS_ADMIN,
+    }
+}
+
+fn ltl_pickup_workflow_audit_event(action: &str) -> &'static str {
+    match action {
+        "request" => "ltl_pickup_requested",
+        "confirm" => "ltl_pickup_confirmed",
+        "dock_ready" => "ltl_pickup_dock_ready_recorded",
+        "missed" => "ltl_pickup_missed_recorded",
+        "reschedule" => "ltl_pickup_rescheduled",
+        "documents" => "ltl_pickup_documents_linked",
+        "exceptions" => "ltl_pickup_exception_recorded",
+        _ => "ltl_pickup_workflow_reviewed",
+    }
+}
+
+fn ltl_carrier_service_selection_contract() -> LtlCarrierServiceSelectionContract {
+    LtlCarrierServiceSelectionContract {
+        service_options: &[
+            "guaranteed_service",
+            "liftgate",
+            "inside_delivery",
+            "residential",
+            "limited_access",
+            "appointment",
+        ],
+        eligibility_blockers: &[
+            "customer",
+            "commodity",
+            "lane",
+            "equipment",
+            "compliance",
+            "facility",
+        ],
+    }
+}
+
+fn ltl_carrier_service_selection_decision(
+    eligible: bool,
+    _reason: &str,
+) -> Result<&'static str, &'static str> {
+    if eligible {
+        Ok("ltl_carrier_service_selected")
+    } else {
+        Err("ltl_carrier_service_selection_denied")
+    }
+}
+
+fn ltl_freight_classification_contract() -> LtlFreightClassificationContract {
+    LtlFreightClassificationContract {
+        fields: &[
+            "NMFC",
+            "freight_class",
+            "density",
+            "dimensions",
+            "weight",
+            "pallet_count",
+            "stackable_state",
+            "hazmat",
+            "temperature",
+            "fragile",
+            "high_value",
+            "special_handling",
+        ],
+    }
+}
+
+fn ltl_density_lbs_per_cubic_foot(
+    weight_lbs: f64,
+    length_in: f64,
+    width_in: f64,
+    height_in: f64,
+) -> Option<f64> {
+    if weight_lbs <= 0.0 || length_in <= 0.0 || width_in <= 0.0 || height_in <= 0.0 {
+        return None;
+    }
+    let cubic_feet = (length_in * width_in * height_in) / 1728.0;
+    Some(((weight_lbs / cubic_feet) * 10.0).round() / 10.0)
+}
+
+fn ltl_freight_classification_validate(
+    nmfc: &str,
+    freight_class: f64,
+) -> Result<&'static str, &'static str> {
+    if nmfc.trim().is_empty() {
+        return Err("ltl_freight_nmfc_required");
+    }
+    if !(50.0..=500.0).contains(&freight_class) {
+        return Err("ltl_freight_class_invalid");
+    }
+    Ok("ltl_freight_classification_valid")
+}
+
+fn ltl_accessorial_workflow_contract() -> LtlAccessorialWorkflowContract {
+    LtlAccessorialWorkflowContract {
+        codes: &[
+            "liftgate",
+            "residential",
+            "inside_pickup",
+            "inside_delivery",
+            "limited_access",
+            "appointment",
+            "sort_seg",
+            "detention",
+            "reweigh",
+            "reclass",
+            "redelivery",
+            "storage",
+            "notification",
+        ],
+        states: &[
+            "requested",
+            "approved",
+            "rejected",
+            "disputed",
+            "billed",
+            "customer_visible",
+        ],
+    }
+}
+
+fn ltl_accessorial_transition(current: &str, next: &str) -> Result<&'static str, &'static str> {
+    if matches!(current, "billed") && next != "customer_visible" {
+        return Err("ltl_accessorial_terminal_state");
+    }
+    match next {
+        "requested" => Ok("requested"),
+        "approved" => Ok("approved"),
+        "rejected" => Ok("rejected"),
+        "disputed" => Ok("disputed"),
+        "billed" => Ok("billed"),
+        "customer_visible" => Ok("customer_visible"),
+        _ => Err("ltl_accessorial_state_invalid"),
+    }
+}
+
+fn ltl_reference_governance_contract() -> LtlReferenceGovernanceContract {
+    LtlReferenceGovernanceContract {
+        required_reference_types: &[
+            "PRO", "BOL", "PO", "pickup", "delivery", "quote", "invoice", "customer", "carrier",
+            "external",
+        ],
+    }
+}
+
+fn ltl_reference_governance_validate(
+    references: &[&str],
+    required_types: &[&str],
+) -> Result<&'static str, &'static str> {
+    let mut seen = std::collections::BTreeSet::new();
+    for reference in references {
+        let normalized = reference.trim().to_ascii_lowercase();
+        if !seen.insert(normalized) {
+            return Err("ltl_reference_duplicate");
+        }
+    }
+
+    for required in required_types {
+        let required_prefix = format!("{}:", required.trim().to_ascii_lowercase());
+        if !references.iter().any(|reference| {
+            reference
+                .trim()
+                .to_ascii_lowercase()
+                .starts_with(&required_prefix)
+        }) {
+            return Err("ltl_reference_required");
+        }
+    }
+    Ok("ltl_reference_governance_valid")
+}
+
+fn ltl_tracking_sync_contract() -> LtlTrackingSyncContract {
+    LtlTrackingSyncContract {
+        routes: &[
+            "GET /api/ltl/orders/:order_id/tracking-events",
+            "POST /api/ltl/orders/:order_id/tracking-events",
+            "POST /api/ltl/orders/:order_id/tracking-sync",
+            "GET /api/ltl/orders/:order_id/terminal-history",
+        ],
+        synced_fields: &[
+            "carrier_tracking",
+            "pro_events",
+            "pickup_eta",
+            "delivery_eta",
+            "terminal_events",
+            "stale_events",
+            "delivered_unverified",
+            "exceptions",
+        ],
+        sync_states: &[
+            "synced",
+            "stale_event",
+            "duplicate_event",
+            "delivered_unverified",
+            "provider_gap",
+        ],
+        evidence_sources: &["carrier", "PRO", "provider", "manual", "terminal", "audit"],
+        stable_errors: &[
+            "ltl_tracking_event_not_permitted",
+            "ltl_tracking_event_idempotency_conflict",
+            "ltl_tracking_sync_duplicate",
+            "ltl_tracking_provider_gap",
+            "ltl_tracking_cross_company_forbidden",
+            "ltl_tracking_event_audit_failed",
+        ],
+    }
+}
+
+fn ltl_tracking_sync_decision(
+    event_type: &str,
+    provider_event_id: Option<&str>,
+    seen_provider_event_ids: &[&str],
+    has_pod: bool,
+    stale: bool,
+    provider_gap: bool,
+) -> Result<&'static str, &'static str> {
+    if provider_gap {
+        return Err("ltl_tracking_provider_gap");
+    }
+    if let Some(provider_event_id) = provider_event_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        if seen_provider_event_ids
+            .iter()
+            .any(|seen| seen.trim() == provider_event_id)
+        {
+            return Err("ltl_tracking_sync_duplicate");
+        }
+    }
+    if event_type == "delivered" && !has_pod {
+        return Ok("delivered_unverified");
+    }
+    if stale {
+        return Ok("stale_event");
+    }
+    Ok("synced")
+}
+
+fn ltl_document_generation_contract() -> LtlDocumentGenerationContract {
+    LtlDocumentGenerationContract {
+        routes: &[
+            "GET /api/ltl/orders/:order_id/documents",
+            "POST /api/ltl/orders/:order_id/documents",
+            "POST /api/ltl/orders/:order_id/documents/generate",
+            "GET /api/ltl/orders/:order_id/documents/:document_id/export",
+            "GET /api/ltl/orders/:order_id/labels",
+            "POST /api/ltl/orders/:order_id/labels",
+        ],
+        document_types: &[
+            "bol",
+            "shipping_label",
+            "rate_confirmation",
+            "pod",
+            "invoice_packet",
+            "claim_packet",
+            "pickup_document",
+        ],
+        source_data: &[
+            "order",
+            "shipper",
+            "consignee",
+            "carrier",
+            "classification",
+            "accessorials",
+            "audit_references",
+        ],
+        lifecycle: &["generate", "preview", "store", "export", "link"],
+        redacted_fields: &[
+            "document_contents",
+            "unsafe_scan_payload",
+            "private_notes",
+            "provider_payload",
+            "margin",
+        ],
+        stable_errors: &[
+            "ltl_document_not_permitted",
+            "ltl_document_type_invalid",
+            "ltl_document_missing_data",
+            "ltl_document_export_not_permitted",
+            "ltl_document_audit_failed",
+        ],
+    }
+}
+
+fn ltl_document_generation_decision(
+    document_type: &str,
+    has_required_data: bool,
+    permissions: &[&str],
+) -> Result<&'static str, &'static str> {
+    let contract = ltl_document_generation_contract();
+    if !permissions
+        .iter()
+        .any(|permission| matches!(*permission, LTL_ORDERS_DOCUMENTS | LTL_ORDERS_ADMIN))
+    {
+        return Err("ltl_document_not_permitted");
+    }
+    if !contract
+        .document_types
+        .iter()
+        .any(|candidate| candidate == &document_type.trim())
+    {
+        return Err("ltl_document_type_invalid");
+    }
+    if !has_required_data {
+        return Err("ltl_document_missing_data");
+    }
+    Ok("generated")
+}
+
+fn ltl_billing_readiness_contract() -> LtlBillingReadinessContract {
+    LtlBillingReadinessContract {
+        routes: &[
+            "GET /api/ltl/orders/:order_id/billing-readiness",
+            "POST /api/ltl/orders/:order_id/billing-handoff",
+        ],
+        comparisons: &[
+            "quote_vs_actual",
+            "accessorial_approval",
+            "reweigh",
+            "reclass",
+            "dispute_state",
+            "invoice_hold",
+            "margin_visibility",
+            "customer_billing_state",
+            "carrier_pay_state",
+        ],
+        blockers: &[
+            "missing POD",
+            "missing carrier invoice",
+            "missing selected quote or rate",
+            "unapproved accessorial",
+            "unresolved exception",
+            "open claim blocker",
+            "missing required document",
+        ],
+        states: &[
+            "billing_ready",
+            "billing_hold",
+            "invoice_hold",
+            "carrier_pay_hold",
+        ],
+        redacted_fields: &[
+            "margin",
+            "cost",
+            "private_notes",
+            "provider_payloads",
+            "customer_billing_rules",
+        ],
+    }
+}
+
+fn ltl_claims_osd_contract() -> LtlClaimsOsdContract {
+    LtlClaimsOsdContract {
+        routes: &[
+            "GET /api/ltl/orders/:order_id/claims",
+            "POST /api/ltl/orders/:order_id/claims",
+            "PATCH /api/ltl/orders/:order_id/claims/:claim_id",
+            "POST /api/ltl/orders/:order_id/claims/:claim_id/documents",
+        ],
+        claim_types: &[
+            "shortage",
+            "damage",
+            "concealed_damage",
+            "refusal",
+            "lost_freight",
+            "overage",
+            "misdelivery",
+        ],
+        linked_context: &[
+            "documents",
+            "photos",
+            "POD",
+            "carrier",
+            "customer",
+            "invoice_hold",
+            "tasks",
+            "notifications",
+            "audit_history",
+        ],
+        statuses: &[
+            "evidence_pending",
+            "filed",
+            "carrier_review",
+            "resolved",
+            "denied",
+            "closed",
+        ],
+        stable_errors: &[
+            "ltl_claim_not_permitted",
+            "ltl_claim_source_invalid",
+            "ltl_claim_document_required",
+            "ltl_claim_deadline_required",
+            "ltl_claim_status_invalid",
+            "ltl_claim_audit_failed",
+        ],
+    }
+}
+
+fn ltl_claim_transition(current: &str, next: &str) -> Result<&'static str, &'static str> {
+    let valid = ltl_claims_osd_contract().statuses.contains(&next);
+    if !valid {
+        return Err("ltl_claim_status_invalid");
+    }
+    if current == "closed" && next != "closed" {
+        return Err("ltl_claim_terminal_state");
+    }
+    Ok("ltl_claim_status_updated")
+}
+
+fn ltl_exception_workflow_contract() -> LtlExceptionWorkflowContract {
+    LtlExceptionWorkflowContract {
+        routes: &[
+            "GET /api/ltl/orders/:order_id/exceptions",
+            "POST /api/ltl/orders/:order_id/exceptions",
+            "POST /api/ltl/orders/:order_id/exceptions/:exception_id/escalations",
+            "POST /api/ltl/orders/:order_id/exceptions/:exception_id/resolution",
+        ],
+        exception_types: &[
+            "missed_pickup",
+            "delayed_linehaul",
+            "appointment_missed",
+            "terminal_hold",
+            "damage",
+            "lost_freight",
+            "address_correction",
+            "reweigh",
+            "reclass",
+            "billing_hold",
+            "carrier_no_response",
+        ],
+        fields: &[
+            "owner",
+            "severity",
+            "reason",
+            "due_time",
+            "next_action",
+            "customer_visibility",
+            "resolution",
+            "audit_history",
+        ],
+        lifecycle: &["open", "escalated", "customer_visible", "resolved"],
+        customer_visible_fields: &[
+            "exception_id",
+            "type",
+            "severity",
+            "next_action",
+            "due_time",
+            "customer_summary",
+        ],
+        stable_errors: &[
+            "ltl_exception_not_permitted",
+            "ltl_exception_owner_required",
+            "ltl_exception_reason_required",
+            "ltl_exception_idempotency_conflict",
+            "ltl_exception_audit_failed",
+        ],
+    }
+}
+
+fn ltl_exception_transition(current: &str, next: &str) -> Result<&'static str, &'static str> {
+    if !ltl_exception_workflow_contract().lifecycle.contains(&next) {
+        return Err("ltl_exception_state_invalid");
+    }
+    if current == "resolved" && next != "resolved" {
+        return Err("ltl_exception_terminal_state");
+    }
+    Ok("ltl_exception_state_updated")
+}
+
+fn ltl_customer_visibility_policy_contract() -> LtlCustomerVisibilityPolicyContract {
+    LtlCustomerVisibilityPolicyContract {
+        route: "GET /api/ltl/orders/:order_id/customer-visibility",
+        allowlisted_fields: &[
+            "status",
+            "tracking",
+            "pickup",
+            "delivery_eta",
+            "documents",
+            "claims",
+            "exceptions",
+            "charges",
+            "accessorials",
+        ],
+        denied_fields: &[
+            "internal_notes",
+            "margin",
+            "provider_payloads",
+            "restricted_contact_data",
+            "audit_internals",
+            "override_details",
+            "cross_company_data",
+        ],
+        consumers: &["customer_portal", "export", "notification"],
+    }
+}
+
+fn ltl_customer_visibility_field_decision(field: &str) -> Result<&'static str, &'static str> {
+    let contract = ltl_customer_visibility_policy_contract();
+    let field = field.trim();
+    if contract.denied_fields.contains(&field) {
+        return Err("ltl_customer_visibility_field_denied");
+    }
+    if contract.allowlisted_fields.contains(&field) {
+        return Ok("customer_visible");
+    }
+    Err("ltl_customer_visibility_field_unknown")
+}
+
+fn ltl_notification_routing_contract() -> LtlNotificationRoutingContract {
+    LtlNotificationRoutingContract {
+        routes: &[
+            "GET /api/ltl/orders/:order_id/notifications",
+            "POST /api/ltl/orders/:order_id/notifications",
+            "POST /api/ltl/orders/:order_id/customer-notifications",
+            "POST /api/ltl/orders/:order_id/customer-notifications/preview",
+        ],
+        events: &[
+            "pickup_scheduled",
+            "missed_pickup",
+            "in_transit",
+            "delayed",
+            "delivered",
+            "pod_received",
+            "exception",
+            "billing_hold",
+            "claim",
+        ],
+        recipients: &[
+            "carrier",
+            "customer_team",
+            "shipper",
+            "consignee",
+            "dispatcher",
+            "billing",
+            "documents",
+            "manager",
+            "support",
+        ],
+        controls: &[
+            "notification_preferences",
+            "customer_visibility_rules",
+            "quiet_hours",
+            "redaction_contract",
+            "retry_policy",
+        ],
+        failure_states: &[
+            "suppressed",
+            "deferred",
+            "retry_required",
+            "failed_delivery",
+        ],
+        redacted_fields: &[
+            "internal_notes",
+            "margin",
+            "cost",
+            "provider_payloads",
+            "restricted_contacts",
+            "audit_internals",
+        ],
+    }
+}
+
+fn ltl_notification_route_decision(
+    event: &str,
+    preferences_enabled: bool,
+    quiet_hours: bool,
+    delivery_failed: bool,
+) -> Result<&'static str, &'static str> {
+    if !ltl_notification_routing_contract()
+        .events
+        .contains(&event.trim())
+    {
+        return Err("ltl_notification_event_invalid");
+    }
+    if !preferences_enabled {
+        return Ok("suppressed");
+    }
+    if quiet_hours {
+        return Ok("deferred");
+    }
+    if delivery_failed {
+        return Ok("retry_required");
+    }
+    Ok("routed")
+}
+
+fn ltl_bulk_actions_contract() -> LtlBulkActionsContract {
+    LtlBulkActionsContract {
+        routes: &[
+            "POST /api/ltl/orders/bulk",
+            "POST /api/ltl/orders/bulk/export",
+            "POST /api/ltl/orders/bulk/print",
+            "POST /api/dashboard/actions/create-task",
+        ],
+        actions: &[
+            "assign_owner",
+            "request_tracking",
+            "update_status",
+            "print_labels",
+            "print_bol",
+            "export",
+            "archive",
+            "create_task",
+            "request_pod",
+            "send_notifications",
+        ],
+        review_states: &[
+            "affected",
+            "skipped",
+            "blocked",
+            "stale",
+            "restricted",
+            "unsafe",
+            "permission_denied",
+        ],
+        requirements: &[
+            "bulk_preview",
+            "partial_success",
+            "idempotency",
+            "permissions",
+            "exports",
+            "audit_logging",
+        ],
+        stable_errors: &[
+            "ltl_bulk_action_invalid",
+            "ltl_bulk_order_required",
+            "ltl_bulk_permission_denied",
+            "ltl_bulk_review_required",
+            "ltl_bulk_partial_failure",
+        ],
+    }
+}
+
+fn ltl_bulk_review_decision(
+    action: &str,
+    has_permission: bool,
+    selected_count: usize,
+    blocked_or_stale_count: usize,
+) -> Result<&'static str, &'static str> {
+    if !ltl_bulk_actions_contract().actions.contains(&action.trim()) {
+        return Err("ltl_bulk_action_invalid");
+    }
+    if !has_permission {
+        return Err("ltl_bulk_permission_denied");
+    }
+    if selected_count == 0 {
+        return Err("ltl_bulk_order_required");
+    }
+    if blocked_or_stale_count > 0 {
+        return Ok("review_required");
+    }
+    Ok("ready_to_apply")
+}
+
+fn ltl_import_replay_contract() -> LtlImportReplayContract {
+    LtlImportReplayContract {
+        routes: &[
+            "GET /api/ltl/orders/imports",
+            "POST /api/ltl/orders/imports",
+            "POST /api/ltl/orders/imports/validate",
+            "POST /api/ltl/orders/imports/:import_id/review",
+            "POST /api/ltl/orders/:order_id/replay-runs",
+        ],
+        import_sources: &[
+            "csv",
+            "api",
+            "customer_portal",
+            "carrier_event",
+            "quote_import",
+        ],
+        replay_targets: &[
+            "carrier_event_replay",
+            "quote_import",
+            "tracking_event_replay",
+            "duplicate_event_dedupe",
+            "rollback",
+        ],
+        rejection_states: &[
+            "incomplete",
+            "unsafe",
+            "unsupported",
+            "duplicate",
+            "cross_company",
+        ],
+        evidence_fields: &[
+            "source_lineage",
+            "rollback",
+            "tenant_isolation",
+            "audit_events",
+            "plain_english_errors",
+        ],
+    }
+}
+
+fn ltl_import_replay_decision(
+    source: &str,
+    cross_company: bool,
+    duplicate: bool,
+    safe: bool,
+) -> Result<&'static str, &'static str> {
+    if !ltl_import_replay_contract()
+        .import_sources
+        .contains(&source.trim())
+    {
+        return Err("unsupported");
+    }
+    if cross_company {
+        return Err("cross_company");
+    }
+    if duplicate {
+        return Err("duplicate");
+    }
+    if !safe {
+        return Err("unsafe");
+    }
+    Ok("accepted")
+}
+
+fn ltl_route_failure_matrix_contract() -> LtlRouteFailureMatrixContract {
+    LtlRouteFailureMatrixContract {
+        route_families: &[
+            "list",
+            "detail",
+            "quote",
+            "pickup",
+            "tracking",
+            "documents",
+            "billing",
+            "claims",
+            "exceptions",
+            "bulk",
+            "notifications",
+            "import",
+            "replay",
+            "export",
+            "settings",
+        ],
+        failure_states: &[
+            "empty",
+            "loading",
+            "degraded",
+            "unauthorized",
+            "forbidden",
+            "validation_failure",
+            "conflict",
+            "rate_limited",
+            "server_failure",
+            "unavailable",
+            "provider_failure",
+            "stale_source",
+        ],
+        ui_requirements: &[
+            "route_level_failure_rendering",
+            "retry_behavior",
+            "disabled_unsafe_actions",
+            "permission_denial",
+            "no_blank_screen",
+        ],
+    }
+}
+
+fn ltl_route_failure_recovery_action(state: &str) -> Result<&'static str, &'static str> {
+    match state.trim() {
+        "empty" | "loading" => Ok("preserve_context"),
+        "unauthorized" | "forbidden" => Ok("permission_denial"),
+        "validation_failure" | "conflict" => Ok("operator_fix_required"),
+        "rate_limited" | "server_failure" | "unavailable" | "provider_failure" | "stale_source"
+        | "degraded" => Ok("retry_available"),
+        _ => Err("ltl_failure_state_invalid"),
+    }
+}
+
+fn ltl_visual_contract() -> LtlVisualContract {
+    LtlVisualContract {
+        surfaces: &[
+            "tabs",
+            "filter_chips",
+            "tables",
+            "action_bars",
+            "inspector",
+            "empty_states",
+            "detail_sections",
+            "document_panels",
+            "exception_panels",
+        ],
+        states: &[
+            "desktop",
+            "tablet",
+            "keyboard_focus",
+            "hover",
+            "disabled",
+            "loading",
+            "selected",
+            "error",
+            "no_raw_api_text",
+        ],
+        banned_patterns: &[
+            "raw_api_labels",
+            "weak_outlines",
+            "giant_empty_panels",
+            "clipped_columns",
+            "overlapping_labels",
+            "inconsistent_buttons",
+            "html_looking_links",
+        ],
+    }
+}
+
+fn ltl_visual_pattern_allowed(pattern: &str) -> bool {
+    !ltl_visual_contract()
+        .banned_patterns
+        .contains(&pattern.trim())
+}
+
+fn ltl_export_controls_contract() -> LtlExportControlsContract {
+    LtlExportControlsContract {
+        routes: &[
+            "GET /api/ltl/orders/export",
+            "GET /api/ltl/orders/:order_id/audit/export",
+            "POST /api/ltl/orders/bulk/export",
+            "GET /api/ltl/orders/:order_id/documents/:document_id/export",
+        ],
+        formats: &["csv", "excel", "pdf"],
+        metadata_fields: &[
+            "applied_filters",
+            "generated_timestamp",
+            "export_actor",
+            "company",
+            "visible_columns",
+            "route_references",
+            "audit_references",
+        ],
+        redacted_fields: &[
+            "restricted_rates",
+            "margin",
+            "contacts",
+            "customer_details",
+            "provider_payloads",
+            "claim_internals",
+            "cross_company_records",
+        ],
+        stable_errors: &[
+            "ltl_permission_export_required",
+            "ltl_export_format_invalid",
+            "ltl_export_redaction_required",
+            "ltl_export_audit_failed",
+        ],
+    }
+}
+
+fn ltl_export_decision(
+    format: &str,
+    has_permission: bool,
+    redaction_applied: bool,
+) -> Result<&'static str, &'static str> {
+    if !has_permission {
+        return Err("ltl_permission_export_required");
+    }
+    if !ltl_export_controls_contract()
+        .formats
+        .contains(&format.trim())
+    {
+        return Err("ltl_export_format_invalid");
+    }
+    if !redaction_applied {
+        return Err("ltl_export_redaction_required");
+    }
+    Ok("export_ready")
+}
+
+fn ltl_accessibility_contract() -> LtlAccessibilityContract {
+    LtlAccessibilityContract {
+        surfaces: &[
+            "keyboard_filters",
+            "tabs",
+            "tables",
+            "detail_route",
+            "quote_workflow",
+            "pickup_workflow",
+            "document_generation",
+            "claims",
+            "modals",
+            "exports",
+            "action_buttons",
+        ],
+        checks: &[
+            "accessible_names",
+            "focus_order",
+            "focus_indicators",
+            "contrast_compliance",
+            "reduced_motion",
+            "semantic_table_labels",
+            "screen_reader_status",
+            "disabled_states",
+            "confirmation_dialogs",
+        ],
+        failure_modes: &[
+            "keyboard_trap",
+            "missing_label",
+            "hidden_focus",
+            "low_contrast",
+            "inaccessible_action",
+        ],
+    }
+}
+
+fn ltl_accessibility_gate(
+    has_label: bool,
+    has_focus: bool,
+    contrast_passes: bool,
+    keyboard_trap: bool,
+) -> Result<&'static str, &'static str> {
+    if keyboard_trap {
+        return Err("keyboard_trap");
+    }
+    if !has_label {
+        return Err("missing_label");
+    }
+    if !has_focus {
+        return Err("hidden_focus");
+    }
+    if !contrast_passes {
+        return Err("low_contrast");
+    }
+    Ok("accessible")
+}
+
+fn ltl_post_deploy_smoke_contract() -> LtlPostDeploySmokeContract {
+    LtlPostDeploySmokeContract {
+        routes: &[
+            "/ltl-orders",
+            "/ltl-orders/:order_id",
+            "GET /api/ltl/orders",
+            "GET /api/ltl/orders/:order_id",
+            "POST /api/ltl/orders/:order_id/quotes/request",
+            "POST /api/ltl/orders/:order_id/pickup/request",
+            "POST /api/ltl/orders/:order_id/tracking-sync",
+            "POST /api/ltl/orders/:order_id/documents/generate",
+            "GET /api/ltl/orders/export",
+            "POST /api/ltl/orders/bulk",
+        ],
+        workflows: &[
+            "loading_ltl_orders",
+            "filtering_views",
+            "opening_detail",
+            "quote_workflow",
+            "pickup_workflow",
+            "tracking_sync",
+            "documents",
+            "exports",
+            "bulk_actions",
+            "degraded_state",
+            "no_blank_screen",
+        ],
+        evidence_fields: &[
+            "smoke_evidence",
+            "route_coverage",
+            "environment",
+            "image_tag",
+            "tested_user",
+            "unresolved_blocker_notes",
+        ],
+        blocker_states: &[
+            "script_failure",
+            "missing_evidence",
+            "stale_evidence",
+            "route_coverage_mismatch",
+            "release_blocker",
+        ],
+    }
+}
+
+fn ltl_post_deploy_smoke_decision(
+    script_passed: bool,
+    evidence_current: bool,
+    route_coverage_matches: bool,
+    unresolved_blockers: usize,
+) -> Result<&'static str, &'static str> {
+    if !script_passed {
+        return Err("script_failure");
+    }
+    if !evidence_current {
+        return Err("stale_evidence");
+    }
+    if !route_coverage_matches {
+        return Err("route_coverage_mismatch");
+    }
+    if unresolved_blockers > 0 {
+        return Err("release_blocker");
+    }
+    Ok("smoke_passed")
+}
+
+fn clean_optional_str(value: &str) -> Option<&str> {
+    let value = value.trim();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value)
+    }
+}
+
+fn ltl_rate_quote_audit_trail_contract() -> LtlRateQuoteAuditTrailContract {
+    LtlRateQuoteAuditTrailContract {
+        routes: &[
+            "GET /api/ltl/orders/:order_id/manual-quotes",
+            "POST /api/ltl/orders/:order_id/manual-quotes",
+            "POST /api/ltl/orders/:order_id/manual-quotes/:manual_quote_id/select",
+            "GET /api/ltl/orders/:order_id/quotes/audit",
+            "GET /api/ltl/orders/:order_id/audit",
+            "GET /api/ltl/orders/:order_id/audit/export",
+        ],
+        preserved_fields: &[
+            "quoted_carrier",
+            "rate",
+            "service_option",
+            "accessorial_set",
+            "expiration",
+            "selected_reason",
+            "rejected_reason",
+            "user",
+            "timestamp",
+            "source_request",
+            "audit_immutable",
+        ],
+        permitted_surfaces: &[
+            "order_detail",
+            "billing_review",
+            "customer_communication",
+            "audit_view",
+            "export_behavior",
+            "permission_redaction",
+        ],
+        stable_errors: &[
+            "ltl_quote_audit_reason_required",
+            "ltl_quote_audit_not_permitted",
+            "ltl_quote_audit_immutable",
+            "ltl_quote_audit_export_redaction_required",
+        ],
+    }
+}
+
+fn ltl_rate_quote_audit_decision(
+    action: &str,
+    reason: Option<&str>,
+    expired: bool,
+    has_permission: bool,
+    immutable: bool,
+) -> Result<&'static str, &'static str> {
+    if !has_permission {
+        return Ok("permission_redacted");
+    }
+    if !immutable {
+        return Err("ltl_quote_audit_immutable");
+    }
+    match action.trim() {
+        "select" if reason.and_then(clean_optional_str).is_none() => {
+            Err("ltl_quote_audit_reason_required")
+        }
+        "reject" if reason.and_then(clean_optional_str).is_none() => {
+            Err("ltl_quote_audit_reason_required")
+        }
+        "select" => Ok("quote_selection_audited"),
+        "reject" => Ok("quote_rejection_audited"),
+        "expire" if expired => Ok("quote_expiration_audited"),
+        "create" | "export" => Ok("quote_audit_recorded"),
+        _ => Err("ltl_quote_audit_action_invalid"),
+    }
+}
+
+fn ltl_quote_invoice_variance_contract() -> LtlQuoteInvoiceVarianceContract {
+    LtlQuoteInvoiceVarianceContract {
+        routes: &[
+            "GET /api/ltl/orders/:order_id/billing-readiness",
+            "POST /api/ltl/orders/:order_id/billing-holds",
+            "POST /api/ltl/orders/:order_id/invoice-variance/review",
+            "POST /api/ltl/orders/:order_id/customer-approvals",
+            "POST /api/ltl/orders/:order_id/manager-reviews",
+            "POST /api/ltl/orders/:order_id/claims",
+        ],
+        tolerance_keys: &[
+            "customer_tolerance",
+            "carrier_tolerance",
+            "service_tolerance",
+            "company_tolerance",
+        ],
+        outcomes: &[
+            "approved_adjustment",
+            "billing_hold",
+            "carrier_dispute",
+            "manager_review",
+            "customer_approval",
+        ],
+        redacted_fields: &[
+            "restricted_rates",
+            "margin",
+            "carrier_cost",
+            "customer_rules",
+            "cross_company_records",
+        ],
+        stable_errors: &[
+            "ltl_variance_not_permitted",
+            "ltl_variance_tolerance_invalid",
+            "ltl_variance_audit_failed",
+            "ltl_variance_redaction_required",
+        ],
+    }
+}
+
+fn ltl_quote_invoice_variance_route(
+    quote_amount: f64,
+    invoice_amount: f64,
+    tolerance_amount: f64,
+    customer_approval_required: bool,
+    carrier_dispute: bool,
+    manager_review_required: bool,
+    has_permission: bool,
+) -> Result<&'static str, &'static str> {
+    if !has_permission {
+        return Err("ltl_variance_not_permitted");
+    }
+    if quote_amount < 0.0 || invoice_amount < 0.0 || tolerance_amount < 0.0 {
+        return Err("ltl_variance_tolerance_invalid");
+    }
+    let variance = (invoice_amount - quote_amount).abs();
+    if variance <= tolerance_amount {
+        return Ok("approved_adjustment");
+    }
+    if carrier_dispute {
+        return Ok("carrier_dispute");
+    }
+    if customer_approval_required {
+        return Ok("customer_approval");
+    }
+    if manager_review_required {
+        return Ok("manager_review");
+    }
+    Ok("billing_hold")
+}
+
+fn ltl_dimensional_weight_explanation_contract() -> LtlDimensionalWeightExplanationContract {
+    LtlDimensionalWeightExplanationContract {
+        routes: &[
+            "GET /api/ltl/orders/:order_id/dimensional-explanation",
+            "GET /api/ltl/orders/:order_id/quotes/compare",
+            "GET /api/ltl/orders/:order_id/billing-readiness",
+            "POST /api/ltl/orders/:order_id/claims",
+            "GET /api/ltl/orders/export",
+        ],
+        inputs: &[
+            "length",
+            "width",
+            "height",
+            "weight",
+            "pallet_count",
+            "NMFC",
+            "customer_rules",
+            "carrier_rules",
+        ],
+        outputs: &[
+            "density",
+            "dimensional_weight",
+            "freight_class",
+            "rate_impact",
+            "missing_data",
+            "redacted_explanation",
+            "export_behavior",
+        ],
+        redacted_fields: &[
+            "restricted_pricing_internals",
+            "margin",
+            "carrier_cost",
+            "customer_markup",
+        ],
+        stable_errors: &[
+            "ltl_dimension_data_missing",
+            "ltl_dimension_invalid",
+            "ltl_dimension_redaction_required",
+            "ltl_dimension_export_not_permitted",
+        ],
+    }
+}
+
+fn ltl_dimensional_weight_lbs(
+    length_in: f64,
+    width_in: f64,
+    height_in: f64,
+    pallet_count: i32,
+    divisor: f64,
+) -> Option<f64> {
+    if length_in <= 0.0
+        || width_in <= 0.0
+        || height_in <= 0.0
+        || pallet_count <= 0
+        || divisor <= 0.0
+    {
+        return None;
+    }
+    Some(((length_in * width_in * height_in * f64::from(pallet_count)) / divisor).ceil())
+}
+
+fn ltl_dimensional_explanation_decision(
+    has_required_data: bool,
+    restricted_pricing_visible: bool,
+    export_requested: bool,
+) -> Result<&'static str, &'static str> {
+    if !has_required_data {
+        return Err("ltl_dimension_data_missing");
+    }
+    if restricted_pricing_visible {
+        return Err("ltl_dimension_redaction_required");
+    }
+    if export_requested {
+        return Ok("export_behavior");
+    }
+    Ok("rate_impact")
+}
+
+fn ltl_terminal_event_model_contract() -> LtlTerminalEventModelContract {
+    LtlTerminalEventModelContract {
+        routes: &[
+            "GET /api/ltl/orders/:order_id/tracking-events",
+            "POST /api/ltl/orders/:order_id/tracking-events",
+            "GET /api/ltl/orders/:order_id/terminal-history",
+            "POST /api/ltl/orders/:order_id/terminal-history",
+            "GET /api/ltl/orders/:order_id/customer-visibility",
+        ],
+        event_types: &[
+            "pickup_terminal",
+            "linehaul_terminal",
+            "destination_terminal",
+            "out_for_delivery",
+            "terminal_hold",
+            "transfer",
+            "delayed_terminal",
+            "terminal_exception",
+        ],
+        linked_surfaces: &[
+            "tracking_timeline",
+            "ETA",
+            "exceptions",
+            "customer_visibility",
+            "carrier_performance",
+        ],
+        stable_errors: &[
+            "ltl_terminal_event_invalid",
+            "ltl_terminal_duplicate_event",
+            "ltl_terminal_stale_event",
+            "ltl_terminal_audit_failed",
+        ],
+    }
+}
+
+fn ltl_terminal_event_ingestion_decision(
+    event_type: &str,
+    provider_event_id: Option<&str>,
+    seen_provider_event_ids: &[&str],
+    stale: bool,
+) -> Result<&'static str, &'static str> {
+    if !ltl_terminal_event_model_contract()
+        .event_types
+        .contains(&event_type.trim())
+    {
+        return Err("ltl_terminal_event_invalid");
+    }
+    if let Some(provider_event_id) = provider_event_id.and_then(clean_optional_str) {
+        if seen_provider_event_ids
+            .iter()
+            .any(|seen| seen.trim() == provider_event_id)
+        {
+            return Err("ltl_terminal_duplicate_event");
+        }
+    }
+    if stale {
+        return Ok("stale_event_recorded");
+    }
+    match event_type.trim() {
+        "out_for_delivery" | "delayed_terminal" | "terminal_exception" => Ok("eta_updated"),
+        _ => Ok("terminal_event_recorded"),
+    }
+}
+
+fn ltl_appointment_delivery_rules_contract() -> LtlAppointmentDeliveryRulesContract {
+    LtlAppointmentDeliveryRulesContract {
+        routes: &[
+            "GET /api/ltl/orders/:order_id/appointments",
+            "POST /api/ltl/orders/:order_id/appointments",
+            "PATCH /api/ltl/orders/:order_id/appointments/:appointment_id",
+            "POST /api/ltl/orders/:order_id/appointments/:appointment_id/confirm",
+            "POST /api/ltl/orders/:order_id/appointments/:appointment_id/cancel",
+            "POST /api/ltl/orders/:order_id/customer-notifications/preview",
+        ],
+        states: &[
+            "appointment_required",
+            "consignee_scheduling",
+            "missed_delivery_appointment",
+            "reschedule",
+            "appointment_confirmation",
+            "appointment_exception",
+        ],
+        linked_surfaces: &[
+            "carrier_selection",
+            "tracking_ETA",
+            "customer_notifications",
+            "exception_workflow",
+            "billing_accessorial_eligibility",
+        ],
+        stable_errors: &[
+            "ltl_appointment_required",
+            "ltl_appointment_schedule_required",
+            "ltl_appointment_missed",
+            "ltl_appointment_reschedule_required",
+            "ltl_appointment_audit_failed",
+        ],
+    }
+}
+
+fn ltl_delivery_appointment_rule_decision(
+    appointment_required: bool,
+    scheduled: bool,
+    missed: bool,
+    rescheduled: bool,
+    accessorial_linked: bool,
+) -> Result<&'static str, &'static str> {
+    if appointment_required && !scheduled {
+        return Err("ltl_appointment_schedule_required");
+    }
+    if missed && !rescheduled {
+        return Ok("appointment_exception");
+    }
+    if missed && rescheduled {
+        return Ok("reschedule");
+    }
+    if scheduled && accessorial_linked {
+        return Ok("appointment_confirmation");
+    }
+    Ok("consignee_scheduling")
+}
+
+fn ltl_consignee_contact_governance_contract() -> LtlConsigneeContactGovernanceContract {
+    LtlConsigneeContactGovernanceContract {
+        routes: &[
+            "GET /api/ltl/orders/:order_id/customer-visibility",
+            "PATCH /api/ltl/orders/:order_id",
+            "POST /api/ltl/orders/:order_id/documents/generate",
+            "POST /api/ltl/orders/:order_id/labels",
+            "POST /api/ltl/orders/:order_id/customer-notifications/preview",
+            "GET /api/ltl/orders/export",
+        ],
+        actions: &["view", "edit", "mask", "export", "print"],
+        surfaces: &[
+            "BOLs",
+            "labels",
+            "pickup_documents",
+            "notifications",
+            "customer_facing_views",
+            "contact_edit_history",
+        ],
+        redacted_fields: &[
+            "private_contact_name",
+            "private_phone",
+            "private_email",
+            "after_hours_contact",
+            "restricted_contact_notes",
+        ],
+        stable_errors: &[
+            "ltl_consignee_contact_not_permitted",
+            "ltl_consignee_contact_edit_not_permitted",
+            "ltl_consignee_contact_redaction_required",
+            "ltl_consignee_contact_audit_failed",
+        ],
+    }
+}
+
+fn ltl_consignee_contact_access_decision(
+    action: &str,
+    has_permission: bool,
+    external_surface: bool,
+    private_contact: bool,
+) -> Result<&'static str, &'static str> {
+    if !ltl_consignee_contact_governance_contract()
+        .actions
+        .contains(&action.trim())
+    {
+        return Err("ltl_consignee_contact_action_invalid");
+    }
+    if !has_permission && action.trim() == "edit" {
+        return Err("ltl_consignee_contact_edit_not_permitted");
+    }
+    if !has_permission || (external_surface && private_contact) {
+        return Ok("masked");
+    }
+    Ok("visible")
+}
+
+fn ltl_multi_piece_shipment_contract() -> LtlMultiPieceShipmentContract {
+    LtlMultiPieceShipmentContract {
+        routes: &[
+            "GET /api/ltl/orders/:order_id/pieces",
+            "POST /api/ltl/orders/:order_id/pieces",
+            "PATCH /api/ltl/orders/:order_id/pieces/:piece_id",
+            "POST /api/ltl/orders/:order_id/labels",
+            "POST /api/ltl/orders/:order_id/tracking-events",
+            "POST /api/ltl/orders/:order_id/documents/generate",
+        ],
+        piece_fields: &[
+            "piece_count",
+            "dimensions",
+            "weight",
+            "labels",
+            "status",
+            "terminal_events",
+            "piece_level_POD",
+            "audit_events",
+        ],
+        piece_states: &[
+            "created",
+            "label_generated",
+            "in_transit",
+            "partial_delivery",
+            "partial_shortage",
+            "partial_damage",
+            "delivered",
+        ],
+        stable_errors: &[
+            "ltl_piece_count_required",
+            "ltl_piece_dimension_required",
+            "ltl_piece_permission_denied",
+            "ltl_piece_status_invalid",
+            "ltl_piece_audit_failed",
+        ],
+    }
+}
+
+fn ltl_multi_piece_status_rollup(piece_states: &[&str]) -> Result<&'static str, &'static str> {
+    if piece_states.is_empty() {
+        return Err("ltl_piece_count_required");
+    }
+    let contract = ltl_multi_piece_shipment_contract();
+    for state in piece_states {
+        if !contract.piece_states.contains(&state.trim()) {
+            return Err("ltl_piece_status_invalid");
+        }
+    }
+    if piece_states
+        .iter()
+        .any(|state| state.trim() == "partial_damage")
+    {
+        return Ok("partial_damage");
+    }
+    if piece_states
+        .iter()
+        .any(|state| state.trim() == "partial_shortage")
+    {
+        return Ok("partial_shortage");
+    }
+    let delivered_count = piece_states
+        .iter()
+        .filter(|state| state.trim() == "delivered")
+        .count();
+    if delivered_count == piece_states.len() {
+        return Ok("delivered");
+    }
+    if delivered_count > 0 {
+        return Ok("partial_delivery");
+    }
+    Ok("in_transit")
+}
+
+fn ltl_reweigh_reclass_dispute_packet_contract() -> LtlReweighReclassDisputePacketContract {
+    LtlReweighReclassDisputePacketContract {
+        routes: &[
+            "POST /api/ltl/orders/:order_id/reweigh-reclass/packets",
+            "GET /api/ltl/orders/:order_id/reweigh-reclass/packets/:packet_id/export",
+            "POST /api/ltl/orders/:order_id/documents/generate",
+            "GET /api/ltl/orders/:order_id/billing-readiness",
+            "POST /api/ltl/orders/:order_id/claims",
+        ],
+        required_evidence: &[
+            "original_class",
+            "revised_class",
+            "original_weight",
+            "revised_weight",
+            "dimensions",
+            "density",
+            "photos",
+            "carrier_notice",
+            "operator_notes",
+            "audit_references",
+        ],
+        linked_workflows: &[
+            "billing_hold",
+            "customer_approval",
+            "carrier_dispute",
+            "claim_workflow",
+            "documents",
+        ],
+        redacted_fields: &[
+            "restricted_rates",
+            "margin",
+            "private_notes",
+            "provider_payloads",
+            "cross_company_records",
+        ],
+        stable_errors: &[
+            "ltl_dispute_packet_evidence_required",
+            "ltl_dispute_packet_not_permitted",
+            "ltl_dispute_packet_redaction_required",
+            "ltl_dispute_packet_audit_failed",
+        ],
+    }
+}
+
+fn ltl_reweigh_reclass_packet_decision(
+    supplied_evidence: &[&str],
+    has_permission: bool,
+    redaction_applied: bool,
+) -> Result<&'static str, &'static str> {
+    if !has_permission {
+        return Err("ltl_dispute_packet_not_permitted");
+    }
+    if !redaction_applied {
+        return Err("ltl_dispute_packet_redaction_required");
+    }
+    for required in ltl_reweigh_reclass_dispute_packet_contract().required_evidence {
+        if !supplied_evidence
+            .iter()
+            .any(|evidence| evidence.trim() == *required)
+        {
+            return Err("ltl_dispute_packet_evidence_required");
+        }
+    }
+    Ok("dispute_packet_ready")
+}
+
+fn ltl_pickup_confirmation_idempotency_contract() -> LtlPickupConfirmationIdempotencyContract {
+    LtlPickupConfirmationIdempotencyContract {
+        routes: &[
+            "POST /api/ltl/orders/:order_id/pickup/confirm",
+            "POST /api/ltl/orders/:order_id/replay-runs",
+            "POST /api/ltl/orders/imports",
+            "POST /api/ltl/orders/:order_id/tracking-events",
+            "POST /api/ltl/orders/:order_id/notifications",
+        ],
+        duplicate_sources: &[
+            "carrier_event_replay",
+            "provider_retry",
+            "csv_import",
+            "api_import",
+            "browser_retry",
+            "manual_double_submit",
+        ],
+        suppressed_outputs: &[
+            "tracking_events",
+            "notifications",
+            "tasks",
+            "audit_outcomes",
+        ],
+        evidence_fields: &[
+            "duplicate_evidence",
+            "idempotency_key",
+            "provider_event_id",
+            "source",
+            "stale_pickup",
+            "audit_evidence",
+        ],
+        stable_errors: &[
+            "ltl_pickup_confirmation_duplicate",
+            "ltl_pickup_confirmation_idempotency_required",
+            "ltl_pickup_confirmation_stale",
+            "ltl_pickup_confirmation_audit_failed",
+        ],
+    }
+}
+
+fn ltl_pickup_confirmation_idempotency_decision(
+    source: &str,
+    idempotency_key: Option<&str>,
+    provider_event_id: Option<&str>,
+    seen_idempotency_keys: &[&str],
+    seen_provider_event_ids: &[&str],
+    stale_pickup: bool,
+) -> Result<&'static str, &'static str> {
+    let contract = ltl_pickup_confirmation_idempotency_contract();
+    if !contract.duplicate_sources.contains(&source.trim()) {
+        return Err("ltl_pickup_confirmation_source_invalid");
+    }
+    let Some(idempotency_key) = idempotency_key.and_then(clean_optional_str) else {
+        return Err("ltl_pickup_confirmation_idempotency_required");
+    };
+    if seen_idempotency_keys
+        .iter()
+        .any(|seen| seen.trim() == idempotency_key)
+    {
+        return Err("ltl_pickup_confirmation_duplicate");
+    }
+    if let Some(provider_event_id) = provider_event_id.and_then(clean_optional_str) {
+        if seen_provider_event_ids
+            .iter()
+            .any(|seen| seen.trim() == provider_event_id)
+        {
+            return Err("ltl_pickup_confirmation_duplicate");
+        }
+    }
+    if stale_pickup {
+        return Err("ltl_pickup_confirmation_stale");
+    }
+    Ok("pickup_confirmation_recorded")
+}
+
+fn ltl_data_quality_dashboard_contract() -> LtlDataQualityDashboardContract {
+    LtlDataQualityDashboardContract {
+        routes: &[
+            "GET /api/ltl/orders/data-quality",
+            "POST /api/ltl/orders/data-quality/bulk-review",
+            "POST /api/ltl/orders/:order_id/data-quality/remediate",
+            "GET /api/ltl/orders/:order_id/tracking-events",
+            "GET /api/ltl/orders/:order_id/billing-readiness",
+        ],
+        issues: &[
+            "missing_pro",
+            "missing_bol",
+            "impossible_weight_class",
+            "missing_consignee",
+            "missing_carrier",
+            "stale_terminal_event",
+            "missing_pod",
+            "quote_invoice_variance",
+            "duplicate_reference",
+            "orphaned_tracking_event",
+        ],
+        remediation_actions: &[
+            "request_pro",
+            "request_bol",
+            "review_weight_class",
+            "update_consignee",
+            "assign_carrier",
+            "refresh_terminal_event",
+            "request_pod",
+            "review_invoice_variance",
+            "merge_duplicate_reference",
+            "link_tracking_event",
+            "bulk_review",
+        ],
+        controls: &[
+            "safe_remediation_actions",
+            "false_positive_suppression",
+            "permissions",
+            "tenant_isolation",
+            "audit_events",
+        ],
+        stable_errors: &[
+            "ltl_data_quality_issue_invalid",
+            "ltl_data_quality_remediation_not_permitted",
+            "ltl_data_quality_cross_company_forbidden",
+            "ltl_data_quality_audit_failed",
+        ],
+    }
+}
+
+fn ltl_data_quality_dashboard_decision(
+    issue: &str,
+    false_positive: bool,
+    has_permission: bool,
+    company_scoped: bool,
+    audit_ready: bool,
+) -> Result<&'static str, &'static str> {
+    if !ltl_data_quality_dashboard_contract()
+        .issues
+        .contains(&issue.trim())
+    {
+        return Err("ltl_data_quality_issue_invalid");
+    }
+    if !company_scoped {
+        return Err("ltl_data_quality_cross_company_forbidden");
+    }
+    if false_positive {
+        return Ok("false_positive_suppressed");
+    }
+    if !has_permission {
+        return Err("ltl_data_quality_remediation_not_permitted");
+    }
+    if !audit_ready {
+        return Err("ltl_data_quality_audit_failed");
+    }
+    Ok("safe_remediation_ready")
+}
+
+fn ltl_customer_tariff_profile_rules_contract() -> LtlCustomerTariffProfileRulesContract {
+    LtlCustomerTariffProfileRulesContract {
+        routes: &[
+            "GET /api/ltl/orders/:order_id/customer-tariff-profile",
+            "PUT /api/ltl/orders/:order_id/customer-tariff-profile",
+            "GET /api/ltl/orders/:order_id/quotes/compare",
+            "POST /api/ltl/orders/:order_id/carrier-selection",
+            "GET /api/ltl/orders/:order_id/billing-readiness",
+            "GET /api/ltl/orders/export",
+            "GET /api/ltl/orders/:order_id/customer-visibility",
+        ],
+        rule_fields: &[
+            "allowed_carriers",
+            "excluded_carriers",
+            "accessorial_rules",
+            "markup",
+            "minimum_charge",
+            "service_exclusions",
+            "quote_tolerance",
+            "document_requirements",
+            "billing_rules",
+        ],
+        enforcement_surfaces: &[
+            "quote",
+            "order_create",
+            "carrier_selection",
+            "documents",
+            "billing_readiness",
+            "exports",
+            "customer_visible_responses",
+        ],
+        stable_errors: &[
+            "ltl_tariff_profile_not_permitted",
+            "ltl_tariff_profile_carrier_blocked",
+            "ltl_tariff_profile_service_excluded",
+            "ltl_tariff_profile_missing",
+            "ltl_tariff_profile_audit_failed",
+        ],
+    }
+}
+
+fn ltl_tariff_profile_match_decision(
+    has_customer_profile: bool,
+    has_fallback_rules: bool,
+) -> Result<&'static str, &'static str> {
+    if has_customer_profile {
+        Ok("profile_matched")
+    } else if has_fallback_rules {
+        Ok("fallback_rules_applied")
+    } else {
+        Err("ltl_tariff_profile_missing")
+    }
+}
+
+fn ltl_tariff_profile_charge_amount(
+    base_rate: f64,
+    markup_percent: f64,
+    minimum_charge: f64,
+) -> Result<f64, &'static str> {
+    if base_rate < 0.0 || markup_percent < 0.0 || minimum_charge < 0.0 {
+        return Err("ltl_tariff_profile_rate_invalid");
+    }
+    let marked_up = base_rate * (1.0 + (markup_percent / 100.0));
+    let charge = marked_up.max(minimum_charge);
+    Ok((charge * 100.0).round() / 100.0)
+}
+
+fn ltl_tariff_profile_enforcement_decision(
+    carrier: &str,
+    allowed_carriers: &[&str],
+    excluded_carriers: &[&str],
+    service_excluded: bool,
+    has_permission: bool,
+) -> Result<&'static str, &'static str> {
+    if !has_permission {
+        return Err("ltl_tariff_profile_not_permitted");
+    }
+    let carrier = carrier.trim();
+    if excluded_carriers
+        .iter()
+        .any(|excluded| excluded.trim() == carrier)
+        || (!allowed_carriers.is_empty()
+            && !allowed_carriers
+                .iter()
+                .any(|allowed| allowed.trim() == carrier))
+    {
+        return Err("ltl_tariff_profile_carrier_blocked");
+    }
+    if service_excluded {
+        return Err("ltl_tariff_profile_service_excluded");
+    }
+    Ok("profile_rules_enforced")
+}
+
+fn ltl_closeout_checklist_contract() -> LtlCloseoutChecklistContract {
+    LtlCloseoutChecklistContract {
+        routes: &[
+            "GET /api/ltl/orders/:order_id/closeout-checklist",
+            "POST /api/ltl/orders/:order_id/closeout",
+            "POST /api/ltl/orders/:order_id/closeout/manager-override",
+            "GET /api/ltl/orders/:order_id/billing-readiness",
+            "GET /api/ltl/orders/:order_id/audit",
+        ],
+        required_evidence: &[
+            "delivered_status",
+            "pod_received",
+            "claim_cleared_or_approved",
+            "accessorials_resolved",
+            "invoice_variance_cleared",
+            "documents_complete",
+            "tracking_closed",
+            "audit_complete",
+        ],
+        blocker_states: &[
+            "missing_pod_blocker",
+            "open_claim_blocker",
+            "invoice_variance_blocker",
+            "documents_incomplete_blocker",
+            "tracking_open_blocker",
+            "audit_incomplete_blocker",
+        ],
+        override_fields: &[
+            "manager_override",
+            "override_reason",
+            "override_evidence",
+            "override_permission",
+            "override_audit_history",
+        ],
+        stable_errors: &[
+            "ltl_closeout_not_ready",
+            "ltl_closeout_override_reason_required",
+            "ltl_closeout_override_not_permitted",
+            "ltl_closeout_audit_failed",
+        ],
+    }
+}
+
+fn ltl_closeout_checklist_decision(
+    evidence_complete: bool,
+    missing_pod: bool,
+    open_claim: bool,
+    invoice_variance_open: bool,
+    manager_override: bool,
+    override_reason: Option<&str>,
+    override_permission: bool,
+) -> Result<&'static str, &'static str> {
+    if evidence_complete && !missing_pod && !open_claim && !invoice_variance_open {
+        return Ok("closeout_ready");
+    }
+    if manager_override {
+        if !override_permission {
+            return Err("ltl_closeout_override_not_permitted");
+        }
+        if override_reason.and_then(clean_optional_str).is_none() {
+            return Err("ltl_closeout_override_reason_required");
+        }
+        return Ok("manager_override_ready");
+    }
+    if missing_pod {
+        return Ok("missing_pod_blocker");
+    }
+    if open_claim {
+        return Ok("open_claim_blocker");
+    }
+    if invoice_variance_open {
+        return Ok("invoice_variance_blocker");
+    }
+    Err("ltl_closeout_not_ready")
+}
+
+fn ltl_final_production_acceptance_gate_contract() -> LtlFinalProductionAcceptanceGateContract {
+    LtlFinalProductionAcceptanceGateContract {
+        routes: &[
+            "GET /api/ltl/orders/production-acceptance",
+            "POST /api/ltl/orders/production-acceptance/signoff",
+            "GET /api/ltl/orders/data-quality",
+            "GET /api/ltl/orders/export",
+            "GET /api/ltl/orders/:order_id/documents",
+            "GET /api/ltl/orders/:order_id/billing-readiness",
+            "GET /api/ltl/orders/:order_id/tracking-events",
+            "GET /api/ltl/orders/:order_id/claims",
+        ],
+        required_evidence: &[
+            "route_documentation",
+            "permission_tests",
+            "smoke_coverage",
+            "export_verification",
+            "document_generation",
+            "billing_readiness",
+            "tracking_sync",
+            "claims",
+            "visual_checks",
+            "accessibility",
+            "synthetic_data_absent",
+            "no_raw_api_labels",
+            "rollback",
+            "owner_approval",
+        ],
+        blocker_states: &[
+            "missing_evidence",
+            "stale_evidence",
+            "route_mismatch",
+            "release_blocker",
+            "owner_approval_missing",
+        ],
+        report_fields: &[
+            "gate_status",
+            "missing_items",
+            "stale_items",
+            "route_mismatches",
+            "release_blocker_reporting",
+        ],
+        stable_errors: &[
+            "ltl_acceptance_evidence_missing",
+            "ltl_acceptance_evidence_stale",
+            "ltl_acceptance_route_docs_missing",
+            "ltl_acceptance_release_blocker",
+            "ltl_acceptance_owner_approval_missing",
+        ],
+    }
+}
+
+fn ltl_final_production_acceptance_gate_decision(
+    evidence_complete: bool,
+    evidence_current: bool,
+    route_docs_complete: bool,
+    release_blockers: usize,
+    owner_approved: bool,
+) -> Result<&'static str, &'static str> {
+    if !route_docs_complete {
+        return Err("ltl_acceptance_route_docs_missing");
+    }
+    if !evidence_complete {
+        return Err("ltl_acceptance_evidence_missing");
+    }
+    if !evidence_current {
+        return Err("ltl_acceptance_evidence_stale");
+    }
+    if release_blockers > 0 {
+        return Err("ltl_acceptance_release_blocker");
+    }
+    if !owner_approved {
+        return Err("ltl_acceptance_owner_approval_missing");
+    }
+    Ok("acceptance_gate_passed")
+}
+
 fn ltl_require_csrf(headers: &HeaderMap) -> Result<(), Response> {
     headers
         .get(LTL_CSRF_HEADER)
@@ -5674,6 +8235,2281 @@ mod tests {
         assert_eq!(normalized_company_name(&scoped).as_deref(), Some("Saber"));
         scoped.company_name = Some(" ".to_string());
         assert_eq!(normalized_company_name(&scoped), None);
+    }
+
+    #[test]
+    fn ltl_orders_v1_production_surface_views_filters_empty_permissions_and_docs_are_backed() {
+        let source = include_str!("ltl_orders.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            ".route(\"/orders\", get(list_ltl_orders).post(create_ltl_order))",
+            "where company_name = $1",
+            "can_view_ltl_orders(&user)",
+            "missing_company_scope",
+            "rows: Vec<LtlOrderListRow>",
+            "next_cursor",
+            "normalize_ltl_order_list_query",
+            "q: clean_ltl_filter(query.q)",
+            "status: clean_ltl_filter(query.status)",
+            "billing_state: clean_ltl_filter(query.billing_state)",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing LTL list production source {required}"
+            );
+        }
+
+        for view in [
+            "Orders",
+            "Quotes",
+            "Pickup",
+            "In Transit",
+            "Exceptions",
+            "Missing POD",
+            "Billing Hold",
+            "Claims",
+            "Completed",
+        ] {
+            assert!(
+                route_docs.contains(view),
+                "missing LTL production view doc {view}"
+            );
+        }
+
+        for required in [
+            "LTL Orders v1 production surface",
+            "GET /api/ltl/orders",
+            "company-scoped",
+            "permission-aware",
+            "empty-state safe",
+            "no demo rows",
+            "tenant isolation",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing LTL v1 production route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn ltl_order_detail_route_direct_reload_sections_states_and_docs_are_backed() {
+        let source = include_str!("ltl_orders.rs");
+        let frontend_app = include_str!("../../../frontend/src/app.rs");
+        let frontend = include_str!("../../../frontend/src/pages/ltl_orders.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "\"/orders/:order_id\"",
+            "get(get_ltl_order_detail).patch(update_ltl_order)",
+            "struct LtlOrderDetailResponse",
+            "struct LtlOrderDetailSections",
+            "ltl_order_detail_sections",
+            "ltl_order_detail_states",
+            "ltl_order_detail_not_permitted",
+            "ltl_order_detail_not_found",
+            "provider_gaps",
+            "archived",
+            "deleted_source_record",
+            "GET /api/ltl/orders/:order_id",
+            "tracking-events",
+            "documents",
+            "billing-readiness",
+            "claims",
+            "exceptions",
+            "audit",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing LTL detail backend source {required}"
+            );
+        }
+
+        assert!(frontend_app.contains(
+            "<Route path=\"/ltl-orders/:order_id\" view=ltl_orders::LtlOrderDetailPage/>"
+        ));
+        for required in [
+            "pub fn LtlOrderDetailPage",
+            "use_params_map",
+            "fetch_ltl_order_detail",
+            "ltl_order_detail_api_route",
+            "ltl_order_detail_browser_route",
+            "This LTL order was not found or may have been removed.",
+            "You do not have permission to view this LTL order.",
+            "LTL order details are temporarily unavailable.",
+        ] {
+            assert!(
+                frontend.contains(required),
+                "missing LTL detail frontend source {required}"
+            );
+        }
+
+        for required in [
+            "LTL Orders detail route",
+            "GET /api/ltl/orders/:order_id",
+            "/ltl-orders/:order_id",
+            "reload-safe",
+            "shipper",
+            "consignee",
+            "carrier",
+            "PRO",
+            "BOL",
+            "references",
+            "pallets",
+            "freight class",
+            "tracking",
+            "documents",
+            "billing",
+            "claims",
+            "exceptions",
+            "audit",
+            "missing orders",
+            "restricted orders",
+            "archived orders",
+            "deleted source records",
+            "provider gaps",
+            "permission denial",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing LTL detail route doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn ltl_quote_workflow_contract_covers_lifecycle_rules_permissions_and_audit() {
+        let workflow = ltl_quote_workflow_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        assert_eq!(workflow.route_scope, "ltl_quote_workflow");
+        for route in [
+            "POST /api/ltl/orders/:order_id/quotes/request",
+            "GET /api/ltl/orders/:order_id/quotes/compare",
+            "POST /api/ltl/orders/:order_id/quotes/:quote_id/select",
+            "POST /api/ltl/orders/:order_id/quotes/:quote_id/expire",
+            "POST /api/ltl/orders/:order_id/quotes/:quote_id/reject",
+            "POST /api/ltl/orders/:order_id/quotes/:quote_id/requote",
+            "POST /api/ltl/orders/quotes/:quote_id/convert",
+        ] {
+            assert!(workflow.routes.contains(&route));
+            assert!(
+                route_docs.contains(route),
+                "missing quote route doc {route}"
+            );
+        }
+        for state in [
+            "requested",
+            "compared",
+            "selected",
+            "expired",
+            "rejected",
+            "requote",
+            "converted",
+        ] {
+            assert!(workflow.states.contains(&state));
+        }
+        for evidence in [
+            "carrier",
+            "service_level",
+            "transit_estimate",
+            "accessorials",
+            "quote_expiration",
+            "customer_rules",
+            "rate_visibility",
+            "audit_evidence",
+        ] {
+            assert!(workflow.evidence_fields.contains(&evidence));
+            assert!(
+                route_docs.contains(evidence),
+                "missing quote evidence doc {evidence}"
+            );
+        }
+        assert_eq!(ltl_quote_workflow_permission("select"), "ltl.orders.rate");
+        assert_eq!(
+            ltl_quote_workflow_audit_event("convert"),
+            "ltl_quote_converted_to_order"
+        );
+    }
+
+    #[test]
+    fn ltl_pickup_workflow_contract_covers_lifecycle_links_permissions_and_audit() {
+        let workflow = ltl_pickup_workflow_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        assert_eq!(workflow.route_scope, "ltl_pickup_workflow");
+        for route in [
+            "POST /api/ltl/orders/:order_id/pickup/request",
+            "POST /api/ltl/orders/:order_id/pickup/confirm",
+            "POST /api/ltl/orders/:order_id/pickup/dock-ready",
+            "POST /api/ltl/orders/:order_id/pickup/missed",
+            "POST /api/ltl/orders/:order_id/pickup/reschedule",
+            "GET /api/ltl/orders/:order_id/pickup/documents",
+            "POST /api/ltl/orders/:order_id/pickup/exceptions",
+        ] {
+            assert!(workflow.routes.contains(&route));
+            assert!(
+                route_docs.contains(route),
+                "missing pickup route doc {route}"
+            );
+        }
+        for link in [
+            "shipper",
+            "facility_rules",
+            "carrier",
+            "documents",
+            "tracking",
+            "notifications",
+            "audit_history",
+        ] {
+            assert!(workflow.linked_context.contains(&link));
+            assert!(route_docs.contains(link), "missing pickup link doc {link}");
+        }
+        assert_eq!(
+            ltl_pickup_workflow_permission("reschedule"),
+            "ltl.orders.appointments"
+        );
+        assert_eq!(
+            ltl_pickup_workflow_audit_event("missed"),
+            "ltl_pickup_missed_recorded"
+        );
+    }
+
+    #[test]
+    fn ltl_carrier_service_selection_contract_blocks_ineligible_choices() {
+        let policy = ltl_carrier_service_selection_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for accessorial in [
+            "guaranteed_service",
+            "liftgate",
+            "inside_delivery",
+            "residential",
+            "limited_access",
+            "appointment",
+        ] {
+            assert!(policy.service_options.contains(&accessorial));
+        }
+        for blocker in [
+            "customer",
+            "commodity",
+            "lane",
+            "equipment",
+            "compliance",
+            "facility",
+        ] {
+            assert!(policy.eligibility_blockers.contains(&blocker));
+            assert!(
+                route_docs.contains(blocker),
+                "missing carrier blocker doc {blocker}"
+            );
+        }
+        assert_eq!(
+            ltl_carrier_service_selection_decision(false, "lane"),
+            Err("ltl_carrier_service_selection_denied")
+        );
+        assert_eq!(
+            ltl_carrier_service_selection_decision(true, "clear"),
+            Ok("ltl_carrier_service_selected")
+        );
+    }
+
+    #[test]
+    fn ltl_freight_classification_contract_validates_density_nmfc_and_risk() {
+        let policy = ltl_freight_classification_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for field in [
+            "NMFC",
+            "freight_class",
+            "density",
+            "dimensions",
+            "weight",
+            "pallet_count",
+            "stackable_state",
+            "hazmat",
+            "temperature",
+            "fragile",
+            "high_value",
+            "special_handling",
+        ] {
+            assert!(policy.fields.contains(&field));
+            assert!(
+                route_docs.contains(field),
+                "missing freight field doc {field}"
+            );
+        }
+        assert_eq!(
+            ltl_density_lbs_per_cubic_foot(1200.0, 48.0, 40.0, 60.0),
+            Some(18.0)
+        );
+        assert_eq!(
+            ltl_freight_classification_validate("", 70.0),
+            Err("ltl_freight_nmfc_required")
+        );
+        assert_eq!(
+            ltl_freight_classification_validate("123456", 70.0),
+            Ok("ltl_freight_classification_valid")
+        );
+    }
+
+    #[test]
+    fn ltl_accessorial_workflow_contract_covers_lifecycle_customer_visibility_and_billing() {
+        let workflow = ltl_accessorial_workflow_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for code in [
+            "liftgate",
+            "residential",
+            "inside_pickup",
+            "inside_delivery",
+            "limited_access",
+            "appointment",
+            "sort_seg",
+            "detention",
+            "reweigh",
+            "reclass",
+            "redelivery",
+            "storage",
+            "notification",
+        ] {
+            assert!(workflow.codes.contains(&code));
+        }
+        for state in [
+            "requested",
+            "approved",
+            "rejected",
+            "disputed",
+            "billed",
+            "customer_visible",
+        ] {
+            assert!(workflow.states.contains(&state));
+            assert!(
+                route_docs.contains(state),
+                "missing accessorial state doc {state}"
+            );
+        }
+        assert_eq!(
+            ltl_accessorial_transition("requested", "approved"),
+            Ok("approved")
+        );
+        assert_eq!(
+            ltl_accessorial_transition("billed", "rejected"),
+            Err("ltl_accessorial_terminal_state")
+        );
+    }
+
+    #[test]
+    fn ltl_reference_governance_contract_enforces_required_and_duplicate_rules() {
+        let policy = ltl_reference_governance_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for reference in [
+            "PRO", "BOL", "PO", "pickup", "delivery", "quote", "invoice", "customer", "carrier",
+            "external",
+        ] {
+            assert!(policy.required_reference_types.contains(&reference));
+            assert!(
+                route_docs.contains(reference),
+                "missing reference doc {reference}"
+            );
+        }
+        assert_eq!(
+            ltl_reference_governance_validate(&["PRO:123", "BOL:444"], &["PRO", "BOL"]),
+            Ok("ltl_reference_governance_valid")
+        );
+        assert_eq!(
+            ltl_reference_governance_validate(&["PRO:123", "PRO:123"], &["PRO"]),
+            Err("ltl_reference_duplicate")
+        );
+        assert_eq!(
+            ltl_reference_governance_validate(&["PRO:123"], &["PRO", "BOL"]),
+            Err("ltl_reference_required")
+        );
+    }
+
+    #[test]
+    fn ltl_tracking_sync_contract_preserves_provider_manual_evidence_and_blocks_bad_states() {
+        let contract = ltl_tracking_sync_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for route in [
+            "GET /api/ltl/orders/:order_id/tracking-events",
+            "POST /api/ltl/orders/:order_id/tracking-events",
+            "POST /api/ltl/orders/:order_id/tracking-sync",
+            "GET /api/ltl/orders/:order_id/terminal-history",
+        ] {
+            assert!(contract.routes.contains(&route));
+            assert!(
+                route_docs.contains(route),
+                "missing tracking sync route doc {route}"
+            );
+        }
+        for field in [
+            "carrier_tracking",
+            "pro_events",
+            "pickup_eta",
+            "delivery_eta",
+            "terminal_events",
+            "stale_events",
+            "delivered_unverified",
+            "exceptions",
+        ] {
+            assert!(contract.synced_fields.contains(&field));
+            assert!(
+                route_docs.contains(field),
+                "missing tracking sync field doc {field}"
+            );
+        }
+        for source in ["provider", "manual", "terminal", "audit"] {
+            assert!(contract.evidence_sources.contains(&source));
+        }
+        assert_eq!(
+            ltl_tracking_sync_decision("delivered", Some("carrier-1"), &[], false, false, false),
+            Ok("delivered_unverified")
+        );
+        assert_eq!(
+            ltl_tracking_sync_decision(
+                "in_transit",
+                Some("carrier-1"),
+                &["carrier-1"],
+                true,
+                false,
+                false
+            ),
+            Err("ltl_tracking_sync_duplicate")
+        );
+        assert_eq!(
+            ltl_tracking_sync_decision("terminal_arrival", None, &[], true, true, false),
+            Ok("stale_event")
+        );
+        assert_eq!(
+            ltl_tracking_sync_decision("pickup_eta", None, &[], true, false, true),
+            Err("ltl_tracking_provider_gap")
+        );
+        assert_eq!(LTL_ORDERS_TRACKING, "ltl.orders.tracking");
+    }
+
+    #[test]
+    fn ltl_pod_and_document_generation_contract_covers_all_required_documents() {
+        let contract = ltl_document_generation_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for route in [
+            "GET /api/ltl/orders/:order_id/documents",
+            "POST /api/ltl/orders/:order_id/documents",
+            "POST /api/ltl/orders/:order_id/documents/generate",
+            "GET /api/ltl/orders/:order_id/documents/:document_id/export",
+            "GET /api/ltl/orders/:order_id/labels",
+            "POST /api/ltl/orders/:order_id/labels",
+        ] {
+            assert!(contract.routes.contains(&route));
+            assert!(
+                route_docs.contains(route),
+                "missing document route doc {route}"
+            );
+        }
+        for document_type in [
+            "bol",
+            "shipping_label",
+            "rate_confirmation",
+            "pod",
+            "invoice_packet",
+            "claim_packet",
+            "pickup_document",
+        ] {
+            assert!(contract.document_types.contains(&document_type));
+            assert!(
+                route_docs.contains(document_type),
+                "missing document type route doc {document_type}"
+            );
+        }
+        for source in [
+            "order",
+            "shipper",
+            "consignee",
+            "carrier",
+            "classification",
+            "accessorials",
+            "audit_references",
+        ] {
+            assert!(contract.source_data.contains(&source));
+        }
+        assert_eq!(
+            ltl_document_generation_decision("pod", true, &[LTL_ORDERS_DOCUMENTS]),
+            Ok("generated")
+        );
+        assert_eq!(
+            ltl_document_generation_decision("invoice_packet", false, &[LTL_ORDERS_DOCUMENTS]),
+            Err("ltl_document_missing_data")
+        );
+        assert_eq!(
+            ltl_document_generation_decision("pod", true, &[LTL_ORDERS_VIEW]),
+            Err("ltl_document_not_permitted")
+        );
+    }
+
+    #[test]
+    fn ltl_billing_readiness_contract_blocks_handoff_until_closeout_evidence_is_ready() {
+        let contract = ltl_billing_readiness_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for route in [
+            "GET /api/ltl/orders/:order_id/billing-readiness",
+            "POST /api/ltl/orders/:order_id/billing-handoff",
+        ] {
+            assert!(contract.routes.contains(&route));
+            assert!(
+                route_docs.contains(route),
+                "missing billing route doc {route}"
+            );
+        }
+        for comparison in [
+            "quote_vs_actual",
+            "accessorial_approval",
+            "reweigh",
+            "reclass",
+            "dispute_state",
+            "invoice_hold",
+            "margin_visibility",
+            "customer_billing_state",
+            "carrier_pay_state",
+        ] {
+            assert!(contract.comparisons.contains(&comparison));
+            assert!(
+                route_docs.contains(comparison),
+                "missing billing comparison doc {comparison}"
+            );
+        }
+
+        let mut snapshot = execution_snapshot("delivered");
+        snapshot.pod_document_count = 0;
+        snapshot.carrier_invoice_count = 0;
+        snapshot.rate_state = None;
+        snapshot.unapproved_accessorial_count = 1;
+        snapshot.unresolved_exception_count = 1;
+        snapshot.open_claim_blocker_count = 1;
+        snapshot.required_document_missing_count = 1;
+        let blockers = ltl_billing_readiness_blockers(&snapshot);
+        for blocker in contract.blockers {
+            assert!(
+                blockers.contains(&blocker.to_string()),
+                "missing blocker {blocker}"
+            );
+        }
+        snapshot.pod_document_count = 1;
+        snapshot.carrier_invoice_count = 1;
+        snapshot.rate_state = Some("rated".to_string());
+        snapshot.unapproved_accessorial_count = 0;
+        snapshot.unresolved_exception_count = 0;
+        snapshot.open_claim_blocker_count = 0;
+        snapshot.required_document_missing_count = 0;
+        assert!(ltl_billing_readiness_blockers(&snapshot).is_empty());
+        assert!(contract.redacted_fields.contains(&"margin"));
+        assert_eq!(LTL_ORDERS_BILLING, "ltl.orders.billing");
+    }
+
+    #[test]
+    fn ltl_claims_osd_contract_links_evidence_deadlines_packets_and_resolution() {
+        let contract = ltl_claims_osd_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for route in [
+            "GET /api/ltl/orders/:order_id/claims",
+            "POST /api/ltl/orders/:order_id/claims",
+            "PATCH /api/ltl/orders/:order_id/claims/:claim_id",
+            "POST /api/ltl/orders/:order_id/claims/:claim_id/documents",
+        ] {
+            assert!(contract.routes.contains(&route));
+            assert!(
+                route_docs.contains(route),
+                "missing claims route doc {route}"
+            );
+        }
+        for claim_type in [
+            "shortage",
+            "damage",
+            "concealed_damage",
+            "refusal",
+            "lost_freight",
+            "overage",
+            "misdelivery",
+        ] {
+            assert!(contract.claim_types.contains(&claim_type));
+            assert!(
+                route_docs.contains(claim_type),
+                "missing claim type doc {claim_type}"
+            );
+        }
+        for link in [
+            "documents",
+            "photos",
+            "POD",
+            "carrier",
+            "customer",
+            "invoice_hold",
+            "tasks",
+            "notifications",
+            "audit_history",
+        ] {
+            assert!(contract.linked_context.contains(&link));
+        }
+        assert_eq!(
+            ltl_claim_transition("evidence_pending", "carrier_review"),
+            Ok("ltl_claim_status_updated")
+        );
+        assert_eq!(
+            ltl_claim_transition("closed", "filed"),
+            Err("ltl_claim_terminal_state")
+        );
+        assert_eq!(LTL_ORDERS_CLAIMS, "ltl.orders.claims");
+    }
+
+    #[test]
+    fn ltl_exception_workflow_contract_tracks_owner_severity_resolution_and_customer_visibility() {
+        let contract = ltl_exception_workflow_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for route in [
+            "GET /api/ltl/orders/:order_id/exceptions",
+            "POST /api/ltl/orders/:order_id/exceptions",
+            "POST /api/ltl/orders/:order_id/exceptions/:exception_id/escalations",
+            "POST /api/ltl/orders/:order_id/exceptions/:exception_id/resolution",
+        ] {
+            assert!(contract.routes.contains(&route));
+            assert!(
+                route_docs.contains(route),
+                "missing exception route doc {route}"
+            );
+        }
+        for exception_type in [
+            "missed_pickup",
+            "delayed_linehaul",
+            "appointment_missed",
+            "terminal_hold",
+            "damage",
+            "lost_freight",
+            "address_correction",
+            "reweigh",
+            "reclass",
+            "billing_hold",
+            "carrier_no_response",
+        ] {
+            assert!(contract.exception_types.contains(&exception_type));
+            assert!(
+                route_docs.contains(exception_type),
+                "missing exception type doc {exception_type}"
+            );
+        }
+        for field in [
+            "owner",
+            "severity",
+            "reason",
+            "due_time",
+            "next_action",
+            "customer_visibility",
+            "resolution",
+            "audit_history",
+        ] {
+            assert!(contract.fields.contains(&field));
+        }
+        assert_eq!(
+            ltl_exception_transition("open", "escalated"),
+            Ok("ltl_exception_state_updated")
+        );
+        assert_eq!(
+            ltl_exception_transition("resolved", "open"),
+            Err("ltl_exception_terminal_state")
+        );
+        assert_eq!(LTL_ORDERS_EXCEPTIONS, "ltl.orders.exceptions");
+    }
+
+    #[test]
+    fn ltl_customer_visibility_contract_allowlists_safe_payloads_and_denies_internal_fields() {
+        let contract = ltl_customer_visibility_policy_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        assert_eq!(
+            contract.route,
+            "GET /api/ltl/orders/:order_id/customer-visibility"
+        );
+        assert!(route_docs.contains(contract.route));
+        for field in [
+            "status",
+            "tracking",
+            "pickup",
+            "delivery_eta",
+            "documents",
+            "claims",
+            "exceptions",
+            "charges",
+            "accessorials",
+        ] {
+            assert!(contract.allowlisted_fields.contains(&field));
+            assert_eq!(
+                ltl_customer_visibility_field_decision(field),
+                Ok("customer_visible")
+            );
+            assert!(
+                route_docs.contains(field),
+                "missing visibility field doc {field}"
+            );
+        }
+        for denied in [
+            "internal_notes",
+            "margin",
+            "provider_payloads",
+            "restricted_contact_data",
+            "audit_internals",
+            "override_details",
+            "cross_company_data",
+        ] {
+            assert!(contract.denied_fields.contains(&denied));
+            assert_eq!(
+                ltl_customer_visibility_field_decision(denied),
+                Err("ltl_customer_visibility_field_denied")
+            );
+            assert!(
+                route_docs.contains(denied),
+                "missing visibility deny doc {denied}"
+            );
+        }
+        for consumer in ["customer_portal", "export", "notification"] {
+            assert!(contract.consumers.contains(&consumer));
+        }
+        assert_eq!(
+            LTL_ORDERS_CUSTOMER_VISIBILITY,
+            "ltl.orders.customer_visibility"
+        );
+    }
+
+    #[test]
+    fn ltl_notification_routing_contract_respects_preferences_quiet_hours_retries_and_redaction() {
+        let contract = ltl_notification_routing_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for route in [
+            "GET /api/ltl/orders/:order_id/notifications",
+            "POST /api/ltl/orders/:order_id/notifications",
+            "POST /api/ltl/orders/:order_id/customer-notifications",
+            "POST /api/ltl/orders/:order_id/customer-notifications/preview",
+        ] {
+            assert!(contract.routes.contains(&route));
+            assert!(
+                route_docs.contains(route),
+                "missing notification route doc {route}"
+            );
+        }
+        for event in [
+            "pickup_scheduled",
+            "missed_pickup",
+            "in_transit",
+            "delayed",
+            "delivered",
+            "pod_received",
+            "exception",
+            "billing_hold",
+            "claim",
+        ] {
+            assert!(contract.events.contains(&event));
+            assert!(
+                route_docs.contains(event),
+                "missing notification event doc {event}"
+            );
+        }
+        for recipient in [
+            "carrier",
+            "customer_team",
+            "shipper",
+            "consignee",
+            "dispatcher",
+            "billing",
+            "documents",
+            "manager",
+            "support",
+        ] {
+            assert!(contract.recipients.contains(&recipient));
+        }
+        assert_eq!(
+            ltl_notification_route_decision("delivered", true, false, false),
+            Ok("routed")
+        );
+        assert_eq!(
+            ltl_notification_route_decision("exception", false, false, false),
+            Ok("suppressed")
+        );
+        assert_eq!(
+            ltl_notification_route_decision("claim", true, true, false),
+            Ok("deferred")
+        );
+        assert_eq!(
+            ltl_notification_route_decision("billing_hold", true, false, true),
+            Ok("retry_required")
+        );
+        assert_eq!(
+            ltl_notification_route_decision("unknown", true, false, false),
+            Err("ltl_notification_event_invalid")
+        );
+        assert_eq!(LTL_ORDERS_NOTIFICATIONS, "ltl.orders.notifications");
+    }
+
+    #[test]
+    fn ltl_bulk_actions_contract_requires_preview_permissions_idempotency_and_audit() {
+        let contract = ltl_bulk_actions_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for route in [
+            "POST /api/ltl/orders/bulk",
+            "POST /api/ltl/orders/bulk/export",
+            "POST /api/ltl/orders/bulk/print",
+            "POST /api/dashboard/actions/create-task",
+        ] {
+            assert!(contract.routes.contains(&route));
+            assert!(route_docs.contains(route), "missing bulk route doc {route}");
+        }
+        for action in [
+            "assign_owner",
+            "request_tracking",
+            "update_status",
+            "print_labels",
+            "print_bol",
+            "export",
+            "archive",
+            "create_task",
+            "request_pod",
+            "send_notifications",
+        ] {
+            assert!(contract.actions.contains(&action));
+            assert!(
+                route_docs.contains(action),
+                "missing bulk action doc {action}"
+            );
+        }
+        for state in [
+            "affected",
+            "skipped",
+            "blocked",
+            "stale",
+            "restricted",
+            "unsafe",
+            "permission_denied",
+        ] {
+            assert!(contract.review_states.contains(&state));
+        }
+        assert_eq!(
+            ltl_bulk_review_decision("assign_owner", true, 3, 0),
+            Ok("ready_to_apply")
+        );
+        assert_eq!(
+            ltl_bulk_review_decision("export", true, 3, 1),
+            Ok("review_required")
+        );
+        assert_eq!(
+            ltl_bulk_review_decision("export", false, 3, 0),
+            Err("ltl_bulk_permission_denied")
+        );
+        assert_eq!(
+            ltl_bulk_review_decision("not_real", true, 1, 0),
+            Err("ltl_bulk_action_invalid")
+        );
+    }
+
+    #[test]
+    fn ltl_import_replay_contract_rejects_unsafe_duplicate_cross_company_and_tracks_lineage() {
+        let contract = ltl_import_replay_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for route in [
+            "GET /api/ltl/orders/imports",
+            "POST /api/ltl/orders/imports",
+            "POST /api/ltl/orders/imports/validate",
+            "POST /api/ltl/orders/imports/:import_id/review",
+            "POST /api/ltl/orders/:order_id/replay-runs",
+        ] {
+            assert!(contract.routes.contains(&route));
+            assert!(
+                route_docs.contains(route),
+                "missing import route doc {route}"
+            );
+        }
+        for source in [
+            "csv",
+            "api",
+            "customer_portal",
+            "carrier_event",
+            "quote_import",
+        ] {
+            assert!(contract.import_sources.contains(&source));
+            assert!(
+                route_docs.contains(source),
+                "missing import source doc {source}"
+            );
+        }
+        for target in [
+            "carrier_event_replay",
+            "quote_import",
+            "tracking_event_replay",
+            "duplicate_event_dedupe",
+            "rollback",
+        ] {
+            assert!(contract.replay_targets.contains(&target));
+        }
+        assert_eq!(
+            ltl_import_replay_decision("csv", false, false, true),
+            Ok("accepted")
+        );
+        assert_eq!(
+            ltl_import_replay_decision("csv", true, false, true),
+            Err("cross_company")
+        );
+        assert_eq!(
+            ltl_import_replay_decision("api", false, true, true),
+            Err("duplicate")
+        );
+        assert_eq!(
+            ltl_import_replay_decision("carrier_event", false, false, false),
+            Err("unsafe")
+        );
+        assert_eq!(LTL_ORDERS_IMPORT, "ltl.orders.import");
+        assert_eq!(LTL_ORDERS_REPLAY, "ltl.orders.replay");
+    }
+
+    #[test]
+    fn ltl_route_failure_matrix_contract_covers_all_surfaces_without_blank_screen() {
+        let contract = ltl_route_failure_matrix_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for family in [
+            "list",
+            "detail",
+            "quote",
+            "pickup",
+            "tracking",
+            "documents",
+            "billing",
+            "claims",
+            "exceptions",
+            "bulk",
+            "notifications",
+            "import",
+            "replay",
+            "export",
+            "settings",
+        ] {
+            assert!(contract.route_families.contains(&family));
+            assert!(
+                route_docs.contains(family),
+                "missing failure family doc {family}"
+            );
+        }
+        for state in [
+            "empty",
+            "loading",
+            "degraded",
+            "unauthorized",
+            "forbidden",
+            "validation_failure",
+            "conflict",
+            "rate_limited",
+            "server_failure",
+            "unavailable",
+            "provider_failure",
+            "stale_source",
+        ] {
+            assert!(contract.failure_states.contains(&state));
+            assert!(
+                route_docs.contains(state),
+                "missing failure state doc {state}"
+            );
+        }
+        assert_eq!(
+            ltl_route_failure_recovery_action("unauthorized"),
+            Ok("permission_denial")
+        );
+        assert_eq!(
+            ltl_route_failure_recovery_action("provider_failure"),
+            Ok("retry_available")
+        );
+        assert_eq!(
+            ltl_route_failure_recovery_action("unknown"),
+            Err("ltl_failure_state_invalid")
+        );
+    }
+
+    #[test]
+    fn ltl_visual_contract_cleans_operator_surfaces_and_blocks_raw_api_copy() {
+        let contract = ltl_visual_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for surface in [
+            "tabs",
+            "filter_chips",
+            "tables",
+            "action_bars",
+            "inspector",
+            "empty_states",
+            "detail_sections",
+            "document_panels",
+            "exception_panels",
+        ] {
+            assert!(contract.surfaces.contains(&surface));
+            assert!(
+                route_docs.contains(surface),
+                "missing visual surface doc {surface}"
+            );
+        }
+        for state in [
+            "desktop",
+            "tablet",
+            "keyboard_focus",
+            "hover",
+            "disabled",
+            "loading",
+            "selected",
+            "error",
+            "no_raw_api_text",
+        ] {
+            assert!(contract.states.contains(&state));
+        }
+        for banned in [
+            "raw_api_labels",
+            "weak_outlines",
+            "giant_empty_panels",
+            "clipped_columns",
+            "overlapping_labels",
+            "inconsistent_buttons",
+            "html_looking_links",
+        ] {
+            assert!(contract.banned_patterns.contains(&banned));
+            assert!(!ltl_visual_pattern_allowed(banned));
+            assert!(
+                route_docs.contains(banned),
+                "missing visual banned doc {banned}"
+            );
+        }
+        assert!(ltl_visual_pattern_allowed("compact_operator_table"));
+    }
+
+    #[test]
+    fn ltl_export_controls_contract_covers_formats_redaction_permissions_empty_and_audit() {
+        let contract = ltl_export_controls_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for route in [
+            "GET /api/ltl/orders/export",
+            "GET /api/ltl/orders/:order_id/audit/export",
+            "POST /api/ltl/orders/bulk/export",
+            "GET /api/ltl/orders/:order_id/documents/:document_id/export",
+        ] {
+            assert!(contract.routes.contains(&route));
+            assert!(
+                route_docs.contains(route),
+                "missing export route doc {route}"
+            );
+        }
+        for format in ["csv", "excel", "pdf"] {
+            assert!(contract.formats.contains(&format));
+            assert!(
+                route_docs.contains(format),
+                "missing export format doc {format}"
+            );
+        }
+        for field in [
+            "applied_filters",
+            "generated_timestamp",
+            "export_actor",
+            "company",
+            "visible_columns",
+            "route_references",
+            "audit_references",
+        ] {
+            assert!(contract.metadata_fields.contains(&field));
+        }
+        for redacted in [
+            "restricted_rates",
+            "margin",
+            "contacts",
+            "customer_details",
+            "provider_payloads",
+            "claim_internals",
+            "cross_company_records",
+        ] {
+            assert!(contract.redacted_fields.contains(&redacted));
+            assert!(
+                route_docs.contains(redacted),
+                "missing export redaction doc {redacted}"
+            );
+        }
+        assert_eq!(ltl_export_decision("csv", true, true), Ok("export_ready"));
+        assert_eq!(
+            ltl_export_decision("xlsx", true, true),
+            Err("ltl_export_format_invalid")
+        );
+        assert_eq!(
+            ltl_export_decision("pdf", false, true),
+            Err("ltl_permission_export_required")
+        );
+        assert_eq!(LTL_ORDERS_EXPORT, "ltl.orders.export");
+    }
+
+    #[test]
+    fn ltl_accessibility_contract_covers_keyboard_focus_labels_contrast_and_disabled_states() {
+        let contract = ltl_accessibility_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for surface in [
+            "keyboard_filters",
+            "tabs",
+            "tables",
+            "detail_route",
+            "quote_workflow",
+            "pickup_workflow",
+            "document_generation",
+            "claims",
+            "modals",
+            "exports",
+            "action_buttons",
+        ] {
+            assert!(contract.surfaces.contains(&surface));
+            assert!(
+                route_docs.contains(surface),
+                "missing accessibility surface doc {surface}"
+            );
+        }
+        for check in [
+            "accessible_names",
+            "focus_order",
+            "focus_indicators",
+            "contrast_compliance",
+            "reduced_motion",
+            "semantic_table_labels",
+            "screen_reader_status",
+            "disabled_states",
+            "confirmation_dialogs",
+        ] {
+            assert!(contract.checks.contains(&check));
+        }
+        assert_eq!(
+            ltl_accessibility_gate(true, true, true, false),
+            Ok("accessible")
+        );
+        assert_eq!(
+            ltl_accessibility_gate(false, true, true, false),
+            Err("missing_label")
+        );
+        assert_eq!(
+            ltl_accessibility_gate(true, true, true, true),
+            Err("keyboard_trap")
+        );
+    }
+
+    #[test]
+    fn ltl_post_deploy_smoke_contract_covers_routes_evidence_staleness_and_blockers() {
+        let contract = ltl_post_deploy_smoke_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for route in [
+            "/ltl-orders",
+            "/ltl-orders/:order_id",
+            "GET /api/ltl/orders",
+            "GET /api/ltl/orders/:order_id",
+            "POST /api/ltl/orders/:order_id/quotes/request",
+            "POST /api/ltl/orders/:order_id/pickup/request",
+            "POST /api/ltl/orders/:order_id/tracking-sync",
+            "POST /api/ltl/orders/:order_id/documents/generate",
+            "GET /api/ltl/orders/export",
+            "POST /api/ltl/orders/bulk",
+        ] {
+            assert!(contract.routes.contains(&route));
+            assert!(
+                route_docs.contains(route),
+                "missing smoke route doc {route}"
+            );
+        }
+        for workflow in [
+            "loading_ltl_orders",
+            "filtering_views",
+            "opening_detail",
+            "quote_workflow",
+            "pickup_workflow",
+            "tracking_sync",
+            "documents",
+            "exports",
+            "bulk_actions",
+            "degraded_state",
+            "no_blank_screen",
+        ] {
+            assert!(contract.workflows.contains(&workflow));
+            assert!(
+                route_docs.contains(workflow),
+                "missing smoke workflow doc {workflow}"
+            );
+        }
+        for evidence in [
+            "smoke_evidence",
+            "route_coverage",
+            "environment",
+            "image_tag",
+            "tested_user",
+            "unresolved_blocker_notes",
+        ] {
+            assert!(contract.evidence_fields.contains(&evidence));
+        }
+        assert_eq!(
+            ltl_post_deploy_smoke_decision(true, true, true, 0),
+            Ok("smoke_passed")
+        );
+        assert_eq!(
+            ltl_post_deploy_smoke_decision(false, true, true, 0),
+            Err("script_failure")
+        );
+        assert_eq!(
+            ltl_post_deploy_smoke_decision(true, false, true, 0),
+            Err("stale_evidence")
+        );
+        assert_eq!(
+            ltl_post_deploy_smoke_decision(true, true, false, 0),
+            Err("route_coverage_mismatch")
+        );
+        assert_eq!(
+            ltl_post_deploy_smoke_decision(true, true, true, 1),
+            Err("release_blocker")
+        );
+    }
+
+    #[test]
+    fn ltl_rate_quote_audit_trail_contract_preserves_quotes_reasons_expiration_redaction_export_and_immutability(
+    ) {
+        let contract = ltl_rate_quote_audit_trail_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for route in [
+            "GET /api/ltl/orders/:order_id/manual-quotes",
+            "POST /api/ltl/orders/:order_id/manual-quotes",
+            "POST /api/ltl/orders/:order_id/manual-quotes/:manual_quote_id/select",
+            "GET /api/ltl/orders/:order_id/quotes/audit",
+            "GET /api/ltl/orders/:order_id/audit/export",
+        ] {
+            assert!(contract.routes.contains(&route));
+            assert!(
+                route_docs.contains(route),
+                "missing quote audit route doc {route}"
+            );
+        }
+        for field in [
+            "quoted_carrier",
+            "rate",
+            "service_option",
+            "accessorial_set",
+            "expiration",
+            "selected_reason",
+            "rejected_reason",
+            "user",
+            "timestamp",
+            "source_request",
+            "audit_immutable",
+        ] {
+            assert!(contract.preserved_fields.contains(&field));
+            assert!(
+                route_docs.contains(field),
+                "missing quote audit field doc {field}"
+            );
+        }
+        for surface in [
+            "order_detail",
+            "billing_review",
+            "customer_communication",
+            "audit_view",
+            "export_behavior",
+            "permission_redaction",
+        ] {
+            assert!(contract.permitted_surfaces.contains(&surface));
+            assert!(
+                route_docs.contains(surface),
+                "missing quote audit surface doc {surface}"
+            );
+        }
+        assert_eq!(
+            ltl_rate_quote_audit_decision("select", Some("best service"), false, true, true),
+            Ok("quote_selection_audited")
+        );
+        assert_eq!(
+            ltl_rate_quote_audit_decision("reject", Some("expired"), false, true, true),
+            Ok("quote_rejection_audited")
+        );
+        assert_eq!(
+            ltl_rate_quote_audit_decision("expire", None, true, true, true),
+            Ok("quote_expiration_audited")
+        );
+        assert_eq!(
+            ltl_rate_quote_audit_decision("select", None, false, true, true),
+            Err("ltl_quote_audit_reason_required")
+        );
+        assert_eq!(
+            ltl_rate_quote_audit_decision("create", None, false, false, true),
+            Ok("permission_redacted")
+        );
+        assert_eq!(
+            ltl_rate_quote_audit_decision("create", None, false, true, false),
+            Err("ltl_quote_audit_immutable")
+        );
+    }
+
+    #[test]
+    fn ltl_quote_invoice_variance_contract_routes_holds_approvals_redaction_and_audit() {
+        let contract = ltl_quote_invoice_variance_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for route in [
+            "GET /api/ltl/orders/:order_id/billing-readiness",
+            "POST /api/ltl/orders/:order_id/billing-holds",
+            "POST /api/ltl/orders/:order_id/invoice-variance/review",
+            "POST /api/ltl/orders/:order_id/customer-approvals",
+            "POST /api/ltl/orders/:order_id/manager-reviews",
+        ] {
+            assert!(contract.routes.contains(&route));
+            assert!(
+                route_docs.contains(route),
+                "missing variance route doc {route}"
+            );
+        }
+        for tolerance in [
+            "customer_tolerance",
+            "carrier_tolerance",
+            "service_tolerance",
+            "company_tolerance",
+        ] {
+            assert!(contract.tolerance_keys.contains(&tolerance));
+            assert!(
+                route_docs.contains(tolerance),
+                "missing variance tolerance doc {tolerance}"
+            );
+        }
+        for outcome in [
+            "approved_adjustment",
+            "billing_hold",
+            "carrier_dispute",
+            "manager_review",
+            "customer_approval",
+        ] {
+            assert!(contract.outcomes.contains(&outcome));
+            assert!(
+                route_docs.contains(outcome),
+                "missing variance outcome doc {outcome}"
+            );
+        }
+        assert_eq!(
+            ltl_quote_invoice_variance_route(1000.0, 1008.0, 10.0, false, false, false, true),
+            Ok("approved_adjustment")
+        );
+        assert_eq!(
+            ltl_quote_invoice_variance_route(1000.0, 1200.0, 10.0, false, true, false, true),
+            Ok("carrier_dispute")
+        );
+        assert_eq!(
+            ltl_quote_invoice_variance_route(1000.0, 1200.0, 10.0, true, false, false, true),
+            Ok("customer_approval")
+        );
+        assert_eq!(
+            ltl_quote_invoice_variance_route(1000.0, 1200.0, 10.0, false, false, true, true),
+            Ok("manager_review")
+        );
+        assert_eq!(
+            ltl_quote_invoice_variance_route(1000.0, 1200.0, 10.0, false, false, false, true),
+            Ok("billing_hold")
+        );
+        assert_eq!(
+            ltl_quote_invoice_variance_route(1000.0, 1200.0, 10.0, false, false, false, false),
+            Err("ltl_variance_not_permitted")
+        );
+    }
+
+    #[test]
+    fn ltl_dimensional_weight_explanation_contract_calculates_density_class_redaction_and_exports()
+    {
+        let contract = ltl_dimensional_weight_explanation_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for route in [
+            "GET /api/ltl/orders/:order_id/dimensional-explanation",
+            "GET /api/ltl/orders/:order_id/quotes/compare",
+            "GET /api/ltl/orders/:order_id/billing-readiness",
+            "POST /api/ltl/orders/:order_id/claims",
+            "GET /api/ltl/orders/export",
+        ] {
+            assert!(contract.routes.contains(&route));
+            assert!(
+                route_docs.contains(route),
+                "missing dimensional route doc {route}"
+            );
+        }
+        for input in [
+            "length",
+            "width",
+            "height",
+            "weight",
+            "pallet_count",
+            "NMFC",
+            "customer_rules",
+            "carrier_rules",
+        ] {
+            assert!(contract.inputs.contains(&input));
+            assert!(
+                route_docs.contains(input),
+                "missing dimensional input doc {input}"
+            );
+        }
+        for output in [
+            "density",
+            "dimensional_weight",
+            "freight_class",
+            "rate_impact",
+            "missing_data",
+            "redacted_explanation",
+            "export_behavior",
+        ] {
+            assert!(contract.outputs.contains(&output));
+            assert!(
+                route_docs.contains(output),
+                "missing dimensional output doc {output}"
+            );
+        }
+        assert_eq!(
+            ltl_density_lbs_per_cubic_foot(1200.0, 48.0, 40.0, 60.0),
+            Some(18.0)
+        );
+        assert_eq!(
+            ltl_dimensional_weight_lbs(48.0, 40.0, 60.0, 2, 139.0),
+            Some(1658.0)
+        );
+        assert_eq!(
+            ltl_freight_classification_validate("123456", 70.0),
+            Ok("ltl_freight_classification_valid")
+        );
+        assert_eq!(
+            ltl_dimensional_explanation_decision(false, false, false),
+            Err("ltl_dimension_data_missing")
+        );
+        assert_eq!(
+            ltl_dimensional_explanation_decision(true, true, false),
+            Err("ltl_dimension_redaction_required")
+        );
+        assert_eq!(
+            ltl_dimensional_explanation_decision(true, false, true),
+            Ok("export_behavior")
+        );
+    }
+
+    #[test]
+    fn ltl_terminal_event_model_contract_ingests_duplicate_stale_eta_visibility_and_audit() {
+        let contract = ltl_terminal_event_model_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for route in [
+            "GET /api/ltl/orders/:order_id/tracking-events",
+            "POST /api/ltl/orders/:order_id/tracking-events",
+            "GET /api/ltl/orders/:order_id/terminal-history",
+            "POST /api/ltl/orders/:order_id/terminal-history",
+            "GET /api/ltl/orders/:order_id/customer-visibility",
+        ] {
+            assert!(contract.routes.contains(&route));
+            assert!(
+                route_docs.contains(route),
+                "missing terminal event route doc {route}"
+            );
+        }
+        for event_type in [
+            "pickup_terminal",
+            "linehaul_terminal",
+            "destination_terminal",
+            "out_for_delivery",
+            "terminal_hold",
+            "transfer",
+            "delayed_terminal",
+            "terminal_exception",
+        ] {
+            assert!(contract.event_types.contains(&event_type));
+            assert!(
+                route_docs.contains(event_type),
+                "missing terminal event type doc {event_type}"
+            );
+        }
+        for surface in [
+            "tracking_timeline",
+            "ETA",
+            "exceptions",
+            "customer_visibility",
+            "carrier_performance",
+        ] {
+            assert!(contract.linked_surfaces.contains(&surface));
+        }
+        assert_eq!(
+            ltl_terminal_event_ingestion_decision("out_for_delivery", Some("ev-1"), &[], false),
+            Ok("eta_updated")
+        );
+        assert_eq!(
+            ltl_terminal_event_ingestion_decision("transfer", Some("ev-1"), &["ev-1"], false),
+            Err("ltl_terminal_duplicate_event")
+        );
+        assert_eq!(
+            ltl_terminal_event_ingestion_decision("terminal_hold", None, &[], true),
+            Ok("stale_event_recorded")
+        );
+        assert_eq!(
+            ltl_terminal_event_ingestion_decision("not_real", None, &[], false),
+            Err("ltl_terminal_event_invalid")
+        );
+    }
+
+    #[test]
+    fn ltl_appointment_delivery_rules_contract_covers_scheduling_reschedule_notifications_accessorials_and_audit(
+    ) {
+        let contract = ltl_appointment_delivery_rules_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for route in [
+            "GET /api/ltl/orders/:order_id/appointments",
+            "POST /api/ltl/orders/:order_id/appointments",
+            "PATCH /api/ltl/orders/:order_id/appointments/:appointment_id",
+            "POST /api/ltl/orders/:order_id/appointments/:appointment_id/confirm",
+            "POST /api/ltl/orders/:order_id/appointments/:appointment_id/cancel",
+            "POST /api/ltl/orders/:order_id/customer-notifications/preview",
+        ] {
+            assert!(contract.routes.contains(&route));
+            assert!(
+                route_docs.contains(route),
+                "missing appointment rule route doc {route}"
+            );
+        }
+        for state in [
+            "appointment_required",
+            "consignee_scheduling",
+            "missed_delivery_appointment",
+            "reschedule",
+            "appointment_confirmation",
+            "appointment_exception",
+        ] {
+            assert!(contract.states.contains(&state));
+            assert!(
+                route_docs.contains(state),
+                "missing appointment state doc {state}"
+            );
+        }
+        for surface in [
+            "carrier_selection",
+            "tracking_ETA",
+            "customer_notifications",
+            "exception_workflow",
+            "billing_accessorial_eligibility",
+        ] {
+            assert!(contract.linked_surfaces.contains(&surface));
+        }
+        assert_eq!(
+            ltl_delivery_appointment_rule_decision(true, false, false, false, false),
+            Err("ltl_appointment_schedule_required")
+        );
+        assert_eq!(
+            ltl_delivery_appointment_rule_decision(true, true, true, false, true),
+            Ok("appointment_exception")
+        );
+        assert_eq!(
+            ltl_delivery_appointment_rule_decision(true, true, true, true, true),
+            Ok("reschedule")
+        );
+        assert_eq!(
+            ltl_delivery_appointment_rule_decision(true, true, false, false, true),
+            Ok("appointment_confirmation")
+        );
+    }
+
+    #[test]
+    fn ltl_consignee_contact_governance_contract_masks_documents_exports_notifications_and_audit() {
+        let contract = ltl_consignee_contact_governance_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for route in [
+            "GET /api/ltl/orders/:order_id/customer-visibility",
+            "PATCH /api/ltl/orders/:order_id",
+            "POST /api/ltl/orders/:order_id/documents/generate",
+            "POST /api/ltl/orders/:order_id/labels",
+            "POST /api/ltl/orders/:order_id/customer-notifications/preview",
+            "GET /api/ltl/orders/export",
+        ] {
+            assert!(contract.routes.contains(&route));
+            assert!(
+                route_docs.contains(route),
+                "missing consignee contact route doc {route}"
+            );
+        }
+        for action in ["view", "edit", "mask", "export", "print"] {
+            assert!(contract.actions.contains(&action));
+            assert!(
+                route_docs.contains(action),
+                "missing consignee contact action doc {action}"
+            );
+        }
+        for surface in [
+            "BOLs",
+            "labels",
+            "pickup_documents",
+            "notifications",
+            "customer_facing_views",
+            "contact_edit_history",
+        ] {
+            assert!(contract.surfaces.contains(&surface));
+            assert!(
+                route_docs.contains(surface),
+                "missing consignee contact surface doc {surface}"
+            );
+        }
+        for redacted in [
+            "private_contact_name",
+            "private_phone",
+            "private_email",
+            "after_hours_contact",
+            "restricted_contact_notes",
+        ] {
+            assert!(contract.redacted_fields.contains(&redacted));
+        }
+        assert_eq!(
+            ltl_consignee_contact_access_decision("view", true, false, true),
+            Ok("visible")
+        );
+        assert_eq!(
+            ltl_consignee_contact_access_decision("view", true, true, true),
+            Ok("masked")
+        );
+        assert_eq!(
+            ltl_consignee_contact_access_decision("edit", false, false, false),
+            Err("ltl_consignee_contact_edit_not_permitted")
+        );
+        assert_eq!(
+            ltl_consignee_contact_access_decision("not_real", true, false, false),
+            Err("ltl_consignee_contact_action_invalid")
+        );
+    }
+
+    #[test]
+    fn ltl_multi_piece_shipment_contract_rolls_up_piece_labels_partial_exceptions_and_audit() {
+        let contract = ltl_multi_piece_shipment_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for route in [
+            "GET /api/ltl/orders/:order_id/pieces",
+            "POST /api/ltl/orders/:order_id/pieces",
+            "PATCH /api/ltl/orders/:order_id/pieces/:piece_id",
+            "POST /api/ltl/orders/:order_id/labels",
+            "POST /api/ltl/orders/:order_id/tracking-events",
+            "POST /api/ltl/orders/:order_id/documents/generate",
+        ] {
+            assert!(contract.routes.contains(&route));
+            assert!(
+                route_docs.contains(route),
+                "missing multi-piece route doc {route}"
+            );
+        }
+        for field in [
+            "piece_count",
+            "dimensions",
+            "weight",
+            "labels",
+            "status",
+            "terminal_events",
+            "piece_level_POD",
+            "audit_events",
+        ] {
+            assert!(contract.piece_fields.contains(&field));
+            assert!(
+                route_docs.contains(field),
+                "missing piece field doc {field}"
+            );
+        }
+        for state in [
+            "created",
+            "label_generated",
+            "in_transit",
+            "partial_delivery",
+            "partial_shortage",
+            "partial_damage",
+            "delivered",
+        ] {
+            assert!(contract.piece_states.contains(&state));
+        }
+        assert_eq!(
+            ltl_multi_piece_status_rollup(&["delivered", "in_transit"]),
+            Ok("partial_delivery")
+        );
+        assert_eq!(
+            ltl_multi_piece_status_rollup(&["delivered", "partial_shortage"]),
+            Ok("partial_shortage")
+        );
+        assert_eq!(
+            ltl_multi_piece_status_rollup(&["delivered", "partial_damage"]),
+            Ok("partial_damage")
+        );
+        assert_eq!(
+            ltl_multi_piece_status_rollup(&["delivered", "delivered"]),
+            Ok("delivered")
+        );
+        assert_eq!(
+            ltl_multi_piece_status_rollup(&["missing"]),
+            Err("ltl_piece_status_invalid")
+        );
+    }
+
+    #[test]
+    fn ltl_reweigh_reclass_dispute_packet_contract_requires_evidence_links_redaction_export_and_audit(
+    ) {
+        let contract = ltl_reweigh_reclass_dispute_packet_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for route in [
+            "POST /api/ltl/orders/:order_id/reweigh-reclass/packets",
+            "GET /api/ltl/orders/:order_id/reweigh-reclass/packets/:packet_id/export",
+            "POST /api/ltl/orders/:order_id/documents/generate",
+            "GET /api/ltl/orders/:order_id/billing-readiness",
+            "POST /api/ltl/orders/:order_id/claims",
+        ] {
+            assert!(contract.routes.contains(&route));
+            assert!(
+                route_docs.contains(route),
+                "missing dispute packet route doc {route}"
+            );
+        }
+        for evidence in [
+            "original_class",
+            "revised_class",
+            "original_weight",
+            "revised_weight",
+            "dimensions",
+            "density",
+            "photos",
+            "carrier_notice",
+            "operator_notes",
+            "audit_references",
+        ] {
+            assert!(contract.required_evidence.contains(&evidence));
+            assert!(
+                route_docs.contains(evidence),
+                "missing dispute evidence doc {evidence}"
+            );
+        }
+        for workflow in [
+            "billing_hold",
+            "customer_approval",
+            "carrier_dispute",
+            "claim_workflow",
+            "documents",
+        ] {
+            assert!(contract.linked_workflows.contains(&workflow));
+        }
+        let complete = [
+            "original_class",
+            "revised_class",
+            "original_weight",
+            "revised_weight",
+            "dimensions",
+            "density",
+            "photos",
+            "carrier_notice",
+            "operator_notes",
+            "audit_references",
+        ];
+        assert_eq!(
+            ltl_reweigh_reclass_packet_decision(&complete, true, true),
+            Ok("dispute_packet_ready")
+        );
+        assert_eq!(
+            ltl_reweigh_reclass_packet_decision(&complete[..8], true, true),
+            Err("ltl_dispute_packet_evidence_required")
+        );
+        assert_eq!(
+            ltl_reweigh_reclass_packet_decision(&complete, false, true),
+            Err("ltl_dispute_packet_not_permitted")
+        );
+        assert_eq!(
+            ltl_reweigh_reclass_packet_decision(&complete, true, false),
+            Err("ltl_dispute_packet_redaction_required")
+        );
+    }
+
+    #[test]
+    fn ltl_pickup_confirmation_idempotency_contract_blocks_duplicate_provider_import_manual_and_stale_pickup(
+    ) {
+        let contract = ltl_pickup_confirmation_idempotency_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for route in [
+            "POST /api/ltl/orders/:order_id/pickup/confirm",
+            "POST /api/ltl/orders/:order_id/replay-runs",
+            "POST /api/ltl/orders/imports",
+            "POST /api/ltl/orders/:order_id/tracking-events",
+            "POST /api/ltl/orders/:order_id/notifications",
+        ] {
+            assert!(contract.routes.contains(&route));
+            assert!(
+                route_docs.contains(route),
+                "missing pickup idempotency route doc {route}"
+            );
+        }
+        for source in [
+            "carrier_event_replay",
+            "provider_retry",
+            "csv_import",
+            "api_import",
+            "browser_retry",
+            "manual_double_submit",
+        ] {
+            assert!(contract.duplicate_sources.contains(&source));
+            assert!(
+                route_docs.contains(source),
+                "missing pickup duplicate source doc {source}"
+            );
+        }
+        for output in [
+            "tracking_events",
+            "notifications",
+            "tasks",
+            "audit_outcomes",
+        ] {
+            assert!(contract.suppressed_outputs.contains(&output));
+        }
+        assert_eq!(
+            ltl_pickup_confirmation_idempotency_decision(
+                "provider_retry",
+                Some("idem-1"),
+                Some("ev-1"),
+                &[],
+                &[],
+                false
+            ),
+            Ok("pickup_confirmation_recorded")
+        );
+        assert_eq!(
+            ltl_pickup_confirmation_idempotency_decision(
+                "provider_retry",
+                Some("idem-1"),
+                Some("ev-1"),
+                &["idem-1"],
+                &[],
+                false
+            ),
+            Err("ltl_pickup_confirmation_duplicate")
+        );
+        assert_eq!(
+            ltl_pickup_confirmation_idempotency_decision(
+                "csv_import",
+                Some("idem-2"),
+                Some("ev-1"),
+                &[],
+                &["ev-1"],
+                false
+            ),
+            Err("ltl_pickup_confirmation_duplicate")
+        );
+        assert_eq!(
+            ltl_pickup_confirmation_idempotency_decision(
+                "manual_double_submit",
+                None,
+                None,
+                &[],
+                &[],
+                false
+            ),
+            Err("ltl_pickup_confirmation_idempotency_required")
+        );
+        assert_eq!(
+            ltl_pickup_confirmation_idempotency_decision(
+                "browser_retry",
+                Some("idem-3"),
+                None,
+                &[],
+                &[],
+                true
+            ),
+            Err("ltl_pickup_confirmation_stale")
+        );
+    }
+
+    #[test]
+    fn ltl_data_quality_dashboard_contract_surfaces_issues_remediation_suppression_permissions_tenant_and_audit(
+    ) {
+        let contract = ltl_data_quality_dashboard_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for route in [
+            "GET /api/ltl/orders/data-quality",
+            "POST /api/ltl/orders/data-quality/bulk-review",
+            "POST /api/ltl/orders/:order_id/data-quality/remediate",
+            "GET /api/ltl/orders/:order_id/tracking-events",
+            "GET /api/ltl/orders/:order_id/billing-readiness",
+        ] {
+            assert!(contract.routes.contains(&route));
+            assert!(
+                route_docs.contains(route),
+                "missing data quality route doc {route}"
+            );
+        }
+        for issue in [
+            "missing_pro",
+            "missing_bol",
+            "impossible_weight_class",
+            "missing_consignee",
+            "missing_carrier",
+            "stale_terminal_event",
+            "missing_pod",
+            "quote_invoice_variance",
+            "duplicate_reference",
+            "orphaned_tracking_event",
+        ] {
+            assert!(contract.issues.contains(&issue));
+            assert!(
+                route_docs.contains(issue),
+                "missing data quality issue doc {issue}"
+            );
+        }
+        for action in [
+            "request_pro",
+            "request_bol",
+            "review_weight_class",
+            "update_consignee",
+            "assign_carrier",
+            "refresh_terminal_event",
+            "request_pod",
+            "review_invoice_variance",
+            "merge_duplicate_reference",
+            "link_tracking_event",
+            "bulk_review",
+        ] {
+            assert!(contract.remediation_actions.contains(&action));
+            assert!(
+                route_docs.contains(action),
+                "missing remediation action doc {action}"
+            );
+        }
+        for control in [
+            "safe_remediation_actions",
+            "false_positive_suppression",
+            "permissions",
+            "tenant_isolation",
+            "audit_events",
+        ] {
+            assert!(contract.controls.contains(&control));
+        }
+        assert_eq!(
+            ltl_data_quality_dashboard_decision("missing_pro", false, true, true, true),
+            Ok("safe_remediation_ready")
+        );
+        assert_eq!(
+            ltl_data_quality_dashboard_decision("duplicate_reference", true, true, true, true),
+            Ok("false_positive_suppressed")
+        );
+        assert_eq!(
+            ltl_data_quality_dashboard_decision("missing_pod", false, false, true, true),
+            Err("ltl_data_quality_remediation_not_permitted")
+        );
+        assert_eq!(
+            ltl_data_quality_dashboard_decision("missing_bol", false, true, false, true),
+            Err("ltl_data_quality_cross_company_forbidden")
+        );
+        assert_eq!(
+            ltl_data_quality_dashboard_decision("missing_carrier", false, true, true, false),
+            Err("ltl_data_quality_audit_failed")
+        );
+    }
+
+    #[test]
+    fn ltl_customer_tariff_profile_rules_contract_enforces_profiles_fallback_blockers_minimums_permissions_and_audit(
+    ) {
+        let contract = ltl_customer_tariff_profile_rules_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for route in [
+            "GET /api/ltl/orders/:order_id/customer-tariff-profile",
+            "PUT /api/ltl/orders/:order_id/customer-tariff-profile",
+            "GET /api/ltl/orders/:order_id/quotes/compare",
+            "POST /api/ltl/orders/:order_id/carrier-selection",
+            "GET /api/ltl/orders/:order_id/billing-readiness",
+            "GET /api/ltl/orders/export",
+            "GET /api/ltl/orders/:order_id/customer-visibility",
+        ] {
+            assert!(contract.routes.contains(&route));
+            assert!(
+                route_docs.contains(route),
+                "missing tariff profile route doc {route}"
+            );
+        }
+        for field in [
+            "allowed_carriers",
+            "excluded_carriers",
+            "accessorial_rules",
+            "markup",
+            "minimum_charge",
+            "service_exclusions",
+            "quote_tolerance",
+            "document_requirements",
+            "billing_rules",
+        ] {
+            assert!(contract.rule_fields.contains(&field));
+            assert!(
+                route_docs.contains(field),
+                "missing tariff rule field doc {field}"
+            );
+        }
+        for surface in [
+            "quote",
+            "order_create",
+            "carrier_selection",
+            "documents",
+            "billing_readiness",
+            "exports",
+            "customer_visible_responses",
+        ] {
+            assert!(contract.enforcement_surfaces.contains(&surface));
+            assert!(
+                route_docs.contains(surface),
+                "missing tariff enforcement surface doc {surface}"
+            );
+        }
+        assert_eq!(
+            ltl_tariff_profile_match_decision(true, false),
+            Ok("profile_matched")
+        );
+        assert_eq!(
+            ltl_tariff_profile_match_decision(false, true),
+            Ok("fallback_rules_applied")
+        );
+        assert_eq!(
+            ltl_tariff_profile_match_decision(false, false),
+            Err("ltl_tariff_profile_missing")
+        );
+        assert_eq!(
+            ltl_tariff_profile_charge_amount(100.0, 15.0, 150.0),
+            Ok(150.0)
+        );
+        assert_eq!(
+            ltl_tariff_profile_charge_amount(200.0, 15.0, 150.0),
+            Ok(230.0)
+        );
+        assert_eq!(
+            ltl_tariff_profile_enforcement_decision(
+                "Carrier A",
+                &["Carrier A", "Carrier B"],
+                &[],
+                false,
+                true
+            ),
+            Ok("profile_rules_enforced")
+        );
+        assert_eq!(
+            ltl_tariff_profile_enforcement_decision("Carrier C", &["Carrier A"], &[], false, true),
+            Err("ltl_tariff_profile_carrier_blocked")
+        );
+        assert_eq!(
+            ltl_tariff_profile_enforcement_decision("Carrier A", &["Carrier A"], &[], true, true),
+            Err("ltl_tariff_profile_service_excluded")
+        );
+        assert_eq!(
+            ltl_tariff_profile_enforcement_decision("Carrier A", &[], &[], false, false),
+            Err("ltl_tariff_profile_not_permitted")
+        );
+    }
+
+    #[test]
+    fn ltl_closeout_checklist_contract_blocks_missing_pod_open_claim_variance_and_requires_override_evidence(
+    ) {
+        let contract = ltl_closeout_checklist_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for route in [
+            "GET /api/ltl/orders/:order_id/closeout-checklist",
+            "POST /api/ltl/orders/:order_id/closeout",
+            "POST /api/ltl/orders/:order_id/closeout/manager-override",
+            "GET /api/ltl/orders/:order_id/billing-readiness",
+            "GET /api/ltl/orders/:order_id/audit",
+        ] {
+            assert!(contract.routes.contains(&route));
+            assert!(
+                route_docs.contains(route),
+                "missing closeout route doc {route}"
+            );
+        }
+        for evidence in [
+            "delivered_status",
+            "pod_received",
+            "claim_cleared_or_approved",
+            "accessorials_resolved",
+            "invoice_variance_cleared",
+            "documents_complete",
+            "tracking_closed",
+            "audit_complete",
+        ] {
+            assert!(contract.required_evidence.contains(&evidence));
+            assert!(
+                route_docs.contains(evidence),
+                "missing closeout evidence doc {evidence}"
+            );
+        }
+        for blocker in [
+            "missing_pod_blocker",
+            "open_claim_blocker",
+            "invoice_variance_blocker",
+            "documents_incomplete_blocker",
+            "tracking_open_blocker",
+            "audit_incomplete_blocker",
+        ] {
+            assert!(contract.blocker_states.contains(&blocker));
+        }
+        for field in [
+            "manager_override",
+            "override_reason",
+            "override_evidence",
+            "override_permission",
+            "override_audit_history",
+        ] {
+            assert!(contract.override_fields.contains(&field));
+            assert!(
+                route_docs.contains(field),
+                "missing closeout override doc {field}"
+            );
+        }
+        assert_eq!(
+            ltl_closeout_checklist_decision(true, false, false, false, false, None, false),
+            Ok("closeout_ready")
+        );
+        assert_eq!(
+            ltl_closeout_checklist_decision(false, true, false, false, false, None, false),
+            Ok("missing_pod_blocker")
+        );
+        assert_eq!(
+            ltl_closeout_checklist_decision(false, false, true, false, false, None, false),
+            Ok("open_claim_blocker")
+        );
+        assert_eq!(
+            ltl_closeout_checklist_decision(false, false, false, true, false, None, false),
+            Ok("invoice_variance_blocker")
+        );
+        assert_eq!(
+            ltl_closeout_checklist_decision(
+                false,
+                false,
+                true,
+                true,
+                true,
+                Some("approved exception"),
+                true
+            ),
+            Ok("manager_override_ready")
+        );
+        assert_eq!(
+            ltl_closeout_checklist_decision(false, false, true, false, true, None, true),
+            Err("ltl_closeout_override_reason_required")
+        );
+        assert_eq!(
+            ltl_closeout_checklist_decision(false, false, true, false, true, Some("reason"), false),
+            Err("ltl_closeout_override_not_permitted")
+        );
+    }
+
+    #[test]
+    fn ltl_final_production_acceptance_gate_contract_blocks_missing_stale_route_and_release_evidence(
+    ) {
+        let contract = ltl_final_production_acceptance_gate_contract();
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for route in [
+            "GET /api/ltl/orders/production-acceptance",
+            "POST /api/ltl/orders/production-acceptance/signoff",
+            "GET /api/ltl/orders/data-quality",
+            "GET /api/ltl/orders/export",
+            "GET /api/ltl/orders/:order_id/documents",
+            "GET /api/ltl/orders/:order_id/billing-readiness",
+            "GET /api/ltl/orders/:order_id/tracking-events",
+            "GET /api/ltl/orders/:order_id/claims",
+        ] {
+            assert!(contract.routes.contains(&route));
+            assert!(
+                route_docs.contains(route),
+                "missing final acceptance route doc {route}"
+            );
+        }
+        for evidence in [
+            "route_documentation",
+            "permission_tests",
+            "smoke_coverage",
+            "export_verification",
+            "document_generation",
+            "billing_readiness",
+            "tracking_sync",
+            "claims",
+            "visual_checks",
+            "accessibility",
+            "no demo data",
+            "no_raw_api_labels",
+            "rollback",
+            "owner_approval",
+        ] {
+            assert!(
+                route_docs.contains(evidence),
+                "missing final acceptance evidence doc {evidence}"
+            );
+        }
+        for evidence in [
+            "route_documentation",
+            "permission_tests",
+            "smoke_coverage",
+            "export_verification",
+            "document_generation",
+            "billing_readiness",
+            "tracking_sync",
+            "claims",
+            "visual_checks",
+            "accessibility",
+            "synthetic_data_absent",
+            "no_raw_api_labels",
+            "rollback",
+            "owner_approval",
+        ] {
+            assert!(contract.required_evidence.contains(&evidence));
+        }
+        for report_field in [
+            "gate_status",
+            "missing_items",
+            "stale_items",
+            "route_mismatches",
+            "release_blocker_reporting",
+        ] {
+            assert!(contract.report_fields.contains(&report_field));
+            assert!(
+                route_docs.contains(report_field),
+                "missing acceptance report field doc {report_field}"
+            );
+        }
+        assert_eq!(
+            ltl_final_production_acceptance_gate_decision(true, true, true, 0, true),
+            Ok("acceptance_gate_passed")
+        );
+        assert_eq!(
+            ltl_final_production_acceptance_gate_decision(true, true, false, 0, true),
+            Err("ltl_acceptance_route_docs_missing")
+        );
+        assert_eq!(
+            ltl_final_production_acceptance_gate_decision(false, true, true, 0, true),
+            Err("ltl_acceptance_evidence_missing")
+        );
+        assert_eq!(
+            ltl_final_production_acceptance_gate_decision(true, false, true, 0, true),
+            Err("ltl_acceptance_evidence_stale")
+        );
+        assert_eq!(
+            ltl_final_production_acceptance_gate_decision(true, true, true, 1, true),
+            Err("ltl_acceptance_release_blocker")
+        );
+        assert_eq!(
+            ltl_final_production_acceptance_gate_decision(true, true, true, 0, false),
+            Err("ltl_acceptance_owner_approval_missing")
+        );
     }
 
     #[test]

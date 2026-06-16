@@ -1,5 +1,5 @@
 use leptos::*;
-use leptos_router::use_query_map;
+use leptos_router::{use_params_map, use_query_map};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -440,6 +440,46 @@ struct LtlOrderApiRow {
     total_pallets: i32,
     freight_summary: Option<String>,
     updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlOrderDetailApiResponse {
+    order: LtlOrderApiRow,
+    sections: LtlOrderDetailSections,
+    states: LtlOrderDetailStates,
+    route: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlOrderDetailSections {
+    shipper: LtlOrderDetailSection,
+    consignee: LtlOrderDetailSection,
+    carrier: LtlOrderDetailSection,
+    references: LtlOrderDetailSection,
+    pallets: LtlOrderDetailSection,
+    freight_class: LtlOrderDetailSection,
+    tracking: LtlOrderDetailSection,
+    documents: LtlOrderDetailSection,
+    billing: LtlOrderDetailSection,
+    claims: LtlOrderDetailSection,
+    exceptions: LtlOrderDetailSection,
+    audit: LtlOrderDetailSection,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlOrderDetailSection {
+    state: String,
+    message: String,
+    route: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct LtlOrderDetailStates {
+    restricted: bool,
+    archived: bool,
+    deleted_source_record: bool,
+    provider_gaps: Vec<String>,
+    permission_state: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -3394,6 +3434,52 @@ async fn fetch_ltl_order_list(
 }
 
 #[cfg(target_arch = "wasm32")]
+async fn fetch_ltl_order_detail(order_id: String) -> Result<LtlOrderDetailApiResponse, String> {
+    let route = ltl_order_detail_api_route(&order_id);
+    let response = Request::get(&route)
+        .send()
+        .await
+        .map_err(|_| "Could not load this LTL order.".to_string())?;
+    match response.status() {
+        404 => return Err("This LTL order was not found or may have been removed.".to_string()),
+        403 => return Err("You do not have permission to view this LTL order.".to_string()),
+        status if status >= 500 => {
+            return Err("LTL order details are temporarily unavailable.".to_string())
+        }
+        _ => {}
+    }
+    if !response.ok() {
+        return Err("Could not load this LTL order.".to_string());
+    }
+    response
+        .json::<LtlOrderDetailApiResponse>()
+        .await
+        .map_err(|_| "Could not read this LTL order.".to_string())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn fetch_ltl_order_detail(order_id: String) -> Result<LtlOrderDetailApiResponse, String> {
+    Ok(LtlOrderDetailApiResponse {
+        order: LtlOrderApiRow {
+            id: order_id.clone(),
+            order_number: order_id,
+            customer_name: "Customer".to_string(),
+            shipper_name: "Shipper".to_string(),
+            consignee_name: "Consignee".to_string(),
+            origin_name: "Origin".to_string(),
+            destination_name: "Destination".to_string(),
+            status: "in_transit".to_string(),
+            billing_state: "billing_hold".to_string(),
+            updated_at: "2026-06-16T00:00:00Z".to_string(),
+            ..LtlOrderApiRow::default()
+        },
+        sections: LtlOrderDetailSections::default(),
+        states: LtlOrderDetailStates::default(),
+        route: "/api/ltl/orders/:order_id".to_string(),
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
 async fn submit_ltl_order_intake(
     draft: LtlOrderIntakeDraft,
 ) -> Result<LtlOrderCreateApiResponse, String> {
@@ -3852,6 +3938,14 @@ fn ltl_order_list_route() -> &'static str {
 
 fn ltl_order_update_route(order_id: &str) -> String {
     format!("/api/ltl/orders/{}", order_id.trim_matches('/'))
+}
+
+fn ltl_order_detail_api_route(order_id: &str) -> String {
+    ltl_order_update_route(order_id)
+}
+
+fn ltl_order_detail_browser_route(order_id: &str) -> String {
+    format!("/ltl-orders/{}", order_id.trim_matches('/'))
 }
 
 fn ltl_order_rating_route() -> &'static str {
@@ -16815,6 +16909,127 @@ pub fn LtlOrdersPage() -> impl IntoView {
             </section>
         </section>
     }
+}
+
+#[component]
+pub fn LtlOrderDetailPage() -> impl IntoView {
+    let params = use_params_map();
+    let order_id = create_memo(move |_| params.get().get("order_id").cloned().unwrap_or_default());
+    let detail_resource = create_resource(
+        move || order_id.get(),
+        |order_id| async move { fetch_ltl_order_detail(order_id).await },
+    );
+
+    view! {
+        <section class="feature-page ltl-orders-page ltl-order-detail-page">
+            <header class="feature-header">
+                <div>
+                    <p class="eyebrow">"LTL Orders"</p>
+                    <h1>{move || format!("Order {}", order_id.get())}</h1>
+                </div>
+                <div class="ltl-orders-page-actions" aria-label="LTL order detail actions">
+                    <a class="secondary-action" href="/ltl-orders">"Back"</a>
+                    <a class="secondary-action" href=move || ltl_order_detail_browser_route(&order_id.get())>"Reload"</a>
+                </div>
+            </header>
+
+            {move || match detail_resource.get() {
+                None => view! {
+                    <section class="work-area">
+                        <p class="eyebrow">"Loading"</p>
+                        <h2>"Loading LTL order detail"</h2>
+                        <p>"The direct order route is hydrating shipment, tracking, document, billing, claim, exception, and audit sections."</p>
+                    </section>
+                }.into_view(),
+                Some(Err(message)) => view! {
+                    <section class="work-area">
+                        <p class="eyebrow">"Unavailable"</p>
+                        <h2>"Order detail unavailable"</h2>
+                        <p>{message}</p>
+                    </section>
+                }.into_view(),
+                Some(Ok(detail)) => {
+                    let order = detail.order.clone();
+                    let sections = ltl_order_detail_section_rows(&detail);
+                    let fallback_route = ltl_order_detail_api_route(&order.id);
+                    view! {
+                        <section class="feature-layout ltl-orders-layout">
+                            <section class="work-area ltl-orders-work-area">
+                                <div class="ltl-orders-command-header">
+                                    <div>
+                                        <p class="eyebrow">"Order Detail"</p>
+                                        <h2>{order.order_number.clone()}</h2>
+                                        <p>{format!("{} to {}", order.origin_name, order.destination_name)}</p>
+                                    </div>
+                                    <div class="ltl-orders-command-summary" aria-label="LTL order detail states">
+                                        <span>"Status"</span>
+                                        <strong>{order.status.clone()}</strong>
+                                        <span>"Billing"</span>
+                                        <strong>{order.billing_state.clone()}</strong>
+                                    </div>
+                                </div>
+                                <dl class="inspector-grid">
+                                    <dt>"Customer"</dt><dd>{order.customer_name.clone()}</dd>
+                                    <dt>"Shipper"</dt><dd>{order.shipper_name.clone()}</dd>
+                                    <dt>"Consignee"</dt><dd>{order.consignee_name.clone()}</dd>
+                                    <dt>"Carrier"</dt><dd>{order.carrier_name.clone().unwrap_or_else(|| "Carrier not selected".to_string())}</dd>
+                                    <dt>"PRO"</dt><dd>{order.pro_number.clone().unwrap_or_else(|| "PRO not assigned".to_string())}</dd>
+                                    <dt>"BOL"</dt><dd>{order.bol_number.clone().unwrap_or_else(|| "BOL not assigned".to_string())}</dd>
+                                    <dt>"Pallets"</dt><dd>{order.total_pallets.to_string()}</dd>
+                                    <dt>"Freight"</dt><dd>{order.freight_summary.clone().unwrap_or_else(|| format!("{} pieces, {} lbs", order.total_pieces, order.total_weight_lbs))}</dd>
+                                </dl>
+                                <div class="ltl-inspector-sections" aria-label="LTL detail hydration sections">
+                                    {sections.into_iter().map(|section| view! {
+                                        <a href=section.route.unwrap_or_else(|| fallback_route.clone())>
+                                            {section.label}
+                                        </a>
+                                    }).collect_view()}
+                                </div>
+                            </section>
+                            <aside class="inspector ltl-orders-inspector" aria-label="LTL order detail state">
+                                <p class="eyebrow">"State"</p>
+                                <h2>{if detail.states.archived { "Archived order" } else { "Active order" }}</h2>
+                                <p>{if detail.states.restricted { "Some details are restricted by permission." } else { "Visible details are permission-cleared for this company." }}</p>
+                                <p>{if detail.states.deleted_source_record { "The source record was deleted; linked sections may be limited." } else { "Source record is available." }}</p>
+                                <p>{if detail.states.provider_gaps.is_empty() { "Provider sections are ready." } else { "Some provider sections need manual review." }}</p>
+                            </aside>
+                        </section>
+                    }.into_view()
+                }
+            }}
+        </section>
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LtlOrderDetailSectionRow {
+    label: &'static str,
+    route: Option<String>,
+}
+
+fn ltl_order_detail_section_rows(
+    detail: &LtlOrderDetailApiResponse,
+) -> Vec<LtlOrderDetailSectionRow> {
+    vec![
+        ("Shipper", &detail.sections.shipper),
+        ("Consignee", &detail.sections.consignee),
+        ("Carrier", &detail.sections.carrier),
+        ("References", &detail.sections.references),
+        ("Pallets", &detail.sections.pallets),
+        ("Freight Class", &detail.sections.freight_class),
+        ("Tracking", &detail.sections.tracking),
+        ("Documents", &detail.sections.documents),
+        ("Billing", &detail.sections.billing),
+        ("Claims", &detail.sections.claims),
+        ("Exceptions", &detail.sections.exceptions),
+        ("Audit", &detail.sections.audit),
+    ]
+    .into_iter()
+    .map(|(label, section)| LtlOrderDetailSectionRow {
+        label,
+        route: section.route.clone(),
+    })
+    .collect()
 }
 
 #[component]

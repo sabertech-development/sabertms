@@ -116,6 +116,14 @@ const ASSET_INSPECTOR_SECTIONS: &[&str] = &[
     "Security/Theft",
     "Insurance Claims",
     "Jurisdiction Rules",
+    "Permit Routing",
+    "Environmental Compliance",
+    "Stale Review",
+    "Record Lock",
+    "Lifecycle State",
+    "Approvals",
+    "Command/Event Boundary",
+    "Downtime Reason",
     "Inspection Templates",
     "DVIR",
     "Pre-trip",
@@ -302,6 +310,22 @@ struct AssetDetailResponse {
     insurance_claim: Option<AssetInsuranceClaimView>,
     #[serde(default)]
     jurisdiction_rule: Option<AssetRegulatoryJurisdictionRuleView>,
+    #[serde(default)]
+    permit_routing: Option<AssetPermitRoutingRuleView>,
+    #[serde(default)]
+    environmental_compliance: Option<AssetEnvironmentalComplianceView>,
+    #[serde(default)]
+    stale_data_review: Option<AssetStaleDataReviewView>,
+    #[serde(default)]
+    record_lock: Option<AssetRecordLockView>,
+    #[serde(default)]
+    lifecycle_state: Option<AssetLifecycleStateView>,
+    #[serde(default)]
+    approval_workflow: Option<AssetApprovalWorkflowView>,
+    #[serde(default)]
+    command_event_boundary: Option<AssetCommandEventBoundaryView>,
+    #[serde(default)]
+    downtime_reason: Option<AssetDowntimeReasonView>,
     #[serde(default, deserialize_with = "empty_vec_on_null")]
     assignments: Vec<AssetAssignmentRow>,
     #[serde(default)]
@@ -1988,6 +2012,296 @@ struct AssetRegulatoryJurisdictionRuleView {
     owner: String,
     #[serde(default)]
     resolution: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    updated_by: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetPermitRoutingRuleView {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    asset_type: String,
+    #[serde(default)]
+    lane: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    jurisdiction: String,
+    #[serde(default)]
+    commodity: Option<String>,
+    #[serde(default)]
+    size_class: Option<String>,
+    #[serde(default)]
+    weight_lbs: Option<i32>,
+    #[serde(default)]
+    required_permit_type: String,
+    #[serde(default)]
+    permit_document_id: Option<String>,
+    #[serde(default)]
+    permit_document_route: Option<String>,
+    #[serde(default)]
+    missing_permit_blocker: bool,
+    #[serde(default)]
+    assignment_blocked: bool,
+    #[serde(default)]
+    permit_matching: bool,
+    #[serde(default)]
+    owner: String,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    updated_by: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetEnvironmentalComplianceView {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    emissions_class: String,
+    #[serde(default)]
+    fuel_type: String,
+    #[serde(default)]
+    clean_air_restrictions: Option<String>,
+    #[serde(default)]
+    carb_required: bool,
+    #[serde(default)]
+    jurisdictional_requirements: Option<String>,
+    #[serde(default)]
+    reporting_eligible: bool,
+    #[serde(default)]
+    reporting_region: Option<String>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    environmental_compliance_blockers: Vec<String>,
+    #[serde(default)]
+    environmental_blocker: bool,
+    #[serde(default)]
+    regulatory_report_export_route: Option<String>,
+    #[serde(default)]
+    regulatory_report_export_restricted: bool,
+    #[serde(default)]
+    owner: String,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    updated_by: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetStaleDataReviewView {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    reviewed_sections: Vec<String>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    stale_sections: Vec<String>,
+    #[serde(default)]
+    policy_days: i32,
+    #[serde(default)]
+    last_reviewed_at: Option<String>,
+    #[serde(default)]
+    review_completed_at: Option<String>,
+    #[serde(default)]
+    next_review_due_at: String,
+    #[serde(default)]
+    review_status: String,
+    #[serde(default)]
+    owner: String,
+    #[serde(default)]
+    owner_task_route: String,
+    #[serde(default)]
+    review_outcome: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    review_due: bool,
+    #[serde(default)]
+    stale_data_flag: bool,
+    #[serde(default)]
+    updated_by: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetRecordLockView {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    locked_section: String,
+    #[serde(default)]
+    lock_version: i64,
+    #[serde(default)]
+    locked_by: String,
+    #[serde(default)]
+    lock_reason: String,
+    #[serde(default)]
+    conflict_detected: bool,
+    #[serde(default)]
+    newer_data_preserved: bool,
+    #[serde(default)]
+    preserved_version: serde_json::Value,
+    #[serde(default)]
+    warning_message: Option<String>,
+    #[serde(default)]
+    overwrite_warning: bool,
+    #[serde(default)]
+    updated_by: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetLifecycleStateView {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    lifecycle_state: String,
+    #[serde(default)]
+    previous_state: Option<String>,
+    #[serde(default)]
+    transition_reason: String,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    side_effects: Vec<String>,
+    #[serde(default)]
+    assignment_allowed: bool,
+    #[serde(default)]
+    dispatch_hold_applied: bool,
+    #[serde(default)]
+    maintenance_release_required: bool,
+    #[serde(default)]
+    approval_required: bool,
+    #[serde(default)]
+    transition_allowed: bool,
+    #[serde(default)]
+    owner: String,
+    #[serde(default)]
+    updated_by: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetApprovalWorkflowView {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    approval_action: String,
+    #[serde(default)]
+    approval_status: String,
+    #[serde(default)]
+    approver: Option<String>,
+    #[serde(default)]
+    approval_timestamp: Option<String>,
+    #[serde(default)]
+    reason: String,
+    #[serde(default)]
+    rejection_note: Option<String>,
+    #[serde(default)]
+    applies_to_route: String,
+    #[serde(default)]
+    approved_effective: bool,
+    #[serde(default)]
+    operational_effect_allowed: bool,
+    #[serde(default)]
+    updated_by: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetCommandEventBoundaryView {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    command_route: String,
+    #[serde(default)]
+    event_name: String,
+    #[serde(default)]
+    boundary_type: String,
+    #[serde(default)]
+    append_only_required: bool,
+    #[serde(default)]
+    read_model_only_state: bool,
+    #[serde(default)]
+    command_owns_event: bool,
+    #[serde(default)]
+    violation_blocked: bool,
+    #[serde(default)]
+    owner: String,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    updated_by: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetDowntimeReasonView {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    downtime_reason: String,
+    #[serde(default)]
+    unavailable_state: bool,
+    #[serde(default)]
+    reason_required: bool,
+    #[serde(default)]
+    reportable: bool,
+    #[serde(default)]
+    report_route: Option<String>,
+    #[serde(default)]
+    owner: String,
     #[serde(default)]
     notes: Option<String>,
     #[serde(default)]
@@ -4364,6 +4678,30 @@ fn asset_inspector_sections(
                 "Jurisdiction Rules" => detail
                     .map(asset_regulatory_jurisdiction_detail_rows)
                     .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Permit Routing" => detail
+                    .map(asset_permit_routing_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Environmental Compliance" => detail
+                    .map(asset_environmental_compliance_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Stale Review" => detail
+                    .map(asset_stale_data_review_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Record Lock" => detail
+                    .map(asset_record_lock_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Lifecycle State" => detail
+                    .map(asset_lifecycle_state_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Approvals" => detail
+                    .map(asset_approval_workflow_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Command/Event Boundary" => detail
+                    .map(asset_command_event_boundary_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Downtime Reason" => detail
+                    .map(asset_downtime_reason_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
                 "Inspection Templates" => detail
                     .map(asset_inspection_template_detail_rows)
                     .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
@@ -6051,6 +6389,407 @@ fn asset_regulatory_jurisdiction_detail_rows(
             asset_cell(rule.resolution.clone()),
         ),
         ("Updated".to_string(), asset_cell(rule.updated_at.clone())),
+    ]
+}
+
+fn asset_permit_routing_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    let Some(rule) = detail.permit_routing.as_ref() else {
+        return vec![("Permit Routing".to_string(), "Not configured".to_string())];
+    };
+    vec![
+        (
+            "Permit Routing".to_string(),
+            asset_cell(Some(rule.required_permit_type.clone())),
+        ),
+        (
+            "Asset type".to_string(),
+            asset_cell(Some(rule.asset_type.clone())),
+        ),
+        ("Lane".to_string(), asset_cell(Some(rule.lane.clone()))),
+        ("State".to_string(), asset_cell(Some(rule.state.clone()))),
+        (
+            "Jurisdiction".to_string(),
+            asset_cell(Some(rule.jurisdiction.clone())),
+        ),
+        ("Commodity".to_string(), asset_cell(rule.commodity.clone())),
+        ("Size".to_string(), asset_cell(rule.size_class.clone())),
+        (
+            "Weight".to_string(),
+            rule.weight_lbs
+                .map(|weight| format!("{weight} lbs"))
+                .unwrap_or_else(|| "-".to_string()),
+        ),
+        (
+            "Missing permit blockers".to_string(),
+            asset_bool_cell(Some(rule.missing_permit_blocker), "Blocked", "Clear"),
+        ),
+        (
+            "Permit documents".to_string(),
+            asset_cell(
+                rule.permit_document_route
+                    .clone()
+                    .or_else(|| rule.permit_document_id.clone()),
+            ),
+        ),
+        (
+            "Permit matching".to_string(),
+            asset_bool_cell(Some(rule.permit_matching), "Matched", "Incomplete"),
+        ),
+        (
+            "Assignment".to_string(),
+            asset_bool_cell(Some(rule.assignment_blocked), "Blocked", "Clear"),
+        ),
+        ("Owner".to_string(), asset_cell(Some(rule.owner.clone()))),
+        ("Updated".to_string(), asset_cell(rule.updated_at.clone())),
+    ]
+}
+
+fn asset_environmental_compliance_detail_rows(
+    detail: &AssetDetailResponse,
+) -> Vec<(String, String)> {
+    let Some(profile) = detail.environmental_compliance.as_ref() else {
+        return vec![(
+            "Environmental Compliance".to_string(),
+            "Not configured".to_string(),
+        )];
+    };
+    vec![
+        (
+            "Environmental Compliance".to_string(),
+            asset_bool_cell(Some(profile.environmental_blocker), "Blocked", "Clear"),
+        ),
+        (
+            "Emissions class".to_string(),
+            asset_cell(Some(profile.emissions_class.clone())),
+        ),
+        (
+            "Fuel type".to_string(),
+            asset_cell(Some(profile.fuel_type.clone())),
+        ),
+        (
+            "Clean-air restrictions".to_string(),
+            asset_cell(profile.clean_air_restrictions.clone()),
+        ),
+        (
+            "CARB".to_string(),
+            asset_bool_cell(Some(profile.carb_required), "Required", "Not required"),
+        ),
+        (
+            "Jurisdictional requirements".to_string(),
+            asset_cell(profile.jurisdictional_requirements.clone()),
+        ),
+        (
+            "Reporting eligibility".to_string(),
+            asset_bool_cell(Some(profile.reporting_eligible), "Eligible", "Not eligible"),
+        ),
+        (
+            "Environmental compliance blockers".to_string(),
+            if profile.environmental_compliance_blockers.is_empty() {
+                "Clear".to_string()
+            } else {
+                profile.environmental_compliance_blockers.join(", ")
+            },
+        ),
+        (
+            "Regulatory report exports".to_string(),
+            if profile.regulatory_report_export_restricted {
+                "Restricted".to_string()
+            } else {
+                asset_cell(profile.regulatory_report_export_route.clone())
+            },
+        ),
+        ("Owner".to_string(), asset_cell(Some(profile.owner.clone()))),
+        (
+            "Updated".to_string(),
+            asset_cell(profile.updated_at.clone()),
+        ),
+    ]
+}
+
+fn asset_stale_data_review_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    let Some(review) = detail.stale_data_review.as_ref() else {
+        return vec![("Stale Review".to_string(), "Not configured".to_string())];
+    };
+    vec![
+        (
+            "Stale Review".to_string(),
+            asset_bool_cell(Some(review.stale_data_flag), "Stale", "Current"),
+        ),
+        (
+            "Reviewed sections".to_string(),
+            if review.reviewed_sections.is_empty() {
+                "-".to_string()
+            } else {
+                review.reviewed_sections.join(", ")
+            },
+        ),
+        (
+            "Stale sections".to_string(),
+            if review.stale_sections.is_empty() {
+                "None".to_string()
+            } else {
+                review.stale_sections.join(", ")
+            },
+        ),
+        ("Policy days".to_string(), review.policy_days.to_string()),
+        (
+            "Last reviewed".to_string(),
+            asset_cell(review.last_reviewed_at.clone()),
+        ),
+        (
+            "Review completion".to_string(),
+            asset_cell(review.review_completed_at.clone()),
+        ),
+        (
+            "Next review date".to_string(),
+            asset_cell(Some(review.next_review_due_at.clone())),
+        ),
+        (
+            "Review status".to_string(),
+            asset_cell(Some(review.review_status.clone())),
+        ),
+        (
+            "Review due".to_string(),
+            asset_bool_cell(Some(review.review_due), "Due", "Clear"),
+        ),
+        ("Owner".to_string(), asset_cell(Some(review.owner.clone()))),
+        (
+            "Owner task".to_string(),
+            asset_cell(Some(review.owner_task_route.clone())),
+        ),
+        (
+            "Review outcome".to_string(),
+            asset_cell(review.review_outcome.clone()),
+        ),
+        ("Updated".to_string(), asset_cell(review.updated_at.clone())),
+    ]
+}
+
+fn asset_record_lock_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    let Some(record_lock) = detail.record_lock.as_ref() else {
+        return vec![("Record Lock".to_string(), "Not configured".to_string())];
+    };
+    vec![
+        (
+            "Record Lock".to_string(),
+            asset_cell(Some(record_lock.locked_section.clone())),
+        ),
+        ("Version".to_string(), record_lock.lock_version.to_string()),
+        (
+            "Locked by".to_string(),
+            asset_cell(Some(record_lock.locked_by.clone())),
+        ),
+        (
+            "Concurrent edits".to_string(),
+            asset_bool_cell(Some(record_lock.conflict_detected), "Detected", "Clear"),
+        ),
+        (
+            "Overwrite warning".to_string(),
+            asset_bool_cell(Some(record_lock.overwrite_warning), "Warn", "Clear"),
+        ),
+        (
+            "Versions preserved".to_string(),
+            asset_bool_cell(
+                Some(record_lock.newer_data_preserved),
+                "Preserved",
+                "Missing",
+            ),
+        ),
+        (
+            "Warning".to_string(),
+            asset_cell(record_lock.warning_message.clone()),
+        ),
+        (
+            "Updated".to_string(),
+            asset_cell(record_lock.updated_at.clone()),
+        ),
+    ]
+}
+
+fn asset_lifecycle_state_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    let Some(lifecycle) = detail.lifecycle_state.as_ref() else {
+        return vec![("Lifecycle State".to_string(), "Not configured".to_string())];
+    };
+    vec![
+        (
+            "Lifecycle State".to_string(),
+            asset_reefer_state_label(&lifecycle.lifecycle_state),
+        ),
+        (
+            "Previous state".to_string(),
+            asset_cell(lifecycle.previous_state.clone()),
+        ),
+        (
+            "Transition".to_string(),
+            asset_bool_cell(Some(lifecycle.transition_allowed), "Allowed", "Blocked"),
+        ),
+        (
+            "Side effects".to_string(),
+            if lifecycle.side_effects.is_empty() {
+                "-".to_string()
+            } else {
+                lifecycle.side_effects.join(", ")
+            },
+        ),
+        (
+            "Assignment".to_string(),
+            asset_bool_cell(Some(lifecycle.assignment_allowed), "Allowed", "Blocked"),
+        ),
+        (
+            "Dispatch hold".to_string(),
+            asset_bool_cell(Some(lifecycle.dispatch_hold_applied), "Applied", "Clear"),
+        ),
+        (
+            "Approval".to_string(),
+            asset_bool_cell(
+                Some(lifecycle.approval_required),
+                "Required",
+                "Not required",
+            ),
+        ),
+        (
+            "Owner".to_string(),
+            asset_cell(Some(lifecycle.owner.clone())),
+        ),
+        (
+            "Updated".to_string(),
+            asset_cell(lifecycle.updated_at.clone()),
+        ),
+    ]
+}
+
+fn asset_approval_workflow_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    let Some(approval) = detail.approval_workflow.as_ref() else {
+        return vec![("Approvals".to_string(), "Not configured".to_string())];
+    };
+    vec![
+        (
+            "Approvals".to_string(),
+            asset_reefer_state_label(&approval.approval_status),
+        ),
+        (
+            "Action".to_string(),
+            asset_cell(Some(approval.approval_action.clone())),
+        ),
+        (
+            "Approver".to_string(),
+            asset_cell(approval.approver.clone()),
+        ),
+        (
+            "Timestamp".to_string(),
+            asset_cell(approval.approval_timestamp.clone()),
+        ),
+        (
+            "Effective".to_string(),
+            asset_bool_cell(Some(approval.approved_effective), "Approved", "Blocked"),
+        ),
+        (
+            "Operational effect".to_string(),
+            asset_bool_cell(
+                Some(approval.operational_effect_allowed),
+                "Allowed",
+                "Blocked",
+            ),
+        ),
+        (
+            "Route".to_string(),
+            asset_cell(Some(approval.applies_to_route.clone())),
+        ),
+        (
+            "Rejection".to_string(),
+            asset_cell(approval.rejection_note.clone()),
+        ),
+        (
+            "Updated".to_string(),
+            asset_cell(approval.updated_at.clone()),
+        ),
+    ]
+}
+
+fn asset_command_event_boundary_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    let Some(boundary) = detail.command_event_boundary.as_ref() else {
+        return vec![(
+            "Command/Event Boundary".to_string(),
+            "Not configured".to_string(),
+        )];
+    };
+    vec![
+        (
+            "Command/Event Boundary".to_string(),
+            asset_cell(Some(boundary.boundary_type.clone())),
+        ),
+        (
+            "Command route".to_string(),
+            asset_cell(Some(boundary.command_route.clone())),
+        ),
+        (
+            "Event".to_string(),
+            asset_cell(Some(boundary.event_name.clone())),
+        ),
+        (
+            "Append-only".to_string(),
+            asset_bool_cell(Some(boundary.append_only_required), "Required", "Optional"),
+        ),
+        (
+            "Read model state".to_string(),
+            asset_bool_cell(
+                Some(boundary.read_model_only_state),
+                "Read-only",
+                "Writable",
+            ),
+        ),
+        (
+            "Command owns event".to_string(),
+            asset_bool_cell(Some(boundary.command_owns_event), "Owned", "Unowned"),
+        ),
+        (
+            "Violation".to_string(),
+            asset_bool_cell(Some(boundary.violation_blocked), "Blocked", "Clear"),
+        ),
+        (
+            "Owner".to_string(),
+            asset_cell(Some(boundary.owner.clone())),
+        ),
+        (
+            "Updated".to_string(),
+            asset_cell(boundary.updated_at.clone()),
+        ),
+    ]
+}
+
+fn asset_downtime_reason_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    let Some(downtime) = detail.downtime_reason.as_ref() else {
+        return vec![("Downtime Reason".to_string(), "Not configured".to_string())];
+    };
+    vec![
+        (
+            "Downtime Reason".to_string(),
+            asset_cell(Some(downtime.downtime_reason.clone())),
+        ),
+        (
+            "Unavailable".to_string(),
+            asset_bool_cell(Some(downtime.unavailable_state), "Yes", "No"),
+        ),
+        (
+            "Reason required".to_string(),
+            asset_bool_cell(Some(downtime.reason_required), "Required", "Optional"),
+        ),
+        (
+            "Reportable".to_string(),
+            asset_bool_cell(Some(downtime.reportable), "Reportable", "Internal"),
+        ),
+        (
+            "Report route".to_string(),
+            asset_cell(downtime.report_route.clone()),
+        ),
+        (
+            "Owner".to_string(),
+            asset_cell(Some(downtime.owner.clone())),
+        ),
+        (
+            "Updated".to_string(),
+            asset_cell(downtime.updated_at.clone()),
+        ),
     ]
 }
 
@@ -7852,6 +8591,14 @@ mod tests {
                 "Security/Theft",
                 "Insurance Claims",
                 "Jurisdiction Rules",
+                "Permit Routing",
+                "Environmental Compliance",
+                "Stale Review",
+                "Record Lock",
+                "Lifecycle State",
+                "Approvals",
+                "Command/Event Boundary",
+                "Downtime Reason",
                 "Inspection Templates",
                 "DVIR",
                 "Pre-trip",
@@ -8289,6 +9036,32 @@ mod tests {
             depreciation_fields_restricted: false,
             ..Default::default()
         });
+        detail.stale_data_review = Some(AssetStaleDataReviewView {
+            asset_id: "asset-100".to_string(),
+            unit_number: "TRK-100".to_string(),
+            reviewed_sections: vec![
+                "profile".to_string(),
+                "ownership".to_string(),
+                "compliance".to_string(),
+            ],
+            stale_sections: vec![
+                "maintenance_schedule".to_string(),
+                "telematics_profile".to_string(),
+                "terminal".to_string(),
+            ],
+            policy_days: 90,
+            last_reviewed_at: Some("2026-06-16".to_string()),
+            review_completed_at: None,
+            next_review_due_at: "2026-07-16T00:00:00Z".to_string(),
+            review_status: "overdue".to_string(),
+            owner: "Asset Owner".to_string(),
+            owner_task_route: "/tasks?source=assets&queue=asset-owner&reason=stale-data-review"
+                .to_string(),
+            review_outcome: None,
+            review_due: true,
+            stale_data_flag: true,
+            ..Default::default()
+        });
         detail.documents.push(AssetDocumentRecord {
             document_label: "Registration".to_string(),
             status: "ready".to_string(),
@@ -8351,6 +9124,15 @@ mod tests {
             .unwrap()
             .1;
         assert!(damage_rows.contains(&("Dispatch blockers".to_string(), "1".to_string())));
+        let stale_review_rows = &sections
+            .iter()
+            .find(|(section, _)| *section == "Stale Review")
+            .unwrap()
+            .1;
+        assert!(stale_review_rows.contains(&(
+            "Owner task".to_string(),
+            "/tasks?source=assets&queue=asset-owner&reason=stale-data-review".to_string()
+        )));
         assert!(damage_rows.iter().any(|(label, value)| {
             label.contains("left side panel")
                 && value.contains("Repair required")

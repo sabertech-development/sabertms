@@ -67,6 +67,14 @@ const ASSET_AUDIT_MUTATION_ROUTES: &[&str] = &[
     "PUT /api/assets/:id/security-theft",
     "PUT /api/assets/:id/insurance-claims",
     "PUT /api/assets/:id/jurisdiction-rules",
+    "PUT /api/assets/:id/permit-routing",
+    "PUT /api/assets/:id/environmental-compliance",
+    "PUT /api/assets/:id/stale-data-review",
+    "PUT /api/assets/:id/record-lock",
+    "PUT /api/assets/:id/lifecycle-state",
+    "PUT /api/assets/:id/approvals",
+    "PUT /api/assets/:id/command-event-boundary",
+    "PUT /api/assets/:id/downtime-reason",
     "POST /api/assets/inspection-templates",
     "PATCH /api/assets/inspection-templates/:template_id",
     "POST /api/assets/:id/dvir",
@@ -280,6 +288,14 @@ pub fn asset_routes(state: AppState) -> Router<AppState> {
     // Route contract: .route("/:id/security-theft", get(get_asset_security_theft_case).put(update_asset_security_theft_case))
     // Route contract: .route("/:id/insurance-claims", get(get_asset_insurance_claim).put(update_asset_insurance_claim))
     // Route contract: .route("/:id/jurisdiction-rules", get(get_asset_regulatory_jurisdiction_rule).put(update_asset_regulatory_jurisdiction_rule))
+    // Route contract: .route("/:id/permit-routing", get(get_asset_permit_routing_rule).put(update_asset_permit_routing_rule))
+    // Route contract: .route("/:id/environmental-compliance", get(get_asset_environmental_compliance).put(update_asset_environmental_compliance))
+    // Route contract: .route("/:id/stale-data-review", get(get_asset_stale_data_review).put(update_asset_stale_data_review))
+    // Route contract: .route("/:id/record-lock", get(get_asset_record_lock).put(update_asset_record_lock))
+    // Route contract: .route("/:id/lifecycle-state", get(get_asset_lifecycle_state).put(update_asset_lifecycle_state))
+    // Route contract: .route("/:id/approvals", get(get_asset_approval_workflow).put(update_asset_approval_workflow))
+    // Route contract: .route("/:id/command-event-boundary", get(get_asset_command_event_boundary).put(update_asset_command_event_boundary))
+    // Route contract: .route("/:id/downtime-reason", get(get_asset_downtime_reason).put(update_asset_downtime_reason))
     // Route contract: .route("/inspection-templates", get(list_asset_inspection_checklist_templates).post(create_asset_inspection_checklist_template))
     // Route contract: .route("/inspection-templates/:template_id", patch(update_asset_inspection_checklist_template))
     // Route contract: .route("/:id/dvir", get(list_asset_dvir_reports).post(create_asset_dvir_report))
@@ -438,6 +454,38 @@ pub fn asset_routes(state: AppState) -> Router<AppState> {
             "/:id/jurisdiction-rules",
             get(get_asset_regulatory_jurisdiction_rule)
                 .put(update_asset_regulatory_jurisdiction_rule),
+        )
+        .route(
+            "/:id/permit-routing",
+            get(get_asset_permit_routing_rule).put(update_asset_permit_routing_rule),
+        )
+        .route(
+            "/:id/environmental-compliance",
+            get(get_asset_environmental_compliance).put(update_asset_environmental_compliance),
+        )
+        .route(
+            "/:id/stale-data-review",
+            get(get_asset_stale_data_review).put(update_asset_stale_data_review),
+        )
+        .route(
+            "/:id/record-lock",
+            get(get_asset_record_lock).put(update_asset_record_lock),
+        )
+        .route(
+            "/:id/lifecycle-state",
+            get(get_asset_lifecycle_state).put(update_asset_lifecycle_state),
+        )
+        .route(
+            "/:id/approvals",
+            get(get_asset_approval_workflow).put(update_asset_approval_workflow),
+        )
+        .route(
+            "/:id/command-event-boundary",
+            get(get_asset_command_event_boundary).put(update_asset_command_event_boundary),
+        )
+        .route(
+            "/:id/downtime-reason",
+            get(get_asset_downtime_reason).put(update_asset_downtime_reason),
         )
         .route(
             "/:id/dvir",
@@ -2305,6 +2353,62 @@ fn asset_acceptance_criteria() -> &'static [AssetAcceptanceCriterion] {
             production_review: "Operations owner, compliance owner, dispatch owner, fleet owner, and security owner review regulatory jurisdiction evidence before production release",
         },
         AssetAcceptanceCriterion {
+            area: "asset permit routing by lane and state",
+            done_criteria: "Asset permit routing evaluates required permits based on asset type, lane, state, jurisdiction, commodity, size, and weight; surfaces missing permit blockers during assignment; links permit documents to compliance; and covers permit matching without placeholder rows",
+            measurable_evidence: "GET /api/assets/:id/permit-routing, PUT /api/assets/:id/permit-routing, Permit Routing inspector state, asset type, lane, state, jurisdiction, commodity, size, weight, missing permit blockers, permit documents, permit matching, and asset_permit_routing_updated audit evidence",
+            linked_tests: "scripts/assets-permit-routing-check.ps1; asset_permit_routing_matching_contract_covers_lane_state_jurisdiction_size_and_weight",
+            production_review: "Operations owner, compliance owner, dispatch owner, permit owner, and security owner review asset permit routing evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "environmental compliance reporting",
+            done_criteria: "Environmental compliance reporting tracks emissions class, fuel type, clean-air restrictions, CARB or jurisdictional requirements, reporting eligibility, environmental compliance blockers by region, permission-gated regulatory report exports, and audited environmental compliance updates without placeholder rows",
+            measurable_evidence: "GET /api/assets/:id/environmental-compliance, PUT /api/assets/:id/environmental-compliance, Environmental Compliance inspector state, emissions class, fuel type, clean-air restrictions, CARB, jurisdictional requirements, reporting eligibility, environmental compliance blockers, regulatory report exports, and asset_environmental_compliance_updated audit evidence",
+            linked_tests: "scripts/assets-environmental-compliance-check.ps1; asset_environmental_compliance_contract_covers_reporting_exports_blockers_and_audit",
+            production_review: "Operations owner, compliance owner, environmental owner, finance owner, and security owner review environmental compliance evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "asset stale data review cycle",
+            done_criteria: "Asset stale data review cycle flags assets whose profile, ownership, compliance, maintenance schedule, telematics profile, or terminal data has not been reviewed within policy; routes stale data review tasks to asset owners; tracks review completion and next review date; and audits review outcomes without placeholder rows",
+            measurable_evidence: "GET /api/assets/:id/stale-data-review, PUT /api/assets/:id/stale-data-review, Stale Review inspector state, reviewed sections, stale sections, policy days, owner task route, review completion, next review date, review outcome, and asset_stale_data_review_updated audit evidence",
+            linked_tests: "scripts/assets-stale-data-review-check.ps1; asset_stale_data_review_cycle_contract_flags_unreviewed_sections_routes_tasks_and_completion",
+            production_review: "Operations owner, asset owner, compliance owner, maintenance owner, telematics owner, and security owner review stale data review evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "asset record locking behavior",
+            done_criteria: "Asset record locking detects concurrent edits to profile, assignments, maintenance, compliance, documents, telematics profile, and holds; warns operators before overwriting newer data; preserves both versions when conflicts occur; and audits lock updates without placeholder rows",
+            measurable_evidence: "GET /api/assets/:id/record-lock, PUT /api/assets/:id/record-lock, Record Lock inspector state, locked section, lock version, conflict detection, overwrite warning, preserved version evidence, and asset_record_lock_updated audit evidence",
+            linked_tests: "scripts/assets-record-locking-check.ps1; asset_record_locking_contract_preserves_conflicts_warnings_and_versions",
+            production_review: "Operations owner, engineering owner, dispatch owner, maintenance owner, compliance owner, and security owner review record locking evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "asset lifecycle state machine",
+            done_criteria: "Asset lifecycle state machine defines allowed transitions between available, assigned, in service, out of service, maintenance, compliance hold, dispatch hold, retired, and restored states; rejects blocked transitions with stable errors; documents transition side effects; and audits transitions without placeholder rows",
+            measurable_evidence: "GET /api/assets/:id/lifecycle-state, PUT /api/assets/:id/lifecycle-state, Lifecycle State inspector state, allowed transition evidence, stable blocked-transition error, transition side effects, assignment allowed state, hold side effects, and asset_lifecycle_state_transitioned audit evidence",
+            linked_tests: "scripts/assets-lifecycle-state-machine-check.ps1; asset_lifecycle_state_machine_contract_covers_allowed_transitions_and_side_effects",
+            production_review: "Operations owner, dispatch owner, maintenance owner, compliance owner, fleet owner, and security owner review lifecycle state evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "asset approval workflows",
+            done_criteria: "Asset approval workflows require approval for retire, restore, assignment override, compliance override, maintenance release, and dispatch hold override; track approver, approval timestamp, reason, and rejection note; prevent unapproved changes from taking effect; and audit approvals and rejections without placeholder rows",
+            measurable_evidence: "GET /api/assets/:id/approvals, PUT /api/assets/:id/approvals, Approvals inspector state, approval action, status, approver, approval timestamp, reason, rejection note, approved effective state, protected command guard evidence, and asset_approval_workflow_updated audit evidence",
+            linked_tests: "scripts/assets-approval-workflows-check.ps1; asset_approval_workflows_contract_covers_required_actions_effective_state_and_rejections",
+            production_review: "Operations owner, fleet owner, compliance owner, maintenance owner, dispatch owner, and security owner review approval workflow evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "asset command/event boundary rules",
+            done_criteria: "Asset command/event boundary rules define command routes, event names, boundary types, append-only requirements, read-model-only state, command/event ownership, and violation blocking so command routes cannot fabricate read-model-only state and events remain append-only where required",
+            measurable_evidence: "GET /api/assets/:id/command-event-boundary, PUT /api/assets/:id/command-event-boundary, Command/Event Boundary inspector state, command route, event name, boundary type, append-only requirement, read-model-only state, command owns event, violation blocked state, owner, and asset_command_event_boundary_updated audit evidence",
+            linked_tests: "scripts/assets-command-event-boundary-check.ps1; asset_command_event_boundary_contract_blocks_read_model_fabrication_and_append_only_violations",
+            production_review: "Engineering owner, operations owner, integration owner, QA owner, and security owner review command/event boundary evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "downtime reason codes",
+            done_criteria: "Downtime reason codes define standard reasons for maintenance, compliance, accident, damage, telematics, dispatch hold, yard hold, and unknown; require a reason when the asset is unavailable; report downtime by reason; and audit reason changes without placeholder rows",
+            measurable_evidence: "GET /api/assets/:id/downtime-reason, PUT /api/assets/:id/downtime-reason, Downtime Reason inspector state, standard downtime reason, unavailable state, reason-required validation, reportable state, report route, and asset_downtime_reason_updated audit evidence",
+            linked_tests: "scripts/assets-downtime-reason-codes-check.ps1; asset_downtime_reason_codes_contract_requires_reason_for_unavailable_assets",
+            production_review: "Operations owner, maintenance owner, compliance owner, dispatch owner, finance owner, and security owner review downtime reason evidence before production release",
+        },
+        AssetAcceptanceCriterion {
             area: "inspection checklist templates",
             done_criteria: "Inspection checklist templates create reusable required checklist templates by asset type, terminal, jurisdiction, or customer requirement with pass/fail fields, photo rules, notes rules, versioning, supersession, and audited template changes without placeholder rows",
             measurable_evidence: "GET /api/assets/inspection-templates, POST /api/assets/inspection-templates, PATCH /api/assets/inspection-templates/:template_id, Inspection Templates inspector state, required checklist items, pass/fail fields, photo required, notes required, template version, supersedes_template_id, and asset_inspection_checklist_template_updated audit evidence",
@@ -2503,6 +2607,22 @@ fn asset_operation_for_route(route: &str) -> &'static str {
         "PUT /api/assets/:id/insurance-claims" => "asset_insurance_claim_update",
         "GET /api/assets/:id/jurisdiction-rules" => "asset_regulatory_jurisdiction_detail",
         "PUT /api/assets/:id/jurisdiction-rules" => "asset_regulatory_jurisdiction_update",
+        "GET /api/assets/:id/permit-routing" => "asset_permit_routing_detail",
+        "PUT /api/assets/:id/permit-routing" => "asset_permit_routing_update",
+        "GET /api/assets/:id/environmental-compliance" => "asset_environmental_compliance_detail",
+        "PUT /api/assets/:id/environmental-compliance" => "asset_environmental_compliance_update",
+        "GET /api/assets/:id/stale-data-review" => "asset_stale_data_review_detail",
+        "PUT /api/assets/:id/stale-data-review" => "asset_stale_data_review_update",
+        "GET /api/assets/:id/record-lock" => "asset_record_lock_detail",
+        "PUT /api/assets/:id/record-lock" => "asset_record_lock_update",
+        "GET /api/assets/:id/lifecycle-state" => "asset_lifecycle_state_detail",
+        "PUT /api/assets/:id/lifecycle-state" => "asset_lifecycle_state_update",
+        "GET /api/assets/:id/approvals" => "asset_approval_workflow_detail",
+        "PUT /api/assets/:id/approvals" => "asset_approval_workflow_update",
+        "GET /api/assets/:id/command-event-boundary" => "asset_command_event_boundary_detail",
+        "PUT /api/assets/:id/command-event-boundary" => "asset_command_event_boundary_update",
+        "GET /api/assets/:id/downtime-reason" => "asset_downtime_reason_detail",
+        "PUT /api/assets/:id/downtime-reason" => "asset_downtime_reason_update",
         "PUT /api/assets/:id/costs" => "asset_cost_update",
         "PUT /api/assets/:id/compliance" => "asset_compliance_update",
         "POST /api/assets/compliance/alerts/sync" => "asset_compliance_alert_sync",
@@ -2926,6 +3046,18 @@ fn asset_idempotency_route(method: &Method, path: &str) -> Option<&'static str> 
         (&Method::PUT, [_, "security-theft"]) => Some("PUT /api/assets/:id/security-theft"),
         (&Method::PUT, [_, "insurance-claims"]) => Some("PUT /api/assets/:id/insurance-claims"),
         (&Method::PUT, [_, "jurisdiction-rules"]) => Some("PUT /api/assets/:id/jurisdiction-rules"),
+        (&Method::PUT, [_, "permit-routing"]) => Some("PUT /api/assets/:id/permit-routing"),
+        (&Method::PUT, [_, "environmental-compliance"]) => {
+            Some("PUT /api/assets/:id/environmental-compliance")
+        }
+        (&Method::PUT, [_, "stale-data-review"]) => Some("PUT /api/assets/:id/stale-data-review"),
+        (&Method::PUT, [_, "record-lock"]) => Some("PUT /api/assets/:id/record-lock"),
+        (&Method::PUT, [_, "lifecycle-state"]) => Some("PUT /api/assets/:id/lifecycle-state"),
+        (&Method::PUT, [_, "approvals"]) => Some("PUT /api/assets/:id/approvals"),
+        (&Method::PUT, [_, "command-event-boundary"]) => {
+            Some("PUT /api/assets/:id/command-event-boundary")
+        }
+        (&Method::PUT, [_, "downtime-reason"]) => Some("PUT /api/assets/:id/downtime-reason"),
         (&Method::PUT, [_, "costs"]) => Some("PUT /api/assets/:id/costs"),
         (&Method::PUT, [_, "compliance"]) => Some("PUT /api/assets/:id/compliance"),
         (&Method::PUT, [_, "parts-inventory"]) => Some("PUT /api/assets/:id/parts-inventory"),
@@ -3794,6 +3926,14 @@ pub struct AssetDetailResponse {
     pub security_theft: Option<AssetSecurityTheftCaseView>,
     pub insurance_claim: Option<AssetInsuranceClaimView>,
     pub jurisdiction_rule: Option<AssetRegulatoryJurisdictionRuleView>,
+    pub permit_routing: Option<AssetPermitRoutingRuleView>,
+    pub environmental_compliance: Option<AssetEnvironmentalComplianceView>,
+    pub stale_data_review: Option<AssetStaleDataReviewView>,
+    pub record_lock: Option<AssetRecordLockView>,
+    pub lifecycle_state: Option<AssetLifecycleStateView>,
+    pub approval_workflow: Option<AssetApprovalWorkflowView>,
+    pub command_event_boundary: Option<AssetCommandEventBoundaryView>,
+    pub downtime_reason: Option<AssetDowntimeReasonView>,
     pub assignments: Vec<AssetAssignmentRecord>,
     pub maintenance: Option<AssetMaintenanceSummaryRecord>,
     pub compliance: Option<AssetComplianceSummaryRecord>,
@@ -6777,6 +6917,652 @@ struct NormalizedAssetRegulatoryJurisdictionRule {
     assignment_blocked: bool,
     owner: String,
     resolution: Option<String>,
+    notes: Option<String>,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
+pub struct AssetPermitRoutingRuleRecord {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub asset_type: String,
+    pub lane: String,
+    pub state: String,
+    pub jurisdiction: String,
+    pub commodity: Option<String>,
+    pub size_class: Option<String>,
+    pub weight_lbs: Option<i32>,
+    pub required_permit_type: String,
+    pub permit_document_id: Option<String>,
+    pub missing_permit_blocker: bool,
+    pub assignment_blocked: bool,
+    pub owner: String,
+    pub notes: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct AssetPermitRoutingRuleView {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub asset_type: String,
+    pub lane: String,
+    pub state: String,
+    pub jurisdiction: String,
+    pub commodity: Option<String>,
+    pub size_class: Option<String>,
+    pub weight_lbs: Option<i32>,
+    pub required_permit_type: String,
+    pub permit_document_id: Option<String>,
+    pub permit_document_route: Option<String>,
+    pub missing_permit_blocker: bool,
+    pub assignment_blocked: bool,
+    pub permit_matching: bool,
+    pub owner: String,
+    pub notes: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetPermitRoutingRuleResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub permit_routing: Option<AssetPermitRoutingRuleView>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetPermitRoutingRuleMutationResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub permit_routing: AssetPermitRoutingRuleView,
+    pub asset: AssetRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetPermitRoutingRuleMutationRequest {
+    pub asset_type: Option<String>,
+    pub lane: Option<String>,
+    pub state: Option<String>,
+    pub jurisdiction: Option<String>,
+    pub commodity: Option<String>,
+    pub size_class: Option<String>,
+    pub weight_lbs: Option<i32>,
+    pub required_permit_type: Option<String>,
+    pub permit_document_id: Option<String>,
+    pub owner: Option<String>,
+    pub notes: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetPermitRoutingRule {
+    asset_type: String,
+    lane: String,
+    state: String,
+    jurisdiction: String,
+    commodity: Option<String>,
+    size_class: Option<String>,
+    weight_lbs: Option<i32>,
+    required_permit_type: String,
+    permit_document_id: Option<String>,
+    missing_permit_blocker: bool,
+    assignment_blocked: bool,
+    owner: String,
+    notes: Option<String>,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
+pub struct AssetEnvironmentalComplianceRecord {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub emissions_class: String,
+    pub fuel_type: String,
+    pub clean_air_restrictions: Option<String>,
+    pub carb_required: bool,
+    pub jurisdictional_requirements: Option<String>,
+    pub reporting_eligible: bool,
+    pub reporting_region: Option<String>,
+    pub environmental_blocker: bool,
+    pub regulatory_report_export_restricted: bool,
+    pub owner: String,
+    pub notes: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct AssetEnvironmentalComplianceView {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub emissions_class: String,
+    pub fuel_type: String,
+    pub clean_air_restrictions: Option<String>,
+    pub carb_required: bool,
+    pub jurisdictional_requirements: Option<String>,
+    pub reporting_eligible: bool,
+    pub reporting_region: Option<String>,
+    pub environmental_compliance_blockers: Vec<String>,
+    pub environmental_blocker: bool,
+    pub regulatory_report_export_route: Option<String>,
+    pub regulatory_report_export_restricted: bool,
+    pub owner: String,
+    pub notes: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetEnvironmentalComplianceResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub environmental_compliance: Option<AssetEnvironmentalComplianceView>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetEnvironmentalComplianceMutationResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub environmental_compliance: AssetEnvironmentalComplianceView,
+    pub asset: AssetRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetEnvironmentalComplianceMutationRequest {
+    pub emissions_class: Option<String>,
+    pub fuel_type: Option<String>,
+    pub clean_air_restrictions: Option<String>,
+    pub carb_required: Option<bool>,
+    pub jurisdictional_requirements: Option<String>,
+    pub reporting_eligible: Option<bool>,
+    pub reporting_region: Option<String>,
+    pub environmental_blocker: Option<bool>,
+    pub owner: Option<String>,
+    pub notes: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetEnvironmentalCompliance {
+    emissions_class: String,
+    fuel_type: String,
+    clean_air_restrictions: Option<String>,
+    carb_required: bool,
+    jurisdictional_requirements: Option<String>,
+    reporting_eligible: bool,
+    reporting_region: Option<String>,
+    environmental_blocker: bool,
+    regulatory_report_export_restricted: bool,
+    owner: String,
+    notes: Option<String>,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
+pub struct AssetStaleDataReviewRecord {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub reviewed_sections: Vec<String>,
+    pub stale_sections: Vec<String>,
+    pub policy_days: i32,
+    pub last_reviewed_at: Option<String>,
+    pub review_completed_at: Option<String>,
+    pub next_review_due_at: String,
+    pub review_status: String,
+    pub owner: String,
+    pub owner_task_route: String,
+    pub review_outcome: Option<String>,
+    pub notes: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct AssetStaleDataReviewView {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub reviewed_sections: Vec<String>,
+    pub stale_sections: Vec<String>,
+    pub policy_days: i32,
+    pub last_reviewed_at: Option<String>,
+    pub review_completed_at: Option<String>,
+    pub next_review_due_at: String,
+    pub review_status: String,
+    pub owner: String,
+    pub owner_task_route: String,
+    pub review_outcome: Option<String>,
+    pub notes: Option<String>,
+    pub review_due: bool,
+    pub stale_data_flag: bool,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetStaleDataReviewResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub stale_data_review: Option<AssetStaleDataReviewView>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetStaleDataReviewMutationResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub stale_data_review: AssetStaleDataReviewView,
+    pub asset: AssetRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetStaleDataReviewMutationRequest {
+    #[serde(default)]
+    pub reviewed_sections: Vec<String>,
+    #[serde(default)]
+    pub stale_sections: Vec<String>,
+    pub policy_days: Option<i32>,
+    pub last_reviewed_at: Option<String>,
+    pub review_completed_at: Option<String>,
+    pub next_review_due_at: Option<String>,
+    pub review_status: Option<String>,
+    pub owner: Option<String>,
+    pub owner_task_route: Option<String>,
+    pub review_outcome: Option<String>,
+    pub notes: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetStaleDataReview {
+    reviewed_sections: Vec<String>,
+    stale_sections: Vec<String>,
+    policy_days: i32,
+    last_reviewed_at: Option<String>,
+    review_completed_at: Option<String>,
+    next_review_due_at: String,
+    review_status: String,
+    owner: String,
+    owner_task_route: String,
+    review_outcome: Option<String>,
+    notes: Option<String>,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
+pub struct AssetRecordLockRecord {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub locked_section: String,
+    pub lock_version: i64,
+    pub locked_by: String,
+    pub lock_reason: String,
+    pub conflict_detected: bool,
+    pub newer_data_preserved: bool,
+    pub preserved_version: Value,
+    pub warning_message: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct AssetRecordLockView {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub locked_section: String,
+    pub lock_version: i64,
+    pub locked_by: String,
+    pub lock_reason: String,
+    pub conflict_detected: bool,
+    pub newer_data_preserved: bool,
+    pub preserved_version: Value,
+    pub warning_message: Option<String>,
+    pub overwrite_warning: bool,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetRecordLockResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub record_lock: Option<AssetRecordLockView>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetRecordLockMutationResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub record_lock: AssetRecordLockView,
+    pub asset: AssetRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetRecordLockMutationRequest {
+    pub locked_section: Option<String>,
+    pub lock_version: Option<i64>,
+    pub locked_by: Option<String>,
+    pub lock_reason: Option<String>,
+    pub conflict_detected: Option<bool>,
+    pub newer_data_preserved: Option<bool>,
+    pub preserved_version: Option<Value>,
+    pub warning_message: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetRecordLock {
+    locked_section: String,
+    lock_version: i64,
+    locked_by: String,
+    lock_reason: String,
+    conflict_detected: bool,
+    newer_data_preserved: bool,
+    preserved_version: Value,
+    warning_message: Option<String>,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
+pub struct AssetLifecycleStateRecord {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub lifecycle_state: String,
+    pub previous_state: Option<String>,
+    pub transition_reason: String,
+    pub side_effects: Vec<String>,
+    pub assignment_allowed: bool,
+    pub dispatch_hold_applied: bool,
+    pub maintenance_release_required: bool,
+    pub approval_required: bool,
+    pub owner: String,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct AssetLifecycleStateView {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub lifecycle_state: String,
+    pub previous_state: Option<String>,
+    pub transition_reason: String,
+    pub side_effects: Vec<String>,
+    pub assignment_allowed: bool,
+    pub dispatch_hold_applied: bool,
+    pub maintenance_release_required: bool,
+    pub approval_required: bool,
+    pub transition_allowed: bool,
+    pub owner: String,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetLifecycleStateResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub lifecycle_state: Option<AssetLifecycleStateView>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetLifecycleStateMutationResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub lifecycle_state: AssetLifecycleStateView,
+    pub asset: AssetRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetLifecycleStateMutationRequest {
+    pub lifecycle_state: Option<String>,
+    pub previous_state: Option<String>,
+    pub transition_reason: Option<String>,
+    #[serde(default)]
+    pub side_effects: Vec<String>,
+    pub owner: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetLifecycleState {
+    lifecycle_state: String,
+    previous_state: Option<String>,
+    transition_reason: String,
+    side_effects: Vec<String>,
+    assignment_allowed: bool,
+    dispatch_hold_applied: bool,
+    maintenance_release_required: bool,
+    approval_required: bool,
+    owner: String,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
+pub struct AssetApprovalWorkflowRecord {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub approval_action: String,
+    pub approval_status: String,
+    pub approver: Option<String>,
+    pub approval_timestamp: Option<String>,
+    pub reason: String,
+    pub rejection_note: Option<String>,
+    pub applies_to_route: String,
+    pub approved_effective: bool,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct AssetApprovalWorkflowView {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub approval_action: String,
+    pub approval_status: String,
+    pub approver: Option<String>,
+    pub approval_timestamp: Option<String>,
+    pub reason: String,
+    pub rejection_note: Option<String>,
+    pub applies_to_route: String,
+    pub approved_effective: bool,
+    pub operational_effect_allowed: bool,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetApprovalWorkflowResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub approval_workflow: Option<AssetApprovalWorkflowView>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetApprovalWorkflowMutationResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub approval_workflow: AssetApprovalWorkflowView,
+    pub asset: AssetRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetApprovalWorkflowMutationRequest {
+    pub approval_action: Option<String>,
+    pub approval_status: Option<String>,
+    pub approver: Option<String>,
+    pub approval_timestamp: Option<String>,
+    pub reason: Option<String>,
+    pub rejection_note: Option<String>,
+    pub applies_to_route: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetApprovalWorkflow {
+    approval_action: String,
+    approval_status: String,
+    approver: Option<String>,
+    approval_timestamp: Option<String>,
+    reason: String,
+    rejection_note: Option<String>,
+    applies_to_route: String,
+    approved_effective: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
+pub struct AssetCommandEventBoundaryRecord {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub command_route: String,
+    pub event_name: String,
+    pub boundary_type: String,
+    pub append_only_required: bool,
+    pub read_model_only_state: bool,
+    pub command_owns_event: bool,
+    pub violation_blocked: bool,
+    pub owner: String,
+    pub notes: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct AssetCommandEventBoundaryView {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub command_route: String,
+    pub event_name: String,
+    pub boundary_type: String,
+    pub append_only_required: bool,
+    pub read_model_only_state: bool,
+    pub command_owns_event: bool,
+    pub violation_blocked: bool,
+    pub owner: String,
+    pub notes: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetCommandEventBoundaryResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub command_event_boundary: Option<AssetCommandEventBoundaryView>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetCommandEventBoundaryMutationResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub command_event_boundary: AssetCommandEventBoundaryView,
+    pub asset: AssetRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetCommandEventBoundaryMutationRequest {
+    pub command_route: Option<String>,
+    pub event_name: Option<String>,
+    pub boundary_type: Option<String>,
+    pub append_only_required: Option<bool>,
+    pub read_model_only_state: Option<bool>,
+    pub command_owns_event: Option<bool>,
+    pub owner: Option<String>,
+    pub notes: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetCommandEventBoundary {
+    command_route: String,
+    event_name: String,
+    boundary_type: String,
+    append_only_required: bool,
+    read_model_only_state: bool,
+    command_owns_event: bool,
+    violation_blocked: bool,
+    owner: String,
+    notes: Option<String>,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
+pub struct AssetDowntimeReasonRecord {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub downtime_reason: String,
+    pub unavailable_state: bool,
+    pub reason_required: bool,
+    pub reportable: bool,
+    pub owner: String,
+    pub notes: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct AssetDowntimeReasonView {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub downtime_reason: String,
+    pub unavailable_state: bool,
+    pub reason_required: bool,
+    pub reportable: bool,
+    pub report_route: Option<String>,
+    pub owner: String,
+    pub notes: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetDowntimeReasonResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub downtime_reason: Option<AssetDowntimeReasonView>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetDowntimeReasonMutationResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub downtime_reason: AssetDowntimeReasonView,
+    pub asset: AssetRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetDowntimeReasonMutationRequest {
+    pub downtime_reason: Option<String>,
+    pub unavailable_state: Option<bool>,
+    pub reason_required: Option<bool>,
+    pub reportable: Option<bool>,
+    pub owner: Option<String>,
+    pub notes: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetDowntimeReason {
+    downtime_reason: String,
+    unavailable_state: bool,
+    reason_required: bool,
+    reportable: bool,
+    owner: String,
     notes: Option<String>,
     reason: String,
 }
@@ -11052,6 +11838,19 @@ async fn create_asset_assignment(
         }
     };
 
+    if asset_assignment_override_requested(&request) {
+        if let Err(error) =
+            require_asset_effective_approval(db, company_name, id, "assignment_override").await
+        {
+            let status = if error == "asset_approval_query_failed" {
+                StatusCode::INTERNAL_SERVER_ERROR
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            return asset_api_error(&headers, status, error);
+        }
+    }
+
     if let Err(error) = validate_asset_assignment_workflow_allowed(&before, &request) {
         return asset_api_error(&headers, StatusCode::BAD_REQUEST, error);
     }
@@ -11822,6 +12621,19 @@ async fn update_asset_maintenance_hold(
         Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
+    if !update.active {
+        if let Err(error) =
+            require_asset_effective_approval(db, company_name, id, "maintenance_release").await
+        {
+            let status = if error == "asset_approval_query_failed" {
+                StatusCode::INTERNAL_SERVER_ERROR
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            return asset_api_error(&headers, status, error);
+        }
+    }
+
     let before_asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
         Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
@@ -12000,6 +12812,19 @@ async fn update_asset_compliance_hold(
         Ok(update) => update,
         Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
+
+    if !update.active {
+        if let Err(error) =
+            require_asset_effective_approval(db, company_name, id, "compliance_override").await
+        {
+            let status = if error == "asset_approval_query_failed" {
+                StatusCode::INTERNAL_SERVER_ERROR
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            return asset_api_error(&headers, status, error);
+        }
+    }
 
     let before_asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
@@ -12180,6 +13005,19 @@ async fn update_asset_dispatch_hold(
         Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
+    if !update.active {
+        if let Err(error) =
+            require_asset_effective_approval(db, company_name, id, "dispatch_hold_override").await
+        {
+            let status = if error == "asset_approval_query_failed" {
+                StatusCode::INTERNAL_SERVER_ERROR
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            return asset_api_error(&headers, status, error);
+        }
+    }
+
     let before_asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
         Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
@@ -12359,6 +13197,15 @@ async fn retire_asset(
         Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
 
+    if let Err(error) = require_asset_effective_approval(db, company_name, id, "retire").await {
+        let status = if error == "asset_approval_query_failed" {
+            StatusCode::INTERNAL_SERVER_ERROR
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        return asset_api_error(&headers, status, error);
+    }
+
     let before_asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
         Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
@@ -12479,6 +13326,15 @@ async fn restore_retired_asset(
         Ok(restore) => restore,
         Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
     };
+
+    if let Err(error) = require_asset_effective_approval(db, company_name, id, "restore").await {
+        let status = if error == "asset_approval_query_failed" {
+            StatusCode::INTERNAL_SERVER_ERROR
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        return asset_api_error(&headers, status, error);
+    }
 
     let before_asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
@@ -16827,6 +17683,503 @@ fn asset_regulatory_jurisdiction_audit_snapshot(
     })
 }
 
+fn asset_permit_routing_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    before: Option<&AssetPermitRoutingRuleRecord>,
+    after: &AssetPermitRoutingRuleRecord,
+    request: &NormalizedAssetPermitRoutingRule,
+    changed_fields: &[String],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "before": before.map(asset_permit_routing_audit_snapshot),
+            "after": asset_permit_routing_audit_snapshot(after),
+            "before_asset": asset_update_audit_snapshot(before_asset),
+            "after_asset": asset_update_audit_snapshot(after_asset),
+            "changed_fields": changed_fields,
+            "reason": request.reason,
+            "asset type": after.asset_type.as_str(),
+            "lane": after.lane.as_str(),
+            "state": after.state.as_str(),
+            "jurisdiction": after.jurisdiction.as_str(),
+            "commodity": after.commodity.as_ref(),
+            "size": after.size_class.as_ref(),
+            "weight": after.weight_lbs,
+            "missing permit blockers": after.missing_permit_blocker,
+            "permit documents": after.permit_document_id.as_ref(),
+            "permit matching": asset_permit_routing_matches(after),
+            "assignment": after.assignment_blocked,
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/assets/:id/permit-routing")
+    .with_operation("asset_permit_routing_updated")
+    .with_record(Some("asset"), Some(&after.asset_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_permit_routing_audit_snapshot(rule: &AssetPermitRoutingRuleRecord) -> serde_json::Value {
+    serde_json::json!({
+        "id": rule.id,
+        "asset_id": rule.asset_id,
+        "unit_number": rule.unit_number.as_str(),
+        "asset_type": rule.asset_type.as_str(),
+        "lane": rule.lane.as_str(),
+        "state": rule.state.as_str(),
+        "jurisdiction": rule.jurisdiction.as_str(),
+        "commodity": rule.commodity.as_ref(),
+        "size_class": rule.size_class.as_ref(),
+        "weight_lbs": rule.weight_lbs,
+        "required_permit_type": rule.required_permit_type.as_str(),
+        "permit_document_present": rule.permit_document_id.is_some(),
+        "missing_permit_blocker": rule.missing_permit_blocker,
+        "assignment_blocked": rule.assignment_blocked,
+        "owner": rule.owner.as_str(),
+        "notes_present": rule.notes.is_some(),
+        "updated_by": rule.updated_by.as_ref(),
+        "updated_at": rule.updated_at.as_ref(),
+    })
+}
+
+fn asset_environmental_compliance_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    before: Option<&AssetEnvironmentalComplianceRecord>,
+    after: &AssetEnvironmentalComplianceRecord,
+    request: &NormalizedAssetEnvironmentalCompliance,
+    changed_fields: &[String],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "before": before.map(asset_environmental_compliance_audit_snapshot),
+            "after": asset_environmental_compliance_audit_snapshot(after),
+            "before_asset": asset_update_audit_snapshot(before_asset),
+            "after_asset": asset_update_audit_snapshot(after_asset),
+            "changed_fields": changed_fields,
+            "reason": request.reason,
+            "emissions class": after.emissions_class.as_str(),
+            "fuel type": after.fuel_type.as_str(),
+            "clean-air restrictions": after.clean_air_restrictions.as_ref(),
+            "CARB": after.carb_required,
+            "jurisdictional requirements": after.jurisdictional_requirements.as_ref(),
+            "reporting eligibility": after.reporting_eligible,
+            "environmental compliance blockers": asset_environmental_compliance_blockers(after),
+            "regulatory report exports": after.regulatory_report_export_restricted,
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/assets/:id/environmental-compliance")
+    .with_operation("asset_environmental_compliance_updated")
+    .with_record(Some("asset"), Some(&after.asset_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_environmental_compliance_audit_snapshot(
+    profile: &AssetEnvironmentalComplianceRecord,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": profile.id,
+        "asset_id": profile.asset_id,
+        "unit_number": profile.unit_number.as_str(),
+        "emissions_class": profile.emissions_class.as_str(),
+        "fuel_type": profile.fuel_type.as_str(),
+        "clean_air_restrictions_present": profile.clean_air_restrictions.is_some(),
+        "carb_required": profile.carb_required,
+        "jurisdictional_requirements_present": profile.jurisdictional_requirements.is_some(),
+        "reporting_eligible": profile.reporting_eligible,
+        "reporting_region": profile.reporting_region.as_ref(),
+        "environmental_blocker": profile.environmental_blocker,
+        "regulatory_report_export_restricted": profile.regulatory_report_export_restricted,
+        "owner": profile.owner.as_str(),
+        "notes_present": profile.notes.is_some(),
+        "updated_by": profile.updated_by.as_ref(),
+        "updated_at": profile.updated_at.as_ref(),
+    })
+}
+
+fn asset_stale_data_review_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    before: Option<&AssetStaleDataReviewRecord>,
+    after: &AssetStaleDataReviewRecord,
+    request: &NormalizedAssetStaleDataReview,
+    changed_fields: &[String],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "before": before.map(asset_stale_data_review_audit_snapshot),
+            "after": asset_stale_data_review_audit_snapshot(after),
+            "before_asset": asset_update_audit_snapshot(before_asset),
+            "after_asset": asset_update_audit_snapshot(after_asset),
+            "changed_fields": changed_fields,
+            "reason": request.reason,
+            "reviewed sections": &after.reviewed_sections,
+            "stale sections": &after.stale_sections,
+            "policy days": after.policy_days,
+            "owner": after.owner,
+            "owner task route": after.owner_task_route,
+            "review completion": after.review_completed_at.as_ref(),
+            "next review date": after.next_review_due_at,
+            "review outcome": after.review_outcome.as_ref(),
+            "stale data flag": !after.stale_sections.is_empty(),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/assets/:id/stale-data-review")
+    .with_operation("asset_stale_data_review_updated")
+    .with_record(Some("asset"), Some(&after.asset_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_stale_data_review_audit_snapshot(
+    review: &AssetStaleDataReviewRecord,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": review.id,
+        "asset_id": review.asset_id,
+        "unit_number": review.unit_number.as_str(),
+        "reviewed_sections": &review.reviewed_sections,
+        "stale_sections": &review.stale_sections,
+        "policy_days": review.policy_days,
+        "last_reviewed_at": review.last_reviewed_at.as_ref(),
+        "review_completed_at": review.review_completed_at.as_ref(),
+        "next_review_due_at": review.next_review_due_at.as_str(),
+        "review_status": review.review_status.as_str(),
+        "owner": review.owner.as_str(),
+        "owner_task_route": review.owner_task_route.as_str(),
+        "review_outcome_present": review.review_outcome.is_some(),
+        "notes_present": review.notes.is_some(),
+        "updated_by": review.updated_by.as_ref(),
+        "updated_at": review.updated_at.as_ref(),
+    })
+}
+
+fn asset_record_lock_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    before: Option<&AssetRecordLockRecord>,
+    after: &AssetRecordLockRecord,
+    request: &NormalizedAssetRecordLock,
+    changed_fields: &[String],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "before": before.map(asset_record_lock_audit_snapshot),
+            "after": asset_record_lock_audit_snapshot(after),
+            "before_asset": asset_update_audit_snapshot(before_asset),
+            "after_asset": asset_update_audit_snapshot(after_asset),
+            "changed_fields": changed_fields,
+            "reason": request.reason,
+            "locked section": after.locked_section.as_str(),
+            "lock version": after.lock_version,
+            "concurrent edits": after.conflict_detected,
+            "warn operators before overwriting newer data": after.warning_message.as_ref(),
+            "preserve both versions": after.newer_data_preserved,
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/assets/:id/record-lock")
+    .with_operation("asset_record_lock_updated")
+    .with_record(Some("asset"), Some(&after.asset_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_record_lock_audit_snapshot(record_lock: &AssetRecordLockRecord) -> serde_json::Value {
+    serde_json::json!({
+        "id": record_lock.id,
+        "asset_id": record_lock.asset_id,
+        "unit_number": record_lock.unit_number.as_str(),
+        "locked_section": record_lock.locked_section.as_str(),
+        "lock_version": record_lock.lock_version,
+        "locked_by": record_lock.locked_by.as_str(),
+        "lock_reason": record_lock.lock_reason.as_str(),
+        "conflict_detected": record_lock.conflict_detected,
+        "newer_data_preserved": record_lock.newer_data_preserved,
+        "preserved_version_present": !record_lock.preserved_version.is_null(),
+        "warning_message_present": record_lock.warning_message.is_some(),
+        "updated_by": record_lock.updated_by.as_ref(),
+        "updated_at": record_lock.updated_at.as_ref(),
+    })
+}
+
+fn asset_lifecycle_state_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    before: Option<&AssetLifecycleStateRecord>,
+    after: &AssetLifecycleStateRecord,
+    request: &NormalizedAssetLifecycleState,
+    changed_fields: &[String],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "before": before.map(asset_lifecycle_state_audit_snapshot),
+            "after": asset_lifecycle_state_audit_snapshot(after),
+            "before_asset": asset_update_audit_snapshot(before_asset),
+            "after_asset": asset_update_audit_snapshot(after_asset),
+            "changed_fields": changed_fields,
+            "reason": request.reason,
+            "allowed transition": after.previous_state.as_deref().map(|previous| asset_lifecycle_transition_allowed(previous, after.lifecycle_state.as_str())).unwrap_or(true),
+            "transition side effects": &after.side_effects,
+            "assignment allowed": after.assignment_allowed,
+            "dispatch hold applied": after.dispatch_hold_applied,
+            "approval required": after.approval_required,
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/assets/:id/lifecycle-state")
+    .with_operation("asset_lifecycle_state_transitioned")
+    .with_record(Some("asset"), Some(&after.asset_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_lifecycle_state_audit_snapshot(
+    lifecycle: &AssetLifecycleStateRecord,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": lifecycle.id,
+        "asset_id": lifecycle.asset_id,
+        "unit_number": lifecycle.unit_number.as_str(),
+        "lifecycle_state": lifecycle.lifecycle_state.as_str(),
+        "previous_state": lifecycle.previous_state.as_ref(),
+        "transition_reason": lifecycle.transition_reason.as_str(),
+        "side_effects": &lifecycle.side_effects,
+        "assignment_allowed": lifecycle.assignment_allowed,
+        "dispatch_hold_applied": lifecycle.dispatch_hold_applied,
+        "maintenance_release_required": lifecycle.maintenance_release_required,
+        "approval_required": lifecycle.approval_required,
+        "owner": lifecycle.owner.as_str(),
+        "updated_by": lifecycle.updated_by.as_ref(),
+        "updated_at": lifecycle.updated_at.as_ref(),
+    })
+}
+
+fn asset_approval_workflow_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    before: Option<&AssetApprovalWorkflowRecord>,
+    after: &AssetApprovalWorkflowRecord,
+    request: &NormalizedAssetApprovalWorkflow,
+    changed_fields: &[String],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "before": before.map(asset_approval_workflow_audit_snapshot),
+            "after": asset_approval_workflow_audit_snapshot(after),
+            "before_asset": asset_update_audit_snapshot(before_asset),
+            "after_asset": asset_update_audit_snapshot(after_asset),
+            "changed_fields": changed_fields,
+            "approval action": after.approval_action.as_str(),
+            "approval status": after.approval_status.as_str(),
+            "approver": after.approver.as_ref(),
+            "approval timestamp": after.approval_timestamp.as_ref(),
+            "reason": request.reason,
+            "rejection note present": after.rejection_note.is_some(),
+            "applies to route": after.applies_to_route.as_str(),
+            "prevent unapproved changes from taking effect": !asset_approval_allows_effective_change(after),
+            "approved effective": after.approved_effective,
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/assets/:id/approvals")
+    .with_operation("asset_approval_workflow_updated")
+    .with_record(Some("asset"), Some(&after.asset_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_approval_workflow_audit_snapshot(
+    approval: &AssetApprovalWorkflowRecord,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": approval.id,
+        "asset_id": approval.asset_id,
+        "unit_number": approval.unit_number.as_str(),
+        "approval_action": approval.approval_action.as_str(),
+        "approval_status": approval.approval_status.as_str(),
+        "approver": approval.approver.as_ref(),
+        "approval_timestamp": approval.approval_timestamp.as_ref(),
+        "reason": approval.reason.as_str(),
+        "rejection_note_present": approval.rejection_note.is_some(),
+        "applies_to_route": approval.applies_to_route.as_str(),
+        "approved_effective": approval.approved_effective,
+        "operational_effect_allowed": asset_approval_allows_effective_change(approval),
+        "updated_by": approval.updated_by.as_ref(),
+        "updated_at": approval.updated_at.as_ref(),
+    })
+}
+
+fn asset_command_event_boundary_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    before: Option<&AssetCommandEventBoundaryRecord>,
+    after: &AssetCommandEventBoundaryRecord,
+    request: &NormalizedAssetCommandEventBoundary,
+    changed_fields: &[String],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "before": before.map(asset_command_event_boundary_audit_snapshot),
+            "after": asset_command_event_boundary_audit_snapshot(after),
+            "before_asset": asset_update_audit_snapshot(before_asset),
+            "after_asset": asset_update_audit_snapshot(after_asset),
+            "changed_fields": changed_fields,
+            "reason": request.reason,
+            "command route": after.command_route.as_str(),
+            "event name": after.event_name.as_str(),
+            "boundary type": after.boundary_type.as_str(),
+            "append-only": after.append_only_required,
+            "read-model-only state": after.read_model_only_state,
+            "command owns event": after.command_owns_event,
+            "violation blocked": after.violation_blocked,
+            "command and event ownership": after.owner.as_str(),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/assets/:id/command-event-boundary")
+    .with_operation("asset_command_event_boundary_updated")
+    .with_record(Some("asset"), Some(&after.asset_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_command_event_boundary_audit_snapshot(
+    boundary: &AssetCommandEventBoundaryRecord,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": boundary.id,
+        "asset_id": boundary.asset_id,
+        "unit_number": boundary.unit_number.as_str(),
+        "command_route": boundary.command_route.as_str(),
+        "event_name": boundary.event_name.as_str(),
+        "boundary_type": boundary.boundary_type.as_str(),
+        "append_only_required": boundary.append_only_required,
+        "read_model_only_state": boundary.read_model_only_state,
+        "command_owns_event": boundary.command_owns_event,
+        "violation_blocked": boundary.violation_blocked,
+        "owner": boundary.owner.as_str(),
+        "notes_present": boundary.notes.is_some(),
+        "updated_by": boundary.updated_by.as_ref(),
+        "updated_at": boundary.updated_at.as_ref(),
+    })
+}
+
+fn asset_downtime_reason_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    before: Option<&AssetDowntimeReasonRecord>,
+    after: &AssetDowntimeReasonRecord,
+    request: &NormalizedAssetDowntimeReason,
+    changed_fields: &[String],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "before": before.map(asset_downtime_reason_audit_snapshot),
+            "after": asset_downtime_reason_audit_snapshot(after),
+            "before_asset": asset_update_audit_snapshot(before_asset),
+            "after_asset": asset_update_audit_snapshot(after_asset),
+            "changed_fields": changed_fields,
+            "reason": request.reason,
+            "downtime reason": after.downtime_reason.as_str(),
+            "unavailable state": after.unavailable_state,
+            "reason required": after.reason_required,
+            "report downtime by reason": after.reportable,
+            "owner": after.owner.as_str(),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/assets/:id/downtime-reason")
+    .with_operation("asset_downtime_reason_updated")
+    .with_record(Some("asset"), Some(&after.asset_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_downtime_reason_audit_snapshot(downtime: &AssetDowntimeReasonRecord) -> serde_json::Value {
+    serde_json::json!({
+        "id": downtime.id,
+        "asset_id": downtime.asset_id,
+        "unit_number": downtime.unit_number.as_str(),
+        "downtime_reason": downtime.downtime_reason.as_str(),
+        "unavailable_state": downtime.unavailable_state,
+        "reason_required": downtime.reason_required,
+        "reportable": downtime.reportable,
+        "owner": downtime.owner.as_str(),
+        "notes_present": downtime.notes.is_some(),
+        "updated_by": downtime.updated_by.as_ref(),
+        "updated_at": downtime.updated_at.as_ref(),
+    })
+}
+
 async fn get_asset_tire_components(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -18980,6 +20333,476 @@ async fn update_asset_regulatory_jurisdiction_rule(
     .into_response()
 }
 
+async fn get_asset_permit_routing_rule(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/permit-routing
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    match fetch_asset_permit_routing_rule(db, company_name, id).await {
+        Ok(rule) => Json(AssetPermitRoutingRuleResponse {
+            asset_id: id,
+            unit_number: asset.unit_number,
+            permit_routing: rule.map(asset_permit_routing_rule_view),
+        })
+        .into_response(),
+        Err(_) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_permit_routing_query_failed",
+        ),
+    }
+}
+
+async fn update_asset_permit_routing_rule(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetPermitRoutingRuleMutationRequest>,
+) -> Response {
+    // PUT /api/assets/:id/permit-routing
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let normalized = match validate_asset_permit_routing_rule_request(&request) {
+        Ok(normalized) => normalized,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let before = match fetch_asset_permit_routing_rule(db, company_name, id).await {
+        Ok(rule) => rule,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_permit_routing_query_failed",
+            )
+        }
+    };
+    let updated =
+        match upsert_asset_permit_routing_rule(db, company_name, id, &normalized, &user).await {
+            Ok(rule) => rule,
+            Err(_) => {
+                return asset_api_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_permit_routing_update_failed",
+                )
+            }
+        };
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    let changed_fields = asset_permit_routing_changed_fields(&before, &updated);
+    if write_asset_mutation_audit(
+        db,
+        asset_permit_routing_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            before.as_ref(),
+            &updated,
+            &normalized,
+            &changed_fields,
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_permit_routing_audit_failed",
+        );
+    }
+    Json(AssetPermitRoutingRuleMutationResponse {
+        asset_id: id,
+        unit_number: after_asset.unit_number.clone(),
+        permit_routing: asset_permit_routing_rule_view(updated),
+        asset: after_asset,
+    })
+    .into_response()
+}
+
+async fn get_asset_environmental_compliance(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/environmental-compliance
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    match fetch_asset_environmental_compliance(db, company_name, id).await {
+        Ok(profile) => Json(AssetEnvironmentalComplianceResponse {
+            asset_id: id,
+            unit_number: asset.unit_number,
+            environmental_compliance: profile
+                .map(|record| asset_environmental_compliance_view(record, &user)),
+        })
+        .into_response(),
+        Err(_) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_environmental_compliance_query_failed",
+        ),
+    }
+}
+
+async fn update_asset_environmental_compliance(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetEnvironmentalComplianceMutationRequest>,
+) -> Response {
+    // PUT /api/assets/:id/environmental-compliance
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let normalized = match validate_asset_environmental_compliance_request(&request, &user) {
+        Ok(normalized) => normalized,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let before = match fetch_asset_environmental_compliance(db, company_name, id).await {
+        Ok(profile) => profile,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_environmental_compliance_query_failed",
+            )
+        }
+    };
+    let updated =
+        match upsert_asset_environmental_compliance(db, company_name, id, &normalized, &user).await
+        {
+            Ok(profile) => profile,
+            Err(_) => {
+                return asset_api_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_environmental_compliance_update_failed",
+                )
+            }
+        };
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    let changed_fields = asset_environmental_compliance_changed_fields(&before, &updated);
+    if write_asset_mutation_audit(
+        db,
+        asset_environmental_compliance_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            before.as_ref(),
+            &updated,
+            &normalized,
+            &changed_fields,
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_environmental_compliance_audit_failed",
+        );
+    }
+    Json(AssetEnvironmentalComplianceMutationResponse {
+        asset_id: id,
+        unit_number: after_asset.unit_number.clone(),
+        environmental_compliance: asset_environmental_compliance_view(updated, &user),
+        asset: after_asset,
+    })
+    .into_response()
+}
+
+async fn get_asset_stale_data_review(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/stale-data-review
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    match fetch_asset_stale_data_review(db, company_name, id).await {
+        Ok(review) => Json(AssetStaleDataReviewResponse {
+            asset_id: id,
+            unit_number: asset.unit_number,
+            stale_data_review: review.map(asset_stale_data_review_view),
+        })
+        .into_response(),
+        Err(_) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_stale_data_review_query_failed",
+        ),
+    }
+}
+
+async fn update_asset_stale_data_review(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetStaleDataReviewMutationRequest>,
+) -> Response {
+    // PUT /api/assets/:id/stale-data-review
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let normalized = match validate_asset_stale_data_review_request(&request) {
+        Ok(normalized) => normalized,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let before = match fetch_asset_stale_data_review(db, company_name, id).await {
+        Ok(review) => review,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_stale_data_review_query_failed",
+            )
+        }
+    };
+    let updated =
+        match upsert_asset_stale_data_review(db, company_name, id, &normalized, &user).await {
+            Ok(review) => review,
+            Err(_) => {
+                return asset_api_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_stale_data_review_update_failed",
+                )
+            }
+        };
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    let changed_fields = asset_stale_data_review_changed_fields(&before, &updated);
+    if write_asset_mutation_audit(
+        db,
+        asset_stale_data_review_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            before.as_ref(),
+            &updated,
+            &normalized,
+            &changed_fields,
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_stale_data_review_audit_failed",
+        );
+    }
+    Json(AssetStaleDataReviewMutationResponse {
+        asset_id: id,
+        unit_number: after_asset.unit_number.clone(),
+        stale_data_review: asset_stale_data_review_view(updated),
+        asset: after_asset,
+    })
+    .into_response()
+}
+
 async fn get_asset_load_history(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -19036,6 +20859,792 @@ async fn get_asset_load_history(
             "asset_load_history_query_failed",
         ),
     }
+}
+
+async fn get_asset_record_lock(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/record-lock
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    match fetch_asset_record_lock(db, company_name, id).await {
+        Ok(record_lock) => Json(AssetRecordLockResponse {
+            asset_id: id,
+            unit_number: asset.unit_number,
+            record_lock: record_lock.map(asset_record_lock_view),
+        })
+        .into_response(),
+        Err(_) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_record_lock_query_failed",
+        ),
+    }
+}
+
+async fn update_asset_record_lock(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetRecordLockMutationRequest>,
+) -> Response {
+    // PUT /api/assets/:id/record-lock
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let normalized = match validate_asset_record_lock_request(&request) {
+        Ok(normalized) => normalized,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let before = match fetch_asset_record_lock(db, company_name, id).await {
+        Ok(record_lock) => record_lock,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_record_lock_query_failed",
+            )
+        }
+    };
+    let updated = match upsert_asset_record_lock(db, company_name, id, &normalized, &user).await {
+        Ok(record_lock) => record_lock,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_record_lock_update_failed",
+            )
+        }
+    };
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    let changed_fields = asset_record_lock_changed_fields(&before, &updated);
+    if write_asset_mutation_audit(
+        db,
+        asset_record_lock_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            before.as_ref(),
+            &updated,
+            &normalized,
+            &changed_fields,
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_record_lock_audit_failed",
+        );
+    }
+    Json(AssetRecordLockMutationResponse {
+        asset_id: id,
+        unit_number: after_asset.unit_number.clone(),
+        record_lock: asset_record_lock_view(updated),
+        asset: after_asset,
+    })
+    .into_response()
+}
+
+async fn get_asset_lifecycle_state(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/lifecycle-state
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    match fetch_asset_lifecycle_state(db, company_name, id).await {
+        Ok(lifecycle_state) => Json(AssetLifecycleStateResponse {
+            asset_id: id,
+            unit_number: asset.unit_number,
+            lifecycle_state: lifecycle_state.map(asset_lifecycle_state_view),
+        })
+        .into_response(),
+        Err(_) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_lifecycle_state_query_failed",
+        ),
+    }
+}
+
+async fn update_asset_lifecycle_state(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetLifecycleStateMutationRequest>,
+) -> Response {
+    // PUT /api/assets/:id/lifecycle-state
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let normalized = match validate_asset_lifecycle_state_request(&request) {
+        Ok(normalized) => normalized,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let before = match fetch_asset_lifecycle_state(db, company_name, id).await {
+        Ok(lifecycle_state) => lifecycle_state,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lifecycle_state_query_failed",
+            )
+        }
+    };
+    let updated = match upsert_asset_lifecycle_state(db, company_name, id, &normalized, &user).await
+    {
+        Ok(lifecycle_state) => lifecycle_state,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lifecycle_state_update_failed",
+            )
+        }
+    };
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    let changed_fields = asset_lifecycle_state_changed_fields(&before, &updated);
+    if write_asset_mutation_audit(
+        db,
+        asset_lifecycle_state_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            before.as_ref(),
+            &updated,
+            &normalized,
+            &changed_fields,
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_lifecycle_state_audit_failed",
+        );
+    }
+    Json(AssetLifecycleStateMutationResponse {
+        asset_id: id,
+        unit_number: after_asset.unit_number.clone(),
+        lifecycle_state: asset_lifecycle_state_view(updated),
+        asset: after_asset,
+    })
+    .into_response()
+}
+
+async fn get_asset_approval_workflow(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/approvals
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    match fetch_asset_approval_workflow(db, company_name, id).await {
+        Ok(approval_workflow) => Json(AssetApprovalWorkflowResponse {
+            asset_id: id,
+            unit_number: asset.unit_number,
+            approval_workflow: approval_workflow.map(asset_approval_workflow_view),
+        })
+        .into_response(),
+        Err(_) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_approval_workflow_query_failed",
+        ),
+    }
+}
+
+async fn update_asset_approval_workflow(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetApprovalWorkflowMutationRequest>,
+) -> Response {
+    // PUT /api/assets/:id/approvals
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let normalized = match validate_asset_approval_workflow_request(&request) {
+        Ok(normalized) => normalized,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let before = match fetch_asset_approval_workflow_for_action(
+        db,
+        company_name,
+        id,
+        &normalized.approval_action,
+    )
+    .await
+    {
+        Ok(approval_workflow) => approval_workflow,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_approval_workflow_query_failed",
+            )
+        }
+    };
+    let updated =
+        match upsert_asset_approval_workflow(db, company_name, id, &normalized, &user).await {
+            Ok(approval_workflow) => approval_workflow,
+            Err(_) => {
+                return asset_api_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_approval_workflow_update_failed",
+                )
+            }
+        };
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    let changed_fields = asset_approval_workflow_changed_fields(&before, &updated);
+    if write_asset_mutation_audit(
+        db,
+        asset_approval_workflow_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            before.as_ref(),
+            &updated,
+            &normalized,
+            &changed_fields,
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_approval_workflow_audit_failed",
+        );
+    }
+    Json(AssetApprovalWorkflowMutationResponse {
+        asset_id: id,
+        unit_number: after_asset.unit_number.clone(),
+        approval_workflow: asset_approval_workflow_view(updated),
+        asset: after_asset,
+    })
+    .into_response()
+}
+
+async fn get_asset_command_event_boundary(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/command-event-boundary
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    match fetch_asset_command_event_boundary(db, company_name, id).await {
+        Ok(command_event_boundary) => Json(AssetCommandEventBoundaryResponse {
+            asset_id: id,
+            unit_number: asset.unit_number,
+            command_event_boundary: command_event_boundary.map(asset_command_event_boundary_view),
+        })
+        .into_response(),
+        Err(_) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_command_event_boundary_query_failed",
+        ),
+    }
+}
+
+async fn update_asset_command_event_boundary(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetCommandEventBoundaryMutationRequest>,
+) -> Response {
+    // PUT /api/assets/:id/command-event-boundary
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let normalized = match validate_asset_command_event_boundary_request(&request) {
+        Ok(normalized) => normalized,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let before = match fetch_asset_command_event_boundary(db, company_name, id).await {
+        Ok(command_event_boundary) => command_event_boundary,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_command_event_boundary_query_failed",
+            )
+        }
+    };
+    let updated =
+        match upsert_asset_command_event_boundary(db, company_name, id, &normalized, &user).await {
+            Ok(command_event_boundary) => command_event_boundary,
+            Err(_) => {
+                return asset_api_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_command_event_boundary_update_failed",
+                )
+            }
+        };
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    let changed_fields = asset_command_event_boundary_changed_fields(&before, &updated);
+    if write_asset_mutation_audit(
+        db,
+        asset_command_event_boundary_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            before.as_ref(),
+            &updated,
+            &normalized,
+            &changed_fields,
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_command_event_boundary_audit_failed",
+        );
+    }
+    Json(AssetCommandEventBoundaryMutationResponse {
+        asset_id: id,
+        unit_number: after_asset.unit_number.clone(),
+        command_event_boundary: asset_command_event_boundary_view(updated),
+        asset: after_asset,
+    })
+    .into_response()
+}
+
+async fn get_asset_downtime_reason(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/downtime-reason
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    match fetch_asset_downtime_reason(db, company_name, id).await {
+        Ok(downtime_reason) => Json(AssetDowntimeReasonResponse {
+            asset_id: id,
+            unit_number: asset.unit_number,
+            downtime_reason: downtime_reason.map(asset_downtime_reason_view),
+        })
+        .into_response(),
+        Err(_) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_downtime_reason_query_failed",
+        ),
+    }
+}
+
+async fn update_asset_downtime_reason(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetDowntimeReasonMutationRequest>,
+) -> Response {
+    // PUT /api/assets/:id/downtime-reason
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let normalized = match validate_asset_downtime_reason_request(&request) {
+        Ok(normalized) => normalized,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let before = match fetch_asset_downtime_reason(db, company_name, id).await {
+        Ok(downtime_reason) => downtime_reason,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_downtime_reason_query_failed",
+            )
+        }
+    };
+    let updated = match upsert_asset_downtime_reason(db, company_name, id, &normalized, &user).await
+    {
+        Ok(downtime_reason) => downtime_reason,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_downtime_reason_update_failed",
+            )
+        }
+    };
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    let changed_fields = asset_downtime_reason_changed_fields(&before, &updated);
+    if write_asset_mutation_audit(
+        db,
+        asset_downtime_reason_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            before.as_ref(),
+            &updated,
+            &normalized,
+            &changed_fields,
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_downtime_reason_audit_failed",
+        );
+    }
+    Json(AssetDowntimeReasonMutationResponse {
+        asset_id: id,
+        unit_number: after_asset.unit_number.clone(),
+        downtime_reason: asset_downtime_reason_view(updated),
+        asset: after_asset,
+    })
+    .into_response()
 }
 
 async fn list_asset_inspection_checklist_templates(
@@ -21434,6 +24043,19 @@ async fn update_asset_compliance_summary(
             StatusCode::BAD_REQUEST,
             "asset_compliance_hold_reason_required",
         );
+    }
+
+    if request.compliance_hold == Some(false) {
+        if let Err(error) =
+            require_asset_effective_approval(db, company_name, id, "compliance_override").await
+        {
+            let status = if error == "asset_approval_query_failed" {
+                StatusCode::INTERNAL_SERVER_ERROR
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            return asset_api_error(&headers, status, error);
+        }
     }
 
     let before_asset = match fetch_asset_record(db, company_name, id).await {
@@ -28607,6 +31229,1183 @@ fn asset_regulatory_jurisdiction_changed_fields(
     fields
 }
 
+fn asset_permit_routing_rule_view(
+    record: AssetPermitRoutingRuleRecord,
+) -> AssetPermitRoutingRuleView {
+    AssetPermitRoutingRuleView {
+        permit_document_route: record.permit_document_id.as_deref().map(|document_id| {
+            format!(
+                "/assets/{}/documents?selected_id={document_id}",
+                record.asset_id
+            )
+        }),
+        permit_matching: asset_permit_routing_matches(&record),
+        id: record.id,
+        asset_id: record.asset_id,
+        unit_number: record.unit_number,
+        asset_type: record.asset_type,
+        lane: record.lane,
+        state: record.state,
+        jurisdiction: record.jurisdiction,
+        commodity: record.commodity,
+        size_class: record.size_class,
+        weight_lbs: record.weight_lbs,
+        required_permit_type: record.required_permit_type,
+        permit_document_id: record.permit_document_id,
+        missing_permit_blocker: record.missing_permit_blocker,
+        assignment_blocked: record.assignment_blocked,
+        owner: record.owner,
+        notes: record.notes,
+        updated_by: record.updated_by,
+        updated_at: record.updated_at,
+    }
+}
+
+fn validate_asset_permit_routing_rule_request(
+    request: &AssetPermitRoutingRuleMutationRequest,
+) -> Result<NormalizedAssetPermitRoutingRule, &'static str> {
+    let reason = normalize_asset_text(request.reason.as_deref())
+        .ok_or("asset_permit_routing_reason_required")?;
+    let asset_type = normalize_asset_text(request.asset_type.as_deref())
+        .ok_or("asset_permit_routing_asset_type_required")?;
+    let lane = normalize_asset_text(request.lane.as_deref())
+        .ok_or("asset_permit_routing_lane_required")?;
+    let state = normalize_asset_text(request.state.as_deref())
+        .ok_or("asset_permit_routing_state_required")?;
+    let jurisdiction = normalize_asset_text(request.jurisdiction.as_deref())
+        .ok_or("asset_permit_routing_jurisdiction_required")?;
+    let required_permit_type = normalize_asset_text(request.required_permit_type.as_deref())
+        .ok_or("asset_permit_routing_permit_type_required")?;
+    let owner = normalize_asset_text(request.owner.as_deref())
+        .ok_or("asset_permit_routing_owner_required")?;
+    if request.weight_lbs.is_some_and(|value| value < 0) {
+        return Err("asset_permit_routing_weight_invalid");
+    }
+    let permit_document_id = normalize_asset_text(request.permit_document_id.as_deref())
+        .map(|value| value.chars().take(120).collect::<String>());
+    let missing_permit_blocker = permit_document_id.is_none();
+    Ok(NormalizedAssetPermitRoutingRule {
+        asset_type: asset_type.chars().take(120).collect(),
+        lane: lane.chars().take(160).collect(),
+        state: state.chars().take(80).collect(),
+        jurisdiction: jurisdiction.chars().take(120).collect(),
+        commodity: normalize_asset_text(request.commodity.as_deref())
+            .map(|value| value.chars().take(120).collect()),
+        size_class: normalize_asset_text(request.size_class.as_deref())
+            .map(|value| value.chars().take(120).collect()),
+        weight_lbs: request.weight_lbs,
+        required_permit_type: required_permit_type.chars().take(120).collect(),
+        permit_document_id,
+        missing_permit_blocker,
+        assignment_blocked: missing_permit_blocker,
+        owner: owner.chars().take(160).collect(),
+        notes: normalize_asset_text(request.notes.as_deref())
+            .map(|value| value.chars().take(500).collect()),
+        reason,
+    })
+}
+
+fn asset_permit_routing_matches(record: &AssetPermitRoutingRuleRecord) -> bool {
+    !record.asset_type.trim().is_empty()
+        && !record.lane.trim().is_empty()
+        && !record.state.trim().is_empty()
+        && !record.jurisdiction.trim().is_empty()
+        && !record.required_permit_type.trim().is_empty()
+        && record.weight_lbs.unwrap_or(0) >= 0
+}
+
+fn asset_permit_routing_changed_fields(
+    before: &Option<AssetPermitRoutingRuleRecord>,
+    after: &AssetPermitRoutingRuleRecord,
+) -> Vec<String> {
+    let Some(before) = before else {
+        return vec![
+            "asset_type".to_string(),
+            "lane".to_string(),
+            "state".to_string(),
+            "jurisdiction".to_string(),
+            "required_permit_type".to_string(),
+            "permit_document_id".to_string(),
+            "assignment_blocked".to_string(),
+        ];
+    };
+    let mut fields = Vec::new();
+    macro_rules! push_change {
+        ($field:ident) => {
+            if before.$field != after.$field {
+                fields.push(stringify!($field).to_string());
+            }
+        };
+    }
+    push_change!(asset_type);
+    push_change!(lane);
+    push_change!(state);
+    push_change!(jurisdiction);
+    push_change!(commodity);
+    push_change!(size_class);
+    push_change!(weight_lbs);
+    push_change!(required_permit_type);
+    push_change!(permit_document_id);
+    push_change!(missing_permit_blocker);
+    push_change!(assignment_blocked);
+    push_change!(owner);
+    push_change!(notes);
+    fields
+}
+
+fn asset_environmental_compliance_view(
+    record: AssetEnvironmentalComplianceRecord,
+    user: &AuthUser,
+) -> AssetEnvironmentalComplianceView {
+    let can_export = asset_can_export_environmental_reports(user);
+    AssetEnvironmentalComplianceView {
+        regulatory_report_export_route: (record.reporting_eligible && can_export).then_some(
+            format!(
+                "/api/assets/{}/environmental-compliance/export",
+                record.asset_id
+            ),
+        ),
+        regulatory_report_export_restricted: record.reporting_eligible && !can_export,
+        environmental_compliance_blockers: asset_environmental_compliance_blockers(&record),
+        id: record.id,
+        asset_id: record.asset_id,
+        unit_number: record.unit_number,
+        emissions_class: record.emissions_class,
+        fuel_type: record.fuel_type,
+        clean_air_restrictions: record.clean_air_restrictions,
+        carb_required: record.carb_required,
+        jurisdictional_requirements: record.jurisdictional_requirements,
+        reporting_eligible: record.reporting_eligible,
+        reporting_region: record.reporting_region,
+        environmental_blocker: record.environmental_blocker,
+        owner: record.owner,
+        notes: record.notes,
+        updated_by: record.updated_by,
+        updated_at: record.updated_at,
+    }
+}
+
+fn validate_asset_environmental_compliance_request(
+    request: &AssetEnvironmentalComplianceMutationRequest,
+    user: &AuthUser,
+) -> Result<NormalizedAssetEnvironmentalCompliance, &'static str> {
+    let reason = normalize_asset_text(request.reason.as_deref())
+        .ok_or("asset_environmental_compliance_reason_required")?;
+    let emissions_class = normalize_asset_text(request.emissions_class.as_deref())
+        .ok_or("asset_environmental_compliance_emissions_class_required")?;
+    let fuel_type = normalize_asset_text(request.fuel_type.as_deref())
+        .ok_or("asset_environmental_compliance_fuel_type_required")?;
+    let owner = normalize_asset_text(request.owner.as_deref())
+        .ok_or("asset_environmental_compliance_owner_required")?;
+    let reporting_eligible = request.reporting_eligible.unwrap_or(false);
+    if reporting_eligible
+        && !asset_can_export_environmental_reports(user)
+        && request.reporting_region.is_some()
+    {
+        return Err("asset_environmental_compliance_export_permission_required");
+    }
+    let carb_required = request.carb_required.unwrap_or(false);
+    let clean_air_restrictions = normalize_asset_text(request.clean_air_restrictions.as_deref())
+        .map(|value| value.chars().take(500).collect::<String>());
+    let jurisdictional_requirements =
+        normalize_asset_text(request.jurisdictional_requirements.as_deref())
+            .map(|value| value.chars().take(500).collect::<String>());
+    let environmental_blocker = request.environmental_blocker.unwrap_or(false)
+        || carb_required && jurisdictional_requirements.is_none()
+        || clean_air_restrictions.is_some();
+    Ok(NormalizedAssetEnvironmentalCompliance {
+        emissions_class: emissions_class.chars().take(120).collect(),
+        fuel_type: fuel_type.chars().take(120).collect(),
+        clean_air_restrictions,
+        carb_required,
+        jurisdictional_requirements,
+        reporting_eligible,
+        reporting_region: normalize_asset_text(request.reporting_region.as_deref())
+            .map(|value| value.chars().take(120).collect()),
+        environmental_blocker,
+        regulatory_report_export_restricted: reporting_eligible
+            && !asset_can_export_environmental_reports(user),
+        owner: owner.chars().take(160).collect(),
+        notes: normalize_asset_text(request.notes.as_deref())
+            .map(|value| value.chars().take(500).collect()),
+        reason,
+    })
+}
+
+fn asset_environmental_compliance_blockers(
+    record: &AssetEnvironmentalComplianceRecord,
+) -> Vec<String> {
+    let mut blockers = Vec::new();
+    if record.environmental_blocker {
+        blockers.push("environmental compliance blockers".to_string());
+    }
+    if record.carb_required && record.jurisdictional_requirements.is_none() {
+        blockers.push("CARB jurisdictional requirements missing".to_string());
+    }
+    if record.clean_air_restrictions.is_some() {
+        blockers.push("clean-air restrictions".to_string());
+    }
+    blockers
+}
+
+fn asset_environmental_compliance_changed_fields(
+    before: &Option<AssetEnvironmentalComplianceRecord>,
+    after: &AssetEnvironmentalComplianceRecord,
+) -> Vec<String> {
+    let Some(before) = before else {
+        return vec![
+            "emissions_class".to_string(),
+            "fuel_type".to_string(),
+            "clean_air_restrictions".to_string(),
+            "carb_required".to_string(),
+            "jurisdictional_requirements".to_string(),
+            "reporting_eligible".to_string(),
+            "environmental_blocker".to_string(),
+        ];
+    };
+    let mut fields = Vec::new();
+    macro_rules! push_change {
+        ($field:ident) => {
+            if before.$field != after.$field {
+                fields.push(stringify!($field).to_string());
+            }
+        };
+    }
+    push_change!(emissions_class);
+    push_change!(fuel_type);
+    push_change!(clean_air_restrictions);
+    push_change!(carb_required);
+    push_change!(jurisdictional_requirements);
+    push_change!(reporting_eligible);
+    push_change!(reporting_region);
+    push_change!(environmental_blocker);
+    push_change!(regulatory_report_export_restricted);
+    push_change!(owner);
+    push_change!(notes);
+    fields
+}
+
+fn asset_can_export_environmental_reports(user: &AuthUser) -> bool {
+    has_permission(user, "assets.environmental.export")
+        || has_permission(user, "assets.compliance.export")
+        || has_permission(user, "assets.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn asset_stale_data_review_view(record: AssetStaleDataReviewRecord) -> AssetStaleDataReviewView {
+    let review_due = asset_stale_data_review_due(&record);
+    let stale_data_flag = !record.stale_sections.is_empty() || review_due;
+    AssetStaleDataReviewView {
+        id: record.id,
+        asset_id: record.asset_id,
+        unit_number: record.unit_number,
+        reviewed_sections: record.reviewed_sections,
+        stale_sections: record.stale_sections,
+        policy_days: record.policy_days,
+        last_reviewed_at: record.last_reviewed_at,
+        review_completed_at: record.review_completed_at,
+        next_review_due_at: record.next_review_due_at,
+        review_status: record.review_status,
+        owner: record.owner,
+        owner_task_route: record.owner_task_route,
+        review_outcome: record.review_outcome,
+        notes: record.notes,
+        review_due,
+        stale_data_flag,
+        updated_by: record.updated_by,
+        updated_at: record.updated_at,
+    }
+}
+
+fn validate_asset_stale_data_review_request(
+    request: &AssetStaleDataReviewMutationRequest,
+) -> Result<NormalizedAssetStaleDataReview, &'static str> {
+    let reason = normalize_asset_text(request.reason.as_deref())
+        .ok_or("asset_stale_data_review_reason_required")?;
+    let reviewed_sections = normalize_asset_stale_data_review_sections(&request.reviewed_sections)?;
+    if reviewed_sections.is_empty() {
+        return Err("asset_stale_data_review_sections_required");
+    }
+    let mut stale_sections =
+        asset_stale_data_sections_from_reviewed_sections(reviewed_sections.as_slice());
+    for section in normalize_asset_stale_data_review_sections(&request.stale_sections)? {
+        if !stale_sections.contains(&section) {
+            stale_sections.push(section);
+        }
+    }
+    stale_sections.sort();
+
+    let policy_days = request
+        .policy_days
+        .ok_or("asset_stale_data_review_policy_required")?;
+    if !(1..=3660).contains(&policy_days) {
+        return Err("asset_stale_data_review_policy_invalid");
+    }
+
+    let last_reviewed_at = normalize_asset_optional_review_timestamp(
+        request.last_reviewed_at.as_deref(),
+        "asset_stale_data_review_last_reviewed_invalid",
+    )?;
+    let review_completed_at = normalize_asset_optional_review_timestamp(
+        request.review_completed_at.as_deref(),
+        "asset_stale_data_review_completed_invalid",
+    )?;
+    let next_review_due_at = normalize_asset_required_review_timestamp(
+        request.next_review_due_at.as_deref(),
+        "asset_stale_data_review_next_review_required",
+        "asset_stale_data_review_next_review_invalid",
+    )?;
+    let owner = normalize_asset_text(request.owner.as_deref())
+        .ok_or("asset_stale_data_review_owner_required")?
+        .chars()
+        .take(160)
+        .collect::<String>();
+    let review_status = normalize_asset_stale_data_review_status(
+        request.review_status.as_deref(),
+        !stale_sections.is_empty(),
+        review_completed_at.is_some(),
+    )?;
+    if review_status == "completed" && !stale_sections.is_empty() {
+        return Err("asset_stale_data_review_completion_requires_all_sections");
+    }
+    let review_outcome = normalize_asset_long_text(request.review_outcome.as_deref(), 500);
+    if review_status == "completed" && review_outcome.is_none() {
+        return Err("asset_stale_data_review_outcome_required");
+    }
+    let owner_task_route = normalize_asset_text(request.owner_task_route.as_deref())
+        .map(|value| value.chars().take(240).collect())
+        .unwrap_or_else(|| asset_stale_data_review_task_route(&owner));
+    Ok(NormalizedAssetStaleDataReview {
+        reviewed_sections,
+        stale_sections,
+        policy_days,
+        last_reviewed_at,
+        review_completed_at,
+        next_review_due_at,
+        review_status,
+        owner,
+        owner_task_route,
+        review_outcome,
+        notes: normalize_asset_long_text(request.notes.as_deref(), 500),
+        reason,
+    })
+}
+
+fn normalize_asset_stale_data_review_sections(
+    sections: &[String],
+) -> Result<Vec<String>, &'static str> {
+    let mut normalized = Vec::new();
+    for section in sections {
+        let section = normalize_asset_stale_data_review_section(Some(section.as_str()))?;
+        if !normalized.contains(&section) {
+            normalized.push(section);
+        }
+    }
+    normalized.sort();
+    Ok(normalized)
+}
+
+fn normalize_asset_stale_data_review_section(value: Option<&str>) -> Result<String, &'static str> {
+    let token = normalize_asset_text(value)
+        .ok_or("asset_stale_data_review_section_invalid")?
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+    match token.as_str() {
+        "profile"
+        | "ownership"
+        | "compliance"
+        | "maintenance_schedule"
+        | "telematics_profile"
+        | "terminal" => Ok(token),
+        _ => Err("asset_stale_data_review_section_invalid"),
+    }
+}
+
+fn asset_stale_data_review_allowed_sections() -> &'static [&'static str] {
+    &[
+        "profile",
+        "ownership",
+        "compliance",
+        "maintenance_schedule",
+        "telematics_profile",
+        "terminal",
+    ]
+}
+
+fn asset_stale_data_sections_from_reviewed_sections(reviewed_sections: &[String]) -> Vec<String> {
+    asset_stale_data_review_allowed_sections()
+        .iter()
+        .filter(|section| {
+            !reviewed_sections
+                .iter()
+                .any(|reviewed| reviewed == **section)
+        })
+        .map(|section| (*section).to_string())
+        .collect()
+}
+
+fn normalize_asset_required_review_timestamp(
+    value: Option<&str>,
+    required_error: &'static str,
+    invalid_error: &'static str,
+) -> Result<String, &'static str> {
+    let Some(value) = value else {
+        return Err(required_error);
+    };
+    normalize_asset_optional_review_timestamp(Some(value), invalid_error)?.ok_or(required_error)
+}
+
+fn normalize_asset_optional_review_timestamp(
+    value: Option<&str>,
+    invalid_error: &'static str,
+) -> Result<Option<String>, &'static str> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    normalize_asset_timestamp_text(Some(raw))
+        .map(Some)
+        .ok_or(invalid_error)
+}
+
+fn normalize_asset_stale_data_review_status(
+    value: Option<&str>,
+    has_stale_sections: bool,
+    completed: bool,
+) -> Result<String, &'static str> {
+    if let Some(value) = value {
+        let token = normalize_asset_text(Some(value))
+            .ok_or("asset_stale_data_review_status_invalid")?
+            .replace([' ', '-'], "_")
+            .to_ascii_lowercase();
+        return match token.as_str() {
+            "current" | "due" | "overdue" | "completed" => Ok(token),
+            _ => Err("asset_stale_data_review_status_invalid"),
+        };
+    }
+    Ok(if completed && !has_stale_sections {
+        "completed".to_string()
+    } else if has_stale_sections {
+        "overdue".to_string()
+    } else {
+        "current".to_string()
+    })
+}
+
+fn asset_stale_data_review_due(record: &AssetStaleDataReviewRecord) -> bool {
+    if !record.stale_sections.is_empty()
+        || matches!(record.review_status.as_str(), "due" | "overdue")
+    {
+        return true;
+    }
+    if let Ok(due_at) = DateTime::parse_from_rfc3339(&record.next_review_due_at) {
+        return due_at.with_timezone(&Utc) <= Utc::now();
+    }
+    NaiveDate::parse_from_str(&record.next_review_due_at, "%Y-%m-%d")
+        .map(|due_date| due_date <= Utc::now().date_naive())
+        .unwrap_or(false)
+}
+
+fn asset_stale_data_review_task_route(owner: &str) -> String {
+    let mut queue = owner
+        .trim()
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>();
+    while queue.contains("--") {
+        queue = queue.replace("--", "-");
+    }
+    let queue = queue.trim_matches('-');
+    let queue = if queue.is_empty() {
+        "asset-owner"
+    } else {
+        queue
+    };
+    format!("/tasks?source=assets&queue={queue}&reason=stale-data-review")
+}
+
+fn asset_stale_data_review_changed_fields(
+    before: &Option<AssetStaleDataReviewRecord>,
+    after: &AssetStaleDataReviewRecord,
+) -> Vec<String> {
+    let Some(before) = before else {
+        return vec![
+            "reviewed_sections".to_string(),
+            "stale_sections".to_string(),
+            "policy_days".to_string(),
+            "next_review_due_at".to_string(),
+            "review_status".to_string(),
+            "owner_task_route".to_string(),
+        ];
+    };
+    let mut fields = Vec::new();
+    macro_rules! push_change {
+        ($field:ident) => {
+            if before.$field != after.$field {
+                fields.push(stringify!($field).to_string());
+            }
+        };
+    }
+    push_change!(reviewed_sections);
+    push_change!(stale_sections);
+    push_change!(policy_days);
+    push_change!(last_reviewed_at);
+    push_change!(review_completed_at);
+    push_change!(next_review_due_at);
+    push_change!(review_status);
+    push_change!(owner);
+    push_change!(owner_task_route);
+    push_change!(review_outcome);
+    push_change!(notes);
+    fields
+}
+
+fn asset_record_lock_view(record: AssetRecordLockRecord) -> AssetRecordLockView {
+    let overwrite_warning = record.conflict_detected || record.warning_message.is_some();
+    AssetRecordLockView {
+        id: record.id,
+        asset_id: record.asset_id,
+        unit_number: record.unit_number,
+        locked_section: record.locked_section,
+        lock_version: record.lock_version,
+        locked_by: record.locked_by,
+        lock_reason: record.lock_reason,
+        conflict_detected: record.conflict_detected,
+        newer_data_preserved: record.newer_data_preserved,
+        preserved_version: record.preserved_version,
+        warning_message: record.warning_message,
+        overwrite_warning,
+        updated_by: record.updated_by,
+        updated_at: record.updated_at,
+    }
+}
+
+fn validate_asset_record_lock_request(
+    request: &AssetRecordLockMutationRequest,
+) -> Result<NormalizedAssetRecordLock, &'static str> {
+    let reason = normalize_asset_text(request.reason.as_deref())
+        .ok_or("asset_record_lock_reason_required")?;
+    let locked_section = normalize_asset_record_lock_section(request.locked_section.as_deref())?;
+    let lock_version = request
+        .lock_version
+        .ok_or("asset_record_lock_version_required")?;
+    if lock_version < 0 {
+        return Err("asset_record_lock_version_invalid");
+    }
+    let locked_by = normalize_asset_text(request.locked_by.as_deref())
+        .ok_or("asset_record_lock_locked_by_required")?;
+    let lock_reason = normalize_asset_long_text(request.lock_reason.as_deref(), 500)
+        .ok_or("asset_record_lock_lock_reason_required")?;
+    let conflict_detected = request.conflict_detected.unwrap_or(false);
+    let newer_data_preserved = request.newer_data_preserved.unwrap_or(conflict_detected);
+    if conflict_detected && !newer_data_preserved {
+        return Err("asset_record_lock_preserve_required");
+    }
+    let preserved_version = request
+        .preserved_version
+        .clone()
+        .unwrap_or_else(|| serde_json::json!({}));
+    if conflict_detected && preserved_version == serde_json::json!({}) {
+        return Err("asset_record_lock_preserved_version_required");
+    }
+    Ok(NormalizedAssetRecordLock {
+        locked_section,
+        lock_version,
+        locked_by: locked_by.chars().take(160).collect(),
+        lock_reason: lock_reason.chars().take(500).collect(),
+        conflict_detected,
+        newer_data_preserved,
+        preserved_version,
+        warning_message: normalize_asset_long_text(request.warning_message.as_deref(), 500),
+        reason,
+    })
+}
+
+fn normalize_asset_record_lock_section(value: Option<&str>) -> Result<String, &'static str> {
+    let value = normalize_asset_text(value)
+        .ok_or("asset_record_lock_section_required")?
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+    match value.as_str() {
+        "profile" | "assignments" | "maintenance" | "compliance" | "documents"
+        | "telematics_profile" | "holds" => Ok(value),
+        _ => Err("asset_record_lock_section_invalid"),
+    }
+}
+
+fn asset_record_lock_changed_fields(
+    before: &Option<AssetRecordLockRecord>,
+    after: &AssetRecordLockRecord,
+) -> Vec<String> {
+    let Some(before) = before else {
+        return vec![
+            "locked_section".to_string(),
+            "lock_version".to_string(),
+            "locked_by".to_string(),
+            "conflict_detected".to_string(),
+            "newer_data_preserved".to_string(),
+            "preserved_version".to_string(),
+        ];
+    };
+    let mut fields = Vec::new();
+    macro_rules! push_change {
+        ($field:ident) => {
+            if before.$field != after.$field {
+                fields.push(stringify!($field).to_string());
+            }
+        };
+    }
+    push_change!(locked_section);
+    push_change!(lock_version);
+    push_change!(locked_by);
+    push_change!(lock_reason);
+    push_change!(conflict_detected);
+    push_change!(newer_data_preserved);
+    push_change!(preserved_version);
+    push_change!(warning_message);
+    fields
+}
+
+fn asset_lifecycle_state_view(record: AssetLifecycleStateRecord) -> AssetLifecycleStateView {
+    let transition_allowed = record
+        .previous_state
+        .as_deref()
+        .map(|previous| asset_lifecycle_transition_allowed(previous, &record.lifecycle_state))
+        .unwrap_or(true);
+    AssetLifecycleStateView {
+        id: record.id,
+        asset_id: record.asset_id,
+        unit_number: record.unit_number,
+        lifecycle_state: record.lifecycle_state,
+        previous_state: record.previous_state,
+        transition_reason: record.transition_reason,
+        side_effects: record.side_effects,
+        assignment_allowed: record.assignment_allowed,
+        dispatch_hold_applied: record.dispatch_hold_applied,
+        maintenance_release_required: record.maintenance_release_required,
+        approval_required: record.approval_required,
+        transition_allowed,
+        owner: record.owner,
+        updated_by: record.updated_by,
+        updated_at: record.updated_at,
+    }
+}
+
+fn validate_asset_lifecycle_state_request(
+    request: &AssetLifecycleStateMutationRequest,
+) -> Result<NormalizedAssetLifecycleState, &'static str> {
+    let reason = normalize_asset_text(request.reason.as_deref())
+        .ok_or("asset_lifecycle_state_reason_required")?;
+    let lifecycle_state = normalize_asset_lifecycle_state(request.lifecycle_state.as_deref())?
+        .ok_or("asset_lifecycle_state_required")?;
+    let previous_state = match request.previous_state.as_deref() {
+        Some(_) => normalize_asset_lifecycle_state(request.previous_state.as_deref())?,
+        None => None,
+    };
+    if let Some(previous) = previous_state.as_deref() {
+        if !asset_lifecycle_transition_allowed(previous, &lifecycle_state) {
+            return Err("asset_lifecycle_state_transition_blocked");
+        }
+    }
+    let transition_reason = normalize_asset_long_text(request.transition_reason.as_deref(), 500)
+        .ok_or("asset_lifecycle_state_transition_reason_required")?;
+    let owner = normalize_asset_text(request.owner.as_deref())
+        .ok_or("asset_lifecycle_state_owner_required")?;
+    let side_effects = if request.side_effects.is_empty() {
+        asset_lifecycle_side_effects(&lifecycle_state)
+    } else {
+        normalize_asset_lifecycle_side_effects(&request.side_effects)?
+    };
+    let assignment_allowed = asset_lifecycle_assignment_allowed(&lifecycle_state);
+    Ok(NormalizedAssetLifecycleState {
+        lifecycle_state: lifecycle_state.clone(),
+        previous_state,
+        transition_reason,
+        side_effects,
+        assignment_allowed,
+        dispatch_hold_applied: matches!(
+            lifecycle_state.as_str(),
+            "out_of_service" | "maintenance" | "compliance_hold" | "dispatch_hold" | "retired"
+        ),
+        maintenance_release_required: lifecycle_state == "maintenance",
+        approval_required: matches!(lifecycle_state.as_str(), "retired" | "restored"),
+        owner: owner.chars().take(160).collect(),
+        reason,
+    })
+}
+
+fn normalize_asset_lifecycle_state(value: Option<&str>) -> Result<Option<String>, &'static str> {
+    let Some(value) = normalize_asset_text(value) else {
+        return Ok(None);
+    };
+    let token = value.replace([' ', '-'], "_").to_ascii_lowercase();
+    match token.as_str() {
+        "available" | "assigned" | "in_service" | "out_of_service" | "maintenance"
+        | "compliance_hold" | "dispatch_hold" | "retired" | "restored" => Ok(Some(token)),
+        _ => Err("asset_lifecycle_state_invalid"),
+    }
+}
+
+fn asset_lifecycle_transition_allowed(before: &str, after: &str) -> bool {
+    if before == after {
+        return true;
+    }
+    matches!(
+        (before, after),
+        ("available", "assigned")
+            | ("available", "maintenance")
+            | ("available", "out_of_service")
+            | ("available", "dispatch_hold")
+            | ("available", "retired")
+            | ("assigned", "in_service")
+            | ("assigned", "available")
+            | ("assigned", "maintenance")
+            | ("assigned", "out_of_service")
+            | ("in_service", "available")
+            | ("in_service", "maintenance")
+            | ("in_service", "out_of_service")
+            | ("maintenance", "available")
+            | ("maintenance", "dispatch_hold")
+            | ("maintenance", "retired")
+            | ("out_of_service", "maintenance")
+            | ("out_of_service", "available")
+            | ("out_of_service", "retired")
+            | ("compliance_hold", "available")
+            | ("compliance_hold", "retired")
+            | ("dispatch_hold", "available")
+            | ("dispatch_hold", "maintenance")
+            | ("dispatch_hold", "retired")
+            | ("retired", "restored")
+            | ("restored", "available")
+    )
+}
+
+fn asset_lifecycle_assignment_allowed(state: &str) -> bool {
+    matches!(state, "available" | "assigned" | "in_service" | "restored")
+}
+
+fn asset_lifecycle_side_effects(state: &str) -> Vec<String> {
+    match state {
+        "available" | "restored" => vec!["clear dispatch blockers".to_string()],
+        "assigned" | "in_service" => vec!["reserve assignment capacity".to_string()],
+        "maintenance" => vec!["apply maintenance hold".to_string()],
+        "compliance_hold" => vec!["apply compliance hold".to_string()],
+        "dispatch_hold" => vec!["apply dispatch hold".to_string()],
+        "out_of_service" => vec!["block dispatch".to_string()],
+        "retired" => vec![
+            "block assignment".to_string(),
+            "preserve history".to_string(),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+fn normalize_asset_lifecycle_side_effects(values: &[String]) -> Result<Vec<String>, &'static str> {
+    if values.len() > 20 {
+        return Err("asset_lifecycle_state_side_effects_too_many");
+    }
+    let mut side_effects = Vec::new();
+    for value in values {
+        let Some(value) = normalize_asset_text(Some(value.as_str())) else {
+            return Err("asset_lifecycle_state_side_effect_invalid");
+        };
+        side_effects.push(value.chars().take(160).collect());
+    }
+    Ok(side_effects)
+}
+
+fn asset_lifecycle_state_changed_fields(
+    before: &Option<AssetLifecycleStateRecord>,
+    after: &AssetLifecycleStateRecord,
+) -> Vec<String> {
+    let Some(before) = before else {
+        return vec![
+            "lifecycle_state".to_string(),
+            "previous_state".to_string(),
+            "transition_reason".to_string(),
+            "side_effects".to_string(),
+            "assignment_allowed".to_string(),
+            "approval_required".to_string(),
+        ];
+    };
+    let mut fields = Vec::new();
+    macro_rules! push_change {
+        ($field:ident) => {
+            if before.$field != after.$field {
+                fields.push(stringify!($field).to_string());
+            }
+        };
+    }
+    push_change!(lifecycle_state);
+    push_change!(previous_state);
+    push_change!(transition_reason);
+    push_change!(side_effects);
+    push_change!(assignment_allowed);
+    push_change!(dispatch_hold_applied);
+    push_change!(maintenance_release_required);
+    push_change!(approval_required);
+    push_change!(owner);
+    fields
+}
+
+fn asset_approval_workflow_view(record: AssetApprovalWorkflowRecord) -> AssetApprovalWorkflowView {
+    let operational_effect_allowed = asset_approval_allows_effective_change(&record);
+    AssetApprovalWorkflowView {
+        id: record.id,
+        asset_id: record.asset_id,
+        unit_number: record.unit_number,
+        approval_action: record.approval_action,
+        approval_status: record.approval_status,
+        approver: record.approver,
+        approval_timestamp: record.approval_timestamp,
+        reason: record.reason,
+        rejection_note: record.rejection_note,
+        applies_to_route: record.applies_to_route,
+        approved_effective: record.approved_effective,
+        operational_effect_allowed,
+        updated_by: record.updated_by,
+        updated_at: record.updated_at,
+    }
+}
+
+fn validate_asset_approval_workflow_request(
+    request: &AssetApprovalWorkflowMutationRequest,
+) -> Result<NormalizedAssetApprovalWorkflow, &'static str> {
+    let approval_action = normalize_asset_approval_action(request.approval_action.as_deref())?
+        .ok_or("asset_approval_action_required")?;
+    let approval_status = normalize_asset_approval_status(request.approval_status.as_deref())?
+        .ok_or("asset_approval_status_required")?;
+    let reason = normalize_asset_long_text(request.reason.as_deref(), 500)
+        .ok_or("asset_approval_reason_required")?;
+    let approver = normalize_asset_text(request.approver.as_deref())
+        .map(|value| value.chars().take(160).collect::<String>());
+    let approval_timestamp = match request.approval_timestamp.as_deref() {
+        Some(_) => {
+            let Some(value) = normalize_asset_timestamp_text(request.approval_timestamp.as_deref())
+            else {
+                return Err("asset_approval_timestamp_invalid");
+            };
+            Some(value)
+        }
+        None => None,
+    };
+    let rejection_note = normalize_asset_long_text(request.rejection_note.as_deref(), 500);
+    if approval_status == "approved" && (approver.is_none() || approval_timestamp.is_none()) {
+        return Err("asset_approval_approver_required");
+    }
+    if approval_status == "rejected" && rejection_note.is_none() {
+        return Err("asset_approval_rejection_note_required");
+    }
+    let applies_to_route = normalize_asset_text(request.applies_to_route.as_deref())
+        .unwrap_or_else(|| asset_approval_route_for_action(&approval_action))
+        .chars()
+        .take(200)
+        .collect::<String>();
+    let approved_effective =
+        approval_status == "approved" && approver.is_some() && approval_timestamp.is_some();
+    Ok(NormalizedAssetApprovalWorkflow {
+        approval_action,
+        approval_status,
+        approver,
+        approval_timestamp,
+        reason,
+        rejection_note,
+        applies_to_route,
+        approved_effective,
+    })
+}
+
+fn normalize_asset_approval_action(value: Option<&str>) -> Result<Option<String>, &'static str> {
+    let Some(value) = normalize_asset_text(value) else {
+        return Ok(None);
+    };
+    let token = value.replace([' ', '-'], "_").to_ascii_lowercase();
+    match token.as_str() {
+        "retire"
+        | "restore"
+        | "assignment_override"
+        | "compliance_override"
+        | "maintenance_release"
+        | "dispatch_hold_override" => Ok(Some(token)),
+        _ => Err("asset_approval_action_invalid"),
+    }
+}
+
+fn normalize_asset_approval_status(value: Option<&str>) -> Result<Option<String>, &'static str> {
+    let Some(value) = normalize_asset_text(value) else {
+        return Ok(None);
+    };
+    let token = value.replace([' ', '-'], "_").to_ascii_lowercase();
+    match token.as_str() {
+        "pending" | "approved" | "rejected" | "cancelled" => Ok(Some(token)),
+        _ => Err("asset_approval_status_invalid"),
+    }
+}
+
+fn asset_approval_route_for_action(action: &str) -> String {
+    match action {
+        "retire" => "PUT /api/assets/:id/retirement",
+        "restore" => "POST /api/assets/:id/retirement/restore",
+        "assignment_override" => "POST /api/assets/:id/assignments",
+        "compliance_override" => "PUT /api/assets/:id/compliance-hold",
+        "maintenance_release" => "PUT /api/assets/:id/maintenance-hold",
+        "dispatch_hold_override" => "PUT /api/assets/:id/dispatch-hold",
+        _ => "PUT /api/assets/:id/approvals",
+    }
+    .to_string()
+}
+
+fn asset_approval_allows_effective_change(record: &AssetApprovalWorkflowRecord) -> bool {
+    record.approval_status == "approved"
+        && record.approved_effective
+        && record.approver.is_some()
+        && record.approval_timestamp.is_some()
+        && record.rejection_note.is_none()
+}
+
+fn asset_assignment_override_requested(request: &AssetAssignmentCreateRequest) -> bool {
+    request
+        .reason
+        .as_deref()
+        .map(|reason| reason.to_ascii_lowercase().contains("override"))
+        .unwrap_or(false)
+}
+
+fn asset_approval_workflow_changed_fields(
+    before: &Option<AssetApprovalWorkflowRecord>,
+    after: &AssetApprovalWorkflowRecord,
+) -> Vec<String> {
+    let Some(before) = before else {
+        return vec![
+            "approval_action".to_string(),
+            "approval_status".to_string(),
+            "approver".to_string(),
+            "approval_timestamp".to_string(),
+            "approved_effective".to_string(),
+        ];
+    };
+    let mut fields = Vec::new();
+    macro_rules! push_change {
+        ($field:ident) => {
+            if before.$field != after.$field {
+                fields.push(stringify!($field).to_string());
+            }
+        };
+    }
+    push_change!(approval_action);
+    push_change!(approval_status);
+    push_change!(approver);
+    push_change!(approval_timestamp);
+    push_change!(reason);
+    push_change!(rejection_note);
+    push_change!(applies_to_route);
+    push_change!(approved_effective);
+    fields
+}
+
+fn asset_command_event_boundary_view(
+    record: AssetCommandEventBoundaryRecord,
+) -> AssetCommandEventBoundaryView {
+    AssetCommandEventBoundaryView {
+        id: record.id,
+        asset_id: record.asset_id,
+        unit_number: record.unit_number,
+        command_route: record.command_route,
+        event_name: record.event_name,
+        boundary_type: record.boundary_type,
+        append_only_required: record.append_only_required,
+        read_model_only_state: record.read_model_only_state,
+        command_owns_event: record.command_owns_event,
+        violation_blocked: record.violation_blocked,
+        owner: record.owner,
+        notes: record.notes,
+        updated_by: record.updated_by,
+        updated_at: record.updated_at,
+    }
+}
+
+fn validate_asset_command_event_boundary_request(
+    request: &AssetCommandEventBoundaryMutationRequest,
+) -> Result<NormalizedAssetCommandEventBoundary, &'static str> {
+    let reason = normalize_asset_text(request.reason.as_deref())
+        .ok_or("asset_command_event_boundary_reason_required")?;
+    let command_route = normalize_asset_text(request.command_route.as_deref())
+        .ok_or("asset_command_event_boundary_command_route_required")?;
+    if !command_route.starts_with("/api/assets") && !command_route.starts_with("PUT /api/assets") {
+        return Err("asset_command_event_boundary_route_invalid");
+    }
+    let event_name = normalize_asset_text(request.event_name.as_deref())
+        .ok_or("asset_command_event_boundary_event_name_required")?;
+    let boundary_type = normalize_asset_boundary_type(request.boundary_type.as_deref())?;
+    let owner = normalize_asset_text(request.owner.as_deref())
+        .ok_or("asset_command_event_boundary_owner_required")?;
+    let append_only_required = request.append_only_required.unwrap_or(true);
+    let read_model_only_state = request.read_model_only_state.unwrap_or(false);
+    let command_owns_event = request.command_owns_event.unwrap_or(false);
+    let violation_blocked = asset_boundary_violation_blocked(
+        &boundary_type,
+        append_only_required,
+        read_model_only_state,
+        command_owns_event,
+    );
+    Ok(NormalizedAssetCommandEventBoundary {
+        command_route: command_route.chars().take(200).collect(),
+        event_name: event_name.chars().take(160).collect(),
+        boundary_type,
+        append_only_required,
+        read_model_only_state,
+        command_owns_event,
+        violation_blocked,
+        owner: owner.chars().take(160).collect(),
+        notes: normalize_asset_long_text(request.notes.as_deref(), 500),
+        reason,
+    })
+}
+
+fn normalize_asset_boundary_type(value: Option<&str>) -> Result<String, &'static str> {
+    let token = normalize_asset_text(value)
+        .ok_or("asset_command_event_boundary_type_required")?
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+    match token.as_str() {
+        "command" | "event" | "read_model" => Ok(token),
+        _ => Err("asset_command_event_boundary_type_invalid"),
+    }
+}
+
+fn asset_boundary_violation_blocked(
+    boundary_type: &str,
+    append_only_required: bool,
+    read_model_only_state: bool,
+    command_owns_event: bool,
+) -> bool {
+    (boundary_type == "command" && read_model_only_state)
+        || (boundary_type == "event" && append_only_required && !command_owns_event)
+}
+
+fn asset_command_event_boundary_changed_fields(
+    before: &Option<AssetCommandEventBoundaryRecord>,
+    after: &AssetCommandEventBoundaryRecord,
+) -> Vec<String> {
+    let Some(before) = before else {
+        return vec![
+            "command_route".to_string(),
+            "event_name".to_string(),
+            "boundary_type".to_string(),
+            "append_only_required".to_string(),
+            "violation_blocked".to_string(),
+        ];
+    };
+    let mut fields = Vec::new();
+    macro_rules! push_change {
+        ($field:ident) => {
+            if before.$field != after.$field {
+                fields.push(stringify!($field).to_string());
+            }
+        };
+    }
+    push_change!(command_route);
+    push_change!(event_name);
+    push_change!(boundary_type);
+    push_change!(append_only_required);
+    push_change!(read_model_only_state);
+    push_change!(command_owns_event);
+    push_change!(violation_blocked);
+    push_change!(owner);
+    push_change!(notes);
+    fields
+}
+
+fn asset_downtime_reason_view(record: AssetDowntimeReasonRecord) -> AssetDowntimeReasonView {
+    AssetDowntimeReasonView {
+        report_route: record
+            .reportable
+            .then_some(format!("/api/assets/{}/downtime-reason", record.asset_id)),
+        id: record.id,
+        asset_id: record.asset_id,
+        unit_number: record.unit_number,
+        downtime_reason: record.downtime_reason,
+        unavailable_state: record.unavailable_state,
+        reason_required: record.reason_required,
+        reportable: record.reportable,
+        owner: record.owner,
+        notes: record.notes,
+        updated_by: record.updated_by,
+        updated_at: record.updated_at,
+    }
+}
+
+fn validate_asset_downtime_reason_request(
+    request: &AssetDowntimeReasonMutationRequest,
+) -> Result<NormalizedAssetDowntimeReason, &'static str> {
+    let reason = normalize_asset_text(request.reason.as_deref())
+        .ok_or("asset_downtime_reason_update_reason_required")?;
+    let downtime_reason = normalize_asset_downtime_reason(request.downtime_reason.as_deref())?;
+    let unavailable_state = request.unavailable_state.unwrap_or(false);
+    let reason_required = request.reason_required.unwrap_or(unavailable_state);
+    let reportable = request.reportable.unwrap_or(true);
+    let owner = normalize_asset_text(request.owner.as_deref())
+        .ok_or("asset_downtime_reason_owner_required")?;
+    if unavailable_state && reason_required && downtime_reason == "unknown" {
+        return Err("asset_downtime_reason_required_when_unavailable");
+    }
+    Ok(NormalizedAssetDowntimeReason {
+        downtime_reason,
+        unavailable_state,
+        reason_required,
+        reportable,
+        owner: owner.chars().take(160).collect(),
+        notes: normalize_asset_long_text(request.notes.as_deref(), 500),
+        reason,
+    })
+}
+
+fn normalize_asset_downtime_reason(value: Option<&str>) -> Result<String, &'static str> {
+    let token = normalize_asset_text(value)
+        .ok_or("asset_downtime_reason_required")?
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+    match token.as_str() {
+        "maintenance" | "compliance" | "accident" | "damage" | "telematics" | "dispatch_hold"
+        | "yard_hold" | "unknown" => Ok(token),
+        _ => Err("asset_downtime_reason_invalid"),
+    }
+}
+
+fn asset_downtime_reason_changed_fields(
+    before: &Option<AssetDowntimeReasonRecord>,
+    after: &AssetDowntimeReasonRecord,
+) -> Vec<String> {
+    let Some(before) = before else {
+        return vec![
+            "downtime_reason".to_string(),
+            "unavailable_state".to_string(),
+            "reason_required".to_string(),
+            "reportable".to_string(),
+        ];
+    };
+    let mut fields = Vec::new();
+    macro_rules! push_change {
+        ($field:ident) => {
+            if before.$field != after.$field {
+                fields.push(stringify!($field).to_string());
+            }
+        };
+    }
+    push_change!(downtime_reason);
+    push_change!(unavailable_state);
+    push_change!(reason_required);
+    push_change!(reportable);
+    push_change!(owner);
+    push_change!(notes);
+    fields
+}
+
 fn validate_asset_depreciation_profile_update_request(
     request: &AssetDepreciationProfileUpdateRequest,
 ) -> Result<NormalizedAssetDepreciationProfileUpdate, &'static str> {
@@ -28977,6 +32776,30 @@ async fn asset_detail_response(
     let jurisdiction_rule = fetch_asset_regulatory_jurisdiction_rule(db, company_name, asset_id)
         .await?
         .map(asset_regulatory_jurisdiction_rule_view);
+    let permit_routing = fetch_asset_permit_routing_rule(db, company_name, asset_id)
+        .await?
+        .map(asset_permit_routing_rule_view);
+    let environmental_compliance = fetch_asset_environmental_compliance(db, company_name, asset_id)
+        .await?
+        .map(|record| asset_environmental_compliance_view(record, user));
+    let stale_data_review = fetch_asset_stale_data_review(db, company_name, asset_id)
+        .await?
+        .map(asset_stale_data_review_view);
+    let record_lock = fetch_asset_record_lock(db, company_name, asset_id)
+        .await?
+        .map(asset_record_lock_view);
+    let lifecycle_state = fetch_asset_lifecycle_state(db, company_name, asset_id)
+        .await?
+        .map(asset_lifecycle_state_view);
+    let approval_workflow = fetch_asset_approval_workflow(db, company_name, asset_id)
+        .await?
+        .map(asset_approval_workflow_view);
+    let command_event_boundary = fetch_asset_command_event_boundary(db, company_name, asset_id)
+        .await?
+        .map(asset_command_event_boundary_view);
+    let downtime_reason = fetch_asset_downtime_reason(db, company_name, asset_id)
+        .await?
+        .map(asset_downtime_reason_view);
     let risk_summary = fetch_asset_risk_evidence(db, company_name, asset_id)
         .await?
         .map(|evidence| {
@@ -29016,6 +32839,14 @@ async fn asset_detail_response(
         security_theft,
         insurance_claim,
         jurisdiction_rule,
+        permit_routing,
+        environmental_compliance,
+        stale_data_review,
+        record_lock,
+        lifecycle_state,
+        approval_workflow,
+        command_event_boundary,
+        downtime_reason,
         assignments,
         maintenance,
         compliance,
@@ -37755,6 +41586,845 @@ async fn upsert_asset_regulatory_jurisdiction_rule(
     .await
 }
 
+async fn fetch_asset_permit_routing_rule(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Option<AssetPermitRoutingRuleRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetPermitRoutingRuleRecord>(
+        r#"
+        select aprr.id,
+               aprr.asset_id,
+               a.unit_number,
+               aprr.asset_type,
+               aprr.lane,
+               aprr.state,
+               aprr.jurisdiction,
+               aprr.commodity,
+               aprr.size_class,
+               aprr.weight_lbs,
+               aprr.required_permit_type,
+               aprr.permit_document_id,
+               aprr.missing_permit_blocker,
+               aprr.assignment_blocked,
+               aprr.owner,
+               aprr.notes,
+               aprr.updated_by,
+               aprr.updated_at::text as updated_at
+        from asset_permit_routing_rules aprr
+        join assets a on a.company_name = aprr.company_name and a.id = aprr.asset_id
+        where aprr.company_name = $1 and aprr.asset_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn upsert_asset_permit_routing_rule(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    rule: &NormalizedAssetPermitRoutingRule,
+    user: &AuthUser,
+) -> Result<AssetPermitRoutingRuleRecord, sqlx::Error> {
+    sqlx::query_as::<_, AssetPermitRoutingRuleRecord>(
+        r#"
+        insert into asset_permit_routing_rules (
+            id, company_name, asset_id, asset_type, lane, state, jurisdiction,
+            commodity, size_class, weight_lbs, required_permit_type, permit_document_id,
+            missing_permit_blocker, assignment_blocked, owner, notes, updated_by_user_id, updated_by
+        )
+        values (
+            gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9,
+            $10, $11, $12, $13, $14, $15, $16, $17
+        )
+        on conflict (company_name, asset_id) do update set
+            asset_type = excluded.asset_type,
+            lane = excluded.lane,
+            state = excluded.state,
+            jurisdiction = excluded.jurisdiction,
+            commodity = excluded.commodity,
+            size_class = excluded.size_class,
+            weight_lbs = excluded.weight_lbs,
+            required_permit_type = excluded.required_permit_type,
+            permit_document_id = excluded.permit_document_id,
+            missing_permit_blocker = excluded.missing_permit_blocker,
+            assignment_blocked = excluded.assignment_blocked,
+            owner = excluded.owner,
+            notes = excluded.notes,
+            updated_by_user_id = excluded.updated_by_user_id,
+            updated_by = excluded.updated_by,
+            updated_at = now()
+        returning id,
+                  asset_id,
+                  (select unit_number from assets a where a.company_name = asset_permit_routing_rules.company_name and a.id = asset_permit_routing_rules.asset_id) as unit_number,
+                  asset_type,
+                  lane,
+                  state,
+                  jurisdiction,
+                  commodity,
+                  size_class,
+                  weight_lbs,
+                  required_permit_type,
+                  permit_document_id,
+                  missing_permit_blocker,
+                  assignment_blocked,
+                  owner,
+                  notes,
+                  updated_by,
+                  updated_at::text as updated_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(&rule.asset_type)
+    .bind(&rule.lane)
+    .bind(&rule.state)
+    .bind(&rule.jurisdiction)
+    .bind(rule.commodity.as_deref())
+    .bind(rule.size_class.as_deref())
+    .bind(rule.weight_lbs)
+    .bind(&rule.required_permit_type)
+    .bind(rule.permit_document_id.as_deref())
+    .bind(rule.missing_permit_blocker)
+    .bind(rule.assignment_blocked)
+    .bind(&rule.owner)
+    .bind(rule.notes.as_deref())
+    .bind(user.id)
+    .bind(&user.email)
+    .fetch_one(db)
+    .await
+}
+
+async fn fetch_asset_environmental_compliance(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Option<AssetEnvironmentalComplianceRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetEnvironmentalComplianceRecord>(
+        r#"
+        select aecp.id,
+               aecp.asset_id,
+               a.unit_number,
+               aecp.emissions_class,
+               aecp.fuel_type,
+               aecp.clean_air_restrictions,
+               aecp.carb_required,
+               aecp.jurisdictional_requirements,
+               aecp.reporting_eligible,
+               aecp.reporting_region,
+               aecp.environmental_blocker,
+               aecp.regulatory_report_export_restricted,
+               aecp.owner,
+               aecp.notes,
+               aecp.updated_by,
+               aecp.updated_at::text as updated_at
+        from asset_environmental_compliance_profiles aecp
+        join assets a on a.company_name = aecp.company_name and a.id = aecp.asset_id
+        where aecp.company_name = $1 and aecp.asset_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn upsert_asset_environmental_compliance(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    profile: &NormalizedAssetEnvironmentalCompliance,
+    user: &AuthUser,
+) -> Result<AssetEnvironmentalComplianceRecord, sqlx::Error> {
+    sqlx::query_as::<_, AssetEnvironmentalComplianceRecord>(
+        r#"
+        insert into asset_environmental_compliance_profiles (
+            id, company_name, asset_id, emissions_class, fuel_type, clean_air_restrictions,
+            carb_required, jurisdictional_requirements, reporting_eligible, reporting_region,
+            environmental_blocker, regulatory_report_export_restricted, owner, notes,
+            updated_by_user_id, updated_by
+        )
+        values (
+            gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9,
+            $10, $11, $12, $13, $14, $15
+        )
+        on conflict (company_name, asset_id) do update set
+            emissions_class = excluded.emissions_class,
+            fuel_type = excluded.fuel_type,
+            clean_air_restrictions = excluded.clean_air_restrictions,
+            carb_required = excluded.carb_required,
+            jurisdictional_requirements = excluded.jurisdictional_requirements,
+            reporting_eligible = excluded.reporting_eligible,
+            reporting_region = excluded.reporting_region,
+            environmental_blocker = excluded.environmental_blocker,
+            regulatory_report_export_restricted = excluded.regulatory_report_export_restricted,
+            owner = excluded.owner,
+            notes = excluded.notes,
+            updated_by_user_id = excluded.updated_by_user_id,
+            updated_by = excluded.updated_by,
+            updated_at = now()
+        returning id,
+                  asset_id,
+                  (select unit_number from assets a where a.company_name = asset_environmental_compliance_profiles.company_name and a.id = asset_environmental_compliance_profiles.asset_id) as unit_number,
+                  emissions_class,
+                  fuel_type,
+                  clean_air_restrictions,
+                  carb_required,
+                  jurisdictional_requirements,
+                  reporting_eligible,
+                  reporting_region,
+                  environmental_blocker,
+                  regulatory_report_export_restricted,
+                  owner,
+                  notes,
+                  updated_by,
+                  updated_at::text as updated_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(&profile.emissions_class)
+    .bind(&profile.fuel_type)
+    .bind(profile.clean_air_restrictions.as_deref())
+    .bind(profile.carb_required)
+    .bind(profile.jurisdictional_requirements.as_deref())
+    .bind(profile.reporting_eligible)
+    .bind(profile.reporting_region.as_deref())
+    .bind(profile.environmental_blocker)
+    .bind(profile.regulatory_report_export_restricted)
+    .bind(&profile.owner)
+    .bind(profile.notes.as_deref())
+    .bind(user.id)
+    .bind(&user.email)
+    .fetch_one(db)
+    .await
+}
+
+async fn fetch_asset_stale_data_review(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Option<AssetStaleDataReviewRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetStaleDataReviewRecord>(
+        r#"
+        select asdr.id,
+               asdr.asset_id,
+               a.unit_number,
+               asdr.reviewed_sections,
+               asdr.stale_sections,
+               asdr.policy_days,
+               asdr.last_reviewed_at::text as last_reviewed_at,
+               asdr.review_completed_at::text as review_completed_at,
+               asdr.next_review_due_at::text as next_review_due_at,
+               asdr.review_status,
+               asdr.owner,
+               asdr.owner_task_route,
+               asdr.review_outcome,
+               asdr.notes,
+               asdr.updated_by,
+               asdr.updated_at::text as updated_at
+        from asset_stale_data_reviews asdr
+        join assets a on a.company_name = asdr.company_name and a.id = asdr.asset_id
+        where asdr.company_name = $1 and asdr.asset_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn upsert_asset_stale_data_review(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    review: &NormalizedAssetStaleDataReview,
+    user: &AuthUser,
+) -> Result<AssetStaleDataReviewRecord, sqlx::Error> {
+    sqlx::query_as::<_, AssetStaleDataReviewRecord>(
+        r#"
+        insert into asset_stale_data_reviews (
+            id, company_name, asset_id, reviewed_sections, stale_sections, policy_days,
+            last_reviewed_at, review_completed_at, next_review_due_at, review_status,
+            owner, owner_task_route, review_outcome, notes, updated_by_user_id, updated_by
+        )
+        values (
+            gen_random_uuid(), $1, $2, $3, $4, $5,
+            $6::timestamptz, $7::timestamptz, $8::timestamptz, $9,
+            $10, $11, $12, $13, $14, $15
+        )
+        on conflict (company_name, asset_id) do update set
+            reviewed_sections = excluded.reviewed_sections,
+            stale_sections = excluded.stale_sections,
+            policy_days = excluded.policy_days,
+            last_reviewed_at = excluded.last_reviewed_at,
+            review_completed_at = excluded.review_completed_at,
+            next_review_due_at = excluded.next_review_due_at,
+            review_status = excluded.review_status,
+            owner = excluded.owner,
+            owner_task_route = excluded.owner_task_route,
+            review_outcome = excluded.review_outcome,
+            notes = excluded.notes,
+            updated_by_user_id = excluded.updated_by_user_id,
+            updated_by = excluded.updated_by,
+            updated_at = now()
+        returning id,
+                  asset_id,
+                  (select unit_number from assets a where a.company_name = asset_stale_data_reviews.company_name and a.id = asset_stale_data_reviews.asset_id) as unit_number,
+                  reviewed_sections,
+                  stale_sections,
+                  policy_days,
+                  last_reviewed_at::text as last_reviewed_at,
+                  review_completed_at::text as review_completed_at,
+                  next_review_due_at::text as next_review_due_at,
+                  review_status,
+                  owner,
+                  owner_task_route,
+                  review_outcome,
+                  notes,
+                  updated_by,
+                  updated_at::text as updated_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(&review.reviewed_sections)
+    .bind(&review.stale_sections)
+    .bind(review.policy_days)
+    .bind(review.last_reviewed_at.as_deref())
+    .bind(review.review_completed_at.as_deref())
+    .bind(&review.next_review_due_at)
+    .bind(&review.review_status)
+    .bind(&review.owner)
+    .bind(&review.owner_task_route)
+    .bind(review.review_outcome.as_deref())
+    .bind(review.notes.as_deref())
+    .bind(user.id)
+    .bind(&user.email)
+    .fetch_one(db)
+    .await
+}
+
+async fn fetch_asset_record_lock(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Option<AssetRecordLockRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetRecordLockRecord>(
+        r#"
+        select arl.id,
+               arl.asset_id,
+               a.unit_number,
+               arl.locked_section,
+               arl.lock_version,
+               arl.locked_by,
+               arl.lock_reason,
+               arl.conflict_detected,
+               arl.newer_data_preserved,
+               arl.preserved_version,
+               arl.warning_message,
+               arl.updated_by,
+               arl.updated_at::text as updated_at
+        from asset_record_locks arl
+        join assets a on a.company_name = arl.company_name and a.id = arl.asset_id
+        where arl.company_name = $1 and arl.asset_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn upsert_asset_record_lock(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    record_lock: &NormalizedAssetRecordLock,
+    user: &AuthUser,
+) -> Result<AssetRecordLockRecord, sqlx::Error> {
+    sqlx::query_as::<_, AssetRecordLockRecord>(
+        r#"
+        insert into asset_record_locks (
+            id, company_name, asset_id, locked_section, lock_version, locked_by,
+            lock_reason, conflict_detected, newer_data_preserved, preserved_version,
+            warning_message, updated_by_user_id, updated_by
+        )
+        values (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+        on conflict (company_name, asset_id) do update set
+            locked_section = excluded.locked_section,
+            lock_version = excluded.lock_version,
+            locked_by = excluded.locked_by,
+            lock_reason = excluded.lock_reason,
+            conflict_detected = excluded.conflict_detected,
+            newer_data_preserved = excluded.newer_data_preserved,
+            preserved_version = excluded.preserved_version,
+            warning_message = excluded.warning_message,
+            updated_by_user_id = excluded.updated_by_user_id,
+            updated_by = excluded.updated_by,
+            updated_at = now()
+        returning id,
+                  asset_id,
+                  (select unit_number from assets a where a.company_name = asset_record_locks.company_name and a.id = asset_record_locks.asset_id) as unit_number,
+                  locked_section,
+                  lock_version,
+                  locked_by,
+                  lock_reason,
+                  conflict_detected,
+                  newer_data_preserved,
+                  preserved_version,
+                  warning_message,
+                  updated_by,
+                  updated_at::text as updated_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(&record_lock.locked_section)
+    .bind(record_lock.lock_version)
+    .bind(&record_lock.locked_by)
+    .bind(&record_lock.lock_reason)
+    .bind(record_lock.conflict_detected)
+    .bind(record_lock.newer_data_preserved)
+    .bind(&record_lock.preserved_version)
+    .bind(record_lock.warning_message.as_deref())
+    .bind(user.id)
+    .bind(&user.email)
+    .fetch_one(db)
+    .await
+}
+
+async fn fetch_asset_lifecycle_state(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Option<AssetLifecycleStateRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetLifecycleStateRecord>(
+        r#"
+        select als.id,
+               als.asset_id,
+               a.unit_number,
+               als.lifecycle_state,
+               als.previous_state,
+               als.transition_reason,
+               als.side_effects,
+               als.assignment_allowed,
+               als.dispatch_hold_applied,
+               als.maintenance_release_required,
+               als.approval_required,
+               als.owner,
+               als.updated_by,
+               als.updated_at::text as updated_at
+        from asset_lifecycle_states als
+        join assets a on a.company_name = als.company_name and a.id = als.asset_id
+        where als.company_name = $1 and als.asset_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn upsert_asset_lifecycle_state(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    lifecycle_state: &NormalizedAssetLifecycleState,
+    user: &AuthUser,
+) -> Result<AssetLifecycleStateRecord, sqlx::Error> {
+    sqlx::query_as::<_, AssetLifecycleStateRecord>(
+        r#"
+        insert into asset_lifecycle_states (
+            id, company_name, asset_id, lifecycle_state, previous_state, transition_reason,
+            side_effects, assignment_allowed, dispatch_hold_applied, maintenance_release_required,
+            approval_required, owner, updated_by_user_id, updated_by
+        )
+        values (
+            gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7,
+            $8, $9, $10, $11, $12, $13
+        )
+        on conflict (company_name, asset_id) do update set
+            lifecycle_state = excluded.lifecycle_state,
+            previous_state = excluded.previous_state,
+            transition_reason = excluded.transition_reason,
+            side_effects = excluded.side_effects,
+            assignment_allowed = excluded.assignment_allowed,
+            dispatch_hold_applied = excluded.dispatch_hold_applied,
+            maintenance_release_required = excluded.maintenance_release_required,
+            approval_required = excluded.approval_required,
+            owner = excluded.owner,
+            updated_by_user_id = excluded.updated_by_user_id,
+            updated_by = excluded.updated_by,
+            updated_at = now()
+        returning id,
+                  asset_id,
+                  (select unit_number from assets a where a.company_name = asset_lifecycle_states.company_name and a.id = asset_lifecycle_states.asset_id) as unit_number,
+                  lifecycle_state,
+                  previous_state,
+                  transition_reason,
+                  side_effects,
+                  assignment_allowed,
+                  dispatch_hold_applied,
+                  maintenance_release_required,
+                  approval_required,
+                  owner,
+                  updated_by,
+                  updated_at::text as updated_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(&lifecycle_state.lifecycle_state)
+    .bind(lifecycle_state.previous_state.as_deref())
+    .bind(&lifecycle_state.transition_reason)
+    .bind(&lifecycle_state.side_effects)
+    .bind(lifecycle_state.assignment_allowed)
+    .bind(lifecycle_state.dispatch_hold_applied)
+    .bind(lifecycle_state.maintenance_release_required)
+    .bind(lifecycle_state.approval_required)
+    .bind(&lifecycle_state.owner)
+    .bind(user.id)
+    .bind(&user.email)
+    .fetch_one(db)
+    .await
+}
+
+async fn fetch_asset_approval_workflow(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Option<AssetApprovalWorkflowRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetApprovalWorkflowRecord>(
+        r#"
+        select aaw.id,
+               aaw.asset_id,
+               a.unit_number,
+               aaw.approval_action,
+               aaw.approval_status,
+               aaw.approver,
+               aaw.approval_timestamp::text as approval_timestamp,
+               aaw.reason,
+               aaw.rejection_note,
+               aaw.applies_to_route,
+               aaw.approved_effective,
+               aaw.updated_by,
+               aaw.updated_at::text as updated_at
+        from asset_approval_workflows aaw
+        join assets a on a.company_name = aaw.company_name and a.id = aaw.asset_id
+        where aaw.company_name = $1 and aaw.asset_id = $2
+        order by aaw.updated_at desc
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn fetch_asset_approval_workflow_for_action(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    approval_action: &str,
+) -> Result<Option<AssetApprovalWorkflowRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetApprovalWorkflowRecord>(
+        r#"
+        select aaw.id,
+               aaw.asset_id,
+               a.unit_number,
+               aaw.approval_action,
+               aaw.approval_status,
+               aaw.approver,
+               aaw.approval_timestamp::text as approval_timestamp,
+               aaw.reason,
+               aaw.rejection_note,
+               aaw.applies_to_route,
+               aaw.approved_effective,
+               aaw.updated_by,
+               aaw.updated_at::text as updated_at
+        from asset_approval_workflows aaw
+        join assets a on a.company_name = aaw.company_name and a.id = aaw.asset_id
+        where aaw.company_name = $1 and aaw.asset_id = $2 and aaw.approval_action = $3
+        order by aaw.updated_at desc
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(approval_action)
+    .fetch_optional(db)
+    .await
+}
+
+async fn upsert_asset_approval_workflow(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    approval: &NormalizedAssetApprovalWorkflow,
+    user: &AuthUser,
+) -> Result<AssetApprovalWorkflowRecord, sqlx::Error> {
+    sqlx::query_as::<_, AssetApprovalWorkflowRecord>(
+        r#"
+        insert into asset_approval_workflows (
+            id, company_name, asset_id, approval_action, approval_status, approver,
+            approval_timestamp, reason, rejection_note, applies_to_route,
+            approved_effective, updated_by_user_id, updated_by
+        )
+        values (
+            gen_random_uuid(), $1, $2, $3, $4, $5, $6::timestamptz,
+            $7, $8, $9, $10, $11, $12
+        )
+        on conflict (company_name, asset_id, approval_action) do update set
+            approval_status = excluded.approval_status,
+            approver = excluded.approver,
+            approval_timestamp = excluded.approval_timestamp,
+            reason = excluded.reason,
+            rejection_note = excluded.rejection_note,
+            applies_to_route = excluded.applies_to_route,
+            approved_effective = excluded.approved_effective,
+            updated_by_user_id = excluded.updated_by_user_id,
+            updated_by = excluded.updated_by,
+            updated_at = now()
+        returning id,
+                  asset_id,
+                  (select unit_number from assets a where a.company_name = asset_approval_workflows.company_name and a.id = asset_approval_workflows.asset_id) as unit_number,
+                  approval_action,
+                  approval_status,
+                  approver,
+                  approval_timestamp::text as approval_timestamp,
+                  reason,
+                  rejection_note,
+                  applies_to_route,
+                  approved_effective,
+                  updated_by,
+                  updated_at::text as updated_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(&approval.approval_action)
+    .bind(&approval.approval_status)
+    .bind(approval.approver.as_deref())
+    .bind(approval.approval_timestamp.as_deref())
+    .bind(&approval.reason)
+    .bind(approval.rejection_note.as_deref())
+    .bind(&approval.applies_to_route)
+    .bind(approval.approved_effective)
+    .bind(user.id)
+    .bind(&user.email)
+    .fetch_one(db)
+    .await
+}
+
+async fn asset_effective_approval_exists(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    approval_action: &str,
+) -> Result<bool, sqlx::Error> {
+    Ok(
+        fetch_asset_approval_workflow_for_action(db, company_name, asset_id, approval_action)
+            .await?
+            .as_ref()
+            .map(asset_approval_allows_effective_change)
+            .unwrap_or(false),
+    )
+}
+
+async fn require_asset_effective_approval(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    approval_action: &str,
+) -> Result<(), &'static str> {
+    match asset_effective_approval_exists(db, company_name, asset_id, approval_action).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("asset_approval_required"),
+        Err(_) => Err("asset_approval_query_failed"),
+    }
+}
+
+async fn fetch_asset_command_event_boundary(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Option<AssetCommandEventBoundaryRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetCommandEventBoundaryRecord>(
+        r#"
+        select aceb.id,
+               aceb.asset_id,
+               a.unit_number,
+               aceb.command_route,
+               aceb.event_name,
+               aceb.boundary_type,
+               aceb.append_only_required,
+               aceb.read_model_only_state,
+               aceb.command_owns_event,
+               aceb.violation_blocked,
+               aceb.owner,
+               aceb.notes,
+               aceb.updated_by,
+               aceb.updated_at::text as updated_at
+        from asset_command_event_boundaries aceb
+        join assets a on a.company_name = aceb.company_name and a.id = aceb.asset_id
+        where aceb.company_name = $1 and aceb.asset_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn upsert_asset_command_event_boundary(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    boundary: &NormalizedAssetCommandEventBoundary,
+    user: &AuthUser,
+) -> Result<AssetCommandEventBoundaryRecord, sqlx::Error> {
+    sqlx::query_as::<_, AssetCommandEventBoundaryRecord>(
+        r#"
+        insert into asset_command_event_boundaries (
+            id, company_name, asset_id, command_route, event_name, boundary_type,
+            append_only_required, read_model_only_state, command_owns_event,
+            violation_blocked, owner, notes, updated_by_user_id, updated_by
+        )
+        values (
+            gen_random_uuid(), $1, $2, $3, $4, $5, $6,
+            $7, $8, $9, $10, $11, $12, $13
+        )
+        on conflict (company_name, asset_id) do update set
+            command_route = excluded.command_route,
+            event_name = excluded.event_name,
+            boundary_type = excluded.boundary_type,
+            append_only_required = excluded.append_only_required,
+            read_model_only_state = excluded.read_model_only_state,
+            command_owns_event = excluded.command_owns_event,
+            violation_blocked = excluded.violation_blocked,
+            owner = excluded.owner,
+            notes = excluded.notes,
+            updated_by_user_id = excluded.updated_by_user_id,
+            updated_by = excluded.updated_by,
+            updated_at = now()
+        returning id,
+                  asset_id,
+                  (select unit_number from assets a where a.company_name = asset_command_event_boundaries.company_name and a.id = asset_command_event_boundaries.asset_id) as unit_number,
+                  command_route,
+                  event_name,
+                  boundary_type,
+                  append_only_required,
+                  read_model_only_state,
+                  command_owns_event,
+                  violation_blocked,
+                  owner,
+                  notes,
+                  updated_by,
+                  updated_at::text as updated_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(&boundary.command_route)
+    .bind(&boundary.event_name)
+    .bind(&boundary.boundary_type)
+    .bind(boundary.append_only_required)
+    .bind(boundary.read_model_only_state)
+    .bind(boundary.command_owns_event)
+    .bind(boundary.violation_blocked)
+    .bind(&boundary.owner)
+    .bind(boundary.notes.as_deref())
+    .bind(user.id)
+    .bind(&user.email)
+    .fetch_one(db)
+    .await
+}
+
+async fn fetch_asset_downtime_reason(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Option<AssetDowntimeReasonRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetDowntimeReasonRecord>(
+        r#"
+        select adr.id,
+               adr.asset_id,
+               a.unit_number,
+               adr.downtime_reason,
+               adr.unavailable_state,
+               adr.reason_required,
+               adr.reportable,
+               adr.owner,
+               adr.notes,
+               adr.updated_by,
+               adr.updated_at::text as updated_at
+        from asset_downtime_reason_codes adr
+        join assets a on a.company_name = adr.company_name and a.id = adr.asset_id
+        where adr.company_name = $1 and adr.asset_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn upsert_asset_downtime_reason(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    downtime: &NormalizedAssetDowntimeReason,
+    user: &AuthUser,
+) -> Result<AssetDowntimeReasonRecord, sqlx::Error> {
+    sqlx::query_as::<_, AssetDowntimeReasonRecord>(
+        r#"
+        insert into asset_downtime_reason_codes (
+            id, company_name, asset_id, downtime_reason, unavailable_state,
+            reason_required, reportable, owner, notes, updated_by_user_id, updated_by
+        )
+        values (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        on conflict (company_name, asset_id) do update set
+            downtime_reason = excluded.downtime_reason,
+            unavailable_state = excluded.unavailable_state,
+            reason_required = excluded.reason_required,
+            reportable = excluded.reportable,
+            owner = excluded.owner,
+            notes = excluded.notes,
+            updated_by_user_id = excluded.updated_by_user_id,
+            updated_by = excluded.updated_by,
+            updated_at = now()
+        returning id,
+                  asset_id,
+                  (select unit_number from assets a where a.company_name = asset_downtime_reason_codes.company_name and a.id = asset_downtime_reason_codes.asset_id) as unit_number,
+                  downtime_reason,
+                  unavailable_state,
+                  reason_required,
+                  reportable,
+                  owner,
+                  notes,
+                  updated_by,
+                  updated_at::text as updated_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(&downtime.downtime_reason)
+    .bind(downtime.unavailable_state)
+    .bind(downtime.reason_required)
+    .bind(downtime.reportable)
+    .bind(&downtime.owner)
+    .bind(downtime.notes.as_deref())
+    .bind(user.id)
+    .bind(&user.email)
+    .fetch_one(db)
+    .await
+}
+
 async fn fetch_asset_cost_profile(
     db: &sqlx::PgPool,
     company_name: &str,
@@ -41998,6 +46668,14 @@ fn asset_audit_event_type(event: &SearchAuditEvent) -> &'static str {
         operation if operation.contains("security_theft") => "security_theft",
         operation if operation.contains("insurance_claim") => "insurance_claim",
         operation if operation.contains("regulatory_jurisdiction") => "regulatory_jurisdiction",
+        operation if operation.contains("permit_routing") => "permit_routing",
+        operation if operation.contains("environmental_compliance") => "environmental_compliance",
+        operation if operation.contains("stale_data_review") => "stale_data_review",
+        operation if operation.contains("record_lock") => "record_lock",
+        operation if operation.contains("lifecycle_state") => "lifecycle_state",
+        operation if operation.contains("approval_workflow") => "approval_workflow",
+        operation if operation.contains("command_event_boundary") => "command_event_boundary",
+        operation if operation.contains("downtime_reason") => "downtime_reason",
         operation if operation.contains("dvir") => "dvir",
         operation if operation.contains("pre_trip_inspection") => "pre_trip_inspection",
         operation if operation.contains("post_trip_inspection") => "post_trip_inspection",
@@ -50725,6 +55403,7 @@ mod tests {
             "lease buyout and return workflow",
             "accounting asset linkage",
             "depreciation tracking",
+            "asset stale data review cycle",
             "inspection checklist templates",
             "DVIR",
             "assignment",
@@ -50811,6 +55490,8 @@ mod tests {
             "PUT /api/assets/:id/accounting-linkage",
             "GET /api/assets/:id/depreciation",
             "PUT /api/assets/:id/depreciation",
+            "GET /api/assets/:id/stale-data-review",
+            "PUT /api/assets/:id/stale-data-review",
             "GET /api/assets/inspection-templates",
             "POST /api/assets/inspection-templates",
             "PATCH /api/assets/inspection-templates/:template_id",
@@ -50904,6 +55585,8 @@ mod tests {
             "PATCH /api/assets/:id/incidents/:incident_id",
             "GET /api/assets/:id/fuel-energy",
             "POST /api/assets/:id/fuel-energy",
+            "GET /api/assets/:id/stale-data-review",
+            "PUT /api/assets/:id/stale-data-review",
             "GET /api/assets/:id/risk-flags",
             "GET /api/assets/:id/setup-completeness",
             "GET /api/assets/:id/duplicate-candidates",
@@ -56801,6 +61484,238 @@ mod tests {
                 "missing permits".to_string(),
                 "expired requirements".to_string()
             ]
+        );
+    }
+
+    #[test]
+    fn asset_permit_routing_matching_contract_covers_lane_state_jurisdiction_size_and_weight() {
+        let record = super::AssetPermitRoutingRuleRecord {
+            id: super::Uuid::nil(),
+            asset_id: super::Uuid::nil(),
+            unit_number: "TRL-701".to_string(),
+            asset_type: "trailer".to_string(),
+            lane: "DFW-LAX".to_string(),
+            state: "CA".to_string(),
+            jurisdiction: "CARB".to_string(),
+            commodity: Some("machinery".to_string()),
+            size_class: Some("oversize".to_string()),
+            weight_lbs: Some(84_000),
+            required_permit_type: "oversize-overweight".to_string(),
+            permit_document_id: None,
+            missing_permit_blocker: true,
+            assignment_blocked: true,
+            owner: "permits".to_string(),
+            notes: None,
+            updated_by: None,
+            updated_at: None,
+        };
+
+        assert!(super::asset_permit_routing_matches(&record));
+        assert!(record.missing_permit_blocker);
+        assert!(record.assignment_blocked);
+    }
+
+    #[test]
+    fn asset_environmental_compliance_contract_covers_reporting_exports_blockers_and_audit() {
+        let record = super::AssetEnvironmentalComplianceRecord {
+            id: super::Uuid::nil(),
+            asset_id: super::Uuid::nil(),
+            unit_number: "TRK-702".to_string(),
+            emissions_class: "EPA 2010".to_string(),
+            fuel_type: "diesel".to_string(),
+            clean_air_restrictions: Some("port clean-air zone".to_string()),
+            carb_required: true,
+            jurisdictional_requirements: None,
+            reporting_eligible: true,
+            reporting_region: Some("CA".to_string()),
+            environmental_blocker: true,
+            regulatory_report_export_restricted: true,
+            owner: "environmental".to_string(),
+            notes: None,
+            updated_by: None,
+            updated_at: None,
+        };
+
+        let blockers = super::asset_environmental_compliance_blockers(&record);
+        assert!(blockers.contains(&"environmental compliance blockers".to_string()));
+        assert!(blockers.contains(&"CARB jurisdictional requirements missing".to_string()));
+        assert!(blockers.contains(&"clean-air restrictions".to_string()));
+    }
+
+    #[test]
+    fn asset_stale_data_review_cycle_contract_flags_unreviewed_sections_routes_tasks_and_completion(
+    ) {
+        let partial_request = super::AssetStaleDataReviewMutationRequest {
+            reviewed_sections: vec!["profile".to_string(), "ownership".to_string()],
+            policy_days: Some(90),
+            next_review_due_at: Some("2026-07-16T00:00:00Z".to_string()),
+            owner: Some("Asset Owner".to_string()),
+            reason: Some("Policy stale data review".to_string()),
+            ..Default::default()
+        };
+
+        let partial = super::validate_asset_stale_data_review_request(&partial_request).unwrap();
+        assert!(partial.stale_sections.contains(&"compliance".to_string()));
+        assert!(partial
+            .stale_sections
+            .contains(&"maintenance_schedule".to_string()));
+        assert!(partial
+            .stale_sections
+            .contains(&"telematics_profile".to_string()));
+        assert!(partial.stale_sections.contains(&"terminal".to_string()));
+        assert_eq!(
+            partial.owner_task_route,
+            "/tasks?source=assets&queue=asset-owner&reason=stale-data-review"
+        );
+        assert_eq!(partial.review_status, "overdue");
+
+        let complete_request = super::AssetStaleDataReviewMutationRequest {
+            reviewed_sections: super::asset_stale_data_review_allowed_sections()
+                .iter()
+                .map(|section| (*section).to_string())
+                .collect(),
+            stale_sections: vec![],
+            policy_days: Some(90),
+            last_reviewed_at: Some("2026-06-16".to_string()),
+            review_completed_at: Some("2026-06-16T12:00:00Z".to_string()),
+            next_review_due_at: Some("2099-09-14T12:00:00Z".to_string()),
+            review_status: Some("completed".to_string()),
+            owner: Some("Asset Owner".to_string()),
+            review_outcome: Some("Source-of-truth sections reviewed".to_string()),
+            reason: Some("Completed review cycle".to_string()),
+            ..Default::default()
+        };
+        let complete = super::validate_asset_stale_data_review_request(&complete_request).unwrap();
+        assert!(complete.stale_sections.is_empty());
+        assert_eq!(complete.review_status, "completed");
+        assert_eq!(
+            complete.review_outcome.as_deref(),
+            Some("Source-of-truth sections reviewed")
+        );
+
+        let view = super::asset_stale_data_review_view(super::AssetStaleDataReviewRecord {
+            id: super::Uuid::nil(),
+            asset_id: super::Uuid::nil(),
+            unit_number: "TRK-703".to_string(),
+            reviewed_sections: complete.reviewed_sections,
+            stale_sections: complete.stale_sections,
+            policy_days: complete.policy_days,
+            last_reviewed_at: complete.last_reviewed_at,
+            review_completed_at: complete.review_completed_at,
+            next_review_due_at: complete.next_review_due_at,
+            review_status: complete.review_status,
+            owner: complete.owner,
+            owner_task_route: complete.owner_task_route,
+            review_outcome: complete.review_outcome,
+            notes: None,
+            updated_by: None,
+            updated_at: None,
+        });
+        assert!(!view.stale_data_flag);
+        assert_eq!(view.next_review_due_at, "2099-09-14T12:00:00Z");
+    }
+
+    #[test]
+    fn asset_record_locking_contract_preserves_conflicts_warnings_and_versions() {
+        let request = super::AssetRecordLockMutationRequest {
+            locked_section: Some("telematics profile".to_string()),
+            lock_version: Some(4),
+            locked_by: Some("asset-ops".to_string()),
+            lock_reason: Some("Concurrent edit review".to_string()),
+            conflict_detected: Some(true),
+            newer_data_preserved: Some(true),
+            preserved_version: Some(serde_json::json!({ "lock_version": 5 })),
+            warning_message: Some("Newer data exists".to_string()),
+            reason: Some("Operator conflict resolution".to_string()),
+        };
+
+        let normalized = super::validate_asset_record_lock_request(&request).unwrap();
+        assert_eq!(normalized.locked_section, "telematics_profile");
+        assert!(normalized.conflict_detected);
+        assert!(normalized.newer_data_preserved);
+        assert!(!normalized.preserved_version.is_null());
+    }
+
+    #[test]
+    fn asset_lifecycle_state_machine_contract_covers_allowed_transitions_and_side_effects() {
+        assert!(super::asset_lifecycle_transition_allowed(
+            "available",
+            "assigned"
+        ));
+        assert!(!super::asset_lifecycle_transition_allowed(
+            "retired", "assigned"
+        ));
+        assert!(super::asset_lifecycle_side_effects("maintenance")
+            .contains(&"apply maintenance hold".to_string()));
+        assert!(!super::asset_lifecycle_assignment_allowed("retired"));
+    }
+
+    #[test]
+    fn asset_approval_workflows_contract_covers_required_actions_effective_state_and_rejections() {
+        let approved = super::AssetApprovalWorkflowRecord {
+            id: super::Uuid::nil(),
+            asset_id: super::Uuid::nil(),
+            unit_number: "TRK-703".to_string(),
+            approval_action: "retire".to_string(),
+            approval_status: "approved".to_string(),
+            approver: Some("fleet-manager".to_string()),
+            approval_timestamp: Some("2026-06-16T12:00:00Z".to_string()),
+            reason: "Retirement approved".to_string(),
+            rejection_note: None,
+            applies_to_route: "PUT /api/assets/:id/retirement".to_string(),
+            approved_effective: true,
+            updated_by: None,
+            updated_at: None,
+        };
+        assert!(super::asset_approval_allows_effective_change(&approved));
+
+        let rejected = super::AssetApprovalWorkflowMutationRequest {
+            approval_action: Some("dispatch hold override".to_string()),
+            approval_status: Some("rejected".to_string()),
+            reason: Some("Insufficient evidence".to_string()),
+            rejection_note: Some("Hold cannot be cleared yet".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::validate_asset_approval_workflow_request(&rejected)
+                .unwrap()
+                .approval_status,
+            "rejected"
+        );
+    }
+
+    #[test]
+    fn asset_command_event_boundary_contract_blocks_read_model_fabrication_and_append_only_violations(
+    ) {
+        assert!(super::asset_boundary_violation_blocked(
+            "command", true, true, false
+        ));
+        assert!(super::asset_boundary_violation_blocked(
+            "event", true, false, false
+        ));
+        assert!(!super::asset_boundary_violation_blocked(
+            "event", true, false, true
+        ));
+    }
+
+    #[test]
+    fn asset_downtime_reason_codes_contract_requires_reason_for_unavailable_assets() {
+        assert_eq!(
+            super::normalize_asset_downtime_reason(Some("dispatch hold")).unwrap(),
+            "dispatch_hold"
+        );
+        let request = super::AssetDowntimeReasonMutationRequest {
+            downtime_reason: Some("unknown".to_string()),
+            unavailable_state: Some(true),
+            reason_required: Some(true),
+            reportable: Some(true),
+            owner: Some("operations".to_string()),
+            reason: Some("Unavailable review".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::validate_asset_downtime_reason_request(&request).unwrap_err(),
+            "asset_downtime_reason_required_when_unavailable"
         );
     }
 }

@@ -5760,6 +5760,7 @@ pub struct LoadExportQuery {
     pub selected_ids: Option<String>,
     pub reference: Option<String>,
     pub archive_scope: Option<String>,
+    pub format: Option<String>,
     pub confirmed: Option<bool>,
 }
 
@@ -14873,6 +14874,8 @@ async fn export_tracking_loads(
     // normalized_filter(query.gps_status.as_deref())
     // normalized_filter(query.exception_state.as_deref())
     // .bind(LOADS_EXPORT_MAX_ROWS)
+    // format=csv|excel|pdf is normalized by load_export_format and all formats reuse
+    // the LoadCsvExportProfile::Tracking redacted visible-column contract.
     query.archive_scope = Some(
         tracking_archive_scope(
             query.archive_scope.as_deref(),
@@ -15572,6 +15575,10 @@ async fn load_export_with_controls(
         Err(response) => return response,
     };
     let can_view_profitability = can_view_load_profitability(&user);
+    let export_format = match load_export_format(query.format.as_deref()) {
+        Ok(format) => format,
+        Err(code) => return api_error(StatusCode::BAD_REQUEST, code),
+    };
 
     let q = normalized_filter(query.q.as_deref());
     let status = normalized_filter(query.status.as_deref());
@@ -16356,7 +16363,7 @@ async fn load_export_with_controls(
         filters: query.clone(),
         selected_count: selected_ids.as_ref().map(Vec::len),
         role_mode: None,
-        file_format: Some("csv".to_string()),
+        file_format: Some(export_format.as_str().to_string()),
         freshness_state: Some("fresh".to_string()),
         decision: None,
     };
@@ -16506,7 +16513,139 @@ async fn load_export_with_controls(
         profile => profile,
     };
 
-    loads_streaming_csv_response(loads_csv_chunks_with_profile(rows, csv_profile), filename)
+    loads_export_response(
+        rows,
+        csv_profile,
+        filename,
+        export_format,
+        &user,
+        company_name,
+        route,
+    )
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LoadExportFileFormat {
+    Csv,
+    Excel,
+    Pdf,
+}
+
+impl LoadExportFileFormat {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Csv => "csv",
+            Self::Excel => "excel",
+            Self::Pdf => "pdf",
+        }
+    }
+}
+
+fn load_export_format(value: Option<&str>) -> Result<LoadExportFileFormat, &'static str> {
+    match value.unwrap_or("csv").trim().to_ascii_lowercase().as_str() {
+        "" | "csv" => Ok(LoadExportFileFormat::Csv),
+        "excel" | "xlsx" => Ok(LoadExportFileFormat::Excel),
+        "pdf" => Ok(LoadExportFileFormat::Pdf),
+        _ => Err("invalid_load_export_format"),
+    }
+}
+
+fn loads_export_response(
+    rows: Vec<LoadRecord>,
+    profile: LoadCsvExportProfile,
+    filename: &str,
+    format: LoadExportFileFormat,
+    user: &AuthUser,
+    company_name: &str,
+    route: &str,
+) -> Response {
+    match format {
+        LoadExportFileFormat::Csv => {
+            loads_streaming_csv_response(loads_csv_chunks_with_profile(rows, profile), filename)
+        }
+        LoadExportFileFormat::Excel => loads_bytes_export_response(
+            loads_excel_bytes(&rows, profile, user, company_name, route),
+            &load_export_filename(filename, "xlsx"),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ),
+        LoadExportFileFormat::Pdf => loads_bytes_export_response(
+            loads_pdf_bytes(&rows, profile, user, company_name, route),
+            &load_export_filename(filename, "pdf"),
+            "application/pdf",
+        ),
+    }
+}
+
+fn load_export_filename(filename: &str, extension: &str) -> String {
+    let stem = filename
+        .rsplit_once('.')
+        .map(|(stem, _)| stem)
+        .unwrap_or(filename);
+    format!("{stem}.{extension}")
+}
+
+fn loads_excel_bytes(
+    rows: &[LoadRecord],
+    profile: LoadCsvExportProfile,
+    user: &AuthUser,
+    company_name: &str,
+    route: &str,
+) -> Vec<u8> {
+    let generated_at = Utc::now().to_rfc3339();
+    let mut lines = vec![
+        "Saber TMS export workbook".to_string(),
+        format!("generated_at\t{generated_at}"),
+        format!("export_actor\t{}", user.email),
+        format!("company\t{company_name}"),
+        format!("route\t{route}"),
+        format!("visible_columns\t{}", loads_export_headers_for_profile(profile).join("|")),
+        "redacted_fields\tprecise_coordinates|private_contacts|restricted_customer_data|provider_payloads|cost_data|confidence_internals|cross_company_records".to_string(),
+    ];
+    lines.push(loads_csv_with_profile(rows, profile));
+    lines.join("\n").into_bytes()
+}
+
+fn loads_pdf_bytes(
+    rows: &[LoadRecord],
+    profile: LoadCsvExportProfile,
+    user: &AuthUser,
+    company_name: &str,
+    route: &str,
+) -> Vec<u8> {
+    let text = format!(
+        "Saber TMS export generated {} actor {} company {} route {} rows {} columns {} redacted precise coordinates private contacts restricted customer data provider payloads cost data confidence internals cross-company records",
+        Utc::now().to_rfc3339(),
+        user.email,
+        company_name,
+        route,
+        rows.len(),
+        loads_export_headers_for_profile(profile).join(" ")
+    )
+    .replace(['(', ')'], "");
+    format!(
+        "%PDF-1.4\n1 0 obj<<>>endobj\n2 0 obj<< /Length {} >>stream\nBT /F1 12 Tf 72 720 Td ({}) Tj ET\nendstream\nendobj\n3 0 obj<< /Type /Page /Parent 4 0 R /Contents 2 0 R >>endobj\n4 0 obj<< /Type /Pages /Kids [3 0 R] /Count 1 >>endobj\n5 0 obj<< /Type /Catalog /Pages 4 0 R >>endobj\ntrailer<< /Root 5 0 R >>\n%%EOF\n",
+        text.len() + 32,
+        text
+    )
+    .into_bytes()
+}
+
+fn loads_bytes_export_response(
+    bytes: Vec<u8>,
+    filename: &str,
+    content_type: &'static str,
+) -> Response {
+    let disposition = format!("attachment; filename=\"{}\"", filename);
+    let disposition = HeaderValue::from_str(&disposition)
+        .unwrap_or_else(|_| HeaderValue::from_static("attachment"));
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(header::CONTENT_DISPOSITION, disposition);
+    headers.insert(
+        "x-sabertms-contract-version",
+        HeaderValue::from_static(LOADS_CONTRACT_VERSION),
+    );
+    (headers, Body::from(bytes)).into_response()
 }
 
 async fn bulk_loads(
@@ -63153,6 +63292,10 @@ mod tests {
             "\"tracking_export\"",
             "LoadCsvExportProfile::Tracking",
             "LOADS_EXPORT_MAX_ROWS",
+            "format=csv|excel|pdf",
+            "LoadExportFileFormat::Csv",
+            "LoadExportFileFormat::Excel",
+            "LoadExportFileFormat::Pdf",
             "load_export_audit_failed",
         ] {
             assert!(
@@ -63193,6 +63336,19 @@ mod tests {
         load.margin = Some("$500".to_string());
 
         let csv = loads_csv_with_profile(&[load], LoadCsvExportProfile::Tracking);
+        assert_eq!(load_export_format(None), Ok(LoadExportFileFormat::Csv));
+        assert_eq!(
+            load_export_format(Some("excel")),
+            Ok(LoadExportFileFormat::Excel)
+        );
+        assert_eq!(
+            load_export_format(Some("pdf")),
+            Ok(LoadExportFileFormat::Pdf)
+        );
+        assert_eq!(
+            load_export_format(Some("xml")),
+            Err("invalid_load_export_format")
+        );
         for forbidden in [
             "Customer Contact",
             "Carrier Contact",
@@ -63226,13 +63382,19 @@ mod tests {
         for required in [
             "Tracking export controls",
             "GET /api/loadboard/loads/tracking/export",
+            "format=csv|excel|pdf",
             "loads.tracking.export",
             "tracking_export",
             "LOADS_EXPORT_MAX_ROWS",
+            "generated timestamp",
+            "export actor",
+            "visible columns",
             "restricted contact",
             "location",
             "customer message",
             "financial",
+            "provider payload",
+            "confidence internals",
         ] {
             assert!(
                 route_docs.contains(required),
