@@ -3680,6 +3680,61 @@ pub struct LoadBoardDuplicateDetection {
     pub match_fields: Vec<&'static str>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadBoardPostingDuplicateCandidate {
+    pub load_id: String,
+    pub lane: String,
+    pub customer_rule: String,
+    pub provider_state: String,
+    pub visibility_profile: String,
+    pub approved_repost: bool,
+    pub repost_approval_id: Option<String>,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadBoardPostingDuplicateDecision {
+    pub allowed: bool,
+    pub reason: &'static str,
+    pub audit_event: &'static str,
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadBoardCarrierResponseWorkflowRecord {
+    pub response_id: String,
+    pub load_id: String,
+    pub carrier_id: String,
+    pub contact_id: String,
+    pub rate_id: String,
+    pub lane_id: String,
+    pub document_ids: Vec<String>,
+    pub task_ids: Vec<String>,
+    pub audit_event_ids: Vec<String>,
+    pub state: String,
+    pub row_version: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadBoardCarrierResponseWorkflowAction {
+    View,
+    Accept,
+    Reject,
+    Counter,
+    AskQuestion,
+    Expire,
+    AssignOwner,
+    ConvertToLoadWork,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadBoardCarrierResponseWorkflowDecision {
+    pub route: &'static str,
+    pub audit_event: &'static str,
+    pub notification_event: Option<&'static str>,
+    pub disabled_reason: Option<&'static str>,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct LoadBoardPreActionEvidence {
     pub route: String,
@@ -7355,6 +7410,93 @@ fn stloads_state_is_active_post(state: Option<&str>) -> bool {
             | "carrier booked"
             | "carrier_booked"
     )
+}
+
+fn load_board_posting_duplicate_key(candidate: &LoadBoardPostingDuplicateCandidate) -> String {
+    [
+        load_board_posting_duplicate_token(&candidate.load_id),
+        load_board_posting_duplicate_token(&candidate.lane),
+        load_board_posting_duplicate_token(&candidate.customer_rule),
+        load_board_posting_duplicate_provider_bucket(&candidate.provider_state).to_string(),
+        load_board_posting_duplicate_token(&candidate.visibility_profile),
+    ]
+    .join("|")
+}
+
+fn load_board_posting_duplicate_decision(
+    candidate: &LoadBoardPostingDuplicateCandidate,
+    existing: &[LoadBoardPostingDuplicateCandidate],
+) -> LoadBoardPostingDuplicateDecision {
+    let duplicate_key = load_board_posting_duplicate_key(candidate);
+    let duplicate_active_post = existing
+        .iter()
+        .any(|existing| load_board_posting_duplicate_key(existing) == duplicate_key);
+
+    if duplicate_active_post
+        && !(candidate.approved_repost
+            && candidate
+                .repost_approval_id
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty()))
+    {
+        return LoadBoardPostingDuplicateDecision {
+            allowed: false,
+            reason: "duplicate_active_posting",
+            audit_event: "loadboard_duplicate_posting_blocked",
+            idempotency_key: candidate.idempotency_key.clone(),
+        };
+    }
+
+    LoadBoardPostingDuplicateDecision {
+        allowed: true,
+        reason: if duplicate_active_post {
+            "approved_repost"
+        } else {
+            "ready"
+        },
+        audit_event: if duplicate_active_post {
+            "loadboard_duplicate_posting_allowed_repost"
+        } else {
+            "loadboard_duplicate_posting_checked"
+        },
+        idempotency_key: candidate.idempotency_key.clone(),
+    }
+}
+
+fn load_board_posting_duplicate_checkpoints() -> Vec<&'static str> {
+    vec!["create", "retry", "refresh", "bulk posting"]
+}
+
+fn load_board_posting_duplicate_audit_events() -> Vec<&'static str> {
+    vec![
+        "loadboard_duplicate_posting_checked",
+        "loadboard_duplicate_posting_blocked",
+        "loadboard_duplicate_posting_allowed_repost",
+        "loadboard_duplicate_posting_idempotency_replay",
+    ]
+}
+
+fn load_board_posting_duplicate_provider_bucket(provider_state: &str) -> &'static str {
+    if stloads_state_is_active_post(Some(provider_state)) {
+        "active"
+    } else {
+        "inactive"
+    }
+}
+
+fn load_board_posting_duplicate_token(value: &str) -> String {
+    let mut token = String::new();
+    let mut previous_dash = false;
+    for character in value.trim().chars().flat_map(char::to_lowercase) {
+        if character.is_ascii_alphanumeric() {
+            token.push(character);
+            previous_dash = false;
+        } else if !previous_dash && !token.is_empty() {
+            token.push('-');
+            previous_dash = true;
+        }
+    }
+    token.trim_matches('-').to_string()
 }
 
 fn load_board_duplicate_detection(
@@ -49243,6 +49385,138 @@ fn stloads_message_filter_text(handoff: &StloadsCarrierMessageHandoff) -> String
     .to_ascii_lowercase()
 }
 
+fn load_board_carrier_response_workflow_actions() -> Vec<&'static str> {
+    vec![
+        "view",
+        "accept",
+        "reject",
+        "counter",
+        "ask question",
+        "expire",
+        "assign owner",
+        "convert to load work",
+    ]
+}
+
+fn load_board_carrier_response_workflow_decision(
+    response: &LoadBoardCarrierResponseWorkflowRecord,
+    action: LoadBoardCarrierResponseWorkflowAction,
+    permissions: &[String],
+    expected_row_version: u64,
+) -> LoadBoardCarrierResponseWorkflowDecision {
+    let disabled_reason = if !load_board_carrier_response_workflow_permission(action, permissions) {
+        Some("Not permitted")
+    } else if response.row_version != expected_row_version {
+        Some("Stale response")
+    } else {
+        None
+    };
+    LoadBoardCarrierResponseWorkflowDecision {
+        route: load_board_carrier_response_workflow_route(action),
+        audit_event: load_board_carrier_response_workflow_audit_event(action),
+        notification_event: load_board_carrier_response_workflow_notification_event(action),
+        disabled_reason,
+    }
+}
+
+fn load_board_carrier_response_workflow_route(
+    action: LoadBoardCarrierResponseWorkflowAction,
+) -> &'static str {
+    match action {
+        LoadBoardCarrierResponseWorkflowAction::View => {
+            "GET /api/loadboard/stloads/carrier-responses/:id"
+        }
+        LoadBoardCarrierResponseWorkflowAction::Accept => {
+            "POST /api/loadboard/stloads/carrier-responses/:id/accept"
+        }
+        LoadBoardCarrierResponseWorkflowAction::Reject => {
+            "POST /api/loadboard/stloads/carrier-responses/:id/reject"
+        }
+        LoadBoardCarrierResponseWorkflowAction::Counter => {
+            "POST /api/loadboard/stloads/carrier-responses/:id/counter"
+        }
+        LoadBoardCarrierResponseWorkflowAction::AskQuestion => {
+            "POST /api/loadboard/stloads/carrier-responses/:id/question"
+        }
+        LoadBoardCarrierResponseWorkflowAction::Expire => {
+            "POST /api/loadboard/stloads/carrier-responses/:id/expire"
+        }
+        LoadBoardCarrierResponseWorkflowAction::AssignOwner => {
+            "POST /api/loadboard/stloads/carrier-responses/:id/assign-owner"
+        }
+        LoadBoardCarrierResponseWorkflowAction::ConvertToLoadWork => {
+            "POST /api/loadboard/stloads/carrier-responses/:id/convert-load-work"
+        }
+    }
+}
+
+fn load_board_carrier_response_workflow_permission(
+    action: LoadBoardCarrierResponseWorkflowAction,
+    permissions: &[String],
+) -> bool {
+    let allowed = match action {
+        LoadBoardCarrierResponseWorkflowAction::View => &[
+            "loads.read",
+            "loads.stloads",
+            "loads.admin",
+            "search.read",
+            "search.admin",
+        ][..],
+        LoadBoardCarrierResponseWorkflowAction::ConvertToLoadWork => &[
+            "loads.stloads",
+            "loads.write",
+            "loads.admin",
+            "tasks.create",
+            "tasks.admin",
+            "search.admin",
+        ],
+        _ => &[
+            "loads.stloads",
+            "loads.write",
+            "loads.admin",
+            "search.loads",
+            "search.admin",
+        ],
+    };
+    permissions
+        .iter()
+        .map(|permission| permission.trim())
+        .any(|permission| allowed.iter().any(|allowed| permission == *allowed))
+}
+
+fn load_board_carrier_response_workflow_notification_event(
+    action: LoadBoardCarrierResponseWorkflowAction,
+) -> Option<&'static str> {
+    match action {
+        LoadBoardCarrierResponseWorkflowAction::View => None,
+        LoadBoardCarrierResponseWorkflowAction::ConvertToLoadWork => {
+            Some("loadboard_carrier_response_converted_to_load_work")
+        }
+        _ => Some("loadboard_carrier_response_action_required"),
+    }
+}
+
+fn load_board_carrier_response_workflow_audit_event(
+    action: LoadBoardCarrierResponseWorkflowAction,
+) -> &'static str {
+    match action {
+        LoadBoardCarrierResponseWorkflowAction::View => "loadboard_carrier_response_viewed",
+        LoadBoardCarrierResponseWorkflowAction::Accept => "loadboard_carrier_response_accepted",
+        LoadBoardCarrierResponseWorkflowAction::Reject => "loadboard_carrier_response_rejected",
+        LoadBoardCarrierResponseWorkflowAction::Counter => "loadboard_carrier_response_countered",
+        LoadBoardCarrierResponseWorkflowAction::AskQuestion => {
+            "loadboard_carrier_response_question_asked"
+        }
+        LoadBoardCarrierResponseWorkflowAction::Expire => "loadboard_carrier_response_expired",
+        LoadBoardCarrierResponseWorkflowAction::AssignOwner => {
+            "loadboard_carrier_response_owner_assigned"
+        }
+        LoadBoardCarrierResponseWorkflowAction::ConvertToLoadWork => {
+            "loadboard_carrier_response_converted"
+        }
+    }
+}
+
 fn stloads_task_is_message_follow_up(task: &StloadsHandoffRelatedTask) -> bool {
     let haystack = format!("{} {}", task.title, task.status).to_ascii_lowercase();
     haystack.contains("message") || haystack.contains("response") || haystack.contains("carrier")
@@ -54835,6 +55109,118 @@ mod tests {
             assert!(
                 docs.contains(required_text),
                 "missing Load Boards carrier response inspector text {required_text}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_carrier_response_workflow_covers_full_actions_conversion_permissions_stale_notifications_and_audit(
+    ) {
+        let response = LoadBoardCarrierResponseWorkflowRecord {
+            response_id: "response-1".to_string(),
+            load_id: "load-1".to_string(),
+            carrier_id: "carrier-1".to_string(),
+            contact_id: "contact-1".to_string(),
+            rate_id: "rate-1".to_string(),
+            lane_id: "lane-1".to_string(),
+            document_ids: vec!["doc-1".to_string()],
+            task_ids: vec!["task-1".to_string()],
+            audit_event_ids: vec!["audit-1".to_string()],
+            state: "new_offer".to_string(),
+            row_version: 7,
+        };
+
+        assert_eq!(
+            load_board_carrier_response_workflow_actions(),
+            vec![
+                "view",
+                "accept",
+                "reject",
+                "counter",
+                "ask question",
+                "expire",
+                "assign owner",
+                "convert to load work",
+            ]
+        );
+        assert_eq!(
+            load_board_carrier_response_workflow_decision(
+                &response,
+                LoadBoardCarrierResponseWorkflowAction::ConvertToLoadWork,
+                &["loads.stloads".to_string(), "tasks.create".to_string()],
+                7,
+            )
+            .route,
+            "POST /api/loadboard/stloads/carrier-responses/:id/convert-load-work"
+        );
+        assert_eq!(
+            load_board_carrier_response_workflow_decision(
+                &response,
+                LoadBoardCarrierResponseWorkflowAction::Accept,
+                &[],
+                7,
+            )
+            .disabled_reason,
+            Some("Not permitted")
+        );
+        assert_eq!(
+            load_board_carrier_response_workflow_decision(
+                &response,
+                LoadBoardCarrierResponseWorkflowAction::Reject,
+                &["loads.stloads".to_string()],
+                6,
+            )
+            .disabled_reason,
+            Some("Stale response")
+        );
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-carrier-response-workflow.md");
+        let frontend_source = include_str!("../../../frontend/src/pages/load_boards.rs");
+        for required in [
+            "Load Boards carrier response workflow",
+            "view, accept, reject, counter, ask question, expire, assign owner, and convert carrier response into load work",
+            "load, carrier, contact, rate, lane, documents, tasks, and audit history",
+            "permission denial",
+            "stale response",
+            "notifications",
+            "audit events",
+            "GET /api/loadboard/stloads/carrier-responses",
+            "GET /api/loadboard/stloads/carrier-responses/:id",
+            "POST /api/loadboard/stloads/carrier-responses/:id/accept",
+            "POST /api/loadboard/stloads/carrier-responses/:id/reject",
+            "POST /api/loadboard/stloads/carrier-responses/:id/counter",
+            "POST /api/loadboard/stloads/carrier-responses/:id/question",
+            "POST /api/loadboard/stloads/carrier-responses/:id/expire",
+            "POST /api/loadboard/stloads/carrier-responses/:id/assign-owner",
+            "POST /api/loadboard/stloads/carrier-responses/:id/convert-load-work",
+            "POST /api/dashboard/actions/create-task",
+            "idempotency-key",
+            "x-sabertms-csrf: loads.v1",
+            "loadboard_carrier_response_converted",
+            "STLoads remains the load board of record",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing carrier response workflow route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing carrier response workflow doc {required}"
+            );
+        }
+
+        for required in [
+            "LoadBoardCarrierResponseWorkflowRecord",
+            "LoadBoardCarrierResponseAction",
+            "load_board_carrier_response_actions(",
+            "load_board_carrier_response_decision(",
+            "load_board_carrier_response_links(",
+            "carrier_response_workflow_covers_actions_conversion_permissions_stale_notifications_and_audit",
+        ] {
+            assert!(
+                frontend_source.contains(required),
+                "missing frontend carrier response workflow contract {required}"
             );
         }
     }
@@ -71638,6 +72024,103 @@ mod tests {
     }
 
     #[test]
+    fn load_boards_posting_readiness_blocks_unsafe_posts_and_documents_routes() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-posting-readiness.md");
+        let frontend_source = include_str!("../../../frontend/src/pages/load_boards.rs");
+
+        for required in [
+            "Load Boards posting readiness",
+            "docs/loadboards-posting-readiness.md",
+            "GET /api/loadboard/loads?selected_id={load_id}&limit=1",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "loadboard_posting_readiness_checked",
+            "loadboard_posting_readiness_blocked",
+            "loadboard_posting_readiness_refreshed",
+            "carrier, customer, equipment, lane, rate, appointment, document, compliance, customer rule, facility rule, and visibility",
+            "permission redaction",
+            "plain-English readiness blockers",
+            "safest next action",
+            "blocked posting",
+            "STLoads remains the load board of record",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards posting readiness route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards posting readiness doc {required}"
+            );
+        }
+
+        for required in [
+            "load_board_posting_readiness_blockers(",
+            "load_board_posting_readiness_next_action(",
+            "load_board_posting_readiness_refresh_route(",
+            "load_board_posting_readiness_audit_events(",
+            "posting_readiness_covers_all_blockers_next_actions_redaction_refresh_and_audit",
+        ] {
+            assert!(
+                frontend_source.contains(required),
+                "missing frontend posting readiness contract {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_posting_lifecycle_documents_states_transitions_audit_and_routes() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-posting-lifecycle.md");
+        let frontend_source = include_str!("../../../frontend/src/pages/load_boards.rs");
+
+        for required in [
+            "Load Boards posting lifecycle",
+            "docs/loadboards-posting-lifecycle.md",
+            "draft, queued, posted, refreshed, booked, failed, withdrawn, expired, closed, and canceled",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/withdraw?load_id={load_id}",
+            "POST /api/loadboard/stloads/close?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "GET /api/loadboard/loads?selected_id={load_id}&limit=1",
+            "POST /api/loadboard/stloads/webhooks/status",
+            "actor, company, source load, provider record, reason, timestamp, idempotency key, and audit event",
+            "invalid transition",
+            "stale state",
+            "provider failure",
+            "retry behavior",
+            "permissions",
+            "audit logging",
+            "STLoads remains the load board of record",
+            "This adds no new backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards posting lifecycle route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards posting lifecycle doc {required}"
+            );
+        }
+
+        for required in [
+            "load_board_posting_lifecycle_states(",
+            "load_board_posting_lifecycle_next_state(",
+            "load_board_posting_lifecycle_denial_reason(",
+            "load_board_posting_lifecycle_mutation_evidence(",
+            "load_board_posting_lifecycle_audit_fields(",
+            "posting_lifecycle_validates_states_transitions_stale_provider_retry_permissions_and_audit",
+        ] {
+            assert!(
+                frontend_source.contains(required),
+                "missing frontend posting lifecycle contract {required}"
+            );
+        }
+    }
+
+    #[test]
     fn load_boards_completion_contract_is_documented_and_ui_backed() {
         let route_docs = include_str!("../../../apiroutes.md");
         let frontend_source = include_str!("../../../frontend/src/pages/load_boards.rs");
@@ -73000,6 +73483,114 @@ mod tests {
             assert!(
                 docs.contains(required),
                 "missing duplicate posting prevention doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_duplicate_posting_prevention_covers_composite_keys_checkpoints_idempotency_and_audit(
+    ) {
+        let existing = LoadBoardPostingDuplicateCandidate {
+            load_id: "load-1".to_string(),
+            lane: "Dallas TX > Tulsa OK".to_string(),
+            customer_rule: "public-board-standard".to_string(),
+            provider_state: "posted".to_string(),
+            visibility_profile: "public-rate-visible".to_string(),
+            approved_repost: false,
+            repost_approval_id: None,
+            idempotency_key: "idem-1".to_string(),
+        };
+        let candidate = LoadBoardPostingDuplicateCandidate {
+            load_id: "load-1".to_string(),
+            lane: "dallas, tx>tulsa, ok".to_string(),
+            customer_rule: "Public Board Standard".to_string(),
+            provider_state: "queued".to_string(),
+            visibility_profile: "Public Rate Visible".to_string(),
+            approved_repost: false,
+            repost_approval_id: None,
+            idempotency_key: "idem-2".to_string(),
+        };
+        let approved_repost = LoadBoardPostingDuplicateCandidate {
+            approved_repost: true,
+            repost_approval_id: Some("approval-42".to_string()),
+            idempotency_key: "idem-3".to_string(),
+            ..candidate.clone()
+        };
+
+        assert_eq!(
+            load_board_posting_duplicate_key(&existing),
+            "load-1|dallas-tx-tulsa-ok|public-board-standard|active|public-rate-visible"
+        );
+        assert_eq!(
+            load_board_posting_duplicate_decision(&candidate, &[existing.clone()]),
+            LoadBoardPostingDuplicateDecision {
+                allowed: false,
+                reason: "duplicate_active_posting",
+                audit_event: "loadboard_duplicate_posting_blocked",
+                idempotency_key: "idem-2".to_string(),
+            }
+        );
+        assert_eq!(
+            load_board_posting_duplicate_decision(&approved_repost, &[existing.clone()])
+                .audit_event,
+            "loadboard_duplicate_posting_allowed_repost"
+        );
+        assert_eq!(
+            load_board_posting_duplicate_checkpoints(),
+            vec!["create", "retry", "refresh", "bulk posting"]
+        );
+        assert_eq!(
+            load_board_posting_duplicate_audit_events(),
+            vec![
+                "loadboard_duplicate_posting_checked",
+                "loadboard_duplicate_posting_blocked",
+                "loadboard_duplicate_posting_allowed_repost",
+                "loadboard_duplicate_posting_idempotency_replay",
+            ]
+        );
+
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-duplicate-posting-prevention.md");
+        let frontend_source = include_str!("../../../frontend/src/pages/load_boards.rs");
+        for required in [
+            "Load Boards duplicate posting prevention",
+            "docs/loadboards-duplicate-posting-prevention.md",
+            "same load, lane, customer rule, provider state, and visibility profile",
+            "create, retry, refresh, and bulk posting",
+            "approved_repost=true",
+            "repost_approval_id",
+            "idempotency-key",
+            "loadboard_duplicate_posting_checked",
+            "loadboard_duplicate_posting_blocked",
+            "loadboard_duplicate_posting_allowed_repost",
+            "loadboard_duplicate_posting_idempotency_replay",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "GET /api/loadboard/loads?selected_id={load_id}&limit=1",
+            "STLoads remains the load board of record",
+            "This adds no new backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing duplicate posting prevention route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing duplicate posting prevention doc {required}"
+            );
+        }
+
+        for required in [
+            "LoadBoardDuplicatePostingCandidate",
+            "load_board_duplicate_posting_key(",
+            "load_board_duplicate_posting_decision(",
+            "load_board_bulk_duplicate_posting_review(",
+            "duplicate_posting_prevention_blocks_bulk_duplicates_and_allows_explicit_repost",
+        ] {
+            assert!(
+                frontend_source.contains(required),
+                "missing frontend duplicate posting prevention contract {required}"
             );
         }
     }
@@ -75221,6 +75812,1036 @@ mod tests {
             assert!(
                 docs.contains(required),
                 "missing Load Boards manager approval doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_customer_posting_profiles_cover_matching_fallback_redaction_bulk_permissions_and_tenant_isolation(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let profiles_doc = include_str!("../../../docs/loadboards-customer-posting-profiles.md");
+        let enforcement_doc =
+            include_str!("../../../docs/loadboards-customer-posting-profile-enforcement.md");
+
+        for required in [
+            "customer-specific rules for what may be posted",
+            "required approval",
+            "allowed lanes",
+            "blocked carriers",
+            "visibility restrictions",
+            "rate display",
+            "expiration behavior",
+            "profile matching",
+            "default fallback",
+            "blocked posting",
+            "redaction",
+            "bulk enforcement",
+            "permissions",
+            "tenant isolation",
+            "create, retry, refresh, bulk posting, exports, and inspector views",
+            "same-company profile scope",
+            "GET /api/loadboard/loads",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "POST /api/loadboard/loads/bulk",
+            "GET /api/loadboard/loads/export",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing customer posting profile route doc {required}"
+            );
+            assert!(
+                profiles_doc.contains(required) || enforcement_doc.contains(required),
+                "missing customer posting profile doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_lane_confidentiality_covers_all_surfaces_redaction_exports_permissions_and_restricted_customers(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-lane-confidentiality.md");
+
+        for required in [
+            "Hide sensitive customers, facilities, rates, notes, exact locations, contact details, commodities, and restricted lane details",
+            "postings, previews, exports, carrier responses, webhooks, inspector, and audit summaries",
+            "lane redaction",
+            "exact-location hiding",
+            "rate hiding",
+            "restricted customer handling",
+            "export redaction",
+            "permission boundaries",
+            "customer name",
+            "facility name",
+            "visible rate",
+            "private notes",
+            "contact details",
+            "commodity details",
+            "restricted lane details",
+            "GET /api/loadboard/loads/export",
+            "GET /api/loadboard/stloads/carrier-responses",
+            "POST /api/loadboard/stloads/webhooks/status",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing lane confidentiality route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing lane confidentiality doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_provider_outage_mode_covers_degraded_ui_disabled_actions_safe_retries_recovery_observability_and_no_blank_screen(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-provider-outage-mode.md");
+
+        for required in [
+            "STLoads is down, delayed, partially unavailable, rate-limited, or returning inconsistent webhook data",
+            "degraded-state messaging",
+            "Disable unsafe actions while preserving read-only visibility, local audit evidence, and safe retry guidance",
+            "outage detection",
+            "degraded UI",
+            "disabled actions",
+            "safe retries",
+            "recovery behavior",
+            "observability",
+            "no blank screen",
+            "GET /api/loadboard/stloads/health",
+            "GET /api/loadboard/stloads/events",
+            "GET /api/loadboard/stloads/errors",
+            "POST /api/loadboard/stloads/errors/:id/retry",
+            "loadboard_provider_outage_mode_applied",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing provider outage route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing provider outage doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_emergency_stop_covers_company_system_scope_automation_suppression_manual_safe_actions_and_observability(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-emergency-stop.md");
+
+        for required in [
+            "company-scoped and system-scoped controls",
+            "pause all board posting",
+            "retry automation",
+            "refresh automation",
+            "webhook-driven mutation",
+            "bulk posting",
+            "automation is paused",
+            "partial pause",
+            "automation suppression",
+            "manual safe actions",
+            "observability",
+            "audit events",
+            "GET /api/loadboard/stloads/health",
+            "GET /api/loadboard/stloads/emergency-stop/audit",
+            "loadboards_emergency_stop_enabled",
+            "loadboards_emergency_stop_audit",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing emergency stop scoped route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing emergency stop doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_manager_approval_for_risky_posts_tracks_request_decision_expiration_permissions_and_audit(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-manager-approval-actions.md");
+
+        for required in [
+            "Require manager approval for high-value, restricted, sensitive, compliance-blocked, customer-risk, margin-risk, or exception loads",
+            "requested by",
+            "approved by",
+            "rejected by",
+            "reason",
+            "expiration",
+            "source load",
+            "posting outcome",
+            "approval request",
+            "permission denial",
+            "posting after approval",
+            "loadboard_manager_approval_requested",
+            "loadboard_manager_approval_approved",
+            "loadboard_manager_approval_rejected",
+            "loadboard_manager_approval_expired",
+            "GET /api/loadboard/loads",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/queue?load_id={load_id}",
+            "POST /api/loadboard/loads/bulk",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing manager approval risky-post route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing manager approval risky-post doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_webhook_security_and_idempotency_cover_source_company_dedupe_retry_redaction_and_audit(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-webhook-security.md");
+
+        for required in [
+            "Verify webhook source, signature or trusted credential, provider event identity, company mapping, replay protection, and idempotency before applying changes",
+            "Deduplicate inbound events and preserve ignored, rejected, failed, and applied event evidence",
+            "valid webhook",
+            "invalid source",
+            "replay",
+            "duplicate event",
+            "bad company mapping",
+            "retry handling",
+            "redaction",
+            "audit logging",
+            "POST /api/loadboard/stloads/webhooks/status",
+            "GET /api/loadboard/stloads/events",
+            "POST /api/loadboard/stloads/errors/:id/retry",
+            "stloads_webhook_validated",
+            "stloads_webhook_duplicate_ignored",
+            "stloads_webhook_rejected",
+            "stloads_webhook_failed",
+            "stloads_webhook_applied",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing webhook security and idempotency route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing webhook security and idempotency doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_operator_language_cleanup_covers_all_visible_surfaces_and_restricted_diagnostics(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-operator-language-review.md");
+
+        for required in [
+            "Replace raw provider statuses, enum labels, route names, /api text, SQL-like labels, and computer-speak with plain-English operator language",
+            "Keep technical details available only behind permissioned diagnostics or audit views",
+            "cards",
+            "tabs",
+            "tables",
+            "inspector",
+            "empty states",
+            "errors",
+            "exports",
+            "action bars",
+            "visible copy",
+            "permissioned diagnostics",
+            "audit views",
+            "/load-boards",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing operator language cleanup route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing operator language cleanup doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_bulk_posting_review_covers_review_step_counts_partial_success_permissions_and_audit(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-bulk-posting-review.md");
+
+        for required in [
+            "review step before bulk post, retry, withdraw, close, refresh, owner assignment, and export actions",
+            "affected",
+            "skipped",
+            "blocked",
+            "duplicate",
+            "stale",
+            "unsafe",
+            "permission-denied",
+            "provider-degraded",
+            "bulk preview",
+            "partial success",
+            "blocked rows",
+            "duplicate rows",
+            "provider outage",
+            "idempotency",
+            "permissions",
+            "audit logging",
+            "POST /api/loadboard/loads/bulk",
+            "GET /api/loadboard/loads/export",
+            "POST /api/loadboard/stloads/errors/:id/retry",
+            "loadboard_bulk_posting_reviewed",
+            "loadboard_bulk_posting_partial_success",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing bulk posting review route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing bulk posting review doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_posting_audit_evidence_covers_immutable_searchable_linked_redacted_records() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-posting-audit-evidence.md");
+
+        for required in [
+            "Preserve immutable evidence of what was posted, when, by whom, to which provider, with what redacted payload summary, result, response, and correlation ID",
+            "searchable and linked to load, carrier response, tasks, disputes, and exports where permitted",
+            "evidence creation",
+            "redaction",
+            "search",
+            "linking",
+            "permission denial",
+            "retention",
+            "audit immutability",
+            "search_audit_log",
+            "GET /api/loadboard/stloads/handoffs/:id",
+            "GET /api/loadboard/stloads/events",
+            "GET /api/loadboard/loads/export",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "loadboard_posting_audit_evidence_recorded",
+            "loadboard_posting_audit_evidence_redacted",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing posting audit evidence route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing posting audit evidence doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_dispute_evidence_snapshots_cover_dispute_types_retention_export_permission_and_linkage(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-dispute-evidence-snapshots.md");
+
+        for required in [
+            "Preserve board state snapshots for rate disputes, booking disputes, customer disputes, carrier disputes, provider disputes, and post-withdrawal questions",
+            "posting state",
+            "response state",
+            "timestamps",
+            "redacted payload summary",
+            "operator action",
+            "provider response",
+            "linked documents",
+            "snapshot creation",
+            "retention",
+            "redaction",
+            "export",
+            "permission denial",
+            "dispute linkage",
+            "GET /api/loadboard/stloads/handoffs/:id",
+            "GET /api/loadboard/loads/export",
+            "POST /api/dashboard/actions/create-task",
+            "loadboard_dispute_snapshot_recorded",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing dispute evidence snapshot route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing dispute evidence snapshot doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_analytics_cover_operating_metrics_filters_redaction_tenant_empty_and_export_behavior(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-analytics.md");
+
+        for required in [
+            "Track post-to-book time, failure rate, retry success, withdraw rate, stale postings, carrier engagement, lane performance, customer profile performance, and provider reliability",
+            "Support filters by customer, carrier, lane, equipment, owner, provider state, date range, failure reason, and posting profile where permitted",
+            "analytics calculation",
+            "filters",
+            "aggregation redaction",
+            "tenant isolation",
+            "empty analytics",
+            "export behavior",
+            "GET /api/loadboard/loads/analytics",
+            "GET /api/loadboard/loads/analytics/export",
+            "GET /api/loadboard/stloads/carrier-responses",
+            "loadboard_analytics_read",
+            "loadboard_analytics_exported",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards analytics route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards analytics doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_route_failure_matrix_covers_route_families_failure_states_retry_and_no_blank_screen(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-route-failure-matrix.md");
+
+        for required in [
+            "Cover list, detail, create, retry, withdraw, close, refresh, bulk, webhook, carrier response, approval, export, settings, diagnostics, and analytics routes",
+            "empty",
+            "loading",
+            "degraded",
+            "unauthorized",
+            "forbidden",
+            "validation failure",
+            "conflict",
+            "rate-limited",
+            "server failure",
+            "unavailable",
+            "provider failure",
+            "route-level failure rendering",
+            "retry behavior",
+            "disabled unsafe actions",
+            "permission denial",
+            "no blank screen",
+            "/load-boards",
+            "GET /api/loadboard/loads",
+            "POST /api/loadboard/loads/bulk",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards route failure matrix route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards route failure matrix doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_visual_contract_covers_production_saber_controls_states_and_no_raw_api_text() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-visual-contract.md");
+
+        for required in [
+            "Make Load Boards tabs, buttons, cards, tables, filters, inspector, empty states, and action bars match the production Saber visual contract",
+            "clearer outlines",
+            "professional tab styling",
+            "command-style buttons instead of HTML-looking links",
+            "stable table widths",
+            "no overlapping text",
+            "desktop",
+            "tablet",
+            "keyboard focus",
+            "hover",
+            "disabled",
+            "loading",
+            "selected",
+            "error",
+            "no raw API text states",
+            "/load-boards",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards visual contract route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards visual contract doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_post_deploy_smoke_covers_routes_evidence_staleness_and_release_blockers() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-post-deploy-smoke-test.md");
+
+        for required in [
+            "deployed-app smoke coverage for loading Load Boards, filtering views, selecting rows, inspector hydration, posting readiness, create, retry, withdraw, webhook display, exports, bulk review, degraded state, and no blank screen",
+            "smoke evidence",
+            "route coverage",
+            "environment",
+            "image tag",
+            "tested user",
+            "unresolved blocker notes",
+            "smoke script pass",
+            "failure",
+            "missing evidence",
+            "stale evidence",
+            "route coverage mismatch",
+            "release blocker reporting",
+            "scripts/loadboards-post-deploy-smoke.ps1",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards post-deploy smoke route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards post-deploy smoke doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_posting_expiration_rules_cover_calculation_visibility_override_notifications_and_audit(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-posting-expiration-rules.md");
+
+        for required in [
+            "Support auto-expiration by customer, lane, pickup time, delivery time, equipment type, provider age, posting profile, and manager override",
+            "expiration timing and reason in the row, inspector, detail view, exports, and audit timeline",
+            "expiration calculation",
+            "timezone handling",
+            "customer profile rules",
+            "manual override",
+            "expired-state transition",
+            "notifications",
+            "audit events",
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/stloads/handoffs/:id",
+            "GET /api/loadboard/loads/export",
+            "loadboard_posting_expiration_calculated",
+            "loadboard_posting_expired",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards posting expiration route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards posting expiration doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_repost_workflow_covers_safe_states_changed_data_review_duplicate_idempotency_permissions_and_audit(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-repost-workflow.md");
+
+        for required in [
+            "Support safe repost after withdrawn, expired, failed, closed, or booked-canceled states when the source load and posting profile still allow it",
+            "Require review of changed lane, rate, carrier, customer, appointment, document, and visibility data before reposting",
+            "allowed repost",
+            "blocked repost",
+            "changed-data review",
+            "duplicate prevention",
+            "idempotency",
+            "permissions",
+            "audit events",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "GET /api/loadboard/loads",
+            "loadboard_repost_reviewed",
+            "loadboard_repost_blocked",
+            "loadboard_repost_requested",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards repost workflow route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards repost workflow doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_carrier_response_dedupe_covers_webhook_manual_retry_stale_idempotency_and_audit()
+    {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-carrier-response-dedupe.md");
+
+        for required in [
+            "Prevent duplicate carrier responses from repeated webhook events, provider retries, browser retries, and manual refresh",
+            "Preserve duplicate evidence without creating duplicate assignments, duplicate tasks, duplicate notifications, or duplicate audit outcomes",
+            "duplicate webhook response",
+            "duplicate manual response",
+            "retry dedupe",
+            "stale response dedupe",
+            "idempotency keys",
+            "audit evidence",
+            "GET /api/loadboard/stloads/carrier-responses",
+            "POST /api/loadboard/stloads/webhooks/status",
+            "POST /api/loadboard/stloads/errors/:id/retry",
+            "loadboard_carrier_response_deduped",
+            "loadboard_carrier_response_duplicate_preserved",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards carrier response dedupe route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards carrier response dedupe doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_rate_visibility_rules_cover_display_modes_surfaces_redaction_permissions_and_tenant_isolation(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-rate-visibility-rules.md");
+
+        for required in [
+            "Define when rates are shown, hidden, rounded, capped, manager-only, customer-profile controlled, carrier-profile controlled, or omitted from public postings",
+            "Apply rate visibility consistently to posting preview, provider payload, carrier responses, rows, inspector, exports, analytics, and audit summaries",
+            "rate display",
+            "rate hiding",
+            "manager-only rates",
+            "rounded rates",
+            "export redaction",
+            "provider payload redaction",
+            "permissions",
+            "tenant isolation",
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/loads/export",
+            "GET /api/loadboard/loads/analytics",
+            "loadboard_rate_visibility_applied",
+            "loadboard_rate_visibility_redacted",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards rate visibility rules route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards rate visibility rules doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_contact_masking_covers_public_posting_exports_payloads_diagnostics_disputes_permissions_and_audit(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-contact-masking.md");
+
+        for required in [
+            "Protect dispatcher, customer, facility, carrier, driver, and private contact details on public postings and exports unless explicitly permitted",
+            "Apply masking to previews, provider payloads, carrier responses, webhook records, inspector, diagnostics, and dispute evidence",
+            "contact masking",
+            "allowed contact display",
+            "export redaction",
+            "provider payload redaction",
+            "permission denial",
+            "audit events",
+            "GET /api/loadboard/loads",
+            "GET /api/loadboard/loads/export",
+            "GET /api/loadboard/stloads/handoffs/:id/diagnostics/export",
+            "loadboard_contact_masking_applied",
+            "loadboard_contact_masking_redacted",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards contact masking route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards contact masking doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_posting_preview_covers_external_visibility_redaction_profiles_approval_stale_refresh_permissions_and_no_raw_payload(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-posting-preview.md");
+
+        for required in [
+            "Show exactly what will be visible externally before publish, including lane, equipment, timing, rate visibility, contact visibility, notes, documents, and expiration",
+            "Highlight hidden fields, restricted fields, customer-profile rules, and manager-approval blockers before submission",
+            "preview rendering",
+            "redaction",
+            "profile enforcement",
+            "approval blockers",
+            "stale preview refresh",
+            "permissions",
+            "no raw provider payload leakage",
+            "GET /api/loadboard/loads",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/loads/bulk",
+            "loadboard_posting_preview_rendered",
+            "loadboard_posting_preview_refreshed",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards posting preview route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards posting preview doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_provider_reconciliation_covers_state_drift_safe_actions_permissions_observability_and_audit(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-provider-reconciliation.md");
+
+        for required in [
+            "Compare local posting state against STLoads state and flag mismatches, missing provider records, stale local records, missing webhook events, and provider-side changes",
+            "safe reconciliation actions such as refresh, mark stale, request review, withdraw local, close local, or manager correction where permitted",
+            "matching state",
+            "mismatched state",
+            "missing provider record",
+            "missing local record",
+            "safe correction",
+            "permissions",
+            "observability",
+            "audit events",
+            "GET /api/loadboard/stloads/handoffs",
+            "GET /api/loadboard/stloads/events",
+            "POST /api/dashboard/actions/create-task",
+            "loadboard_provider_reconciliation_checked",
+            "loadboard_provider_reconciliation_action_requested",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards provider reconciliation route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards provider reconciliation doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_aged_posting_cleanup_covers_stale_detection_safe_bulk_review_permissions_notifications_and_audit(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-aged-posting-cleanup.md");
+
+        for required in [
+            "Identify stale posted, queued, failed, refreshed, and webhook-pending records that need withdraw, refresh, close, retry, or manager review",
+            "Support filtered cleanup queues and safe bulk review without automatically mutating risky records",
+            "stale detection",
+            "cleanup suggestions",
+            "bulk review",
+            "blocked cleanup",
+            "permissions",
+            "notifications",
+            "audit events",
+            "GET /api/loadboard/loads",
+            "POST /api/loadboard/loads/bulk",
+            "POST /api/dashboard/actions/create-task",
+            "loadboard_aged_posting_cleanup_suggested",
+            "loadboard_aged_posting_cleanup_blocked",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards aged posting cleanup route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards aged posting cleanup doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_booked_to_load_handoff_covers_assignment_context_documents_tracking_tasks_idempotency_and_audit(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-booked-to-load-handoff.md");
+
+        for required in [
+            "When a board response is booked, update load assignment, carrier context, rate context, documents, tracking readiness, tasks, and audit safely and idempotently",
+            "Prevent double assignment, stale booking, restricted carrier assignment, or unsafe overwrite of existing dispatch work",
+            "booked handoff",
+            "duplicate booking",
+            "canceled booking",
+            "stale load",
+            "existing carrier conflict",
+            "permissions",
+            "notifications",
+            "audit events",
+            "GET /api/loadboard/stloads/carrier-responses",
+            "POST /api/loadboard/stloads/carrier-responses/:id/accept",
+            "POST /api/dashboard/actions/create-task",
+            "loadboard_booked_to_load_handoff_requested",
+            "loadboard_booked_to_load_handoff_blocked",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards booked-to-load handoff route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards booked-to-load handoff doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_manual_correction_workflow_covers_reason_evidence_allowed_fields_audit_immutability_and_observability(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-manual-correction-workflow.md");
+
+        for required in [
+            "Allow managers to correct local/provider mismatches with reason, evidence, linked source record, and immutable audit history",
+            "Limit corrections to approved fields and prevent changes that would hide real provider failures or alter financial evidence unsafely",
+            "allowed correction",
+            "denied correction",
+            "required reason",
+            "evidence linking",
+            "permission denial",
+            "audit immutability",
+            "observability",
+            "GET /api/loadboard/stloads/handoffs/:id",
+            "POST /api/dashboard/actions/create-task",
+            "loadboard_manual_correction_requested",
+            "loadboard_manual_correction_denied",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards manual correction workflow route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards manual correction workflow doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_notification_routing_covers_recipients_events_preferences_redaction_retry_failure_and_audit(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-notification-routing.md");
+
+        for required in [
+            "Notify owner, dispatcher, manager, tracking, billing, document owner, customer team, or support on booking, failure, stale post, withdrawal, dispute, provider outage, and approval events where configured",
+            "Respect notification preferences, customer profile rules, quiet hours where configured, and redaction contracts",
+            "notification routing",
+            "preference suppression",
+            "escalation",
+            "redaction",
+            "retry handling",
+            "failed delivery",
+            "audit events",
+            "GET /api/loadboard/loads/notifications",
+            "GET /api/loadboard/loads/notifications/preferences",
+            "POST /api/loadboard/loads/:id/notifications",
+            "loadboard_notification_routed",
+            "loadboard_notification_delivery_failed",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards notification routing route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards notification routing doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_board_specific_permissions_cover_actions_surfaces_denials_cross_company_redaction_and_audit(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-board-specific-permissions.md");
+
+        for required in [
+            "Separate permissions for view, post, retry, refresh, withdraw, close, approve, see rates, see diagnostics, export, correct mismatches, manage profiles, and use emergency stop",
+            "Enforce permissions consistently across UI controls, routes, bulk actions, exports, diagnostics, webhooks, and analytics",
+            "each permission",
+            "hidden actions",
+            "denied routes",
+            "cross-company isolation",
+            "export redaction",
+            "audit events",
+            "GET /api/loadboard/loads",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "POST /api/loadboard/stloads/requeue?load_id={load_id}",
+            "GET /api/loadboard/loads/export",
+            "GET /api/loadboard/stloads/handoffs/:id/diagnostics/export",
+            "loadboard_permission_checked",
+            "loadboard_permission_denied",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards board-specific permissions route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards board-specific permissions doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_support_diagnostics_panel_covers_permissioned_ids_history_redaction_outage_and_audit(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-support-diagnostics-panel.md");
+
+        for required in [
+            "permissioned diagnostics panel with provider IDs, correlation IDs, webhook history, retry history, last sync, last provider error, idempotency keys, and reconciliation status",
+            "Keep diagnostics hidden from normal operators and redact payloads, contacts, rates, and restricted customer data",
+            "diagnostics visibility",
+            "redaction",
+            "route access",
+            "missing diagnostics",
+            "provider outage diagnostics",
+            "audit access logging",
+            "GET /api/loadboard/stloads/handoffs/:id",
+            "GET /api/loadboard/stloads/handoffs/:id/diagnostics/export",
+            "GET /api/loadboard/stloads/events",
+            "GET /api/loadboard/stloads/errors",
+            "loadboard_support_diagnostics_viewed",
+            "loadboard_support_diagnostics_redacted",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards support diagnostics panel route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards support diagnostics panel doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_export_controls_cover_formats_filters_redaction_permissions_empty_and_audit() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-export-controls.md");
+
+        for required in [
+            "Support CSV, Excel, and PDF exports with applied filters, generated timestamp, export actor, company, visible columns, redaction, and route/audit references",
+            "Prevent restricted rates, contacts, customer details, provider payloads, and cross-company records from exporting",
+            "CSV export",
+            "Excel export",
+            "PDF export",
+            "filter summaries",
+            "redaction",
+            "permissions",
+            "empty exports",
+            "export audit",
+            "GET /api/loadboard/loads/export",
+            "GET /api/loadboard/stloads/handoffs/:id/diagnostics/export",
+            "loadboard_export_requested",
+            "loadboard_export_redacted",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards export controls route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards export controls doc {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_boards_accessibility_pass_covers_keyboard_focus_labels_contrast_motion_modals_tables_and_actions(
+    ) {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/loadboards-accessibility-pass.md");
+
+        for required in [
+            "Verify keyboard navigation, focus states, screen-reader labels, contrast, reduced motion, form errors, modal behavior, table semantics, and action confirmation flows",
+            "Cover posting preview, bulk review, carrier response actions, diagnostics, exports, emergency stop, manager approval, and inspector navigation",
+            "keyboard-only workflow",
+            "focus order",
+            "focus traps",
+            "labels",
+            "disabled states",
+            "confirmation dialogs",
+            "no inaccessible actions",
+            "/load-boards",
+            "GET /api/loadboard/loads",
+            "POST /api/loadboard/loads/bulk",
+            "GET /api/loadboard/loads/export",
+            "loadboard_accessibility_checked",
+            "This adds no backend route",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Load Boards accessibility pass route doc {required}"
+            );
+            assert!(
+                docs.contains(required),
+                "missing Load Boards accessibility pass doc {required}"
             );
         }
     }

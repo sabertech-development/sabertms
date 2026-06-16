@@ -6,6 +6,8 @@ Load Boards customer posting profile enforcement applies customer profile rules 
 
 This adds no backend route. It documents enforcement for existing and planned Load Boards posting paths.
 
+This enforcement contract covers customer-specific rules for what may be posted, required approval, allowed lanes, blocked carriers, visibility restrictions, rate display, and expiration behavior. It must enforce in create, retry, refresh, bulk posting, exports, and inspector views without creating STLoads side effects when a profile blocks posting.
+
 ## Enforced Routes
 
 - `POST /api/loadboard/stloads/push?load_id={load_id}`
@@ -13,10 +15,19 @@ This adds no backend route. It documents enforcement for existing and planned Lo
 - `POST /api/loadboard/stloads/requeue?load_id={load_id}`
 - `POST /api/loadboard/loads/bulk`
 - `POST /api/loadboard/loads/templates/:template_id/create-load`
+- `GET /api/loadboard/loads`
+- `GET /api/loadboard/loads/export`
 
 ## Required Gates
 
 - profile lookup
+- profile matching
+- default fallback
+- blocked posting
+- bulk enforcement
+- permissions
+- tenant isolation
+- same-company profile scope
 - restricted field masking
 - approval status check
 - no-public-board block

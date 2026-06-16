@@ -188,6 +188,13 @@ struct LoadBoardBulkQueueReview {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+struct LoadBoardPostingReadinessBlocker {
+    category: &'static str,
+    message: &'static str,
+    next_action: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct LoadBoardBulkWithdrawReview {
     selected: usize,
     withdrawable: Vec<LoadBoardLoad>,
@@ -271,6 +278,74 @@ enum LoadBoardOperatorAction {
 struct LoadBoardOptimisticSnapshot {
     load_id: String,
     previous: LoadBoardLoad,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadBoardPostingLifecycleEvidence {
+    route: String,
+    audit_event: &'static str,
+    idempotency_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadBoardDuplicatePostingCandidate {
+    load_id: String,
+    lane: String,
+    customer_rule: String,
+    provider_state: String,
+    visibility_profile: String,
+    approved_repost: bool,
+    idempotency_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadBoardDuplicatePostingDecision {
+    allowed: bool,
+    reason: &'static str,
+    audit_event: &'static str,
+    idempotency_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadBoardBulkDuplicatePostingReview {
+    checked: usize,
+    allowed: usize,
+    blocked: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadBoardCarrierResponseWorkflowRecord {
+    response_id: String,
+    load_id: String,
+    carrier_id: String,
+    contact_id: String,
+    rate_id: String,
+    lane_id: String,
+    document_ids: Vec<String>,
+    task_ids: Vec<String>,
+    audit_event_ids: Vec<String>,
+    state: String,
+    row_version: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoadBoardCarrierResponseAction {
+    View,
+    Accept,
+    Reject,
+    Counter,
+    AskQuestion,
+    Expire,
+    AssignOwner,
+    ConvertToLoadWork,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadBoardCarrierResponseDecision {
+    route: &'static str,
+    audit_event: &'static str,
+    notification_event: Option<&'static str>,
+    disabled_reason: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3764,17 +3839,418 @@ fn load_board_safe_optimistic_state(
     action: LoadBoardOperatorAction,
 ) -> Option<&'static str> {
     let state = normalized_board_state(load.stloads_state.as_deref(), &load.status);
+    load_board_posting_lifecycle_next_state(
+        load_board_posting_lifecycle_state_for_operator(state),
+        load_board_posting_lifecycle_action_for_operator(action),
+    )
+}
+
+fn load_board_posting_lifecycle_state_for_operator(state: &str) -> &str {
+    match state {
+        "ready" | "not_posted" => "draft",
+        other => other,
+    }
+}
+
+fn load_board_posting_lifecycle_action_for_operator(
+    action: LoadBoardOperatorAction,
+) -> &'static str {
     match action {
-        LoadBoardOperatorAction::Push if matches!(state, "ready" | "not_posted") => Some("queued"),
-        LoadBoardOperatorAction::Withdraw if matches!(state, "queued" | "posted") => {
-            Some("withdrawn")
-        }
-        LoadBoardOperatorAction::Close if matches!(state, "posted" | "booked") => Some("closed"),
-        LoadBoardOperatorAction::Requeue if matches!(state, "failed" | "withdrawn") => {
-            Some("queued")
-        }
+        LoadBoardOperatorAction::Push => "queue",
+        LoadBoardOperatorAction::Withdraw => "withdraw",
+        LoadBoardOperatorAction::Close => "close",
+        LoadBoardOperatorAction::Requeue => "retry",
+    }
+}
+
+fn load_board_posting_lifecycle_states() -> Vec<&'static str> {
+    vec![
+        "draft",
+        "queued",
+        "posted",
+        "refreshed",
+        "booked",
+        "failed",
+        "withdrawn",
+        "expired",
+        "closed",
+        "canceled",
+    ]
+}
+
+fn load_board_posting_lifecycle_next_state(from: &str, action: &str) -> Option<&'static str> {
+    match (from, action) {
+        ("draft", "queue") => Some("queued"),
+        ("queued", "provider_posted") => Some("posted"),
+        ("posted", "refresh") => Some("refreshed"),
+        ("refreshed", "provider_posted") => Some("posted"),
+        ("posted", "provider_booked") => Some("booked"),
+        ("queued", "provider_failed") => Some("failed"),
+        ("queued", "withdraw") | ("posted", "withdraw") => Some("withdrawn"),
+        ("queued", "expire") => Some("expired"),
+        ("posted", "close") | ("booked", "close") => Some("closed"),
+        ("queued", "cancel") => Some("canceled"),
+        ("failed" | "withdrawn" | "expired" | "canceled", "retry") => Some("queued"),
         _ => None,
     }
+}
+
+fn load_board_posting_lifecycle_denial_reason(
+    from: &str,
+    action: &str,
+    permissions: &[String],
+    stale_state: bool,
+    provider_failure: bool,
+) -> &'static str {
+    if let Some(operator_action) = load_board_posting_lifecycle_operator_action(action) {
+        if !load_board_has_action_permission(operator_action, permissions) {
+            return "Not permitted";
+        }
+    } else if !load_board_has_stloads_permission(permissions) {
+        return "Not permitted";
+    }
+    if stale_state {
+        return "Stale state";
+    }
+    if provider_failure {
+        return "Provider failure";
+    }
+    if load_board_posting_lifecycle_next_state(from, action).is_none() {
+        return "Invalid transition";
+    }
+    "Ready"
+}
+
+fn load_board_posting_lifecycle_operator_action(action: &str) -> Option<LoadBoardOperatorAction> {
+    match action {
+        "queue" => Some(LoadBoardOperatorAction::Push),
+        "withdraw" => Some(LoadBoardOperatorAction::Withdraw),
+        "close" => Some(LoadBoardOperatorAction::Close),
+        "retry" => Some(LoadBoardOperatorAction::Requeue),
+        _ => None,
+    }
+}
+
+fn load_board_posting_lifecycle_mutation_evidence(
+    action: &str,
+    load_id: &str,
+) -> LoadBoardPostingLifecycleEvidence {
+    let route = match load_board_posting_lifecycle_operator_action(action) {
+        Some(operator_action) => operator_action.route(load_id),
+        None if action == "refresh" => {
+            format!("/api/loadboard/loads?selected_id={load_id}&limit=1")
+        }
+        None => "/api/loadboard/stloads/webhooks/status".to_string(),
+    };
+    LoadBoardPostingLifecycleEvidence {
+        route,
+        audit_event: load_board_posting_lifecycle_audit_event(action),
+        idempotency_key: format!("loadboard-lifecycle-{action}-{load_id}"),
+    }
+}
+
+fn load_board_posting_lifecycle_audit_event(action: &str) -> &'static str {
+    match action {
+        "queue" => "loadboard_posting_lifecycle_queued",
+        "provider_posted" => "loadboard_posting_lifecycle_posted",
+        "refresh" => "loadboard_posting_lifecycle_refreshed",
+        "provider_booked" => "loadboard_posting_lifecycle_booked",
+        "provider_failed" => "loadboard_posting_lifecycle_failed",
+        "withdraw" => "loadboard_posting_lifecycle_withdrawn",
+        "expire" => "loadboard_posting_lifecycle_expired",
+        "close" => "loadboard_posting_lifecycle_closed",
+        "cancel" => "loadboard_posting_lifecycle_canceled",
+        "retry" => "loadboard_posting_lifecycle_retried",
+        _ => "loadboard_posting_lifecycle_mutated",
+    }
+}
+
+fn load_board_posting_lifecycle_audit_fields() -> Vec<&'static str> {
+    vec![
+        "actor",
+        "company",
+        "source load",
+        "provider record",
+        "reason",
+        "timestamp",
+        "idempotency key",
+        "audit event",
+    ]
+}
+
+fn load_board_duplicate_posting_key(candidate: &LoadBoardDuplicatePostingCandidate) -> String {
+    [
+        load_board_duplicate_posting_token(&candidate.load_id),
+        load_board_duplicate_posting_token(&candidate.lane),
+        load_board_duplicate_posting_token(&candidate.customer_rule),
+        load_board_duplicate_posting_provider_bucket(&candidate.provider_state).to_string(),
+        load_board_duplicate_posting_token(&candidate.visibility_profile),
+    ]
+    .join("|")
+}
+
+fn load_board_duplicate_posting_decision(
+    candidate: &LoadBoardDuplicatePostingCandidate,
+    existing: &[LoadBoardDuplicatePostingCandidate],
+) -> LoadBoardDuplicatePostingDecision {
+    let duplicate_key = load_board_duplicate_posting_key(candidate);
+    let duplicate_active_post = existing
+        .iter()
+        .any(|existing| load_board_duplicate_posting_key(existing) == duplicate_key);
+
+    if duplicate_active_post && !candidate.approved_repost {
+        return LoadBoardDuplicatePostingDecision {
+            allowed: false,
+            reason: "Duplicate active posting",
+            audit_event: "loadboard_duplicate_posting_blocked",
+            idempotency_key: candidate.idempotency_key.clone(),
+        };
+    }
+
+    LoadBoardDuplicatePostingDecision {
+        allowed: true,
+        reason: if duplicate_active_post {
+            "Approved repost"
+        } else {
+            "Ready"
+        },
+        audit_event: if duplicate_active_post {
+            "loadboard_duplicate_posting_allowed_repost"
+        } else {
+            "loadboard_duplicate_posting_checked"
+        },
+        idempotency_key: candidate.idempotency_key.clone(),
+    }
+}
+
+fn load_board_bulk_duplicate_posting_review(
+    candidates: &[LoadBoardDuplicatePostingCandidate],
+) -> LoadBoardBulkDuplicatePostingReview {
+    let mut existing = Vec::new();
+    let mut allowed = 0usize;
+    let mut blocked = 0usize;
+
+    for candidate in candidates {
+        let decision = load_board_duplicate_posting_decision(candidate, &existing);
+        if decision.allowed {
+            allowed += 1;
+            existing.push(candidate.clone());
+        } else {
+            blocked += 1;
+        }
+    }
+
+    LoadBoardBulkDuplicatePostingReview {
+        checked: candidates.len(),
+        allowed,
+        blocked,
+    }
+}
+
+fn load_board_duplicate_posting_checkpoints() -> Vec<&'static str> {
+    vec!["create", "retry", "refresh", "bulk posting"]
+}
+
+fn load_board_duplicate_posting_audit_events() -> Vec<&'static str> {
+    vec![
+        "loadboard_duplicate_posting_checked",
+        "loadboard_duplicate_posting_blocked",
+        "loadboard_duplicate_posting_allowed_repost",
+        "loadboard_duplicate_posting_idempotency_replay",
+    ]
+}
+
+fn load_board_duplicate_posting_provider_bucket(provider_state: &str) -> &'static str {
+    if matches!(
+        load_board_posting_lifecycle_state_for_operator(normalized_board_state(
+            Some(provider_state),
+            provider_state,
+        )),
+        "queued" | "posted" | "refreshed" | "booked"
+    ) {
+        "active"
+    } else {
+        "inactive"
+    }
+}
+
+fn load_board_duplicate_posting_token(value: &str) -> String {
+    let mut token = String::new();
+    let mut previous_dash = false;
+    for character in value.trim().chars().flat_map(char::to_lowercase) {
+        if character.is_ascii_alphanumeric() {
+            token.push(character);
+            previous_dash = false;
+        } else if !previous_dash && !token.is_empty() {
+            token.push('-');
+            previous_dash = true;
+        }
+    }
+    token.trim_matches('-').to_string()
+}
+
+fn load_board_carrier_response_actions() -> Vec<&'static str> {
+    vec![
+        "view",
+        "accept",
+        "reject",
+        "counter",
+        "ask question",
+        "expire",
+        "assign owner",
+        "convert to load work",
+    ]
+}
+
+fn load_board_carrier_response_links(
+    response: &LoadBoardCarrierResponseWorkflowRecord,
+) -> Vec<(&'static str, &str)> {
+    let mut links = vec![
+        ("load", response.load_id.as_str()),
+        ("carrier", response.carrier_id.as_str()),
+        ("contact", response.contact_id.as_str()),
+        ("rate", response.rate_id.as_str()),
+        ("lane", response.lane_id.as_str()),
+    ];
+    links.extend(
+        response
+            .document_ids
+            .iter()
+            .map(|id| ("document", id.as_str())),
+    );
+    links.extend(response.task_ids.iter().map(|id| ("task", id.as_str())));
+    links.extend(
+        response
+            .audit_event_ids
+            .iter()
+            .map(|id| ("audit", id.as_str())),
+    );
+    links
+}
+
+fn load_board_carrier_response_decision(
+    response: &LoadBoardCarrierResponseWorkflowRecord,
+    action: LoadBoardCarrierResponseAction,
+    permissions: &[String],
+    expected_row_version: u64,
+) -> LoadBoardCarrierResponseDecision {
+    let disabled_reason = if !load_board_carrier_response_permission(action, permissions) {
+        Some("Not permitted")
+    } else if response.row_version != expected_row_version {
+        Some("Stale response")
+    } else {
+        None
+    };
+    LoadBoardCarrierResponseDecision {
+        route: load_board_carrier_response_route(action),
+        audit_event: load_board_carrier_response_audit_event(action),
+        notification_event: load_board_carrier_response_notification_event(action),
+        disabled_reason,
+    }
+}
+
+fn load_board_carrier_response_route(action: LoadBoardCarrierResponseAction) -> &'static str {
+    match action {
+        LoadBoardCarrierResponseAction::View => "GET /api/loadboard/stloads/carrier-responses/:id",
+        LoadBoardCarrierResponseAction::Accept => {
+            "POST /api/loadboard/stloads/carrier-responses/:id/accept"
+        }
+        LoadBoardCarrierResponseAction::Reject => {
+            "POST /api/loadboard/stloads/carrier-responses/:id/reject"
+        }
+        LoadBoardCarrierResponseAction::Counter => {
+            "POST /api/loadboard/stloads/carrier-responses/:id/counter"
+        }
+        LoadBoardCarrierResponseAction::AskQuestion => {
+            "POST /api/loadboard/stloads/carrier-responses/:id/question"
+        }
+        LoadBoardCarrierResponseAction::Expire => {
+            "POST /api/loadboard/stloads/carrier-responses/:id/expire"
+        }
+        LoadBoardCarrierResponseAction::AssignOwner => {
+            "POST /api/loadboard/stloads/carrier-responses/:id/assign-owner"
+        }
+        LoadBoardCarrierResponseAction::ConvertToLoadWork => {
+            "POST /api/loadboard/stloads/carrier-responses/:id/convert-load-work"
+        }
+    }
+}
+
+fn load_board_carrier_response_permission(
+    action: LoadBoardCarrierResponseAction,
+    permissions: &[String],
+) -> bool {
+    let allowed = match action {
+        LoadBoardCarrierResponseAction::View => &[
+            "loads.read",
+            "loads.stloads",
+            "loads.admin",
+            "search.read",
+            "search.admin",
+        ][..],
+        LoadBoardCarrierResponseAction::ConvertToLoadWork => &[
+            "loads.stloads",
+            "loads.write",
+            "loads.admin",
+            "tasks.create",
+            "tasks.admin",
+            "search.admin",
+        ],
+        _ => &[
+            "loads.stloads",
+            "loads.write",
+            "loads.admin",
+            "search.loads",
+            "search.admin",
+        ],
+    };
+    load_board_has_permission(permissions, allowed)
+}
+
+fn load_board_carrier_response_notification_event(
+    action: LoadBoardCarrierResponseAction,
+) -> Option<&'static str> {
+    match action {
+        LoadBoardCarrierResponseAction::View => None,
+        LoadBoardCarrierResponseAction::ConvertToLoadWork => {
+            Some("loadboard_carrier_response_converted_to_load_work")
+        }
+        _ => Some("loadboard_carrier_response_action_required"),
+    }
+}
+
+fn load_board_carrier_response_notification_events() -> Vec<&'static str> {
+    vec![
+        "loadboard_carrier_response_received",
+        "loadboard_carrier_response_action_required",
+        "loadboard_carrier_response_converted_to_load_work",
+    ]
+}
+
+fn load_board_carrier_response_audit_event(action: LoadBoardCarrierResponseAction) -> &'static str {
+    match action {
+        LoadBoardCarrierResponseAction::View => "loadboard_carrier_response_viewed",
+        LoadBoardCarrierResponseAction::Accept => "loadboard_carrier_response_accepted",
+        LoadBoardCarrierResponseAction::Reject => "loadboard_carrier_response_rejected",
+        LoadBoardCarrierResponseAction::Counter => "loadboard_carrier_response_countered",
+        LoadBoardCarrierResponseAction::AskQuestion => "loadboard_carrier_response_question_asked",
+        LoadBoardCarrierResponseAction::Expire => "loadboard_carrier_response_expired",
+        LoadBoardCarrierResponseAction::AssignOwner => "loadboard_carrier_response_owner_assigned",
+        LoadBoardCarrierResponseAction::ConvertToLoadWork => "loadboard_carrier_response_converted",
+    }
+}
+
+fn load_board_carrier_response_audit_events() -> Vec<&'static str> {
+    vec![
+        "loadboard_carrier_response_viewed",
+        "loadboard_carrier_response_accepted",
+        "loadboard_carrier_response_rejected",
+        "loadboard_carrier_response_countered",
+        "loadboard_carrier_response_question_asked",
+        "loadboard_carrier_response_expired",
+        "loadboard_carrier_response_owner_assigned",
+        "loadboard_carrier_response_converted",
+    ]
 }
 
 fn load_board_action_enabled(
@@ -3849,7 +4325,7 @@ fn load_board_action_disabled_reason_at(
             _ => "Not posted".to_string(),
         },
         LoadBoardOperatorAction::Requeue => match state {
-            "failed" | "withdrawn" => "Ready".to_string(),
+            "failed" | "withdrawn" | "expired" | "canceled" => "Ready".to_string(),
             "queued" => "Already queued".to_string(),
             "posted" | "booked" => "Already posted".to_string(),
             _ => "No failed handoff".to_string(),
@@ -3895,7 +4371,7 @@ fn load_board_action_disabled_reason_for_provider_outage(
                 if issues.is_empty()
                     && matches!(
                         normalized_board_state(load.stloads_state.as_deref(), &load.status),
-                        "not_posted"
+                        "not_posted" | "draft"
                     )
                 {
                     "Queued until STLoads returns".to_string()
@@ -3908,7 +4384,7 @@ fn load_board_action_disabled_reason_for_provider_outage(
             LoadBoardOperatorAction::Requeue => {
                 if matches!(
                     normalized_board_state(load.stloads_state.as_deref(), &load.status),
-                    "failed" | "withdrawn" | "not_posted"
+                    "failed" | "withdrawn" | "expired" | "canceled" | "not_posted" | "draft"
                 ) {
                     "Queued until STLoads returns".to_string()
                 } else {
@@ -4051,16 +4527,16 @@ fn load_board_push_disabled_reason(load: &LoadBoardLoad, permissions: &[String])
     if !load_board_has_action_permission(LoadBoardOperatorAction::Push, permissions) {
         return "Not permitted".to_string();
     }
+    let issues = publish_readiness_issues_for_permissions(load, permissions);
+    if !issues.is_empty() {
+        return issues.join(", ");
+    }
     let public_board_decision = load_board_public_board_action_decision(load);
     if !public_board_decision.allowed {
         return public_board_decision.blocked_reasons.join(", ");
     }
-    let issues = publish_readiness_issues(load);
-    if !issues.is_empty() {
-        return issues.join(", ");
-    }
     match normalized_board_state(load.stloads_state.as_deref(), &load.status) {
-        "ready" | "not_posted" => "Ready".to_string(),
+        "ready" | "not_posted" | "draft" => "Ready".to_string(),
         "queued" => "Already queued".to_string(),
         "posted" | "booked" => "Already posted".to_string(),
         "closed" | "withdrawn" => "Closed".to_string(),
@@ -5926,13 +6402,21 @@ fn normalized_board_state(stloads_state: Option<&str>, load_status: &str) -> &'s
 
     if state.contains("fail") || state.contains("error") || state.contains("reject") {
         "failed"
+    } else if state.contains("cancel") {
+        "canceled"
+    } else if state.contains("expire") {
+        "expired"
+    } else if state.contains("refresh") {
+        "refreshed"
+    } else if state.contains("draft") {
+        "draft"
     } else if state.contains("queue") || state.contains("waiting") {
         "queued"
     } else if state.contains("book") || state.contains("covered") {
         "booked"
     } else if state.contains("withdraw") {
         "withdrawn"
-    } else if state.contains("close") || state.contains("deliver") || state.contains("cancel") {
+    } else if state.contains("close") || state.contains("deliver") {
         "closed"
     } else if state.contains("post") || state.contains("publish") || state.contains("sync") {
         "posted"
@@ -6510,35 +6994,279 @@ fn sync_error_resolution_state(load: &LoadBoardLoad) -> &'static str {
 }
 
 fn publish_readiness_issues(load: &LoadBoardLoad) -> Vec<&'static str> {
-    let mut issues = Vec::new();
+    publish_readiness_issues_for_permissions(load, &[])
+}
+
+fn publish_readiness_issues_for_permissions(
+    load: &LoadBoardLoad,
+    permissions: &[String],
+) -> Vec<&'static str> {
+    load_board_posting_readiness_blockers(load, permissions)
+        .into_iter()
+        .map(|blocker| blocker.message)
+        .collect()
+}
+
+fn load_board_posting_readiness_blockers(
+    load: &LoadBoardLoad,
+    permissions: &[String],
+) -> Vec<LoadBoardPostingReadinessBlocker> {
+    let mut blockers = Vec::new();
+    let customer_text = load
+        .customer
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let carrier_text = load
+        .carrier
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let equipment_text = load
+        .equipment_requirements
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let lane_text = format!(
+        "{} {}",
+        load.origin.as_deref().unwrap_or_default(),
+        load.destination.as_deref().unwrap_or_default()
+    )
+    .to_ascii_lowercase();
+    let document_text = load
+        .documents
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let visibility_text = format!(
+        "{} {} {}",
+        load.tracking.as_deref().unwrap_or_default(),
+        load.stloads_state.as_deref().unwrap_or_default(),
+        load.status
+    )
+    .to_ascii_lowercase();
+    let all_text = format!(
+        "{customer_text} {carrier_text} {equipment_text} {lane_text} {document_text} {visibility_text}"
+    );
+
+    if load_board_text_contains_any(
+        &carrier_text,
+        &[
+            "do not use",
+            "blocked",
+            "safety",
+            "insurance expired",
+            "authority inactive",
+            "identity mismatch",
+            "fraud",
+            "compliance review",
+        ],
+    ) {
+        blockers.push(LoadBoardPostingReadinessBlocker {
+            category: "carrier",
+            message: "Carrier needs safety review",
+            next_action: "Resolve carrier safety review",
+        });
+    }
 
     if load.customer.as_deref().is_none_or_blank() {
-        issues.push("Add customer");
+        blockers.push(LoadBoardPostingReadinessBlocker {
+            category: "customer",
+            message: "Add customer",
+            next_action: "Add the customer before posting",
+        });
+    } else if load_board_text_contains_any(
+        &customer_text,
+        &[
+            "customer rule",
+            "customer hold",
+            "no public",
+            "approval required",
+        ],
+    ) {
+        blockers.push(LoadBoardPostingReadinessBlocker {
+            category: "customer",
+            message: "Customer must allow public board posting",
+            next_action: "Review customer posting rules",
+        });
     }
-    if load.origin.as_deref().is_none_or_blank() || load.destination.as_deref().is_none_or_blank() {
-        issues.push("Complete lane");
-    }
-    if load.rate.as_deref().is_none_or_blank() {
-        issues.push("Needs rate");
-    }
+
     if load.equipment_requirements.as_deref().is_none_or_blank() {
-        issues.push("Missing equipment");
+        blockers.push(LoadBoardPostingReadinessBlocker {
+            category: "equipment",
+            message: "Missing equipment",
+            next_action: "Complete equipment requirements",
+        });
+    } else if load_board_text_contains_any(
+        &equipment_text,
+        &["incomplete", "missing", "unknown", "review"],
+    ) {
+        blockers.push(LoadBoardPostingReadinessBlocker {
+            category: "equipment",
+            message: "Equipment requirements are incomplete",
+            next_action: "Complete equipment requirements",
+        });
     }
+
+    if load.origin.as_deref().is_none_or_blank() || load.destination.as_deref().is_none_or_blank() {
+        blockers.push(LoadBoardPostingReadinessBlocker {
+            category: "lane",
+            message: "Complete lane",
+            next_action: "Complete lane and lane restrictions",
+        });
+    } else if load_board_text_contains_any(
+        &lane_text,
+        &["restricted lane", "lane hold", "lane review"],
+    ) {
+        blockers.push(LoadBoardPostingReadinessBlocker {
+            category: "lane",
+            message: "Lane needs review",
+            next_action: "Complete lane and lane restrictions",
+        });
+    }
+
+    if load.rate.as_deref().is_none_or_blank() {
+        blockers.push(LoadBoardPostingReadinessBlocker {
+            category: "rate",
+            message: if load_board_can_view_financial_fields(permissions) {
+                "Rate must be set before posting"
+            } else {
+                "Rate needs authorized review"
+            },
+            next_action: "Have an authorized user review the rate",
+        });
+    }
+
+    if load_board_appointment_window_invalid(load) {
+        blockers.push(LoadBoardPostingReadinessBlocker {
+            category: "appointment",
+            message: "Appointment window needs review",
+            next_action: "Fix pickup and delivery timing",
+        });
+    }
+
     if load.customer_contact.as_deref().is_none_or_blank()
         && load.carrier_contact.as_deref().is_none_or_blank()
     {
-        issues.push("Add contact");
+        blockers.push(LoadBoardPostingReadinessBlocker {
+            category: "contact",
+            message: "Add contact",
+            next_action: "Add a public contact method",
+        });
     }
+
     if load.documents.as_deref().is_none_or_blank()
         || readiness_label(load.documents.as_deref()) == "Needs review"
     {
-        issues.push("Review documents");
-    }
-    if normalized_board_state(load.stloads_state.as_deref(), &load.status) == "failed" {
-        issues.push("Review STLoads failure");
+        let compliance_document = load_board_text_contains_any(
+            &document_text,
+            &["insurance", "certificate", "compliance"],
+        );
+        blockers.push(LoadBoardPostingReadinessBlocker {
+            category: "document",
+            message: if compliance_document {
+                "Documents need review"
+            } else {
+                "Review documents"
+            },
+            next_action: "Review required documents",
+        });
     }
 
-    issues
+    if load_board_text_contains_any(
+        &all_text,
+        &[
+            "compliance",
+            "insurance certificate",
+            "authority",
+            "hazmat",
+            "certificate",
+        ],
+    ) {
+        blockers.push(LoadBoardPostingReadinessBlocker {
+            category: "compliance",
+            message: "Compliance review required",
+            next_action: "Resolve compliance review",
+        });
+    }
+
+    if load_board_text_contains_any(
+        &customer_text,
+        &[
+            "customer rule",
+            "customer hold",
+            "no public",
+            "approval required",
+        ],
+    ) {
+        blockers.push(LoadBoardPostingReadinessBlocker {
+            category: "customer_rule",
+            message: "Customer rule blocks posting",
+            next_action: "Review customer posting profile",
+        });
+    }
+
+    if load_board_text_contains_any(
+        &lane_text,
+        &["facility rule", "facility hold", "facility review"],
+    ) {
+        blockers.push(LoadBoardPostingReadinessBlocker {
+            category: "facility_rule",
+            message: "Facility rule blocks posting",
+            next_action: "Review facility posting rules",
+        });
+    }
+
+    if load_board_text_contains_any(
+        &visibility_text,
+        &[
+            "visibility restricted",
+            "visibility review",
+            "hidden",
+            "masked",
+        ],
+    ) {
+        blockers.push(LoadBoardPostingReadinessBlocker {
+            category: "visibility",
+            message: "Visibility settings need review",
+            next_action: "Review public visibility settings",
+        });
+    }
+
+    if normalized_board_state(load.stloads_state.as_deref(), &load.status) == "failed" {
+        blockers.push(LoadBoardPostingReadinessBlocker {
+            category: "provider_failure",
+            message: "Review STLoads failure",
+            next_action: "Review provider failure before retry",
+        });
+    }
+
+    blockers
+}
+
+fn load_board_posting_readiness_next_action(
+    load: &LoadBoardLoad,
+    permissions: &[String],
+) -> &'static str {
+    load_board_posting_readiness_blockers(load, permissions)
+        .first()
+        .map(|blocker| blocker.next_action)
+        .unwrap_or("Queue for STLoads")
+}
+
+fn load_board_posting_readiness_refresh_route(load: &LoadBoardLoad) -> String {
+    format!(
+        "/api/loadboard/loads?selected_id={}&limit=1",
+        urlencoding::encode(&load.id)
+    )
+}
+
+fn load_board_posting_readiness_audit_events() -> Vec<&'static str> {
+    vec![
+        "loadboard_posting_readiness_checked",
+        "loadboard_posting_readiness_blocked",
+        "loadboard_posting_readiness_refreshed",
+    ]
 }
 
 fn publish_readiness_summary(load: &LoadBoardLoad) -> String {
@@ -8764,10 +9492,99 @@ mod tests {
 
         assert!(issues.contains(&"Add customer"));
         assert!(issues.contains(&"Complete lane"));
-        assert!(issues.contains(&"Needs rate"));
+        assert!(issues.contains(&"Rate needs authorized review"));
         assert!(issues.contains(&"Missing equipment"));
         assert!(issues.contains(&"Add contact"));
         assert!(issues.contains(&"Review documents"));
+    }
+
+    #[test]
+    fn posting_readiness_covers_all_blockers_next_actions_redaction_refresh_and_audit() {
+        let mut load = load_with_state(None);
+        load.customer = Some("Customer rule hold".to_string());
+        load.carrier = Some("Carrier compliance review".to_string());
+        load.equipment_requirements = Some("Equipment incomplete".to_string());
+        load.origin = Some("Facility rule hold".to_string());
+        load.destination = Some("Restricted lane".to_string());
+        load.rate = None;
+        load.pickup_at = Some("2026-05-25T10:00:00Z".to_string());
+        load.delivery_at = Some("2026-05-24T10:00:00Z".to_string());
+        load.documents = Some("Missing insurance certificate".to_string());
+        load.tracking = Some("Visibility restricted".to_string());
+        load.stloads_state = Some("compliance blocked visibility review".to_string());
+
+        let permissions = vec!["loads.push".to_string()];
+        let blockers = load_board_posting_readiness_blockers(&load, &permissions);
+        let categories = blockers
+            .iter()
+            .map(|blocker| blocker.category)
+            .collect::<Vec<_>>();
+
+        for required in [
+            "carrier",
+            "customer",
+            "equipment",
+            "lane",
+            "rate",
+            "appointment",
+            "document",
+            "compliance",
+            "customer_rule",
+            "facility_rule",
+            "visibility",
+        ] {
+            assert!(
+                categories.contains(&required),
+                "missing posting readiness blocker {required}"
+            );
+        }
+
+        assert!(blockers
+            .iter()
+            .all(|blocker| !blocker.message.contains("/api")
+                && !blocker.message.contains("stloads_")
+                && !blocker.next_action.trim().is_empty()));
+        assert!(blockers
+            .iter()
+            .any(|blocker| blocker.message == "Rate needs authorized review"));
+        assert!(publish_readiness_issues(&load).contains(&"Rate needs authorized review"));
+        assert_eq!(
+            load_board_posting_readiness_next_action(&load, &permissions),
+            "Resolve carrier safety review"
+        );
+        assert_eq!(
+            load_board_posting_readiness_refresh_route(&load),
+            "/api/loadboard/loads?selected_id=load-1&limit=1"
+        );
+        assert_eq!(
+            load_board_posting_readiness_audit_events(),
+            vec![
+                "loadboard_posting_readiness_checked",
+                "loadboard_posting_readiness_blocked",
+                "loadboard_posting_readiness_refreshed",
+            ]
+        );
+        assert_eq!(
+            load_board_push_disabled_reason(&load, &permissions),
+            "Carrier needs safety review, Customer must allow public board posting, Equipment requirements are incomplete, Lane needs review, Rate needs authorized review, Appointment window needs review, Documents need review, Compliance review required, Customer rule blocks posting, Facility rule blocks posting, Visibility settings need review"
+        );
+        assert!(!load_board_can_push_to_stloads(&load, &permissions));
+    }
+
+    #[test]
+    fn posting_readiness_rate_copy_is_permission_redacted() {
+        let mut load = load_with_state(None);
+        load.carrier = Some("Carrier Ready".to_string());
+        load.rate = None;
+
+        assert_eq!(
+            publish_readiness_issues(&load),
+            vec!["Rate needs authorized review"]
+        );
+        assert_eq!(
+            load_board_posting_readiness_blockers(&load, &["search.admin".to_string()])[0].message,
+            "Rate must be set before posting"
+        );
     }
 
     #[test]
@@ -9635,6 +10452,197 @@ mod tests {
     }
 
     #[test]
+    fn posting_lifecycle_validates_states_transitions_stale_provider_retry_permissions_and_audit() {
+        assert_eq!(
+            load_board_posting_lifecycle_states(),
+            vec![
+                "draft",
+                "queued",
+                "posted",
+                "refreshed",
+                "booked",
+                "failed",
+                "withdrawn",
+                "expired",
+                "closed",
+                "canceled",
+            ]
+        );
+
+        for (from, action, to) in [
+            ("draft", "queue", "queued"),
+            ("queued", "provider_posted", "posted"),
+            ("posted", "refresh", "refreshed"),
+            ("refreshed", "provider_posted", "posted"),
+            ("posted", "provider_booked", "booked"),
+            ("queued", "provider_failed", "failed"),
+            ("queued", "withdraw", "withdrawn"),
+            ("posted", "withdraw", "withdrawn"),
+            ("queued", "expire", "expired"),
+            ("posted", "close", "closed"),
+            ("queued", "cancel", "canceled"),
+            ("failed", "retry", "queued"),
+            ("withdrawn", "retry", "queued"),
+            ("expired", "retry", "queued"),
+            ("canceled", "retry", "queued"),
+        ] {
+            assert_eq!(
+                load_board_posting_lifecycle_next_state(from, action),
+                Some(to),
+                "missing lifecycle transition {from} + {action}"
+            );
+        }
+
+        assert_eq!(
+            load_board_posting_lifecycle_next_state("closed", "retry"),
+            None
+        );
+        assert_eq!(
+            load_board_posting_lifecycle_next_state("draft", "withdraw"),
+            None
+        );
+        assert_eq!(
+            load_board_posting_lifecycle_denial_reason("posted", "withdraw", &[], false, false),
+            "Not permitted"
+        );
+        assert_eq!(
+            load_board_posting_lifecycle_denial_reason(
+                "posted",
+                "withdraw",
+                &["loads.withdraw".to_string()],
+                true,
+                false
+            ),
+            "Stale state"
+        );
+        assert_eq!(
+            load_board_posting_lifecycle_denial_reason(
+                "queued",
+                "provider_posted",
+                &["loads.admin".to_string()],
+                false,
+                true
+            ),
+            "Provider failure"
+        );
+        assert_eq!(
+            load_board_posting_lifecycle_denial_reason(
+                "closed",
+                "retry",
+                &["loads.retry".to_string()],
+                false,
+                false
+            ),
+            "Invalid transition"
+        );
+        assert_eq!(
+            load_board_safe_optimistic_state(
+                &load_with_state(Some("draft")),
+                LoadBoardOperatorAction::Push
+            ),
+            Some("queued")
+        );
+        assert_eq!(
+            load_board_safe_optimistic_state(
+                &load_with_state(Some("expired")),
+                LoadBoardOperatorAction::Requeue
+            ),
+            Some("queued")
+        );
+
+        let evidence = load_board_posting_lifecycle_mutation_evidence("withdraw", "load-1");
+        assert_eq!(
+            evidence.route,
+            "/api/loadboard/stloads/withdraw?load_id=load-1"
+        );
+        assert_eq!(
+            evidence.audit_event,
+            "loadboard_posting_lifecycle_withdrawn"
+        );
+        assert_eq!(
+            evidence.idempotency_key,
+            "loadboard-lifecycle-withdraw-load-1"
+        );
+        assert_eq!(
+            load_board_posting_lifecycle_audit_fields(),
+            vec![
+                "actor",
+                "company",
+                "source load",
+                "provider record",
+                "reason",
+                "timestamp",
+                "idempotency key",
+                "audit event",
+            ]
+        );
+    }
+
+    #[test]
+    fn duplicate_posting_prevention_blocks_bulk_duplicates_and_allows_explicit_repost() {
+        let active = LoadBoardDuplicatePostingCandidate {
+            load_id: "load-1".to_string(),
+            lane: "Dallas TX > Tulsa OK".to_string(),
+            customer_rule: "public-board-standard".to_string(),
+            provider_state: "posted".to_string(),
+            visibility_profile: "public-rate-visible".to_string(),
+            approved_repost: false,
+            idempotency_key: "idem-1".to_string(),
+        };
+        let duplicate = LoadBoardDuplicatePostingCandidate {
+            load_id: "load-1".to_string(),
+            lane: "dallas, tx>tulsa, ok".to_string(),
+            customer_rule: "Public Board Standard".to_string(),
+            provider_state: "queued".to_string(),
+            visibility_profile: "Public Rate Visible".to_string(),
+            approved_repost: false,
+            idempotency_key: "idem-2".to_string(),
+        };
+        let approved_repost = LoadBoardDuplicatePostingCandidate {
+            approved_repost: true,
+            idempotency_key: "idem-3".to_string(),
+            ..duplicate.clone()
+        };
+
+        assert_eq!(
+            load_board_duplicate_posting_key(&active),
+            "load-1|dallas-tx-tulsa-ok|public-board-standard|active|public-rate-visible"
+        );
+        assert_eq!(
+            load_board_duplicate_posting_decision(&duplicate, &[active.clone()]),
+            LoadBoardDuplicatePostingDecision {
+                allowed: false,
+                reason: "Duplicate active posting",
+                audit_event: "loadboard_duplicate_posting_blocked",
+                idempotency_key: "idem-2".to_string(),
+            }
+        );
+        assert_eq!(
+            load_board_duplicate_posting_decision(&approved_repost, &[active.clone()]).audit_event,
+            "loadboard_duplicate_posting_allowed_repost"
+        );
+
+        let review =
+            load_board_bulk_duplicate_posting_review(&[active.clone(), duplicate, approved_repost]);
+        assert_eq!(review.checked, 3);
+        assert_eq!(review.blocked, 1);
+        assert_eq!(review.allowed, 2);
+        assert_eq!(
+            load_board_duplicate_posting_checkpoints(),
+            vec!["create", "retry", "refresh", "bulk posting"]
+        );
+        assert_eq!(
+            load_board_duplicate_posting_audit_events(),
+            vec![
+                "loadboard_duplicate_posting_checked",
+                "loadboard_duplicate_posting_blocked",
+                "loadboard_duplicate_posting_allowed_repost",
+                "loadboard_duplicate_posting_idempotency_replay",
+            ]
+        );
+    }
+
+    #[test]
     fn follow_up_task_action_targets_dashboard_create_route() {
         let mut load = load_with_state(Some("failed"));
         load.id = "00000000-0000-0000-0000-000000000201".to_string();
@@ -9687,6 +10695,113 @@ mod tests {
         assert_eq!(
             load_board_follow_up_reason_for_load(&unresolved_sync, &[]),
             "Unresolved STLoads sync"
+        );
+    }
+
+    #[test]
+    fn carrier_response_workflow_covers_actions_conversion_permissions_stale_notifications_and_audit(
+    ) {
+        let response = LoadBoardCarrierResponseWorkflowRecord {
+            response_id: "response-1".to_string(),
+            load_id: "load-1".to_string(),
+            carrier_id: "carrier-1".to_string(),
+            contact_id: "contact-1".to_string(),
+            rate_id: "rate-1".to_string(),
+            lane_id: "lane-1".to_string(),
+            document_ids: vec!["doc-1".to_string()],
+            task_ids: vec!["task-1".to_string()],
+            audit_event_ids: vec!["audit-1".to_string()],
+            state: "new_offer".to_string(),
+            row_version: 7,
+        };
+        let permissions = vec!["loads.stloads".to_string(), "tasks.create".to_string()];
+
+        assert_eq!(
+            load_board_carrier_response_actions(),
+            vec![
+                "view",
+                "accept",
+                "reject",
+                "counter",
+                "ask question",
+                "expire",
+                "assign owner",
+                "convert to load work",
+            ]
+        );
+        assert_eq!(
+            load_board_carrier_response_links(&response),
+            vec![
+                ("load", "load-1"),
+                ("carrier", "carrier-1"),
+                ("contact", "contact-1"),
+                ("rate", "rate-1"),
+                ("lane", "lane-1"),
+                ("document", "doc-1"),
+                ("task", "task-1"),
+                ("audit", "audit-1"),
+            ]
+        );
+        assert_eq!(
+            load_board_carrier_response_decision(
+                &response,
+                LoadBoardCarrierResponseAction::Accept,
+                &permissions,
+                7,
+            )
+            .route,
+            "POST /api/loadboard/stloads/carrier-responses/:id/accept"
+        );
+        assert_eq!(
+            load_board_carrier_response_decision(
+                &response,
+                LoadBoardCarrierResponseAction::ConvertToLoadWork,
+                &permissions,
+                7,
+            )
+            .route,
+            "POST /api/loadboard/stloads/carrier-responses/:id/convert-load-work"
+        );
+        assert_eq!(
+            load_board_carrier_response_decision(
+                &response,
+                LoadBoardCarrierResponseAction::Accept,
+                &[],
+                7,
+            )
+            .disabled_reason,
+            Some("Not permitted")
+        );
+        assert_eq!(
+            load_board_carrier_response_decision(
+                &response,
+                LoadBoardCarrierResponseAction::Reject,
+                &permissions,
+                6,
+            )
+            .disabled_reason,
+            Some("Stale response")
+        );
+        assert_eq!(
+            load_board_carrier_response_notification_events(),
+            vec![
+                "loadboard_carrier_response_received",
+                "loadboard_carrier_response_action_required",
+                "loadboard_carrier_response_converted_to_load_work",
+            ]
+        );
+        assert_eq!(
+            load_board_carrier_response_audit_events(),
+            vec![
+                "loadboard_carrier_response_viewed",
+                "loadboard_carrier_response_accepted",
+                "loadboard_carrier_response_rejected",
+                "loadboard_carrier_response_countered",
+                "loadboard_carrier_response_question_asked",
+                "loadboard_carrier_response_expired",
+                "loadboard_carrier_response_owner_assigned",
+                "loadboard_carrier_response_converted",
+            ]
         );
     }
 

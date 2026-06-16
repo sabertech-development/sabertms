@@ -6,6 +6,8 @@ Load Boards customer-specific posting profiles define how each customer's load d
 
 This adds no backend route. Profiles are read-model and enforcement metadata on existing Load Boards routes.
 
+Customer profiles are customer-specific rules for what may be posted, required approval, allowed lanes, blocked carriers, visibility restrictions, rate display, and expiration behavior. Matching is same-company profile scope only: profile matching must first select the customer profile for the authenticated tenant, then use a default fallback profile when no explicit customer profile exists.
+
 ## Route Surface
 
 - `GET /api/loadboard/loads`
@@ -14,6 +16,7 @@ This adds no backend route. Profiles are read-model and enforcement metadata on 
 - `POST /api/loadboard/stloads/queue?load_id={load_id}`
 - `POST /api/loadboard/stloads/requeue?load_id={load_id}`
 - `POST /api/loadboard/loads/bulk`
+- `GET /api/loadboard/loads/export`
 
 ## Profiles
 
@@ -28,6 +31,6 @@ This adds no backend route. Profiles are read-model and enforcement metadata on 
 
 Audit events are `loadboard_customer_posting_profile_applied`, `loadboard_customer_posting_profile_approval_required`, and `loadboard_customer_posting_profile_blocked`.
 
-Customer-specific posting profiles must be backend-owned. The browser may render profile state and disabled actions, but it must not invent profile rules, approvals, masked values, or public board eligibility.
+Customer-specific posting profiles must be backend-owned. The browser may render profile state and disabled actions, but it must not invent profile rules, approvals, masked values, or public board eligibility. Enforce profiles in create, retry, refresh, bulk posting, exports, and inspector views. Test coverage must include profile matching, default fallback, blocked posting, redaction, bulk enforcement, permissions, tenant isolation, and same-company profile scope.
 
 STLoads remains the load board of record. Customer-specific posting profiles govern local Saber TMS handoff readiness and public detail exposure; they must not directly write STLoads database tables.

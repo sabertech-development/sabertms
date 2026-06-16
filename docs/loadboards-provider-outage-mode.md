@@ -4,6 +4,8 @@ Document: `docs/loadboards-provider-outage-mode.md`
 
 Load Boards provider outage mode defines how `/load-boards` behaves when STLoads is unavailable. This adds no backend route.
 
+Provider outage mode applies when STLoads is down, delayed, partially unavailable, rate-limited, or returning inconsistent webhook data. It must show degraded-state messaging instead of a blank page. Disable unsafe actions while preserving read-only visibility, local audit evidence, and safe retry guidance.
+
 ## Route Surface
 
 - `GET /api/loadboard/loads`
@@ -24,6 +26,8 @@ When `GET /api/loadboard/stloads/health` or STLoads event reads indicate provide
 Visible copy: `STLoads is unavailable. Saber TMS is read-only except safe local queues.`
 
 Audit event: `loadboard_provider_outage_mode_applied`
+
+Coverage must include outage detection, degraded UI, disabled actions, safe retries, recovery behavior, observability, and no blank screen.
 
 ## Action Behavior
 

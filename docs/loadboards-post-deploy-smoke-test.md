@@ -1,5 +1,15 @@
 # Load Boards Post-Deploy Smoke Test
 
+This adds no backend route.
+
+The post-deploy smoke test provides deployed-app smoke coverage for loading Load Boards, filtering views, selecting rows, inspector hydration, posting readiness, create, retry, withdraw, webhook display, exports, bulk review, degraded state, and no blank screen.
+
+Smoke records must store smoke evidence, route coverage, environment, image tag, tested user, and unresolved blocker notes.
+
+Coverage must include smoke script pass, failure, missing evidence, stale evidence, route coverage mismatch, and release blocker reporting.
+
+Script path: `scripts/loadboards-post-deploy-smoke.ps1`.
+
 This smoke test verifies the deployed Load Boards workspace after a Code Engine release. It is read-only and must not create, publish, withdraw, close, requeue, retry, resolve, dismiss, or mutate STLoads records.
 
 ## Required Checks

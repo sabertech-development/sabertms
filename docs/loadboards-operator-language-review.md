@@ -4,6 +4,8 @@ Review document: `docs/loadboards-operator-language-review.md`
 
 Load Boards operator language review defines the plain English copy contract for the normal `/load-boards` workspace and related Load Boards API responses.
 
+Replace raw provider statuses, enum labels, route names, /api text, SQL-like labels, and computer-speak with plain-English operator language. Keep technical details available only behind permissioned diagnostics or audit views.
+
 STLoads remains the load board of record. This review governs Saber TMS operator copy only and does not create, publish, withdraw, close, requeue, book, chat, export, or mutate STLoads records.
 
 ## Scope
@@ -16,8 +18,14 @@ The review covers:
 - errors
 - confirmations
 - empty states
+- cards
+- tabs
+- tables
+- inspector
+- exports
+- action bars
 
-All normal operator-facing text must be operator-safe and plain English.
+All normal operator-facing text and visible copy must be operator-safe and plain English.
 
 ## Blocked language
 
@@ -36,7 +44,7 @@ No computer-speak may appear in normal operator views. The UI and normal API res
 - raw provider payloads
 - internal table names
 
-Raw codes may remain in restricted audit evidence or admin/support diagnostics when redacted and permission-gated.
+Raw codes may remain only in restricted audit evidence, audit views, or admin/support diagnostics when redacted and permission-gated. Permissioned diagnostics must not be visible to normal operators.
 
 ## Required operator copy
 

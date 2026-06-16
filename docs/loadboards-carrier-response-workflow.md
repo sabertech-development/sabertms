@@ -1,6 +1,6 @@
 # Load Boards Carrier Response Workflow
 
-Carrier response workflow defines how the Load Boards tab handles STLoads offers, counteroffers, accept, reject, expired responses, duplicate carrier interest, and operator follow-up state. STLoads remains the load board of record for marketplace response state; Saber TMS owns operator review, local audit, follow-up tasks, and safe handoff intent.
+Load Boards carrier response workflow defines how the Load Boards tab handles STLoads offers, counteroffers, accept, reject, expired responses, duplicate carrier interest, and operator follow-up state. Carrier response workflow remains the operator-facing contract for marketplace response decisions. STLoads remains the load board of record for marketplace response state; Saber TMS owns operator review, local audit, follow-up tasks, and safe handoff intent.
 
 ## Route Surface
 
@@ -10,8 +10,14 @@ Carrier response workflow defines how the Load Boards tab handles STLoads offers
 - `POST /api/loadboard/stloads/carrier-responses/:id/accept`
 - `POST /api/loadboard/stloads/carrier-responses/:id/reject`
 - `POST /api/loadboard/stloads/carrier-responses/:id/counter`
+- `POST /api/loadboard/stloads/carrier-responses/:id/question`
+- `POST /api/loadboard/stloads/carrier-responses/:id/expire`
+- `POST /api/loadboard/stloads/carrier-responses/:id/assign-owner`
+- `POST /api/loadboard/stloads/carrier-responses/:id/convert-load-work`
 - `POST /api/dashboard/actions/create-task`
 - `POST /api/loadboard/stloads/webhooks/status`
+
+The full workflow supports view, accept, reject, counter, ask question, expire, assign owner, and convert carrier response into load work where permitted.
 
 ## Response States
 
@@ -63,6 +69,14 @@ Inspector data requires company scope and permission before hydration. The inspe
 - The list route returns response id, load id, load number, carrier name, response type, offer amount, response time, expiration, related message, follow-up state, and next action.
 - The detail route returns response summary, carrier history, response history, message context, related load, duplicate-interest evidence, and decision audit.
 - Accept, reject, and counter actions require `x-sabertms-csrf: loads.v1`, `idempotency-key`, company scope, permission, rate limiting, and sanitized `search_audit_log` evidence.
+- Ask question, expire, assign owner, and convert-to-load-work actions require `x-sabertms-csrf: loads.v1`, `idempotency-key`, company scope, permission, stale response row-version validation, notification evidence, and sanitized `search_audit_log` evidence.
+- Every response action links the response to load, carrier, contact, rate, lane, documents, tasks, and audit history so follow-up work has complete local context.
+- Permission denial returns operator-safe copy without mutating STLoads or creating local load work.
+- Tests cover permission denial, stale response handling, notifications, conversion behavior, and audit events.
+- Stale response checks block decisions when the submitted row version does not match the current response version.
+- Convert-to-load-work creates local Saber load work, task context, and audit evidence without directly writing STLoads database tables.
+- Notifications use `loadboard_carrier_response_received`, `loadboard_carrier_response_action_required`, and `loadboard_carrier_response_converted_to_load_work`.
+- Audit events are `loadboard_carrier_response_viewed`, `loadboard_carrier_response_accepted`, `loadboard_carrier_response_rejected`, `loadboard_carrier_response_countered`, `loadboard_carrier_response_question_asked`, `loadboard_carrier_response_expired`, `loadboard_carrier_response_owner_assigned`, and `loadboard_carrier_response_converted`.
 - Expired responses cannot be accepted without a fresh STLoads response or explicit operator counter workflow.
 - Duplicate carrier interest must not create duplicate bookings; one response remains the active decision record and the duplicate stays visible for audit.
 - Operator follow-up state is local Saber workflow state and uses `POST /api/dashboard/actions/create-task` when a task is needed.
@@ -84,5 +98,6 @@ Production completion requires focused tests proving:
 - Carrier offers, counteroffers, accepted responses, rejected responses, expired responses, duplicate carrier interest, and follow-up-needed rows all normalize to operator-safe labels.
 - The normal table and inspector do not expose raw STLoads codes, raw payloads, SQL errors, stack traces, credentials, tokens, cookies, or API keys.
 - Accept, reject, and counter actions enforce company scope, permission, CSRF, idempotency, rate limiting, and audit logging.
+- View, ask-question, expire, assign-owner, and convert-to-load-work actions enforce company scope, permission, CSRF when mutating, idempotency when mutating, stale response handling, notifications, and audit events.
 - Follow-up task creation stays local to Saber TMS and does not mutate STLoads board records.
 - Code Engine smoke checks still pass after the workflow is enabled.
