@@ -8,6 +8,8 @@ Feature Library access is internal/admin only. Backend permissions remain author
 
 The clean shell hydrates identity from `GET /api/auth/session` and signs out through `POST /api/auth/logout`. It renders Saber TMS branding, session-backed company/account identity, sign out, and the starter Build Load / New Load workflow. The starter workflow stays inside `/tms`; it does not link ordinary users into `/loads` or `/loads/new`.
 
+The starter Route step uses the existing authenticated `GET /api/places/autocomplete?input=:query&limit=5` server proxy for pickup and drop-off suggestions. The Google Maps key belongs in backend config as `GOOGLE_MAPS_API_KEY`; it is not sent to the browser. Mileage remains a pending/ready-to-estimate shell state and does not display fake miles until a real distance calculation route is added.
+
 Customer-visible surfaces must not show operations, network, finance, admin, full support navigation, global command search, dashboard widgets, raw API route labels, provider payloads, stack traces, fake rows, placeholder module cards, upgrade prompts, Stripe copy, or price/plan copy. Build Load / New Load is allowed only as the starter `/tms` draft workflow until the production Loads module is explicitly enabled for customers.
 
 Future enablement order:
