@@ -1477,6 +1477,7 @@ Location query indexes are provided by `backend/migrations/0285_location_query_i
 GET  /api/contacts/:id
 GET  /api/documents?q={query}&sort={type_asc|type_desc|status_asc|status_desc|owner_asc|owner_desc|uploaded_asc|uploaded_desc|source_asc|source_desc}&view={library|review}&owner={owner|unassigned}&status={status|ready|needs_review|missing_data|missing_required|expiring|rejected|approved|billing_ready|compliance_ready|claims|scan_pending|scan_failed|expired|legal_hold|archived|deleted|correction_requested|approval_required|rejection_required|owner_assignment}&source={upload|email|edi|stloads|carrier_portal|customer_portal|api|generated_template}&type={document_type}&customer={customer}&carrier={carrier}&date={YYYY-MM-DD}&age={today|over_1_day|over_3_days|over_7_days|over_30_days}&limit={limit}
 POST /api/documents
+POST /api/documents/batch
 POST /api/documents/generate
 POST /api/documents/email/ingest
 POST /api/documents/stloads/sync
@@ -1484,6 +1485,18 @@ POST /api/documents/billing/handoff
 POST /api/documents/billing/packet-readiness
 POST /api/documents/compliance/handoff
 POST /api/documents/claims/packet-readiness
+POST /api/documents/observability/events
+POST /api/documents/subscription-events
+POST /api/documents/webhooks/deliveries
+GET  /api/documents/webhooks/deliveries/:delivery_id
+POST /api/documents/imports/legacy
+GET  /api/documents/imports/legacy/:batch_id
+GET  /api/documents/intake
+GET  /api/documents/tags
+GET  /api/documents/classification-rules
+POST /api/documents/classification-rules
+GET  /api/documents/compliance/validation-rules
+POST /api/documents/compliance/validation-rules
 POST /api/documents/export
 POST /api/documents/bulk
 POST /api/documents/duplicates/validate
@@ -1496,7 +1509,18 @@ POST /api/documents/request-templates/:template_id/send
 GET  /api/documents/requests/:request_id
 POST /api/documents/requests/:request_id/reminders
 POST /api/documents/requests/:request_id/documents
+POST /api/documents/merge
 GET  /api/documents/:id
+GET  /api/documents/:id/timeline
+GET  /api/documents/:id/audit
+GET  /api/documents/:id/graph
+GET  /api/documents/:id/compare
+GET  /api/documents/:id/photo-metadata
+PUT  /api/documents/:id/photo-metadata
+GET  /api/documents/:id/photo-evidence
+PUT  /api/documents/:id/photo-evidence
+GET  /api/documents/:id/quality
+PUT  /api/documents/:id/quality
 POST /api/documents/:id/duplicates/mark
 POST /api/documents/:id/archive
 POST /api/documents/:id/delete
@@ -1509,17 +1533,23 @@ GET  /api/documents/:id/matching-confidence
 PUT  /api/documents/:id/matching-confidence
 GET  /api/documents/:id/matching-conflicts
 POST /api/documents/:id/matching-conflicts/resolve
+GET  /api/documents/:id/recognized-codes
+POST /api/documents/:id/recognized-codes
+POST /api/documents/:id/compliance/validate
+GET  /api/documents/:id/portal-publications
+POST /api/documents/:id/portal-publications
+POST /api/documents/:id/portal-publications/:publication_id/unpublish
 POST /api/documents/:id/restore
 POST /api/documents/:id/download
 GET  /api/documents/:id/notes
 POST /api/documents/:id/notes
 PATCH /api/documents/:id/notes/:note_id
 DELETE /api/documents/:id/notes/:note_id
+GET  /api/documents/:id/annotations
 POST /api/documents/:id/annotations
 PATCH /api/documents/:id/annotations/:annotation_id
 POST /api/documents/:id/annotations/:annotation_id/resolve
 DELETE /api/documents/:id/annotations/:annotation_id
-GET  /api/documents/:id/audit
 POST /api/documents/:id/links
 DELETE /api/documents/:id/links/:link_id
 GET  /api/documents/:id/preview
@@ -1537,6 +1567,13 @@ GET  /api/documents/:id/corrections
 POST /api/documents/:id/corrections
 GET  /api/documents/:id/text
 POST /api/documents/:id/text/extract
+POST /api/documents/:id/classify
+POST /api/documents/:id/split
+POST /api/documents/:id/page-operations
+POST /api/documents/:id/share
+GET  /api/documents/:id/tags
+PUT  /api/documents/:id/tags
+POST /api/documents/:id/storage-lifecycle
 Doc Templates production planning contract:
 
 The `/document-templates` browser route owns the production Doc Templates operator surface. It must cover template library, categories, merge fields, permissions, settings, import, attachment bundles, assignments, required documents, editor, validation, preview, PDF generation, queue, DOCX export, package export, versions, compare, rollback, clone, dependencies, archive check, usage, branding, state, approval, delete, and inspector sections for health, approval, assignment, usage, dependencies, versions, output validation, and audit. The frontend state model must cover empty/loading/error/degraded/permission states without fabricating template rows.
@@ -1586,8 +1623,13 @@ DELETE /api/document-templates/:template_id
 
 Production planning requirements: approval for customer-facing, carrier-facing, billing, legal, and compliance templates; sensitivity-aware merge field catalog; recipient/persona preview; immutable generated documents except versioned correction flows; export redaction; retry/fallback states; company scope; permission gates; and route-owned audit evidence.
 
+Doc Templates Batch 08 core contract is documented in `docs/document-templates-batch08-core-contract.md` and checked by `scripts/document-templates-batch08-check.ps1` through `npm run test:document-templates:batch08`. It completes the core route contract for the v1 production surface, reload-safe detail, structured editor, variable registry, data-source contracts, versioning, approval workflow, and test render. Route coverage includes `GET /api/document-templates`, `POST /api/document-templates`, `GET /api/document-templates/:template_id`, `GET /api/document-templates/categories`, `GET /api/document-templates/merge-fields`, `PUT /api/document-templates/merge-fields`, `GET /api/document-templates/permissions`, `GET /api/document-templates/settings`, `PUT /api/document-templates/settings`, `GET /api/document-templates/:template_id/editor`, `PUT /api/document-templates/:template_id/editor`, `POST /api/document-templates/:template_id/merge-fields/validate`, `POST /api/document-templates/:template_id/preview`, `POST /api/document-templates/:template_id/generate/pdf`, `GET /api/document-templates/:template_id/versions`, `POST /api/document-templates/:template_id/versions/compare`, `POST /api/document-templates/:template_id/rollback`, `POST /api/document-templates/:template_id/state`, `POST /api/document-templates/:template_id/approval`, `GET /api/document-templates/:template_id/usage`, `POST /api/document-templates/:template_id/usage`, `GET /api/document-templates/:template_id/dependencies`, `GET /api/document-templates/:template_id/required-documents`, `POST /api/documents/generate`, and `GET /api/documents?source=generated_template&template_id={template_id}`. `GET /api/document-templates/:template_id` requires authentication, company scope, and `document_templates.view`; it returns template summary, detail state, scope, editor draft, sample preview where available, versions, variable registry, data-source contracts, dependencies, required-document workflows, usage, linked generated documents, redacted audit evidence, and route map. Missing templates return `not_found`, invalid version requests return `invalid_version`, disabled and archived templates remain reload-safe but block generation, and permission denial uses `document_template_permission_forbidden`. The Batch 08 contract covers `active`, `draft`, `needs_review`, `approved`, `rejected`, `disabled`, and `archived` views, no placeholder rows, no demo rows, base seed templates as production defaults, editor sections `template_body`, `header`, `footer`, `logo`, `signature_blocks`, `legal_sections`, `page_settings`, and `terms`, merge-field validation, Loads/LTL Orders/Customers/Carriers/Shippers/Locations/Documents/Claims/Billing/Assets/EDI Tenders source contracts, version history, rollback, approval/requested-changes/publish gates, sample-data test render, missing fields, redaction, page overflow, conditional sections, layout warnings, and no production side effects. This Batch 08 route contract adds no IBM deployment route, STLoads mutation route, build step, commit, git push, or deploy.
+
+Doc Templates Batch 09 governance contract is documented in `docs/document-templates-batch09-governance-contract.md` and checked by `scripts/document-templates-batch09-check.ps1` through `npm run test:document-templates:batch09`. It completes validation, split permissions, customer/carrier scoped templates, selection rules, generated-document lineage, rollback impact review, usage analytics, and import/export controls for the production Doc Templates surface. Route coverage includes `GET /api/document-templates/validation-dashboard`, `POST /api/document-templates/:template_id/merge-fields/validate`, `GET /api/document-templates/permissions`, `GET /api/document-templates/assignments`, `PUT /api/document-templates/assignments`, `POST /api/document-templates/assignments/resolve`, `POST /api/document-templates/:template_id/impact-review`, `GET /api/document-templates/:template_id/analytics`, `GET /api/document-templates/:template_id/usage`, `POST /api/document-templates/:template_id/usage`, `POST /api/document-templates/import`, `POST /api/document-templates/:template_id/export`, `POST /api/document-templates/:template_id/export/docx`, `POST /api/documents/generate`, and `GET /api/documents?source=generated_template&template_id={template_id}`. Permissions are split across `document_templates.view`, `document_templates.create`, `document_templates.edit`, `document_templates.approve`, `document_templates.publish`, `document_templates.disable`, `document_templates.archive`, `document_templates.use`, `document_templates.test_render`, `document_templates.import`, `document_templates.export`, `document_templates.rollback`, `document_templates.analytics`, `document_templates.generate`, and `document_templates.admin`. Assignment criteria cover `customer_id`, `carrier_id`, `load_type`, `mode`, `equipment`, `branch`, `service_type`, `commodity`, `lane`, `compliance_profile`, `effective_date`, and `document_type`; selection uses matched specificity and stable not-found behavior. Validation covers missing variables, invalid sections, unsupported fields, broken conditions, page overflow, invalid signatures, unsupported tables, incompatible source contracts, output validation failures, and fix guidance. Generated-document lineage keeps source template id, source template version, immutable draft snapshot, source data snapshot, generated document id, correction flow, storage policy, regeneration policy, output validation, render warnings, and audit correlation id. `POST /api/document-templates/:template_id/impact-review` returns generated documents, active generation flows, customers, carriers, document packets, scheduled jobs, required permission, confirmation requirement, reason requirement, blockers, allowed state, and audit operation before rollback, disable, archive, activate, or publish. `GET /api/document-templates/:template_id/analytics` returns generated document count, usage events, failed generations, render errors, output validation failures, stale template count, override frequency, approval cycle minutes, most-used templates, redacted analytics state, and empty state under `document_templates.analytics`. Import/export routes enforce explicit `document_templates.import` and `document_templates.export`, package version, package name, merge-field compatibility, source contracts, secret safety, disabled or archived status checks, redaction, and audit evidence. This Batch 09 route contract adds no IBM deployment route, STLoads mutation route, build step, commit, git push, or deploy.
+
 GET  /api/document-templates?sort={document_type_asc|status_asc|owner_asc|updated_desc|usage_desc}&q={query}&type={template_type}&status={status}&owner={owner}&customer={customer}&carrier={carrier}&branch={branch}&usage={used|unused}&approval_state={approval_state}&updated={today|last_7_days|last_30_days|older_30_days}
 POST /api/document-templates
+GET  /api/document-templates/:template_id
 POST /api/document-templates/bulk
 GET  /api/document-templates/validation-dashboard
 GET  /api/document-templates/categories
@@ -1904,6 +1946,7 @@ Required Documents route family:
 ```text
 GET /api/documents
 POST /api/documents
+POST /api/documents/batch
 POST /api/documents/generate
 POST /api/documents/email/ingest
 POST /api/documents/stloads/sync
@@ -1911,6 +1954,18 @@ POST /api/documents/billing/handoff
 POST /api/documents/billing/packet-readiness
 POST /api/documents/compliance/handoff
 POST /api/documents/claims/packet-readiness
+POST /api/documents/observability/events
+POST /api/documents/subscription-events
+POST /api/documents/webhooks/deliveries
+GET /api/documents/webhooks/deliveries/:delivery_id
+POST /api/documents/imports/legacy
+GET /api/documents/imports/legacy/:batch_id
+GET /api/documents/intake
+GET /api/documents/tags
+GET /api/documents/classification-rules
+POST /api/documents/classification-rules
+GET /api/documents/compliance/validation-rules
+POST /api/documents/compliance/validation-rules
 POST /api/documents/export
 POST /api/documents/bulk
 POST /api/documents/duplicates/validate
@@ -1923,7 +1978,17 @@ POST /api/documents/request-templates/:template_id/send
 GET /api/documents/requests/:request_id
 POST /api/documents/requests/:request_id/reminders
 POST /api/documents/requests/:request_id/documents
+POST /api/documents/merge
 GET /api/documents/:id
+GET /api/documents/:id/timeline
+GET /api/documents/:id/graph
+GET /api/documents/:id/compare
+GET /api/documents/:id/photo-metadata
+PUT /api/documents/:id/photo-metadata
+GET /api/documents/:id/photo-evidence
+PUT /api/documents/:id/photo-evidence
+GET /api/documents/:id/quality
+PUT /api/documents/:id/quality
 POST /api/documents/:id/duplicates/mark
 POST /api/documents/:id/archive
 POST /api/documents/:id/delete
@@ -1940,10 +2005,17 @@ GET /api/documents/:id/matching-confidence
 PUT /api/documents/:id/matching-confidence
 GET /api/documents/:id/matching-conflicts
 POST /api/documents/:id/matching-conflicts/resolve
+GET /api/documents/:id/recognized-codes
+POST /api/documents/:id/recognized-codes
+POST /api/documents/:id/compliance/validate
+GET /api/documents/:id/portal-publications
+POST /api/documents/:id/portal-publications
+POST /api/documents/:id/portal-publications/:publication_id/unpublish
 GET /api/documents/:id/notes
 POST /api/documents/:id/notes
 PATCH /api/documents/:id/notes/:note_id
 DELETE /api/documents/:id/notes/:note_id
+GET /api/documents/:id/annotations
 POST /api/documents/:id/annotations
 PATCH /api/documents/:id/annotations/:annotation_id
 POST /api/documents/:id/annotations/:annotation_id/resolve
@@ -1964,6 +2036,13 @@ GET /api/documents/:id/corrections
 POST /api/documents/:id/corrections
 GET /api/documents/:id/text
 POST /api/documents/:id/text/extract
+POST /api/documents/:id/classify
+POST /api/documents/:id/split
+POST /api/documents/:id/page-operations
+POST /api/documents/:id/share
+GET /api/documents/:id/tags
+PUT /api/documents/:id/tags
+POST /api/documents/:id/storage-lifecycle
 ```
 
 Production planning requirements: approved content types, max file size, tenant-scoped storage keys, signed URL policy, encryption, virus scan state, append-only originals, version handling, download/review blocks until clean scan, links to supported records, chain of custody, immutable original hash, legal-hold destructive-action blocks, export redaction, restore drill, production readiness review, company scope, CSRF, idempotency, and route-owned audit evidence.
@@ -1975,6 +2054,7 @@ Browser route: /documents
 Session route: GET /api/auth/session
 Data route:    GET /api/documents?q={query}&sort={type_asc|type_desc|status_asc|status_desc|owner_asc|owner_desc|uploaded_asc|uploaded_desc|source_asc|source_desc}&view={library|review}&owner={owner|unassigned}&status={status|ready|needs_review|missing_data|missing_required|expiring|rejected|approved|billing_ready|compliance_ready|claims|scan_pending|scan_failed|expired|legal_hold|archived|deleted|correction_requested|approval_required|rejection_required|owner_assignment}&source={upload|email|edi|stloads|carrier_portal|customer_portal|api|generated_template}&type={document_type}&customer={customer}&carrier={carrier}&date={YYYY-MM-DD}&age={today|over_1_day|over_3_days|over_7_days|over_30_days}&limit={limit}
 Upload route:  POST /api/documents
+Batch upload route: POST /api/documents/batch
 Generated document route: POST /api/documents/generate
 Email ingestion route: POST /api/documents/email/ingest
 STLoads sync route: POST /api/documents/stloads/sync
@@ -1982,6 +2062,18 @@ Billing handoff route: POST /api/documents/billing/handoff
 Billing packet readiness route: POST /api/documents/billing/packet-readiness
 Compliance handoff route: POST /api/documents/compliance/handoff
 Claims packet readiness route: POST /api/documents/claims/packet-readiness
+Observability event route: POST /api/documents/observability/events
+Subscription event route: POST /api/documents/subscription-events
+Webhook delivery route: POST /api/documents/webhooks/deliveries
+Webhook delivery detail route: GET /api/documents/webhooks/deliveries/:delivery_id
+Legacy import route: POST /api/documents/imports/legacy
+Legacy import detail route: GET /api/documents/imports/legacy/:batch_id
+Intake route: GET /api/documents/intake
+Controlled tags route: GET /api/documents/tags
+Classification rules route: GET /api/documents/classification-rules
+Save classification rule route: POST /api/documents/classification-rules
+Compliance validation rules route: GET /api/documents/compliance/validation-rules
+Save compliance validation rule route: POST /api/documents/compliance/validation-rules
 Export route: POST /api/documents/export
 Bulk action route: POST /api/documents/bulk
 Duplicate validation route: POST /api/documents/duplicates/validate
@@ -1994,11 +2086,27 @@ Send request template route: POST /api/documents/request-templates/:template_id/
 Request detail route: GET /api/documents/requests/:request_id
 Request reminder route: POST /api/documents/requests/:request_id/reminders
 Request document link route: POST /api/documents/requests/:request_id/documents
+Merge route: POST /api/documents/merge
 Detail route:  GET /api/documents/:id
+Timeline route: GET /api/documents/:id/timeline
+Relationship graph route: GET /api/documents/:id/graph
+Compare route: GET /api/documents/:id/compare
+Photo metadata route: GET /api/documents/:id/photo-metadata
+Update photo metadata route: PUT /api/documents/:id/photo-metadata
+Photo evidence route: GET /api/documents/:id/photo-evidence
+Update photo evidence route: PUT /api/documents/:id/photo-evidence
+Quality route: GET /api/documents/:id/quality
+Update quality route: PUT /api/documents/:id/quality
 Matching confidence route: GET /api/documents/:id/matching-confidence
 Update matching confidence route: PUT /api/documents/:id/matching-confidence
 Matching conflict route: GET /api/documents/:id/matching-conflicts
 Resolve matching conflict route: POST /api/documents/:id/matching-conflicts/resolve
+Recognized codes route: GET /api/documents/:id/recognized-codes
+Record recognized codes route: POST /api/documents/:id/recognized-codes
+Compliance validate route: POST /api/documents/:id/compliance/validate
+Portal publications route: GET /api/documents/:id/portal-publications
+Publish to portal route: POST /api/documents/:id/portal-publications
+Unpublish portal route: POST /api/documents/:id/portal-publications/:publication_id/unpublish
 Mark duplicate route: POST /api/documents/:id/duplicates/mark
 Archive route: POST /api/documents/:id/archive
 Delete route: POST /api/documents/:id/delete
@@ -2009,6 +2117,7 @@ Notes route: GET /api/documents/:id/notes
 Create note route: POST /api/documents/:id/notes
 Update note route: PATCH /api/documents/:id/notes/:note_id
 Delete note route: DELETE /api/documents/:id/notes/:note_id
+Annotations route: GET /api/documents/:id/annotations
 Create annotation route: POST /api/documents/:id/annotations
 Update annotation route: PATCH /api/documents/:id/annotations/:annotation_id
 Resolve annotation route: POST /api/documents/:id/annotations/:annotation_id/resolve
@@ -2031,9 +2140,32 @@ Correction route: GET /api/documents/:id/corrections
 Record correction route: POST /api/documents/:id/corrections
 Text route: GET /api/documents/:id/text
 Extract text route: POST /api/documents/:id/text/extract
+Classify route: POST /api/documents/:id/classify
+Split route: POST /api/documents/:id/split
+Page operations route: POST /api/documents/:id/page-operations
+Share route: POST /api/documents/:id/share
+Tags route: GET /api/documents/:id/tags
+Update tags route: PUT /api/documents/:id/tags
+Storage lifecycle route: POST /api/documents/:id/storage-lifecycle
 ```
 
-Document permission policy is explicit and route-owned. `documents.admin` or legacy `search.admin` grants every Documents route. `documents.view` grants document list, detail, review queue, request detail, matching-confidence read, matching-conflict read, correction read, notes read, audit read, expiration read, retention read, legal-hold read, version reads, photo metadata reads, photo evidence reads, quality-check reads, review-assignment reads, visibility reads, and extracted text reads; legacy `search.documents` remains a compatibility alias for these read-only routes. `documents.upload` grants upload metadata intake, generated document creation, matching-confidence updates, matching-conflict resolution, correction recording, document request creation/linking/reminders, photo metadata updates, photo evidence updates, quality-check updates, review-assignment updates, email ingestion, STLoads sync, duplicate pre-upload validation, and corrected/replaced version creation. `documents.preview` grants preview metadata. `documents.download` grants download intent. `documents.approve` grants review approvals and bulk approve. `documents.reject` grants reject, correction request, duplicate marking, review-note mutations, and bulk reject/correction. `documents.archive`, `documents.delete`, `documents.restore`, and `documents.purge` gate their matching lifecycle routes; purge is an elevated destructive endpoint and is not granted by read, upload, archive, delete, or restore permissions alone. `documents.ocr` grants OCR/text extraction updates. `documents.link` grants link and unlink routes. `documents.export` grants selected document metadata export, package creation/download, billing handoff, billing packet readiness, compliance handoff, and claims packet readiness routes. Admin-only document policy updates include expiration, retention, legal hold, visibility, and bulk owner assignment. Permission-denied responses use HTTP 403 with stable error `forbidden`; company scope failures continue to use `company_scope_required`. The frontend uses the same matrix to disable restricted upload, review, download, export, archive, purge, and inspector controls before emitting requests. Durable role seeding for the default search roles is added by `backend/migrations/0099_document_permissions.sql`.
+Document permission policy is explicit and route-owned. `documents.admin` or legacy `search.admin` grants every Documents route. `documents.view` grants document list, detail, review queue, request detail, intake, import status, webhook delivery detail, timeline, relationship graph, compare, matching-confidence read, matching-conflict read, correction read, notes read, annotation read, audit read, expiration read, retention read, legal-hold read, version reads, photo metadata reads, photo evidence reads, quality-check reads, recognized-code reads, tag reads, review-assignment reads, visibility reads, portal-publication reads, and extracted text reads; legacy `search.documents` remains a compatibility alias for these read-only routes. `documents.upload` grants upload metadata intake, batch upload metadata intake, generated document creation, matching-confidence updates, matching-conflict resolution, correction recording, document request creation/linking/reminders, classification rules, document classification, recognized-code recording, photo metadata updates, photo evidence updates, quality-check updates, review-assignment updates, email ingestion, STLoads sync, legacy import, duplicate pre-upload validation, and corrected/replaced version creation. `documents.preview` grants preview metadata. `documents.download` grants download intent. `documents.approve` grants review approvals and bulk approve. `documents.reject` grants reject, correction request, duplicate marking, review-note mutations, and bulk reject/correction. `documents.archive`, `documents.delete`, `documents.restore`, and `documents.purge` gate their matching lifecycle routes; purge is an elevated destructive endpoint and is not granted by read, upload, archive, delete, or restore permissions alone. `documents.ocr` grants OCR/text extraction updates. `documents.link` grants link, unlink, and tag update routes. `documents.share` grants external share and portal publication/unpublication routes. `documents.export` grants selected document metadata export, package creation/download, merge, split, page operations, billing handoff, billing packet readiness, compliance handoff, compliance validation, compliance validation rules, claims packet readiness, storage lifecycle recording, subscription event recording, webhook delivery recording, and observability routes. Admin-only document policy updates include expiration, retention, legal hold, visibility, and bulk owner assignment. Permission-denied responses use HTTP 403 with stable error `forbidden`; company scope failures continue to use `company_scope_required`. The frontend uses the same matrix to disable restricted upload, review, download, export, archive, purge, share, portal publication, split, merge, page operations, retention, legal hold, and inspector controls before emitting requests. Durable role seeding for the default search roles is added by `backend/migrations/0099_document_permissions.sql`.
+
+Documents route failure matrix is documented in `docs/documents-route-failure-matrix.md` and checked by `scripts/documents-route-failure-matrix-check.ps1` through `npm run test:documents:failure-matrix`. The matrix covers list, detail, upload, download, preview, generate, classify, match, resolve, annotate, request, package, share, import, export, archive, purge, restore, photo evidence, split/merge/page operations, email ingestion, webhook, subscription, retention, legal hold, and storage lifecycle routes. It requires stable empty, loading, degraded, unauthorized, forbidden, validation failure, conflict, unsafe file, scan pending, scan failed, server failure, unavailable, stale-source, retention-blocked, legal-hold, no blank screen, and no raw API labels behavior, with audit evidence `documents_route_failure_rendered`, `documents_route_failure_retry_offered`, and `documents_route_failure_action_disabled`.
+
+Documents visual contract is documented in `docs/documents-visual-contract.md` and checked by `scripts/documents-production-gates-check.ps1` through `npm run test:documents:production-gates`. It covers `/documents`, the live document table, preview panel, upload area, detail sections, package panels, request panels, matching panels, export/download controls, and action bars using `.documents-page`, `.documents-library-layout`, `.documents-library-table`, `.document-upload-panel`, `.document-review-panel`, `.document-preview-panel`, `.document-preview-frame`, `.document-download-panel`, `.document-retention-panel`, and `.document-legal-hold-panel`. Visual checks require desktop, tablet, keyboard focus, hover, disabled, loading, selected, error, preview density, no raw API text, no clipped columns, no overlapping labels, no HTML-looking links, and no demo rows.
+
+Documents accessibility pass is documented in `docs/documents-accessibility-pass.md` and checked by `scripts/documents-production-gates-check.ps1` through `npm run test:documents:production-gates`. It covers keyboard-only workflow, focus order, focus traps, accessible names, focus indicators, contrast compliance, reduced-motion behavior, semantic table labels, screen-reader status messages, disabled states, confirmation dialogs, upload, preview, page controls, annotations, matching, requests, packages, exports, downloads, retention, legal hold, purge, and no inaccessible actions.
+
+Documents post-deploy smoke is documented in `docs/documents-post-deploy-smoke.md` and checked by `scripts/documents-production-gates-check.ps1` through `npm run test:documents:production-gates`. Smoke evidence must record deployed `/documents` load, filters, selected detail, preview, upload controls, generate controls, download controls, request controls, package controls, matching controls, export controls, degraded state, no blank screen, environment, image tag, tested user, company scope, route coverage, screenshot or log pointer, and unresolved blocker notes. A passing release records `documents_post_deploy_smoke_passed`; a blocked release records `documents_post_deploy_smoke_blocked`.
+
+Documents final production acceptance gate is documented in `docs/documents-final-production-acceptance-gate.md` and checked by `scripts/documents-production-gates-check.ps1` through `npm run test:documents:production-gates`. It blocks production signoff when route documentation, permission tests, storage evidence, scan states, retention/legal hold behavior, generated documents, package readiness, export verification, photo evidence, split/merge/page operations, external share and portal publication, email ingestion, webhook and subscription events, visual checks, accessibility, no demo data, no raw API labels, rollback, or owner approval evidence is missing, stale, or inconsistent with implemented routes. These Documents gate records add no backend route, API route, browser route, migration, IBM deployment route, STLoads mutation route, build step, commit, git push, or deploy.
+
+Documents extended governance is documented in `docs/documents-extended-governance.md` and checked by `scripts/documents-extended-governance-check.ps1` through `npm run test:documents:extended-governance`. It covers template governance, stale-source detection, correction approval, chain of custody, customer/carrier visibility preview, malware quarantine, duplicate resolution, and expiration renewal across the existing Documents routes `POST /api/documents/generate`, `GET /api/documents/:id`, `GET /api/documents/:id/audit`, `GET /api/documents/:id/timeline`, `GET /api/documents/:id/graph`, `GET /api/documents/:id/compare`, `GET /api/documents/:id/visibility`, `PUT /api/documents/:id/visibility`, `GET /api/documents/:id/preview`, `POST /api/documents/:id/download`, `POST /api/documents/:id/share`, `GET /api/documents/:id/portal-publications`, `POST /api/documents/:id/portal-publications`, `POST /api/documents/:id/portal-publications/:publication_id/unpublish`, `GET /api/documents/:id/corrections`, `POST /api/documents/:id/corrections`, `POST /api/documents/:id/review`, `GET /api/documents/:id/matching-confidence`, `PUT /api/documents/:id/matching-confidence`, `GET /api/documents/:id/matching-conflicts`, `POST /api/documents/:id/matching-conflicts/resolve`, `POST /api/documents/:id/classify`, `GET /api/documents/:id/versions`, `POST /api/documents/:id/versions`, `GET /api/documents/:id/versions/:version_id`, `POST /api/documents/duplicates/validate`, `POST /api/documents/:id/duplicates/mark`, `POST /api/documents/merge`, `POST /api/documents/:id/links`, `DELETE /api/documents/:id/links/:link_id`, `GET /api/documents/:id/expiration`, `POST /api/documents/:id/expiration`, `GET /api/documents/:id/retention`, `POST /api/documents/:id/retention`, `GET /api/documents/:id/legal-hold`, `PUT /api/documents/:id/legal-hold`, `POST /api/documents/:id/storage-lifecycle`, `GET /api/documents?status=scan_failed`, `GET /api/documents?status=scan_pending`, `GET /api/documents?status=expired`, `GET /api/documents?status=legal_hold`, `POST /api/documents/bulk`, `POST /api/documents/requests`, `POST /api/documents/requests/:request_id/reminders`, and `POST /api/documents/requests/:request_id/documents`. This Batch 07 route contract adds no backend route, API route, browser route, migration, IBM deployment route, STLoads mutation route, build step, commit, git push, or deploy.
+
+Documents packet PDF assembly rules, signed URL/session expiry policy, and data quality dashboard are documented in `docs/documents-packet-url-data-quality.md` and checked by `scripts/documents-type-gates-check.ps1` through `npm run test:documents:type-gates`. The contract covers packet PDF assembly rules for billing, claims, compliance, customer, carrier, load, and LTL packets; signed URL expiry, revocation, recipient scope, download limits, audit state, session expiry, and `session_scoped_15m`; and data quality dashboard issues for missing source, missing type, low OCR confidence, unmatched documents, duplicate documents, expired documents, failed scans, stale generated documents, missing package requirements, broken external shares, unsafe portal publications, missing template lineage, missing custody evidence, and signed URL policy drift. It is backed by existing routes including `GET /api/documents`, `POST /api/documents/export`, `POST /api/documents/bulk`, `POST /api/documents/packages`, `POST /api/documents/packages/:package_id/download`, `POST /api/documents/billing/packet-readiness`, `POST /api/documents/claims/packet-readiness`, `POST /api/documents/compliance/handoff`, `GET /api/documents/:id`, `GET /api/documents/:id/preview`, `POST /api/documents/:id/download`, `GET /api/documents/:id/quality`, `PUT /api/documents/:id/quality`, `GET /api/documents/:id/matching-confidence`, `PUT /api/documents/:id/matching-confidence`, `GET /api/documents/:id/recognized-codes`, `POST /api/documents/:id/recognized-codes`, `GET /api/documents/:id/visibility`, `PUT /api/documents/:id/visibility`, `GET /api/documents/:id/portal-publications`, `POST /api/documents/:id/portal-publications`, `POST /api/documents/:id/share`, `GET /api/documents/:id/expiration`, `POST /api/documents/:id/expiration`, `GET /api/documents/:id/retention`, `POST /api/documents/:id/retention`, `GET /api/documents/:id/legal-hold`, `PUT /api/documents/:id/legal-hold`, `GET /api/documents/:id/timeline`, `GET /api/documents/:id/audit`, and `POST /api/documents/observability/events`. This Batch 07 route contract adds no backend route, API route, browser route, migration, IBM deployment route, STLoads mutation route, build step, commit, git push, or deploy.
+
+Documents document-type acceptance gates are documented in `docs/documents-document-type-acceptance-gates.md` and checked by `scripts/documents-type-gates-check.ps1` through `npm run test:documents:type-gates`. Gates cover BOL, POD, rate confirmation, invoice packet, claim packet, compliance packet, carrier packet, customer packet, and LTL packet acceptance evidence for route documentation, generation or upload evidence, preview evidence, redaction evidence, export or download evidence, package inclusion evidence, permission evidence, retention or legal hold evidence, smoke evidence, stale evidence, permission failure, route documentation mismatch, and unresolved blocker reporting. They use the existing Documents route family and add no backend route, API route, browser route, migration, IBM deployment route, STLoads mutation route, build step, commit, git push, or deploy.
 
 Documents saved views are frontend-owned on `/documents` and add no backend endpoint. Built-in production views are Inbox, Needs Review, Missing, Expiring, Rejected, Approved, Billing Ready, Compliance Ready, Claims, and Archived; retained specialist views are Missing Required, Legal Hold, Billing Hold, Compliance, STLoads Sync, and Email Intake. Each view resolves to the existing `GET /api/documents` query contract by applying safe `sort`, `view=review`, `status`, `source`, `type`, or `q` values; no saved view fabricates rows or bypasses company-scoped document reads. Inbox resolves to `/documents?view=review`, Claims resolves to `type=claim_document`, and Billing Ready and Compliance Ready use `status=billing_ready` and `status=compliance_ready`. Selected saved-view state is persisted per authenticated user from `GET /api/auth/session` in browser local storage key `sabertms.documents.selected-view.{lowercase_email}`, falling back to `.workspace` before session hydration. This adds no mutation route, CSRF requirement, idempotency requirement, database schema, IBM deployment route, STLoads publication route, or external sharing route.
 
@@ -8099,6 +8231,12 @@ GET /api/documents?q={query}&sort={type_asc|type_desc|status_asc|status_desc|own
 POST /api/documents
   -> authenticated company-scoped document upload metadata intake; requires search.documents, accepts document_type, linked_record_type, linked_record_id, file_name, content_type, file_size_bytes, optional file_hash, source, external_source_id, and received_at, validates linked record ownership and approved file/document types, creates a pending-scan document row with original_file_name, content_type, file_size_bytes, file_hash, immutable_original_object_key, storage bucket, tenant-scoped storage object key, signed URL policy, encryption, and object metadata, audits document_uploaded, and returns document plus upload_state/progress/failure
 
+POST /api/documents/batch
+  -> authenticated company-scoped batch upload metadata intake; requires document upload permission, validates each file independently, preserves per-item error evidence, prevents unsupported document types and unsafe file metadata, and audits controlled upload results without fabricating file bytes
+
+POST /api/documents/generate
+  -> authenticated company-scoped generated document metadata creation; requires document upload permission, validates document type, linked source record, template id/version, source data snapshot, file metadata, and company scope, stores generated document lineage, audits document_generated, and returns document metadata plus download/export route references
+
 POST /api/documents/email/ingest
   -> authenticated company-scoped inbound email attachment ingestion; requires search.documents, accepts message metadata and attachments with optional match candidates, stores durable ingestion evidence, auto-links high-confidence matches, routes unmatched attachments to review, audits document_email_ingested, and returns ingestion counts plus created document items
 
@@ -8117,6 +8255,42 @@ POST /api/documents/compliance/handoff
 POST /api/documents/claims/packet-readiness
   -> authenticated company-scoped claims packet readiness check; requires documents.export/search.documents, accepts claim_id, document_ids[], deadline, visibility requirements, manager override fields, and reason, requires OS&D/photo, POD, BOL, inspection note, carrier notice, customer evidence, claim form, invoice, and correspondence evidence unless overridden by supplied required types, persists document_claims_packet_readiness, audits document_claims_packet_readiness_checked, and returns packet_state, claim_submission_allowed, missing_document_types, blockers, deadline_state, actor, and timestamps
 
+POST /api/documents/observability/events
+  -> authenticated company-scoped document observability event recording; requires document export/admin permission, accepts route event metadata, redacts sensitive payload fields, writes route-owned audit evidence, and returns recorded event metadata for release/support diagnostics
+
+POST /api/documents/subscription-events
+  -> authenticated company-scoped document subscription event recording; requires document export/admin permission, accepts document lifecycle event payloads, enforces idempotency, tenant scope, redaction, and correlation, stores durable event evidence, audits document_subscription_event_recorded, and returns event metadata for downstream workflows
+
+POST /api/documents/webhooks/deliveries
+  -> authenticated company-scoped document webhook delivery recording; requires document export/admin permission, accepts endpoint, event, payload, signing secret reference, attempt, status, retry metadata, and response evidence, stores delivery rows, audits document_webhook_delivery_recorded, and returns retry-safe delivery metadata
+
+GET /api/documents/webhooks/deliveries/:delivery_id
+  -> authenticated company-scoped webhook delivery detail; requires document view/export permission, scopes the delivery by company, returns sanitized endpoint, status, attempts, retry metadata, event id, and response evidence without exposing signing secrets
+
+POST /api/documents/imports/legacy
+  -> authenticated company-scoped legacy document import; requires document upload/admin permission, validates source system, import items, file metadata, linked records, duplicate markers, and safe review routing, stores batch/item evidence, audits document_legacy_import_started, and returns import batch status
+
+GET /api/documents/imports/legacy/:batch_id
+  -> authenticated company-scoped legacy import status; requires document view permission, returns batch totals, accepted/skipped/failed item counts, sanitized errors, and linked document ids without leaking cross-company import rows
+
+GET /api/documents/intake
+  -> authenticated company-scoped document intake queue; requires document view permission, returns email, upload, portal, generated, import, and STLoads intake rows with source, trust, review, scan, duplicate, and match state for operator review
+
+GET /api/documents/tags
+  -> authenticated company-scoped controlled document tag catalog; requires document view permission, returns allowed tag keys, labels, visibility, and route impact for document tagging workflows
+
+GET /api/documents/classification-rules
+  -> authenticated company-scoped document classification rule list; requires document view permission, returns active rules, signals, thresholds, review routing, and audit metadata
+
+POST /api/documents/classification-rules
+  -> authenticated company-scoped document classification rule save; requires document upload/admin permission, validates supported document types, confidence thresholds, review routing, and active state, stores the rule, and audits document_classification_rule_saved
+
+GET /api/documents/compliance/validation-rules
+  -> authenticated company-scoped compliance validation rule list; requires document view/export permission, returns compliance rule metadata, target document types, required fields, severity, and active state
+
+POST /api/documents/compliance/validation-rules
+  -> authenticated company-scoped compliance validation rule save; requires document export/admin permission, validates target document types, required evidence, severity, and active state, stores the rule, and audits document_compliance_validation_rule_saved
+
 POST /api/documents/packages
   -> authenticated company-scoped document package creation; requires documents.export/search.documents, accepts package_name, canonical or legacy package_type, document_ids[], and reason, supports billing_packet, claims_packet, carrier_packet, customer_packet, compliance_packet, load_packet, and ltl_packet, verifies selected clean company documents, preserves item order/redaction/watermark evidence, audits document_package_created, and returns package metadata plus ordered document items
 
@@ -8128,6 +8302,15 @@ POST /api/documents/export
 
 GET /api/documents/:id
   -> authenticated company-scoped document detail; requires search.documents, returns one real document with id, entity_type, entity_id, file_name, document_type, status, source, external_source_id, received_at, virus_scan_status, created_at, and updated_at; stable errors are database_unconfigured, not_found, and document_query_failed
+
+GET /api/documents/:id/timeline
+  -> authenticated company-scoped document timeline; requires document view permission, returns ordered lifecycle, audit, request, package, share, version, retention, legal hold, split, merge, and page-operation events for the selected document without placeholder events
+
+GET /api/documents/:id/graph
+  -> authenticated company-scoped relationship graph; requires document view permission, returns deduped document/source/linked-record nodes and route-safe edges for load, LTL order, carrier, customer, shipper, location, asset, task, claim, invoice, tracking event, EDI tender, version, package, and share relationships
+
+GET /api/documents/:id/compare
+  -> authenticated company-scoped document compare metadata; requires document view permission, returns safe current/prior version, source, classification, OCR, quality, retention, legal hold, and visibility differences without exposing raw file bytes
 
 /documents?selected_id={document_id}
   -> browser inspector state for the Documents table; uses GET /api/documents, GET /api/documents/:id/versions, GET /api/documents/:id/notes, and GET /api/auth/session to render selected metadata, relationships, version/review history summaries, audit timestamp, and permission-gated action links without placeholder records
@@ -8149,6 +8332,9 @@ POST /api/documents/packages/:package_id/download
 
 POST /api/documents/:id/split
   -> authenticated company-scoped PDF split metadata workflow; accepts reason plus ordered page-range parts, creates derived controlled document rows with source references, records document_derived_operations evidence, and audits document_split
+
+POST /api/documents/:id/page-operations
+  -> authenticated company-scoped page operation workflow; accepts rotate, reorder, remove, and extract operations plus required reason, creates a derived document while preserving the immutable original, records page operation history, and audits document_page_operations_applied
 
 POST /api/documents/merge
   -> authenticated company-scoped PDF merge metadata workflow; accepts ordered source document_ids, output file_name/document_type, and reason, creates one merged controlled document row preserving ordered source references, records document_derived_operations evidence, and audits document_merged
@@ -8183,6 +8369,24 @@ GET /api/documents/:id/matching-conflicts
 POST /api/documents/:id/matching-conflicts/resolve
   -> authenticated company-scoped matching conflict resolution write; requires a selected candidate, reason, and at least two candidate targets, verifies the selected record inside the company boundary, relinks the document to the chosen load/customer/carrier/invoice/claim, stores document_matching_conflict_resolutions, and audits document_matching_conflict_resolved
 
+GET /api/documents/:id/recognized-codes
+  -> authenticated company-scoped recognized code read; requires document view permission, returns extracted PRO, tracking, invoice, BOL, PO, seal, appointment, and claim code metadata with confidence, source, and review state
+
+POST /api/documents/:id/recognized-codes
+  -> authenticated company-scoped recognized code recording; requires document upload/OCR permission, validates code types, values, confidence, source, and review state, stores recognized code evidence, and audits document_recognized_codes_recorded
+
+POST /api/documents/:id/compliance/validate
+  -> authenticated company-scoped document compliance validation; requires document export/compliance permission, applies active validation rules, records pass/fail/blocker evidence, audits document_compliance_validated, and returns validation results without exposing restricted payloads
+
+GET /api/documents/:id/portal-publications
+  -> authenticated company-scoped portal publication list; requires document view/share permission, returns recipient portal, publication state, expiration, download limit, watermark, redaction, actor, and timestamps for the selected document
+
+POST /api/documents/:id/portal-publications
+  -> authenticated company-scoped portal publication creation; requires document share permission, blocks unsafe scans, restricted visibility, external-share blockers, missing recipient scope, and cross-company release, stores publication evidence, and audits document_portal_published
+
+POST /api/documents/:id/portal-publications/:publication_id/unpublish
+  -> authenticated company-scoped portal unpublish action; requires document share permission, validates publication ownership, requires reason, records revocation metadata, and audits document_portal_unpublished
+
 GET /api/documents/:id/corrections
   -> authenticated company-scoped document correction read; returns original document id/status, corrected version id, optional correction request id, reason, supplier, preservation flag, state, recorder, and timestamp from document_corrections
 
@@ -8215,6 +8419,9 @@ PATCH /api/documents/:id/notes/:note_id
 
 DELETE /api/documents/:id/notes/:note_id
   -> authenticated company-scoped document note soft-delete; requires search.documents and reason, clears external_visible, stores delete evidence, audits document_note_deleted, and returns the deleted note metadata
+
+GET /api/documents/:id/annotations
+  -> authenticated company-scoped document annotation list; requires document view permission, returns active annotations with page/anchor/type/visibility/resolution state and redacted note text for the selected document
 
 POST /api/documents/:id/annotations
   -> authenticated company-scoped document annotation creation; requires search.documents, supports note, field_comment, pinned_issue, resolution_note, highlight, redline, strikeout, and rectangle annotations with internal/published/customer/carrier/billing/compliance/claims visibility, blocks published/customer/carrier sensitive text, audits document_annotation_created, and returns annotation metadata
@@ -8311,6 +8518,18 @@ GET /api/documents/:id/text
 
 POST /api/documents/:id/text/extract
   -> authenticated company-scoped OCR/text extraction upsert; requires search.documents, records pending/completed/failed extraction status, stores raw and redacted text, makes completed redacted text searchable, audits document_text_extracted, and returns the redacted extraction record
+
+POST /api/documents/:id/classify
+  -> authenticated company-scoped document classification action; requires document upload/OCR permission, validates classification signals and supported document types, stores classifier confidence/review state, and audits document_classified
+
+GET /api/documents/:id/tags
+  -> authenticated company-scoped tag assignment read; requires document view permission, returns controlled tags currently assigned to the selected document
+
+PUT /api/documents/:id/tags
+  -> authenticated company-scoped tag assignment update; requires document link/upload permission, validates controlled tag keys, stores tag assignments, and audits document_tags_updated
+
+POST /api/documents/:id/storage-lifecycle
+  -> authenticated company-scoped storage lifecycle evidence recording; requires document export/admin permission, validates target storage class, object key, retention/legal hold context, transition reason, and evidence source, stores lifecycle transition evidence, and audits document_storage_lifecycle_transitioned
 
 GET /api/messages/:id
   -> returns message id, entity_type, entity_id, subject, body, channel, status, created_at, updated_at

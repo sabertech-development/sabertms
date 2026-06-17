@@ -23,7 +23,13 @@
     "test:tasks:customer-escalation": "powershell -ExecutionPolicy Bypass -File scripts/tasks-customer-escalation-rules-check.ps1",
     "test:search:release-gate": "powershell -ExecutionPolicy Bypass -File scripts/search-production-acceptance-gate.ps1",
     "test:command-center:release-gate": "powershell -ExecutionPolicy Bypass -File scripts/command-center-final-release-acceptance-gate.ps1",
-    "test:e2e:post-deploy:ltl": "playwright test e2e/ltl_post_deploy_smoke.spec.ts"
+    "test:e2e:post-deploy:ltl": "playwright test e2e/ltl_post_deploy_smoke.spec.ts",
+    "test:documents:failure-matrix": "powershell -ExecutionPolicy Bypass -File scripts/documents-route-failure-matrix-check.ps1",
+    "test:documents:production-gates": "powershell -ExecutionPolicy Bypass -File scripts/documents-production-gates-check.ps1",
+    "test:documents:extended-governance": "powershell -ExecutionPolicy Bypass -File scripts/documents-extended-governance-check.ps1",
+    "test:documents:type-gates": "powershell -ExecutionPolicy Bypass -File scripts/documents-type-gates-check.ps1",
+    "test:document-templates:batch08": "powershell -ExecutionPolicy Bypass -File scripts/document-templates-batch08-check.ps1",
+    "test:document-templates:batch09": "powershell -ExecutionPolicy Bypass -File scripts/document-templates-batch09-check.ps1"
   },
   "devDependencies": {
     "@playwright/test": "^1.56.1"

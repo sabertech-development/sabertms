@@ -25487,6 +25487,469 @@ mod tests {
     }
 
     #[test]
+    fn documents_batch06_route_failure_matrix_covers_routes_states_and_checks() {
+        let matrix =
+            include_str!("../../../docs/documents-route-failure-matrix.md").to_ascii_lowercase();
+        let routes = include_str!("../../../apiroutes.md").to_ascii_lowercase();
+        let package_json = include_str!("../../../package.json").to_ascii_lowercase();
+
+        for route in [
+            "get /api/documents",
+            "post /api/documents",
+            "post /api/documents/generate",
+            "post /api/documents/email/ingest",
+            "post /api/documents/subscription-events",
+            "post /api/documents/webhooks/deliveries",
+            "get /api/documents/webhooks/deliveries/:delivery_id",
+            "post /api/documents/imports/legacy",
+            "get /api/documents/imports/legacy/:batch_id",
+            "get /api/documents/intake",
+            "post /api/documents/merge",
+            "get /api/documents/:id/photo-metadata",
+            "put /api/documents/:id/photo-metadata",
+            "get /api/documents/:id/photo-evidence",
+            "put /api/documents/:id/photo-evidence",
+            "post /api/documents/:id/portal-publications",
+            "post /api/documents/:id/split",
+            "post /api/documents/:id/page-operations",
+            "post /api/documents/:id/share",
+            "post /api/documents/:id/storage-lifecycle",
+        ] {
+            assert!(
+                matrix.contains(route),
+                "documents route failure matrix missing route {route}"
+            );
+            assert!(
+                routes.contains(route),
+                "apiroutes missing documents batch 06 route {route}"
+            );
+        }
+
+        for required in [
+            "empty states",
+            "loading states",
+            "degraded states",
+            "unauthorized states",
+            "forbidden states",
+            "validation failures",
+            "conflict and stale-source states",
+            "unsafe file",
+            "scan pending",
+            "scan failed",
+            "server failure",
+            "unavailable states",
+            "no blank screen",
+            "no raw api labels",
+            "documents_route_failure_rendered",
+            "documents_route_failure_retry_offered",
+            "documents_route_failure_action_disabled",
+        ] {
+            assert!(
+                matrix.contains(required),
+                "documents route failure matrix missing {required}"
+            );
+        }
+
+        assert!(routes.contains("docs/documents-route-failure-matrix.md"));
+        assert!(routes.contains("scripts/documents-route-failure-matrix-check.ps1"));
+        assert!(package_json.contains("test:documents:failure-matrix"));
+    }
+
+    #[test]
+    fn documents_batch06_visual_accessibility_smoke_and_final_gate_are_documented() {
+        let visual =
+            include_str!("../../../docs/documents-visual-contract.md").to_ascii_lowercase();
+        let accessibility =
+            include_str!("../../../docs/documents-accessibility-pass.md").to_ascii_lowercase();
+        let smoke =
+            include_str!("../../../docs/documents-post-deploy-smoke.md").to_ascii_lowercase();
+        let acceptance =
+            include_str!("../../../docs/documents-final-production-acceptance-gate.md")
+                .to_ascii_lowercase();
+        let readiness = include_str!("../../../docs/documents-production-readiness-review.md")
+            .to_ascii_lowercase();
+        let routes = include_str!("../../../apiroutes.md").to_ascii_lowercase();
+        let package_json = include_str!("../../../package.json").to_ascii_lowercase();
+
+        for required in [
+            ".documents-page",
+            ".documents-library-table",
+            ".document-upload-panel",
+            ".document-preview-panel",
+            ".document-preview-frame",
+            "desktop",
+            "tablet",
+            "keyboard focus",
+            "no raw api text",
+            "no demo rows",
+        ] {
+            assert!(
+                visual.contains(required),
+                "documents visual contract missing {required}"
+            );
+        }
+
+        for required in [
+            "keyboard-only workflow",
+            "focus order",
+            "focus traps",
+            "accessible names",
+            "semantic table labels",
+            "screen-reader status messages",
+            "wcag 2.2 aa",
+            "no inaccessible actions",
+        ] {
+            assert!(
+                accessibility.contains(required),
+                "documents accessibility pass missing {required}"
+            );
+        }
+
+        for required in [
+            "environment",
+            "image tag",
+            "tested user",
+            "route coverage",
+            "unresolved blocker notes",
+            "documents_post_deploy_smoke_passed",
+            "documents_post_deploy_smoke_blocked",
+            "no blank screen",
+        ] {
+            assert!(
+                smoke.contains(required),
+                "documents post-deploy smoke missing {required}"
+            );
+        }
+
+        for required in [
+            "route documentation",
+            "permission tests",
+            "storage evidence",
+            "scan-state evidence",
+            "retention",
+            "legal hold",
+            "generated documents",
+            "package readiness",
+            "export verification",
+            "visual contract evidence",
+            "accessibility evidence",
+            "no demo data",
+            "no raw api labels",
+            "rollback",
+            "owner approval",
+        ] {
+            assert!(
+                acceptance.contains(required),
+                "documents final production acceptance gate missing {required}"
+            );
+        }
+
+        for required in [
+            "photo metadata/evidence",
+            "split/merge/page operations",
+            "external share and portal publication",
+            "email ingestion",
+            "webhook and subscription events",
+            "retention/legal hold/purge/restore",
+            "route failure matrix",
+            "visual contract",
+            "accessibility",
+            "post-deploy smoke",
+            "final production acceptance gate",
+        ] {
+            assert!(
+                readiness.contains(required),
+                "documents readiness review missing batch 06 term {required}"
+            );
+        }
+
+        for doc in [
+            "docs/documents-visual-contract.md",
+            "docs/documents-accessibility-pass.md",
+            "docs/documents-post-deploy-smoke.md",
+            "docs/documents-final-production-acceptance-gate.md",
+        ] {
+            assert!(routes.contains(doc), "apiroutes missing {doc}");
+        }
+        assert!(routes.contains("scripts/documents-production-gates-check.ps1"));
+        assert!(package_json.contains("test:documents:production-gates"));
+    }
+
+    #[test]
+    fn documents_batch07_extended_governance_contract_is_documented_and_route_backed() {
+        let governance =
+            include_str!("../../../docs/documents-extended-governance.md").to_ascii_lowercase();
+        let routes = include_str!("../../../apiroutes.md").to_ascii_lowercase();
+        let readiness = include_str!("../../../docs/documents-production-readiness-review.md")
+            .to_ascii_lowercase();
+        let package_json = include_str!("../../../package.json").to_ascii_lowercase();
+        let backend_source = include_str!("documents.rs").to_ascii_lowercase();
+
+        for route in [
+            "post /api/documents/generate",
+            "get /api/documents/:id",
+            "get /api/documents/:id/audit",
+            "get /api/documents/:id/timeline",
+            "get /api/documents/:id/graph",
+            "get /api/documents/:id/compare",
+            "get /api/documents/:id/visibility",
+            "put /api/documents/:id/visibility",
+            "get /api/documents/:id/preview",
+            "post /api/documents/:id/download",
+            "post /api/documents/:id/share",
+            "get /api/documents/:id/portal-publications",
+            "post /api/documents/:id/portal-publications",
+            "post /api/documents/:id/portal-publications/:publication_id/unpublish",
+            "get /api/documents/:id/corrections",
+            "post /api/documents/:id/corrections",
+            "post /api/documents/:id/review",
+            "get /api/documents/:id/matching-confidence",
+            "put /api/documents/:id/matching-confidence",
+            "get /api/documents/:id/matching-conflicts",
+            "post /api/documents/:id/matching-conflicts/resolve",
+            "post /api/documents/:id/classify",
+            "get /api/documents/:id/versions",
+            "post /api/documents/:id/versions",
+            "get /api/documents/:id/versions/:version_id",
+            "post /api/documents/duplicates/validate",
+            "post /api/documents/:id/duplicates/mark",
+            "post /api/documents/merge",
+            "post /api/documents/:id/links",
+            "delete /api/documents/:id/links/:link_id",
+            "get /api/documents/:id/expiration",
+            "post /api/documents/:id/expiration",
+            "get /api/documents/:id/retention",
+            "post /api/documents/:id/retention",
+            "get /api/documents/:id/legal-hold",
+            "put /api/documents/:id/legal-hold",
+            "post /api/documents/:id/storage-lifecycle",
+            "get /api/documents?status=scan_failed",
+            "get /api/documents?status=scan_pending",
+            "get /api/documents?status=expired",
+            "get /api/documents?status=legal_hold",
+            "post /api/documents/bulk",
+            "post /api/documents/requests",
+            "post /api/documents/requests/:request_id/reminders",
+            "post /api/documents/requests/:request_id/documents",
+        ] {
+            assert!(
+                governance.contains(route),
+                "documents extended governance doc missing route {route}"
+            );
+            assert!(
+                routes.contains(route),
+                "apiroutes missing documents batch 07 route {route}"
+            );
+        }
+
+        for required in [
+            "template_id",
+            "template_version",
+            "template_approval_state",
+            "source_data_snapshot",
+            "source_snapshot_redacted",
+            "document_generated",
+            "needs_regeneration",
+            "superseded",
+            "ltl_order",
+            "tracking_event",
+            "edi_tender",
+            "manager_review_required",
+            "downstream_update_pending",
+            "correlation_id",
+            "recipient scope",
+            "scan_retry",
+            "keep_separate",
+            "renewal_owner",
+            "reminder_schedule",
+            "compliance_impact",
+        ] {
+            assert!(
+                governance.contains(required),
+                "documents extended governance doc missing {required}"
+            );
+        }
+
+        for required in [
+            "document_generation_audit_event",
+            "document_custody_evidence",
+            "document_signed_url",
+            "document_correction_audit_event",
+            "document_visibility_audit_event",
+            "document_duplicate_audit_event",
+            "document_expiration_audit_event",
+            "document_quality_audit_event",
+        ] {
+            assert!(
+                backend_source.contains(required),
+                "documents backend missing governance primitive {required}"
+            );
+        }
+
+        for required in [
+            "docs/documents-extended-governance.md",
+            "scripts/documents-extended-governance-check.ps1",
+            "test:documents:extended-governance",
+            "template governance",
+            "stale-source detection",
+            "correction approval",
+            "chain of custody",
+            "visibility preview",
+            "malware quarantine",
+            "duplicate resolution",
+            "expiration renewal",
+        ] {
+            assert!(
+                routes.contains(required),
+                "apiroutes missing documents batch 07 governance term {required}"
+            );
+            assert!(
+                readiness.contains(required),
+                "readiness review missing documents batch 07 governance term {required}"
+            );
+        }
+
+        assert!(package_json.contains("test:documents:extended-governance"));
+    }
+
+    #[test]
+    fn documents_batch07_packet_url_data_quality_and_type_gates_are_documented() {
+        let packet =
+            include_str!("../../../docs/documents-packet-url-data-quality.md").to_ascii_lowercase();
+        let type_gate = include_str!("../../../docs/documents-document-type-acceptance-gates.md")
+            .to_ascii_lowercase();
+        let routes = include_str!("../../../apiroutes.md").to_ascii_lowercase();
+        let readiness = include_str!("../../../docs/documents-production-readiness-review.md")
+            .to_ascii_lowercase();
+        let package_json = include_str!("../../../package.json").to_ascii_lowercase();
+        let backend_source = include_str!("documents.rs").to_ascii_lowercase();
+
+        for route in [
+            "get /api/documents",
+            "post /api/documents",
+            "post /api/documents/generate",
+            "post /api/documents/export",
+            "post /api/documents/bulk",
+            "post /api/documents/packages",
+            "post /api/documents/packages/:package_id/download",
+            "post /api/documents/billing/packet-readiness",
+            "post /api/documents/claims/packet-readiness",
+            "post /api/documents/compliance/handoff",
+            "post /api/documents/compliance/validation-rules",
+            "post /api/documents/:id/compliance/validate",
+            "get /api/documents/:id/preview",
+            "post /api/documents/:id/download",
+            "get /api/documents/:id/quality",
+            "put /api/documents/:id/quality",
+            "get /api/documents/:id/visibility",
+            "put /api/documents/:id/visibility",
+            "get /api/documents/:id/timeline",
+            "get /api/documents/:id/audit",
+            "post /api/documents/observability/events",
+        ] {
+            assert!(
+                routes.contains(route),
+                "apiroutes missing documents batch 07 packet/type-gate route {route}"
+            );
+        }
+
+        for required in [
+            "packet pdf assembly rules",
+            "cover page",
+            "table of contents",
+            "bookmarks",
+            "page numbers",
+            "watermarks",
+            "missing-document placeholders",
+            "billing packet",
+            "claims packet",
+            "compliance packet",
+            "customer packet",
+            "carrier packet",
+            "load packet",
+            "ltl packet",
+            "session_scoped_15m",
+            "recipient_scope",
+            "download_limit",
+            "revocation_state",
+            "audit_state",
+            "missing_source",
+            "low_ocr_confidence",
+            "stale_generated_document",
+            "signed_url_policy_drift",
+        ] {
+            assert!(
+                packet.contains(required),
+                "documents packet/url/data-quality doc missing {required}"
+            );
+        }
+
+        for required in [
+            "bol",
+            "pod",
+            "rate_confirmation",
+            "invoice_packet",
+            "claim_packet",
+            "compliance_packet",
+            "carrier_packet",
+            "customer_packet",
+            "ltl_packet",
+            "route documentation",
+            "generation or upload evidence",
+            "preview evidence",
+            "redaction evidence",
+            "export or download evidence",
+            "package inclusion evidence",
+            "permission evidence",
+            "retention or legal hold evidence",
+            "smoke evidence",
+            "route documentation mismatch",
+            "unresolved blocker state",
+        ] {
+            assert!(
+                type_gate.contains(required),
+                "documents document-type gate doc missing {required}"
+            );
+        }
+
+        for required in [
+            "document_package_download_response",
+            "document_billing_packet_readiness_response",
+            "document_claims_packet_readiness_response",
+            "document_signed_url",
+            "session_scoped_15m",
+            "normalize_document_package_type",
+        ] {
+            assert!(
+                backend_source.contains(required),
+                "documents backend missing packet/url primitive {required}"
+            );
+        }
+
+        for required in [
+            "docs/documents-packet-url-data-quality.md",
+            "docs/documents-document-type-acceptance-gates.md",
+            "scripts/documents-type-gates-check.ps1",
+            "test:documents:type-gates",
+            "packet pdf assembly rules",
+            "signed url",
+            "data quality dashboard",
+            "document-type acceptance gates",
+        ] {
+            assert!(
+                routes.contains(required),
+                "apiroutes missing documents batch 07 type-gate term {required}"
+            );
+            assert!(
+                readiness.contains(required),
+                "readiness review missing documents batch 07 type-gate term {required}"
+            );
+        }
+
+        assert!(package_json.contains("test:documents:type-gates"));
+    }
+
+    #[test]
     fn documents_production_planning_contract_is_documented_and_route_backed() {
         let routes = include_str!("../../../apiroutes.md").to_ascii_lowercase();
 

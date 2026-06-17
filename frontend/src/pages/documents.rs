@@ -4896,4 +4896,221 @@ mod tests {
             "document_upload_failed"
         );
     }
+
+    #[test]
+    fn documents_visual_accessibility_and_smoke_contract_assets_are_wired() {
+        let styles = include_str!("../../styles.css").to_ascii_lowercase();
+        let visual =
+            include_str!("../../../docs/documents-visual-contract.md").to_ascii_lowercase();
+        let accessibility =
+            include_str!("../../../docs/documents-accessibility-pass.md").to_ascii_lowercase();
+        let smoke =
+            include_str!("../../../docs/documents-post-deploy-smoke.md").to_ascii_lowercase();
+        let acceptance =
+            include_str!("../../../docs/documents-final-production-acceptance-gate.md")
+                .to_ascii_lowercase();
+        let package_json = include_str!("../../../package.json").to_ascii_lowercase();
+
+        for selector in [
+            ".documents-page",
+            ".documents-library-layout",
+            ".documents-library-table",
+            ".document-upload-panel",
+            ".document-review-panel",
+            ".document-preview-panel",
+            ".document-preview-frame",
+            ".document-download-panel",
+            ".document-retention-panel",
+            ".document-legal-hold-panel",
+        ] {
+            assert!(
+                styles.contains(selector),
+                "documents stylesheet missing selector {selector}"
+            );
+            assert!(
+                visual.contains(selector),
+                "documents visual contract missing selector {selector}"
+            );
+        }
+
+        for term in [
+            "keyboard-only workflow",
+            "focus order",
+            "focus traps",
+            "accessible names",
+            "semantic table labels",
+            "screen-reader status messages",
+            "disabled states",
+            "no inaccessible actions",
+        ] {
+            assert!(
+                accessibility.contains(term),
+                "documents accessibility contract missing {term}"
+            );
+        }
+
+        for term in [
+            "documents_post_deploy_smoke_passed",
+            "documents_post_deploy_smoke_blocked",
+            "environment",
+            "image tag",
+            "tested user",
+            "route coverage",
+            "no blank screen",
+        ] {
+            assert!(
+                smoke.contains(term),
+                "documents smoke contract missing {term}"
+            );
+        }
+
+        for term in [
+            "route documentation",
+            "permission tests",
+            "storage evidence",
+            "scan-state evidence",
+            "generated documents",
+            "package readiness",
+            "export verification",
+            "visual contract evidence",
+            "accessibility evidence",
+            "no demo data",
+            "no raw api labels",
+            "owner approval",
+        ] {
+            assert!(
+                acceptance.contains(term),
+                "documents final gate missing {term}"
+            );
+        }
+
+        assert!(package_json.contains("test:documents:failure-matrix"));
+        assert!(package_json.contains("test:documents:production-gates"));
+    }
+
+    #[test]
+    fn documents_batch07_governance_and_type_gate_contract_assets_are_wired() {
+        let governance =
+            include_str!("../../../docs/documents-extended-governance.md").to_ascii_lowercase();
+        let packet =
+            include_str!("../../../docs/documents-packet-url-data-quality.md").to_ascii_lowercase();
+        let type_gate = include_str!("../../../docs/documents-document-type-acceptance-gates.md")
+            .to_ascii_lowercase();
+        let routes = include_str!("../../../apiroutes.md").to_ascii_lowercase();
+        let package_json = include_str!("../../../package.json").to_ascii_lowercase();
+
+        assert_eq!(
+            document_preview_route("doc-123"),
+            "/api/documents/doc-123/preview"
+        );
+        assert_eq!(
+            document_download_route("doc-123"),
+            "/api/documents/doc-123/download"
+        );
+        assert_eq!(
+            document_expiration_route("doc-123"),
+            "/api/documents/doc-123/expiration"
+        );
+        assert_eq!(
+            document_retention_route("doc-123"),
+            "/api/documents/doc-123/retention"
+        );
+        assert_eq!(
+            document_legal_hold_route("doc-123"),
+            "/api/documents/doc-123/legal-hold"
+        );
+        assert_eq!(
+            document_duplicate_validate_route(),
+            "/api/documents/duplicates/validate"
+        );
+
+        for required in [
+            "template governance",
+            "stale-source detection",
+            "correction approval",
+            "chain of custody",
+            "visibility preview",
+            "malware quarantine",
+            "duplicate resolution",
+            "expiration renewal",
+            "source_data_snapshot",
+            "source_snapshot_redacted",
+            "manager_review_required",
+            "recipient scope",
+            "keep_separate",
+            "renewal_owner",
+        ] {
+            assert!(
+                governance.contains(required),
+                "documents extended governance doc missing {required}"
+            );
+        }
+
+        for required in [
+            "packet pdf assembly rules",
+            "signed url",
+            "session_scoped_15m",
+            "data quality dashboard",
+            "billing packet",
+            "claims packet",
+            "compliance packet",
+            "customer packet",
+            "carrier packet",
+            "load packet",
+            "ltl packet",
+            "missing_source",
+            "low_ocr_confidence",
+            "signed_url_policy_drift",
+        ] {
+            assert!(
+                packet.contains(required),
+                "documents packet/url/data-quality doc missing {required}"
+            );
+        }
+
+        for required in [
+            "bol",
+            "pod",
+            "rate_confirmation",
+            "invoice_packet",
+            "claim_packet",
+            "compliance_packet",
+            "carrier_packet",
+            "customer_packet",
+            "ltl_packet",
+            "route documentation",
+            "generation or upload evidence",
+            "package inclusion evidence",
+            "permission evidence",
+            "route documentation mismatch",
+            "unresolved blocker state",
+        ] {
+            assert!(
+                type_gate.contains(required),
+                "documents document-type gate doc missing {required}"
+            );
+        }
+
+        for required in [
+            "docs/documents-extended-governance.md",
+            "docs/documents-packet-url-data-quality.md",
+            "docs/documents-document-type-acceptance-gates.md",
+            "scripts/documents-extended-governance-check.ps1",
+            "scripts/documents-type-gates-check.ps1",
+            "test:documents:extended-governance",
+            "test:documents:type-gates",
+        ] {
+            assert!(
+                routes.contains(required),
+                "apiroutes missing documents batch 07 frontend contract {required}"
+            );
+            assert!(
+                package_json.contains(required) || routes.contains(required),
+                "documents batch 07 frontend contract missing package or route reference {required}"
+            );
+        }
+
+        assert!(package_json.contains("test:documents:extended-governance"));
+        assert!(package_json.contains("test:documents:type-gates"));
+    }
 }
