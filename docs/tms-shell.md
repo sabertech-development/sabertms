@@ -2,16 +2,15 @@
 
 The customer-facing Saber TMS starts as a clean shell at `/tms`, with `/home` as the same safe shell alias. Normal login and signup route to `/tms`; Saber Tech admin login stays separate at `/saber-admin`.
 
-The broad module set is preserved as the Saber Feature Library. The customer-facing Saber TMS starts as a clean shell. Features will be enabled one at a time later. No subscription gating exists in this pass. No plan tiers exist in this pass.
+The broad module set is preserved as the Saber Feature Library. The customer-facing Saber TMS starts as a clean shell with a starter Build Load / New Load draft workflow sourced from the Loads Feature Library record. No subscription gating exists in this pass. No plan tiers exist in this pass.
 
 Feature Library access is internal/admin only. Backend permissions remain authoritative for every API, and no Feature Library module is customer-visible unless explicitly enabled through the registry later. Normal users should not see feature-heavy navigation.
 
-The clean shell hydrates identity from `GET /api/auth/session` and signs out through `POST /api/auth/logout`. It renders only Saber TMS branding, session-backed company/account identity, sign out, and the workspace-ready message.
+The clean shell hydrates identity from `GET /api/auth/session` and signs out through `POST /api/auth/logout`. It renders Saber TMS branding, session-backed company/account identity, sign out, and the starter Build Load / New Load workflow. The starter workflow stays inside `/tms`; it does not link ordinary users into `/loads` or `/loads/new`.
 
-Customer-visible surfaces must not show operations, network, finance, admin, full support navigation, global command search, New Load, dashboard widgets, raw API route labels, provider payloads, stack traces, fake rows, placeholder module cards, upgrade prompts, Stripe copy, or price/plan copy.
+Customer-visible surfaces must not show operations, network, finance, admin, full support navigation, global command search, dashboard widgets, raw API route labels, provider payloads, stack traces, fake rows, placeholder module cards, upgrade prompts, Stripe copy, or price/plan copy. Build Load / New Load is allowed only as the starter `/tms` draft workflow until the production Loads module is explicitly enabled for customers.
 
 Future enablement order:
-- Build Load / New Load
 - Loads
 - Documents
 - Push to STLoads
