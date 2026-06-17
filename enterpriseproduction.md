@@ -18,341 +18,24 @@ Loads planning coverage note:
 - Do not add duplicate Loads tasks for these items; continue by implementing existing Loads defects or adding only newly discovered defects.
 - Loads scope is not frozen by the Load Boards freeze. Freeze Loads only through a separate Loads freeze decision after confirming the broader Loads module has no remaining route-backed production gaps.
 
-281. [ ] Add EDI/Tenders v1 production surface.
-    - Build route-backed views for Incoming, Pending Review, Accepted, Rejected, Response Issues, Failed, and Archived.
-    - Ensure every view is company-scoped, partner-scoped, permission-aware, empty-state safe, and free of placeholder or demo rows outside approved demo accounts.
-    - Add tests for view counts, filters, empty states, permissions, partner isolation, tenant isolation, and route documentation.
-    - Record every new or changed route in `apiroutes.md`.
+Remaining completion batch plan:
+- Batch 06 - Documents evidence, page operations, sharing, ingestion, retention, failure matrix, export, visual, accessibility, smoke, and final gate: tasks 337-348.
+- Batch 07 - Documents extended governance, stale-source, correction, custody, visibility, quarantine, duplicate, expiry, packet, signed URL, data quality, and per-type gates: tasks 349-360.
+- Batch 08 - Doc Templates core surface, detail, editor, variables, source contracts, versioning, approval, and test render: tasks 361-368.
+- Batch 09 - Doc Templates validation, permissions, scoping, selection, lineage, rollback review, analytics, and import/export: tasks 369-376.
+- Batch 10 - Doc Templates duplicate, legal, localization, failure matrix, visual, accessibility, smoke, and final production gate: tasks 377-384.
+- Batch 11 - Doc Templates advanced clause, conditional, signature, compare, dependency, deprecation, migration, performance, data quality, and per-type gates: tasks 385-394.
+- Batch 12 - LTL mounted core API completion and route contract: tasks 395-403.
+- Batch 13 - LTL permissions, real deployed smoke, quote lifecycle, and pickup execution: tasks 404-407.
+- Batch 14 - LTL provider credentials, tender dispatch, retry recovery, tracking, status, and document ingestion: tasks 408-411.
+- Batch 15 - LTL accounting/provider edge completion for accessorials, billing, invoices, disputes, rebills, POD/OS&D, and reweigh/reclass: tasks 412-418.
+- Batch 16 - LTL liability, notifications, margin redaction, data quality, financial closeout, and scope-freeze gate: tasks 419-423.
 
-282. [ ] Add EDI/Tenders detail route.
-    - Add a reload-safe tender detail route with customer, partner, lane, stops, equipment, rates, references, deadlines, raw/sanitized message, generated load link, response state, and audit.
-    - Handle missing tenders, restricted tenders, archived tenders, partner mismatch, parser gaps, and permission denial with plain-English states.
-    - Add tests for direct URL load, reload, section hydration, generated load link, missing tender, restricted tender, partner isolation, permissions, and route documentation.
-    - Record every new or changed route in `apiroutes.md`.
-
-283. [ ] Add EDI/Tenders lifecycle.
-    - Support received, parsed, pending review, accepted, rejected, expired, failed, reprocessed, load-created, archived, and held states with validated transitions.
-    - Record actor, company, partner, message type, source message, reason, timestamp, idempotency key, and audit event for each mutation.
-    - Add tests for lifecycle transitions, invalid transitions, stale state, duplicate response, parser failure, permissions, and audit logging.
-    - Record every new or changed route in `apiroutes.md`.
-
-284. [ ] Add 204 tender intake.
-    - Parse and validate tender load data, stops, contacts, references, equipment, commodity, rates, dates, appointment windows, and customer/partner rules.
-    - Reject incomplete, unsafe, duplicate, malformed, or cross-company tender data with plain-English errors and preserved evidence.
-    - Add tests for valid 204 intake, missing required data, malformed segments, duplicate tender, bad dates, partner mismatch, redaction, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-285. [ ] Add 990 response workflow.
-    - Support accept and reject responses with reason, deadline, partner rule, outbound message status, idempotency, and audit history.
-    - Prevent duplicate, late, unauthorized, stale, or partner-invalid responses.
-    - Add tests for accept, reject, late response, duplicate response, outbound failure, retry, permission denial, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-286. [ ] Add 997 functional acknowledgment tracking.
-    - Track accepted, partially accepted, rejected, missing, late, duplicate, and mismatched acknowledgments for inbound and outbound EDI messages.
-    - Link acknowledgment state to tender detail, partner health, transport monitoring, tasks, and audit history.
-    - Add tests for accepted 997, rejected 997, missing acknowledgment, late acknowledgment, duplicate acknowledgment, control mismatch, and route documentation.
-    - Record every new or changed route in `apiroutes.md`.
-
-287. [ ] Add 824 application advice handling.
-    - Capture partner-side rejection, validation issues, missing data, business-rule failures, and post-response issues from 824 application advice.
-    - Route issues to pending review, response issue queue, tasks, partner diagnostics, and audit timeline.
-    - Add tests for 824 intake, issue classification, linked tender update, task creation, permission redaction, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-288. [ ] Add EDI/Tenders partner contract profiles.
-    - Support customer/partner-specific rules for required segments, accepted equipment codes, deadline windows, reject reasons, reference rules, mapping versions, and response requirements.
-    - Enforce profiles during intake, review, accept, reject, reprocess, export, and generated load creation.
-    - Add tests for profile matching, fallback rules, required segment enforcement, equipment code validation, deadline enforcement, permissions, and tenant isolation.
-    - Record every new or changed route in `apiroutes.md`.
-
-289. [ ] Add EDI/Tenders control number reconciliation.
-    - Track ISA, GS, ST, interchange, group, transaction, partner, sequence, duplicate, missing, replay, and mismatch states.
-    - Prevent unsafe processing of duplicate or out-of-sequence messages unless explicitly reprocessed with approval.
-    - Add tests for duplicate control number, missing sequence, replay protection, mismatch detection, approved reprocess, partner isolation, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-290. [ ] Add EDI/Tenders mapping version history.
-    - Version mappings by partner, customer, message type, effective date, status, owner, test evidence, and rollback reference.
-    - Preserve mapping version used for each parsed message and allow manager-approved rollback.
-    - Add tests for mapping version selection, effective date handling, rollback, retired mapping denial, parser compatibility, permissions, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-291. [ ] Add tender-to-load conversion.
-    - Convert accepted tenders into loads with source message evidence, customer rules, stops, references, equipment, rate data, documents, tracking readiness, and audit.
-    - Prevent duplicate loads from duplicate tenders, duplicate responses, replayed messages, or browser retries.
-    - Add tests for conversion, duplicate prevention, source evidence, missing data blockers, idempotency, permissions, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-292. [ ] Add EDI/Tenders expiration rules.
-    - Auto-expire tenders by partner deadline, pickup window, customer rule, missing response, expired quote, or manager hold.
-    - Show expiration timing and reason in list, detail, Dashboard, Command Center, Search, notifications, exports, and audit.
-    - Add tests for expiration calculation, timezone handling, partner deadlines, customer rules, response blockers, notifications, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-293. [ ] Add EDI/Tenders reprocessing approval flow.
-    - Require manager approval to reprocess production messages with reason, source payload, mapping version, before/after diff, expected outcome, and audit history.
-    - Prevent unsafe reprocessing that would duplicate loads, duplicate responses, hide failures, or mutate archived evidence.
-    - Add tests for approval request, approve, reject, reprocess after approval, blocked reprocess, diff capture, permissions, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-294. [ ] Add EDI/Tenders sandbox certification mode.
-    - Support partner certification and test messages without creating production loads, production analytics, customer-visible notifications, or billing records.
-    - Keep sandbox data clearly labeled, permissioned, isolated, purgeable, and excluded from production metrics.
-    - Add tests for sandbox intake, sandbox accept/reject, production isolation, purge, permissions, and no production side effects.
-    - Record every new or changed route in `apiroutes.md`.
-
-295. [ ] Add EDI/Tenders message type separation.
-    - Keep 204, 990, 997, 824, 214, invoice, and other EDI workflows separated by route, permission, parser, queue, diagnostics, and audit.
-    - Prevent message-type confusion from routing a status update as a tender, a tender as an acknowledgment, or a test message as production.
-    - Add tests for message type routing, wrong-type rejection, permission separation, parser separation, queue counts, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-296. [ ] Add EDI/Tenders transport monitoring.
-    - Monitor SFTP, API, email, webhook, polling, outbound queue, retry queue, failed delivery, partner downtime, and credential health.
-    - Show degraded state and safe retry guidance without exposing credentials or raw payloads to ordinary operators.
-    - Add tests for transport health, failed inbound, failed outbound, retry behavior, credential redaction, provider outage, and no blank screen.
-    - Record every new or changed route in `apiroutes.md`.
-
-297. [ ] Add EDI/Tenders parser fuzz and negative tests.
-    - Test malformed segments, missing required data, duplicate references, bad dates, bad control numbers, unsupported codes, oversize messages, and unexpected loops.
-    - Ensure parser failures are safe, redacted, auditable, and never create partial unsafe loads.
-    - Add tests for each malformed case, parser timeout, safe rejection, preserved evidence, redaction, and no accidental 500 responses.
-    - Record every new or changed route in `apiroutes.md`.
-
-298. [ ] Add EDI/Tenders redaction and raw message access.
-    - Show normal users plain-English message summaries while restricting sanitized and raw payload access to permitted diagnostics users.
-    - Redact credentials, contact data, rates where restricted, internal notes, partner secrets, and cross-company data from ordinary UI and exports.
-    - Add tests for summary view, sanitized payload view, raw payload view, permission denial, export redaction, and audit access logging.
-    - Record every new or changed route in `apiroutes.md`.
-
-299. [ ] Clean EDI/Tenders operator language.
-    - Replace raw segment names, enum labels, route names, `/api` text, SQL-like labels, and computer-speak with plain-English operator language outside diagnostics.
-    - Keep technical segment details available only behind permissioned diagnostics and audit views.
-    - Add tests or visual checks for visible copy in cards, tabs, tables, inspector, empty states, errors, exports, and action bars.
-    - Record every new or changed route in `apiroutes.md`.
-
-300. [ ] Add EDI/Tenders bulk actions.
-    - Support bulk accept, reject, assign owner, reprocess request, archive, export, create task, retry outbound, and mark reviewed where permitted.
-    - Require review of affected, skipped, blocked, stale, duplicate, expired, restricted, unsafe, and permission-denied records before applying changes.
-    - Add tests for bulk preview, partial success, blocked rows, duplicate rows, expired rows, idempotency, permissions, and audit logging.
-    - Record every new or changed route in `apiroutes.md`.
-
-301. [ ] Add EDI/Tenders route failure matrix.
-    - Cover list, detail, intake, accept, reject, reprocess, acknowledgment, application advice, partner profiles, mapping versions, transport, diagnostics, bulk, export, and sandbox routes.
-    - Test empty, loading, degraded, unauthorized, forbidden, validation failure, conflict, rate-limited, parser failure, transport failure, server failure, unavailable, and stale-source states.
-    - Add tests for route-level failure rendering, retry behavior, disabled unsafe actions, permission denial, and no blank screen.
-    - Record every new or changed route in `apiroutes.md`.
-
-302. [ ] Add EDI/Tenders export controls.
-    - Support CSV, Excel, and PDF exports with applied filters, generated timestamp, export actor, company, partner, visible columns, redaction, and route/audit references.
-    - Prevent raw payloads, partner secrets, credentials, restricted rates, contacts, customer details, and cross-company records from exporting.
-    - Add tests for CSV export, Excel export, PDF export, filter summaries, redaction, permissions, empty exports, and export audit.
-    - Record every new or changed route in `apiroutes.md`.
-
-303. [ ] Clean EDI/Tenders visual contract.
-    - Make EDI/Tenders tabs, buttons, tables, filters, inspector, empty states, diagnostics, detail sections, and action bars match the production Saber visual contract.
-    - Remove raw API labels, weak outlines, giant empty panels, clipped columns, overlapping labels, inconsistent buttons, and HTML-looking links.
-    - Add tests or visual checks for desktop, tablet, keyboard focus, hover, disabled, loading, selected, error, and no raw API text states.
-    - Record every new or changed route in `apiroutes.md`.
-
-304. [ ] Add EDI/Tenders accessibility pass.
-    - Verify keyboard tabs, filters, tables, detail route, accept/reject modals, reprocess approval, diagnostics, exports, and action buttons.
-    - Add accessible names, focus order, focus indicators, contrast compliance, reduced-motion behavior, semantic table labels, and screen-reader-friendly status messages.
-    - Add tests or accessibility checks for keyboard-only workflow, focus order, focus traps, labels, disabled states, confirmation dialogs, and no inaccessible actions.
-    - Record every new or changed route in `apiroutes.md`.
-
-305. [ ] Add EDI/Tenders post-deploy smoke.
-    - Add deployed-app smoke coverage for loading EDI/Tenders, filtering views, opening detail, accept/reject, failed route, reprocess guard, acknowledgment display, exports, degraded state, and no blank screen.
-    - Store smoke evidence, route coverage, environment, image tag, tested user, and unresolved blocker notes in release documentation.
-    - Add tests for smoke script pass, failure, missing evidence, stale evidence, route coverage mismatch, and release blocker reporting.
-    - Record every new or changed route in `apiroutes.md`.
-
-306. [ ] Add final EDI/Tenders production acceptance gate.
-    - Require route documentation, permission tests, partner profiles, mapping evidence, parser negative tests, smoke coverage, export verification, visual checks, accessibility, no demo data, no raw API labels, rollback, and owner approval.
-    - Block production signoff when evidence is missing, stale, or inconsistent with implemented routes.
-    - Add tests for acceptance-gate pass, failure, stale evidence, missing route documentation, and release blocker reporting.
-    - Record every new or changed route in `apiroutes.md`.
-
-307. [ ] Add EDI/Tenders duplicate tender business rules.
-    - Distinguish duplicate tender ID, same load data, revised tender, canceled tender, replayed tender, and partner resend behavior.
-    - Block unsafe duplicates while allowing valid revisions, cancellations, and approved reprocessing.
-    - Add tests for duplicate tender ID, duplicate load data, valid revision, valid cancellation, replay protection, partner resend handling, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-308. [ ] Add EDI/Tenders tender revision workflow.
-    - Support revised 204 updates before acceptance, after acceptance, and after load creation with changed rate, stops, equipment, references, dates, and customer rules.
-    - Require review, diff display, downstream load impact, response impact, and audit history before applying risky revisions.
-    - Add tests for pre-accept revision, post-accept revision, post-load revision, diff rendering, blocked revision, permissions, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-309. [ ] Add EDI/Tenders cancellation workflow.
-    - Support partner tender cancellation before acceptance, after acceptance, and after load creation with safe downstream load, task, document, notification, and audit handling.
-    - Prevent unsafe cancellation when dispatch, carrier assignment, billing, or customer rules require manager review.
-    - Add tests for pre-accept cancellation, post-accept cancellation, post-load cancellation, blocked cancellation, notification routing, permissions, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-310. [ ] Add EDI/Tenders reject reason governance.
-    - Maintain standardized reject reasons by partner, customer, tender type, deadline state, equipment, lane, rate, capacity, compliance, and business rule.
-    - Enforce allowed reject reasons in UI, API, bulk actions, outbound 990 responses, exports, analytics, and audit.
-    - Add tests for reason configuration, valid reason, invalid reason, partner-specific reason, bulk reject reason, permissions, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-311. [ ] Add EDI/Tenders deadline SLA timers.
-    - Show visible tender response countdowns, due-soon warnings, overdue state, business-hours rules, partner deadlines, customer rules, and escalation before expiration.
-    - Keep timers consistent across EDI/Tenders, Dashboard, Command Center, Search, Tasks, notifications, and exports.
-    - Add tests for SLA calculation, timezone handling, business-hours rules, due-soon state, expiration, escalation, and tenant isolation.
-    - Record every new or changed route in `apiroutes.md`.
-
-312. [ ] Add EDI/Tenders outbound queue retry policy.
-    - Define retry schedule, max attempts, retryable errors, non-retryable errors, poison queue, manual retry approval, and failed outbound escalation.
-    - Show safe retry guidance without leaking credentials, raw payloads, or partner secrets.
-    - Add tests for retry schedule, max attempts, poison queue, manual retry approval, non-retryable failure, redaction, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-313. [ ] Add EDI/Tenders partner credential rotation evidence.
-    - Track SFTP/API/email/webhook credentials by partner with owner, last rotated, expiration, status, evidence, and audit history without exposing secret values.
-    - Alert before expiration and block unsafe partner operations when credentials are expired or revoked.
-    - Add tests for credential metadata, rotation evidence, expiration alert, expired credential behavior, secret redaction, permissions, and audit access logging.
-    - Record every new or changed route in `apiroutes.md`.
-
-314. [ ] Add EDI/Tenders data quality dashboard.
-    - Surface missing references, bad mapping, stuck outbound, late acknowledgment, duplicate control numbers, missing partner profile, parser failures, expired tenders, and orphaned generated loads.
-    - Provide safe remediation actions and bulk review where permitted.
-    - Add tests for each data quality issue, remediation action, false-positive suppression, permissions, tenant isolation, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-315. [ ] Add EDI/Tenders partner health score.
-    - Track acceptance rate, rejection rate, late acknowledgments, failed transmissions, mapping failures, reprocessing frequency, duplicate messages, SLA misses, and transport uptime.
-    - Aggregate health without exposing restricted payloads, partner secrets, customer data, or cross-company data.
-    - Add tests for health calculation, filters, redaction, tenant isolation, empty health state, and export behavior.
-    - Record every new or changed route in `apiroutes.md`.
-
-316. [ ] Add EDI/Tenders customer-specific acceptance rules.
-    - Support customer rules for auto-review, manual review, lane acceptance, equipment acceptance, rate tolerance, required references, blocked carriers, deadlines, and required documents.
-    - Enforce rules during intake, review, accept, reject, conversion, revision, cancellation, exports, and customer-visible responses.
-    - Add tests for rule matching, fallback rules, auto-review, manual review, blocked acceptance, permissions, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-317. [ ] Add EDI/Tenders financial variance review.
-    - Compare accepted tender rate, generated load rate, carrier cost, customer billing rate, accessorials, and billed rate where permitted.
-    - Flag variance beyond configured tolerance and route to manager review, billing hold, customer approval, or corrected load data.
-    - Add tests for variance detection, tolerance matching, billing hold, manager review, permission redaction, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-318. [ ] Add EDI/Tenders incident mode.
-    - Allow partner-scoped or system-scoped pause of intake, parsing, outbound responses, auto-conversion, retries, and reprocessing during bad mappings, bad credentials, bad transport, or partner incidents.
-    - Show operators what is paused and why while preserving safe read-only access and manual review.
-    - Add tests for incident mode enable, disable, scoped pause, suppressed automation, safe manual actions, permissions, observability, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-319. [ ] Add EDI/Tenders customer-safe notification preview.
-    - Preview outbound customer-facing tender updates, accept/reject summaries, delay notices, cancellation notices, and issue notifications before sending where configured.
-    - Show exactly what the customer will see and redact raw segments, provider payloads, partner secrets, internal notes, margin, private contacts, and audit internals.
-    - Add tests for preview rendering, approval/send workflow, redaction, notification suppression, failed delivery, permissions, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-320. [ ] Add Documents v1 production surface.
-    - Build route-backed views for Inbox, Needs Review, Missing, Expiring, Rejected, Approved, Billing Ready, Compliance Ready, Claims, and Archived.
-    - Ensure every view is company-scoped, source-record scoped, permission-aware, empty-state safe, and free of placeholder or demo rows outside approved demo accounts.
-    - Add tests for view counts, filters, empty states, permissions, tenant isolation, and route documentation.
-    - Record every new or changed route in `apiroutes.md`.
-
-321. [ ] Add Documents detail route.
-    - Add a reload-safe document detail route with preview, metadata, linked records, versions, notes, tags, classification, matching state, storage state, permissions, and audit.
-    - Handle missing documents, restricted documents, archived documents, unsafe documents, deleted source records, and permission denial with plain-English states.
-    - Add tests for direct URL load, reload, preview hydration, linked records, missing document, restricted document, unsafe document, permissions, and route documentation.
-    - Record every new or changed route in `apiroutes.md`.
-
-322. [ ] Add Documents storage contract.
-    - Store immutable originals, safe derived files, checksum, content type, file size, storage key, retention state, restore state, and audit evidence.
-    - Prevent mutation or deletion of originals outside approved retention, purge, or legal-hold workflows.
-    - Add tests for immutable original storage, checksum validation, derived file creation, size limits, content type validation, restore, retention, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-323. [ ] Add Documents upload intake.
-    - Validate uploads with file type, size, checksum, duplicate detection, unsafe or virus scan state, source record, uploader, and external source capture.
-    - Keep unsafe, rejected, duplicate, and pending-scan documents visible only through safe states.
-    - Add tests for valid upload, invalid type, oversize file, duplicate file, unsafe scan, external source capture, permissions, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-324. [ ] Add Documents generated document workflow.
-    - Generate BOL, labels, rate confirmation, invoice packet, POD checklist, claim packet, compliance packet, pickup documents, and customer-required documents from source data.
-    - Store generated documents with template, version, actor, timestamp, source data snapshot, export/download route, and audit evidence.
-    - Add tests for each generated type, missing data blockers, source snapshot, versioning, redaction, download/export, permissions, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-325. [ ] Add Documents classification.
-    - Support automatic and manual classification for BOL, POD, rate confirmation, invoice, W9, insurance, authority, claim evidence, compliance document, label, photo evidence, and other configured types.
-    - Track classifier, confidence, review state, override reason, source record, and audit history.
-    - Add tests for auto classification, manual classification, low confidence, override reason, invalid class, permissions, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-326. [ ] Add Documents OCR and text extraction.
-    - Extract text with confidence, page references, searchable fields, retry state, failure state, redaction state, and extraction audit.
-    - Index extracted text only where permissions and redaction rules allow it.
-    - Add tests for extraction success, extraction failure, retry, confidence display, search indexing, redaction, permissions, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-327. [ ] Add Documents matching.
-    - Match documents to loads, LTL orders, carriers, customers, shippers, locations, claims, invoices, tasks, and EDI/Tenders where permitted.
-    - Use references, extracted text, source metadata, uploaded context, sender, document type, and date ranges to propose matches.
-    - Add tests for matching to each source type, no-match state, multi-match state, permission redaction, tenant isolation, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-328. [ ] Add Documents matching confidence and conflict resolution.
-    - Show match confidence and require manual resolution when a document could match multiple records or conflicts with existing document state.
-    - Preserve rejected matches, selected match, reason, reviewer, timestamp, and audit evidence.
-    - Add tests for high-confidence auto-match, low-confidence review, conflict resolution, rejected match, permission denial, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-329. [ ] Add Documents versioning.
-    - Support revisions, corrected copies, voided versions, superseded versions, generated-source snapshots, version notes, and restore behavior.
-    - Preserve immutable original evidence while making the active version clear to operators.
-    - Add tests for new version, corrected version, voided version, superseded version, restore, active version display, permissions, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-330. [ ] Add Documents annotations and notes.
-    - Support internal notes, review notes, pinned issues, field-level comments, page annotations, resolution notes, and redaction-safe comment visibility.
-    - Keep notes separated by internal, customer-visible, carrier-visible, billing, compliance, and claims visibility where configured.
-    - Add tests for note creation, annotation creation, pinned issues, visibility redaction, edit history, permissions, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-331. [ ] Add Documents request workflow.
-    - Request POD, rate confirmation, invoice, claim evidence, compliance documents, customer documents, carrier documents, and internal review from the correct party.
-    - Track requested party, channel, due time, template, linked source record, reminder state, received state, and audit history.
-    - Add tests for request creation, required fields, recipient permissions, source linkage, received state, cancellation, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-332. [ ] Add Documents request reminders.
-    - Support reminder schedules, escalation, owner assignment, failed reminder state, notification audit, quiet hours where configured, and suppression rules.
-    - Prevent duplicate reminder noise and preserve failed delivery evidence.
-    - Add tests for reminder schedule, escalation, suppression, failed reminder, retry behavior, permissions, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-333. [ ] Add Documents packages.
-    - Build billing packet, claims packet, carrier packet, customer packet, compliance packet, load packet, and LTL packet workflows.
-    - Track packet requirements, missing items, generated documents, uploaded documents, approval state, export state, and audit evidence.
-    - Add tests for packet creation, missing items, approval, export, redaction, permissions, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-334. [ ] Add Documents billing handoff.
-    - Route billing-ready document packets with missing document blockers, invoice hold, approval state, accessorial evidence, rate confirmation, POD, and audit references.
-    - Prevent billing handoff until required documents and approvals are complete.
-    - Add tests for billing packet readiness, missing document blocker, invoice hold, approval, handoff, permission redaction, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-335. [ ] Add Documents compliance handoff.
-    - Support authority, insurance, W9, carrier compliance, customer compliance, location compliance, asset compliance, expiration alerts, and renewal evidence.
-    - Link compliance documents to carriers, customers, locations, assets, loads, tasks, and audit history.
-    - Add tests for compliance document linkage, expiration alert, renewal, blocked compliance, permission redaction, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
-
-336. [ ] Add Documents claims packet readiness.
-    - Build claims packets with OS&D photos, POD, BOL, inspection notes, carrier notices, customer evidence, deadlines, claim form, and audit references.
-    - Block claim submission until required evidence is present or a manager override is approved.
-    - Add tests for packet readiness, missing evidence blocker, deadline tracking, manager override, export, permissions, and audit events.
-    - Record every new or changed route in `apiroutes.md`.
+Batch completion rules:
+- Complete every task in a batch fully; do not leave partially implemented route contracts, placeholder UI, mocked-only behavior, or undocumented APIs.
+- Update `apiroutes.md` immediately after each task that adds, removes, or changes an API route, browser route, permission dependency, smoke route, or route contract.
+- Remove completed tasks from this file as they are completed, and update or delete the matching batch line when all tasks in that batch are gone.
+- Do not run full cargo build/check/test until all remaining batches are completed. Use focused non-cargo validation as needed while implementing, then run the final cargo sweep once the remainder of this file is complete.
 
 337. [ ] Add Documents photo evidence.
     - Support upload and capture of photos with metadata, source record, timestamp, optional location handling, redaction state, classification, and claim/accessorial linkage.
@@ -700,4 +383,207 @@ Loads planning coverage note:
     - Define final acceptance gates for BOL, labels, rate confirmation, invoice packet, claim packet, compliance packet, customer packet, carrier packet, LTL packet, and custom customer documents.
     - Require render evidence, data-source contract evidence, validation evidence, approval evidence, lineage, redaction, export/download, accessibility, and route documentation per template type.
     - Add tests for each template-type gate, missing evidence, stale evidence, permission failure, route documentation mismatch, and release blocker reporting.
+    - Record every new or changed route in `apiroutes.md`.
+
+395. [ ] Add mounted LTL rating API.
+    - Implement and mount `POST /api/ltl/orders/rates` behind `ltl.orders.rate`, tenant scope, CSRF, idempotency, stable validation errors, and audit logging.
+    - Support quoting by order or normalized shipment payload, return carrier/service/rate/expiration/accessorial evidence, and persist selected rating evidence to LTL rating state or manual quote state as appropriate.
+    - Wire the LTL frontend rating workflow to the mounted API with loading, empty, denied, invalid, unavailable, and retry-safe states instead of contract-only helpers.
+    - Add focused backend and frontend tests for valid rating, invalid payload, permission denial, tenant isolation, idempotency replay/conflict, no-provider state, UI success, and UI failure.
+    - Record every new or changed route in `apiroutes.md`.
+
+396. [ ] Add mounted LTL cancellation API.
+    - Implement and mount `POST /api/ltl/orders/:order_id/cancel` behind `ltl.orders.cancel`, tenant scope, CSRF, idempotency, stable validation errors, and audit logging.
+    - Enforce cancellation stage rules for before tender, after tender, after pickup request, and after pickup, including required carrier notification, tender id, pickup confirmation, return/disposition evidence, actor, reason, timestamp, and correlation id.
+    - Update order status, lifecycle state, tender state, pickup or appointment state, billing blockers, and operator-facing detail state consistently after cancellation.
+    - Add focused backend and frontend tests for each cancellation stage, missing evidence, terminal status, permission denial, tenant isolation, idempotency replay/conflict, audit event, UI success, and UI failure.
+    - Record every new or changed route in `apiroutes.md`.
+
+397. [ ] Add mounted LTL billing handoff API.
+    - Implement and mount `POST /api/ltl/orders/:order_id/billing-handoff` behind `ltl.orders.billing`, tenant scope, CSRF, idempotency, stable validation errors, and audit logging.
+    - Require billing readiness checks for delivered or billable state, selected carrier, tender evidence, generated documents, POD or delivery evidence where required, no unresolved exception blockers, and no open claim blockers unless explicitly overridden by a permitted billing user.
+    - Persist billing handoff state, handoff actor, handoff timestamp, blockers, override reason, and accounting correlation evidence for downstream invoice workflows.
+    - Add focused backend and frontend tests for ready handoff, blocked handoff, override handoff, missing documents, open claim, unresolved exception, permission denial, tenant isolation, idempotency replay/conflict, UI success, and UI failure.
+    - Record every new or changed route in `apiroutes.md`.
+
+398. [ ] Add mounted LTL claims and OS&D APIs.
+    - Implement and mount `GET /api/ltl/orders/:order_id/claims`, `POST /api/ltl/orders/:order_id/claims`, `PATCH /api/ltl/orders/:order_id/claims/:claim_id`, and `POST /api/ltl/orders/:order_id/claims/:claim_id/documents` behind `ltl.orders.claims`, tenant scope, CSRF where mutating, idempotency where mutating, stable validation errors, and audit logging.
+    - Support damage, shortage, loss, refusal, concealed damage, overage, delivery receipt linkage, document evidence, deadline tracking, claim status transitions, claim settlement fields, and billing blocker updates.
+    - Hydrate the LTL detail claims section from the mounted API and remove any claims route that is only advertised but not functional.
+    - Add focused backend and frontend tests for list, create, update, document attach, invalid source, invalid status, missing evidence, deadline required, billing blocker update, permission denial, tenant isolation, idempotency replay/conflict, UI success, and UI failure.
+    - Record every new or changed route in `apiroutes.md`.
+
+399. [ ] Add mounted LTL exception workflow APIs.
+    - Implement and mount `GET /api/ltl/orders/:order_id/exceptions`, `POST /api/ltl/orders/:order_id/exceptions`, `POST /api/ltl/orders/:order_id/exceptions/:exception_id/escalations`, and `POST /api/ltl/orders/:order_id/exceptions/:exception_id/resolution` behind `ltl.orders.exceptions`, tenant scope, CSRF where mutating, idempotency where mutating, stable validation errors, and audit logging.
+    - Support pickup, terminal, delivery, appointment, weather, damaged freight, refused delivery, missing document, reweigh/reclass, and billing exception types with owner, reason, severity, due date, escalation, resolution, and lifecycle updates.
+    - Hydrate the LTL detail exceptions section from the mounted API and remove any exceptions route that is only advertised but not functional.
+    - Add focused backend and frontend tests for list, create, escalate, resolve, invalid type, missing owner, terminal exception state, billing blocker update, permission denial, tenant isolation, idempotency replay/conflict, UI success, and UI failure.
+    - Record every new or changed route in `apiroutes.md`.
+
+400. [ ] Add mounted LTL export and saved-view APIs.
+    - Implement and mount `GET /api/ltl/orders/export`, `GET /api/ltl/orders/saved-views`, `PUT /api/ltl/orders/saved-views`, `GET /api/ltl/orders/saved-views/:view_id`, and `DELETE /api/ltl/orders/saved-views/:view_id` behind `ltl.orders.export` or view permissions, tenant scope, stable validation errors, and audit logging.
+    - Export only the filtered company-scoped LTL rows the user can view, apply redaction rules, preserve current filters/sort, support safe CSV or JSON output, and prevent raw API anchor dead ends in the UI.
+    - Save, load, update, and delete LTL saved views for filters, sorts, visible columns, and queue tabs without cross-company leakage.
+    - Add focused backend and frontend tests for export filters, redaction, empty export, permission denial, tenant isolation, saved-view CRUD, invalid view id, deleted view, UI download, and UI failure.
+    - Record every new or changed route in `apiroutes.md`.
+
+401. [ ] Add mounted LTL bulk action, bulk export, and bulk print APIs.
+    - Implement and mount `POST /api/ltl/orders/bulk`, `POST /api/ltl/orders/bulk/export`, and `POST /api/ltl/orders/bulk/print` behind the correct LTL permissions, tenant scope, CSRF, idempotency, stable validation errors, and audit logging.
+    - Support preview and confirmed execution for permitted bulk status changes, assignment, labels, documents, export, print packet, and review-only actions with partial-failure reporting.
+    - Replace any raw frontend bulk export or print anchors with mounted action handlers that show loading, denied, empty selection, partial failure, and retry-safe states.
+    - Add focused backend and frontend tests for bulk preview, confirmed execution, empty selection, mixed permissions, partial failure, tenant isolation, idempotency replay/conflict, export output, print packet output, UI success, and UI failure.
+    - Record every new or changed route in `apiroutes.md`.
+
+402. [ ] Reconcile LTL route contract, frontend actions, and API documentation.
+    - Compare every `/api/ltl` route advertised in `apiroutes.md`, frontend route helpers, frontend permission gates, detail section routes, and the backend router.
+    - Either implement and mount each production route or explicitly mark it planned and remove it from live UI actions, live detail hydration links, and operator workflows.
+    - Add an automated LTL route contract test that fails when a live frontend action or advertised detail route points to an unmounted backend route.
+    - Add focused tests for route documentation consistency, frontend action consistency, no raw API dead links, no live unmounted LTL routes, and no missing `apiroutes.md` entries for mounted LTL APIs.
+    - Record every new or changed route in `apiroutes.md`.
+
+403. [ ] Add final LTL production acceptance gate.
+    - Require mounted route evidence, permission tests, tenant isolation tests, idempotency tests, audit tests, frontend failure states, route documentation, no demo data leakage, no raw API dead ends, claims evidence, exception evidence, rating evidence, billing handoff evidence, bulk/export evidence, visual checks, accessibility checks, and smoke evidence.
+    - Block LTL scope freeze when any live UI action, detail section, permission gate, or documented production route is missing backend support or focused tests.
+    - Run focused backend/frontend tests for each LTL production task and one full LTL backend/frontend test sweep before marking the gate complete.
+    - Add tests for acceptance-gate pass, missing route evidence, stale `apiroutes.md`, unmounted frontend route, missing permission test, missing smoke evidence, and release blocker reporting.
+    - Record every new or changed route in `apiroutes.md`.
+
+404. [ ] Add LTL role permission provisioning.
+    - Seed all production LTL permissions into role permissions, including view, create, edit, replay, rate, select carrier, tender, appointments, documents, tracking, billing, claims, exceptions, customer visibility, notifications, import, export, audit, admin, provider operations, accounting audit, dispute management, and closeout.
+    - Map the permissions to operator, dispatcher, accounting, claims, admin, integration, and read-only roles without granting unsafe mutation rights to read-only users.
+    - Add migration rollback notes, permission documentation, route permission matrix evidence, and UI hidden-action behavior for each role.
+    - Add focused backend and frontend tests for every LTL permission, role assignment, denied route, hidden action, cross-company isolation, admin override, and no accidental legacy permission escalation.
+    - Record every new or changed route or permission dependency in `apiroutes.md`.
+
+405. [ ] Add real deployed LTL smoke coverage.
+    - Replace or supplement mocked `**/api/**` browser smoke with an authenticated deployed smoke mode that exercises the real IBM backend routes without starting a local web server.
+    - Cover `/ltl-orders`, `/ltl-orders/new`, detail load, rating, tender, pickup, tracking, documents, billing handoff, claims, exceptions, export, bulk, provider health, invoice audit, disputes, closeout, and acceptance gate behavior.
+    - Redact credentials, cookies, tokens, private notes, rates where restricted, provider payloads, customer billing data, and audit internals from smoke logs, traces, screenshots, and artifacts.
+    - Add tests for smoke success, missing credentials, auth rejection, route failure, stale route docs, unmounted backend route, bad response status, UI blank screen, and release blocker reporting.
+    - Record every new or changed route in `apiroutes.md`.
+
+406. [ ] Add full LTL quote lifecycle APIs.
+    - Implement and mount quote request, compare, select, expire, reject, requote, audit, and convert routes for LTL orders and standalone LTL quotes.
+    - Enforce customer tariff rules, provider availability, rate visibility, margin redaction, quote expiration, guaranteed service, volume quote, dimensional rating, linear-feet rating, lane reliability, customer approval, CSRF, idempotency, tenant scope, stable errors, and audit logging.
+    - Persist quote lifecycle evidence and prevent expired, rejected, cross-company, provider-failed, or customer-unapproved quotes from tendering or conversion.
+    - Add focused backend and frontend tests for every quote state transition, provider failure, expiration, rerate, permission denial, tenant isolation, idempotency replay/conflict, redaction, UI success, and UI failure.
+    - Record every new or changed route in `apiroutes.md`.
+
+407. [ ] Add first-class LTL pickup execution APIs.
+    - Implement and mount pickup request, confirm, dock-ready, missed pickup, reschedule, pickup documents, pickup exceptions, pickup manifest, pickup signoff, dock events, and appointment-linking routes.
+    - Enforce facility rules, carrier rules, shipper availability, appointment windows, timezone correctness, dock readiness, missed pickup reasons, reschedule limits, CSRF, idempotency, tenant scope, stable errors, and audit logging.
+    - Keep appointment, tender, tracking, documents, billing blockers, and customer visibility in sync after every pickup event.
+    - Add focused backend and frontend tests for each pickup state, missed pickup, reschedule, manifest, signoff, dock exception, timezone display, permission denial, tenant isolation, idempotency replay/conflict, UI success, and UI failure.
+    - Record every new or changed route in `apiroutes.md`.
+
+408. [ ] Add LTL provider credential, capability, and health governance.
+    - Implement and mount provider credential, credential validation, provider capability, provider health, provider outage, provider maintenance window, and provider account mapping routes.
+    - Store provider credentials only through approved secret handling, never expose secrets in API responses, logs, smoke artifacts, audit payloads, browser state, exports, or errors.
+    - Validate provider supports rating, tendering, pickup, tracking, documents, labels, invoice, claims, and cancellation before enabling provider-backed actions.
+    - Add focused backend and frontend tests for valid credentials, invalid credentials, missing credentials, provider outage, disabled capability, secret redaction, permission denial, tenant isolation, audit events, UI success, and UI failure.
+    - Record every new or changed route in `apiroutes.md`.
+
+409. [ ] Add LTL provider EDI/API tender dispatch APIs.
+    - Implement and mount provider EDI/API dispatch, tender send, tender acknowledge, tender reject, tender retry, tender cancel, tender timeout, and tender status reconciliation routes.
+    - Support EDI 204/990-style flows, API tender flows, provider correlation ids, duplicate detection, timeout recovery, cancellation after dispatch, carrier rejection, manual fallback, CSRF, idempotency, tenant scope, stable errors, and audit logging.
+    - Persist every provider request, response status, sanitized payload hash, retry attempt, timeout, and final tender state without leaking credentials or restricted provider payloads.
+    - Add focused backend and frontend tests for accepted tender, rejected tender, duplicate ack, timeout, retry, cancellation, manual fallback, provider outage, permission denial, tenant isolation, idempotency replay/conflict, UI success, and UI failure.
+    - Record every new or changed route in `apiroutes.md`.
+
+410. [ ] Add LTL provider retry queue and failure recovery.
+    - Implement and mount provider retry queue, retry preview, retry execute, dead-letter, manual recovery, replay, and provider incident routes.
+    - Classify provider failures as retryable, non-retryable, credential failure, validation failure, provider outage, duplicate, stale order, tenant mismatch, and manual recovery required.
+    - Prevent unsafe duplicate tenders, duplicate pickup requests, duplicate labels, duplicate invoices, duplicate claims, and duplicate customer notifications during retries.
+    - Add focused backend and frontend tests for retry classification, replay, dead-letter, manual recovery, duplicate prevention, stale route, permission denial, tenant isolation, audit events, UI success, and UI failure.
+    - Record every new or changed route in `apiroutes.md`.
+
+411. [ ] Add LTL provider tracking, status, and document ingestion.
+    - Implement and mount inbound provider event, polling, tracking sync, status reconciliation, document ingestion, label ingestion, POD ingestion, and provider webhook routes.
+    - Normalize provider events into LTL tracking, appointment, tender, document, billing, exception, customer visibility, and audit state with duplicate detection and event ordering.
+    - Reject cross-company provider events, unknown provider accounts, stale events, malformed payloads, unsafe attachments, and untrusted webhook signatures with stable errors.
+    - Add focused backend and frontend tests for webhook validation, polling, duplicate events, out-of-order events, POD ingestion, label ingestion, document quarantine, permission denial, tenant isolation, audit events, UI success, and UI failure.
+    - Record every new or changed route in `apiroutes.md`.
+
+412. [ ] Add LTL accessorial evidence and billing lifecycle.
+    - Implement and mount accessorial list, create, approve, reject, dispute, evidence upload, provider evidence, customer-visible evidence, and billing handoff routes.
+    - Support liftgate, residential, inside pickup, inside delivery, limited access, appointment, sort and segregate, detention, reweigh, reclass, redelivery, storage, notification, fuel, guaranteed service failure, and manual accessorials.
+    - Enforce evidence requirements, approval rules, customer visibility redaction, provider payload redaction, billing blockers, CSRF, idempotency, tenant scope, stable errors, and audit logging.
+    - Add focused backend and frontend tests for every accessorial state, missing evidence, dispute, customer redaction, billing handoff, permission denial, tenant isolation, idempotency replay/conflict, UI success, and UI failure.
+    - Record every new or changed route in `apiroutes.md`.
+
+413. [ ] Add LTL third-party billing and customer billing controls.
+    - Implement and mount third-party billing, billing validation, billing account approval, collect/prepaid override, customer billing rule, tax/surcharge, currency, and billing contact routes.
+    - Validate bill-to account, customer authorization, carrier billing requirements, invoice recipient, remittance profile, tax jurisdiction, surcharge visibility, and restricted billing notes before handoff.
+    - Prevent billing handoff when bill-to data is missing, unauthorized, expired, cross-company, invalid for carrier, or incompatible with customer contract.
+    - Add focused backend and frontend tests for prepaid, collect, third-party, invalid account, customer override, restricted note redaction, permission denial, tenant isolation, audit events, UI success, and UI failure.
+    - Record every new or changed route in `apiroutes.md`.
+
+414. [ ] Add LTL carrier invoice audit APIs.
+    - Implement and mount carrier invoice intake, invoice match, invoice variance review, invoice approve, invoice reject, invoice dispute, invoice document link, and invoice audit export routes.
+    - Compare carrier invoice charges against selected quote, tender, accessorials, fuel, reweigh/reclass, detention, storage, guaranteed service, and approved overrides.
+    - Enforce variance thresholds, accounting permissions, manager approval, duplicate invoice detection, invoice lock state, tenant scope, stable errors, and audit logging.
+    - Add focused backend and frontend tests for exact match, undercharge, overcharge, duplicate invoice, variance approval, variance rejection, dispute, document evidence, permission denial, tenant isolation, UI success, and UI failure.
+    - Record every new or changed route in `apiroutes.md`.
+
+415. [ ] Add LTL overcharge dispute workflow.
+    - Implement and mount overcharge dispute list, create, update, submit to carrier, carrier response, accept, deny, escalate, close, and document routes.
+    - Link disputes to carrier invoice audit, selected quote, tender, accessorials, provider evidence, documents, customer rebill state, accounting hold, and audit history.
+    - Enforce dispute deadlines, required evidence, carrier communication redaction, accounting permissions, CSRF, idempotency, tenant scope, stable errors, and audit logging.
+    - Add focused backend and frontend tests for dispute creation, submission, carrier response, accepted dispute, denied dispute, escalation, missed deadline, missing evidence, permission denial, tenant isolation, UI success, and UI failure.
+    - Record every new or changed route in `apiroutes.md`.
+
+416. [ ] Add LTL customer rebill and credit workflow.
+    - Implement and mount customer rebill, rebill approval, rebill rejection, customer credit, customer dispute, invoice adjustment, and rebill export routes.
+    - Link customer rebills to accessorial approvals, carrier invoice variance, reweigh/reclass decisions, overcharge disputes, delivery receipt findings, claims, and customer contract rules.
+    - Enforce customer visibility, approval thresholds, margin redaction, customer notification controls, accounting permissions, CSRF, idempotency, tenant scope, stable errors, and audit logging.
+    - Add focused backend and frontend tests for rebill creation, approval, rejection, credit, customer dispute, redaction, notification, permission denial, tenant isolation, idempotency replay/conflict, UI success, and UI failure.
+    - Record every new or changed route in `apiroutes.md`.
+
+417. [ ] Add LTL delivery receipt, POD, and OS&D accounting controls.
+    - Implement and mount delivery receipt, POD upload, POD provider ingestion, delivery receipt review, OS&D details, OS&D claim link, shortage, overage, damage, refusal, and concealed damage routes.
+    - Tie POD and OS&D evidence to billing readiness, customer billing, carrier invoice audit, claims, disputes, customer visibility, document packets, and closeout.
+    - Block unsafe billing, closeout, rebill, or claim settlement when POD or OS&D evidence is missing, contradictory, quarantined, or pending review.
+    - Add focused backend and frontend tests for clear POD, damaged POD, shortage, refusal, concealed damage, missing POD, quarantined document, billing blocker, claim link, permission denial, tenant isolation, UI success, and UI failure.
+    - Record every new or changed route in `apiroutes.md`.
+
+418. [ ] Add LTL reweigh and reclass financial workflow.
+    - Implement and mount reweigh/reclass packet, decision, dispute, carrier evidence, customer approval, billing impact, document packet, and export routes.
+    - Calculate rating, quote, carrier invoice, customer rebill, claim, and margin impact for reweigh and reclass changes with explainable evidence.
+    - Enforce evidence requirements, customer approval rules, dispute windows, accounting permissions, CSRF, idempotency, tenant scope, stable errors, and audit logging.
+    - Add focused backend and frontend tests for reweigh approval, reclass approval, dispute, missing evidence, billing impact, customer rebill, claim interaction, permission denial, tenant isolation, UI success, and UI failure.
+    - Record every new or changed route in `apiroutes.md`.
+
+419. [ ] Add LTL insurance, high-value, and liability controls.
+    - Implement and mount insurance liability, high-value controls, approval, declared value, carrier liability, claim exposure, settlement approval, and restricted commodity routes.
+    - Enforce high-value approval before rating, tendering, pickup, billing handoff, claim settlement, or closeout when customer, commodity, carrier, or value rules require it.
+    - Redact restricted liability, insurance, commodity, claim settlement, and margin details from unauthorized users, exports, smoke artifacts, and customer-visible responses.
+    - Add focused backend and frontend tests for high-value approval, missing approval blocker, carrier liability, claim settlement, redaction, permission denial, tenant isolation, audit events, UI success, and UI failure.
+    - Record every new or changed route in `apiroutes.md`.
+
+420. [ ] Add LTL carrier communication and customer notification workflows.
+    - Implement and mount carrier communication, carrier response, customer notification, customer notification preview, provider notification, notification retry, and notification audit routes.
+    - Support tender, pickup, delay, exception, POD, claim, dispute, invoice variance, rebill, cancellation, and closeout notification templates with recipient scope and opt-out rules.
+    - Prevent duplicate, unauthorized, unredacted, cross-company, stale, or provider-failed notifications from being sent without clear operator recovery.
+    - Add focused backend and frontend tests for preview, send, retry, duplicate prevention, redaction, opt-out, provider failure, permission denial, tenant isolation, audit events, UI success, and UI failure.
+    - Record every new or changed route in `apiroutes.md`.
+
+421. [ ] Add LTL margin controls and restricted financial redaction.
+    - Implement and mount margin controls, margin approval, margin exception, restricted rate visibility, cost visibility, sell visibility, and financial export redaction routes.
+    - Enforce role-based visibility for carrier cost, customer sell, margin, private tariffs, provider rates, negotiated discounts, dispute settlement, claim settlement, and invoice variance.
+    - Block unsafe export, smoke output, audit payload, customer response, or UI render when restricted financial fields would leak.
+    - Add focused backend and frontend tests for margin approval, restricted user redaction, accounting visibility, export redaction, audit redaction, provider payload redaction, permission denial, tenant isolation, UI success, and UI failure.
+    - Record every new or changed route in `apiroutes.md`.
+
+422. [ ] Add LTL data quality dashboard for accounting and provider readiness.
+    - Implement and mount LTL data quality, bulk review, remediation, provider readiness, accounting readiness, route mismatch, stale event, missing evidence, and release-blocker routes.
+    - Surface missing provider credentials, provider outage, stale tender, stale tracking, missing POD, unresolved exception, open claim, missing invoice, invoice variance, missing bill-to, unapproved accessorial, reweigh/reclass dispute, overcharge dispute, missing route docs, and missing smoke evidence.
+    - Provide safe remediation actions and bulk review for permitted users without hiding unresolved blockers.
+    - Add focused backend and frontend tests for every data quality issue, remediation, false-positive suppression, bulk review, permission denial, tenant isolation, audit events, route documentation, UI success, and UI failure.
+    - Record every new or changed route in `apiroutes.md`.
+
+423. [ ] Add LTL financial closeout and scope-freeze gate.
+    - Implement and mount closeout checklist, closeout execute, closeout manager override, closeout reopen, production acceptance, production signoff, and freeze-readiness routes.
+    - Require completed rating, quote, tender, pickup, tracking, documents, POD, claims, exceptions, provider reconciliation, carrier invoice audit, disputes, rebills, billing handoff, closeout, route documentation, real deployed smoke, visual checks, accessibility, and owner signoff before freeze.
+    - Block closeout and scope freeze when any accounting edge, provider edge, route contract, permission seed, smoke evidence, audit evidence, or frontend state is missing, stale, or inconsistent.
+    - Add focused backend and frontend tests for closeout pass, closeout blocker, manager override, reopen, production acceptance pass, freeze blocker, missing provider evidence, missing accounting evidence, permission denial, tenant isolation, and release blocker reporting.
     - Record every new or changed route in `apiroutes.md`.

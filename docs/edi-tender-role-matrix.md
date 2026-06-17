@@ -34,6 +34,7 @@ STLoads remains the loadboard of record. These roles authorize local Saber TMS E
 | request capacity | `loads.tenders.capacity_review` | yes | yes | no | yes | no | no | no | yes |
 | resolve validation | `loads.tenders.validation_correction` | approved only | yes | no | no | no | yes | no | yes |
 | resolve duplicate | `loads.tenders.duplicate_resolution` | approved only | yes | no | no | no | yes | no | yes |
+| record acknowledgments | `loads.tenders.acknowledgments` | no | approved only | no | no | no | yes | no | yes |
 | retry responses | `loads.tenders.retry` | no | yes | no | no | no | yes | no | yes |
 | create loads | `loads.tenders.load_creation` | yes | yes | no | no | no | no | no | yes |
 | manage rules | `loads.tenders.rules` | no | approved only | no | no | no | yes | no | yes |
@@ -51,6 +52,7 @@ Approved only means the role may receive the permission for a specific workflow,
 | `GET /api/loadboard/loads/tenders` | `loads.tenders.read` | view |
 | `GET /api/loadboard/loads/tenders/:tender_id` | `loads.tenders.read` | view |
 | `GET /api/loadboard/loads/tenders/:tender_id/events` | `loads.tenders.read` | view |
+| `GET /api/loadboard/loads/tenders/:tender_id/acknowledgments` | `loads.tenders.read` | view |
 | `GET /api/loadboard/loads/tenders/:tender_id/raw-payload` | `loads.tenders.raw_payload` | view raw payload |
 | `GET /api/loadboard/loads/tenders/:tender_id/parsed-payload` | `loads.tenders.payload` | view parsed payload |
 | `GET /api/loadboard/loads/tenders/export` | `loads.tenders.export` | export |
@@ -63,6 +65,7 @@ Approved only means the role may receive the permission for a specific workflow,
 | `POST /api/loadboard/loads/tenders/:tender_id/capacity-review` | `loads.tenders.capacity_review` | request capacity |
 | `POST /api/loadboard/loads/tenders/:tender_id/validation-resolution` | `loads.tenders.validation_correction` | resolve validation |
 | `POST /api/loadboard/loads/tenders/:tender_id/duplicate-resolution` | `loads.tenders.duplicate_resolution` | resolve duplicate |
+| `POST /api/loadboard/loads/tenders/:tender_id/acknowledgments` | `loads.tenders.acknowledgments` | record acknowledgments |
 | `POST /api/loadboard/loads/tenders/:tender_id/retry-response` | `loads.tenders.retry` | retry responses |
 | `POST /api/loadboard/loads/tenders/:tender_id/create-load` | `loads.tenders.load_creation` | create loads |
 | `POST /api/loadboard/loads/tenders/auto-reject-rules` | `loads.tenders.rules` | manage rules |

@@ -17,7 +17,16 @@ const DOCUMENT_LIBRARY_SORTS: &[&str] = &[
     "source_desc",
 ];
 const DOCUMENT_REVIEW_STATUSES: &[&str] = &[
+    "missing_data",
+    "missing_required",
     "needs_review",
+    "expiring",
+    "rejected",
+    "approved",
+    "billing_ready",
+    "compliance_ready",
+    "claims",
+    "archived",
     "correction_requested",
     "approval_required",
     "rejection_required",
@@ -56,23 +65,46 @@ const DOCUMENT_CLASSIFICATIONS: &[(&str, &str)] = &[
     ("pod", "POD"),
     ("rate_confirmation", "Rate confirmation"),
     ("invoice", "Invoice"),
+    ("label", "Label"),
     ("lumper_receipt", "Lumper receipt"),
     ("scale_ticket", "Scale ticket"),
     ("accessorial_proof", "Accessorial proof"),
     ("carrier_packet", "Carrier packet"),
     ("insurance", "Insurance"),
+    ("authority", "Authority"),
     ("w_9", "W-9"),
     ("claim_document", "Claim document"),
+    ("claim_form", "Claim form"),
+    ("inspection_note", "Inspection note"),
+    ("carrier_notice", "Carrier notice"),
+    ("customer_evidence", "Customer evidence"),
+    ("compliance_document", "Compliance document"),
     ("photo", "Photo"),
+    ("photo_evidence", "Photo evidence"),
+    ("invoice_packet", "Invoice packet"),
+    ("pod_checklist", "POD checklist"),
+    ("claim_packet", "Claim packet"),
+    ("compliance_packet", "Compliance packet"),
+    ("pickup_document", "Pickup document"),
+    ("customer_required_document", "Customer-required document"),
+    ("carrier_required_document", "Carrier-required document"),
+    ("internal_review", "Internal review"),
     ("email_attachment", "Email attachment"),
     ("custom", "Custom"),
 ];
 const DOCUMENT_LINK_RECORD_TYPES: &[(&str, &str)] = &[
     ("load", "Load"),
+    ("ltl_order", "LTL order"),
+    ("carrier", "Carrier"),
+    ("customer", "Customer"),
+    ("shipper", "Shipper"),
+    ("location", "Location"),
+    ("asset", "Asset"),
     ("task", "Task"),
     ("invoice", "Invoice"),
     ("claim", "Claim"),
     ("tracking_event", "Tracking event"),
+    ("edi_tender", "EDI tender"),
 ];
 const DOCUMENT_PERMISSION_VIEW: &str = "documents.view";
 const DOCUMENT_PERMISSION_UPLOAD: &str = "documents.upload";
@@ -2297,6 +2329,52 @@ fn document_review_queue_route(sort: &str, filters: &DocumentReviewQueueFilters)
 
 fn document_builtin_saved_views() -> Vec<DocumentSavedView> {
     vec![
+        document_saved_view("inbox", "Inbox", true, "uploaded_desc", |_filters| {}),
+        document_saved_view(
+            "needs_review",
+            "Needs Review",
+            true,
+            "uploaded_desc",
+            |filters| {
+                filters.status = "needs_review".to_string();
+            },
+        ),
+        document_saved_view("missing", "Missing", false, "uploaded_desc", |filters| {
+            filters.status = "missing_data".to_string();
+        }),
+        document_saved_view("expiring", "Expiring", false, "uploaded_desc", |filters| {
+            filters.status = "expiring".to_string();
+        }),
+        document_saved_view("rejected", "Rejected", false, "uploaded_desc", |filters| {
+            filters.status = "rejected".to_string();
+        }),
+        document_saved_view("approved", "Approved", false, "uploaded_desc", |filters| {
+            filters.status = "approved".to_string();
+        }),
+        document_saved_view(
+            "billing_ready",
+            "Billing Ready",
+            false,
+            "uploaded_desc",
+            |filters| {
+                filters.status = "billing_ready".to_string();
+            },
+        ),
+        document_saved_view(
+            "compliance_ready",
+            "Compliance Ready",
+            false,
+            "uploaded_desc",
+            |filters| {
+                filters.status = "compliance_ready".to_string();
+            },
+        ),
+        document_saved_view("claims", "Claims", false, "uploaded_desc", |filters| {
+            filters.document_type = "claim_document".to_string();
+        }),
+        document_saved_view("archived", "Archived", false, "uploaded_desc", |filters| {
+            filters.status = "archived".to_string();
+        }),
         document_saved_view(
             "missing_required",
             "Missing Required",
@@ -2307,36 +2385,12 @@ fn document_builtin_saved_views() -> Vec<DocumentSavedView> {
             },
         ),
         document_saved_view(
-            "needs_review",
-            "Needs Review",
-            true,
-            "uploaded_desc",
-            |filters| {
-                filters.status = "needs_review".to_string();
-            },
-        ),
-        document_saved_view("rejected", "Rejected", false, "uploaded_desc", |filters| {
-            filters.status = "rejected".to_string();
-        }),
-        document_saved_view("expiring", "Expiring", false, "uploaded_desc", |filters| {
-            filters.status = "expiring".to_string();
-        }),
-        document_saved_view(
             "legal_hold",
             "Legal Hold",
             false,
             "uploaded_desc",
             |filters| {
                 filters.status = "legal_hold".to_string();
-            },
-        ),
-        document_saved_view(
-            "billing_ready",
-            "Billing Ready",
-            false,
-            "uploaded_desc",
-            |filters| {
-                filters.status = "billing_ready".to_string();
             },
         ),
         document_saved_view(
@@ -2369,9 +2423,6 @@ fn document_builtin_saved_views() -> Vec<DocumentSavedView> {
                 filters.source = "email".to_string();
             },
         ),
-        document_saved_view("archived", "Archived", false, "uploaded_desc", |filters| {
-            filters.status = "archived".to_string();
-        }),
     ]
 }
 
@@ -2661,10 +2712,19 @@ fn document_version_history_rows(document_id: &str, versions: &[DocumentVersionR
 fn normalize_document_link_record_type(value: &str) -> Option<&'static str> {
     match normalize_document_token(value).as_str() {
         "load" => Some("load"),
+        "ltl" | "ltl_order" | "ltl_orders" | "ltl_shipment" => Some("ltl_order"),
+        "carrier" => Some("carrier"),
+        "customer" => Some("customer"),
+        "shipper" => Some("shipper"),
+        "location" => Some("location"),
+        "asset" => Some("asset"),
         "task" => Some("task"),
         "invoice" => Some("invoice"),
         "claim" => Some("claim"),
         "tracking" | "load_event" | "tracking_event" => Some("tracking_event"),
+        "edi" | "tender" | "edi_tender" | "customer_tender" | "customer_tenders" => {
+            Some("edi_tender")
+        }
         _ => None,
     }
 }
@@ -3147,14 +3207,35 @@ fn normalize_document_classification(value: &str) -> Option<&'static str> {
         "pod" | "proof_of_delivery" => Some("pod"),
         "rate_confirmation" | "rate_confirm" | "ratecon" => Some("rate_confirmation"),
         "invoice" => Some("invoice"),
+        "label" | "labels" | "shipping_label" | "shipping_labels" => Some("label"),
         "lumper_receipt" | "lumper" => Some("lumper_receipt"),
         "scale_ticket" | "scale" => Some("scale_ticket"),
         "accessorial_proof" | "accessorial" => Some("accessorial_proof"),
         "carrier_packet" => Some("carrier_packet"),
         "insurance" | "insurance_certificate" => Some("insurance"),
+        "authority" | "carrier_authority" | "operating_authority" => Some("authority"),
         "w_9" | "w9" => Some("w_9"),
-        "claim_document" | "claim" => Some("claim_document"),
+        "claim_document" | "claim" | "claim_evidence" => Some("claim_document"),
+        "claim_form" | "claims_form" => Some("claim_form"),
+        "inspection_note" | "inspection_notes" | "inspection" => Some("inspection_note"),
+        "carrier_notice" | "carrier_notices" => Some("carrier_notice"),
+        "customer_evidence" | "customer_claim_evidence" => Some("customer_evidence"),
+        "compliance_document" | "compliance_doc" | "compliance_docs" => Some("compliance_document"),
         "photo" | "image" => Some("photo"),
+        "osd_photo" | "os_d_photo" | "os_and_d_photo" | "damage_photo" => Some("photo"),
+        "photo_evidence" | "claim_photo" | "claim_photos" => Some("photo_evidence"),
+        "invoice_packet" | "invoice_package" => Some("invoice_packet"),
+        "pod_checklist" | "proof_of_delivery_checklist" => Some("pod_checklist"),
+        "claim_packet" | "claims_packet" => Some("claim_packet"),
+        "compliance_packet" => Some("compliance_packet"),
+        "pickup_document" | "pickup_documents" | "pickup_docs" => Some("pickup_document"),
+        "customer_required_document" | "customer_required_documents" | "customer_docs" => {
+            Some("customer_required_document")
+        }
+        "carrier_required_document" | "carrier_required_documents" | "carrier_docs" => {
+            Some("carrier_required_document")
+        }
+        "internal_review" | "review_request" | "review" => Some("internal_review"),
         "email_attachment" | "email" => Some("email_attachment"),
         "custom" | "custom_document" | "custom_documents" => Some("custom"),
         _ => None,
@@ -3246,7 +3327,16 @@ fn document_library_sort_options(selected: String) -> Vec<(&'static str, &'stati
 fn document_review_status_options(selected: &str) -> Vec<(&'static str, &'static str, bool)> {
     [
         ("", "All review statuses"),
+        ("missing_data", "Missing"),
+        ("missing_required", "Missing required"),
         ("needs_review", "Needs review"),
+        ("expiring", "Expiring"),
+        ("rejected", "Rejected"),
+        ("approved", "Approved"),
+        ("billing_ready", "Billing ready"),
+        ("compliance_ready", "Compliance ready"),
+        ("claims", "Claims"),
+        ("archived", "Archived"),
         ("correction_requested", "Correction requested"),
         ("approval_required", "Approval required"),
         ("rejection_required", "Rejection required"),
@@ -4021,18 +4111,29 @@ mod tests {
         assert_eq!(
             ids,
             vec![
-                "missing_required",
+                "inbox",
                 "needs_review",
-                "rejected",
+                "missing",
                 "expiring",
-                "legal_hold",
+                "rejected",
+                "approved",
                 "billing_ready",
+                "compliance_ready",
+                "claims",
+                "archived",
+                "missing_required",
+                "legal_hold",
                 "billing_hold",
                 "compliance",
                 "stloads_sync",
                 "email_intake",
-                "archived",
             ]
+        );
+
+        let inbox = document_saved_view_by_id("inbox").expect("inbox view");
+        assert_eq!(
+            document_saved_view_browser_route(&inbox),
+            "/documents?sort=uploaded_desc&view=review"
         );
 
         let stloads = document_saved_view_by_id("stloads_sync").expect("stloads view");
@@ -4049,6 +4150,12 @@ mod tests {
         assert_eq!(
             document_saved_view_browser_route(&needs_review),
             "/documents?sort=uploaded_desc&view=review&status=needs_review"
+        );
+
+        let claims = document_saved_view_by_id("claims").expect("claims view");
+        assert_eq!(
+            document_saved_view_api_route(&claims),
+            "/api/documents?sort=uploaded_desc&type=claim_document"
         );
 
         assert_eq!(
@@ -4135,9 +4242,21 @@ mod tests {
                 reason: Some("POD belongs to tracking stop".to_string()),
             }
         );
+        assert_eq!(
+            normalize_document_link_record_type("ltl order"),
+            Some("ltl_order")
+        );
+        assert_eq!(
+            normalize_document_link_record_type("edi tender"),
+            Some("edi_tender")
+        );
+        assert_eq!(
+            normalize_document_link_record_type("shipper"),
+            Some("shipper")
+        );
 
         let invalid = DocumentLinkDraft {
-            linked_record_type: "carrier".to_string(),
+            linked_record_type: "vendor".to_string(),
             linked_record_id: String::new(),
             reason: String::new(),
         };
@@ -4716,6 +4835,17 @@ mod tests {
         assert_eq!(
             document_type_label("rate_confirmation"),
             "Rate confirmation"
+        );
+        assert_eq!(document_type_label("authority"), "Authority");
+        assert_eq!(document_type_label("photo_evidence"), "Photo evidence");
+        assert_eq!(document_type_label("invoice_packet"), "Invoice packet");
+        assert_eq!(
+            normalize_document_classification("claim evidence"),
+            Some("claim_document")
+        );
+        assert_eq!(
+            normalize_document_classification("customer-required document"),
+            Some("customer_required_document")
         );
         assert_eq!(
             normalize_document_classification("custom document"),

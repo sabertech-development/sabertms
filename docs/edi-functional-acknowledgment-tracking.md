@@ -8,6 +8,8 @@ Saber TMS tracks 997 acknowledgments and 999 acknowledgments for inbound EDI doc
 
 Tracked messages include inbound 204 tenders, outbound 990 responses, acknowledgment responses to received tenders, and acknowledgments expected after Saber TMS sends an outbound response.
 
+Acknowledgment evidence is persisted in `customer_tender_acknowledgments` from migration `0390_customer_tender_acknowledgments.sql` and remains scoped by company, tender, and trading partner.
+
 ## States
 
 Each acknowledgment record has one stable processing state:
@@ -17,6 +19,11 @@ Each acknowledgment record has one stable processing state:
 - rejected
 - missing
 - late acknowledgment states
+- duplicate
+- mismatched
+- received
+- warning
+- timeout
 
 Accepted acknowledgments confirm the partner accepted the EDI message. Accepted-with-errors acknowledgments require review but do not automatically reject the tender. Rejected acknowledgments block unsafe automation. Missing acknowledgments remain open until the partner window expires or a manual resolution is recorded. Late acknowledgment states remain visible even after a later acknowledgment arrives.
 
@@ -42,5 +49,7 @@ Functional acknowledgment tracking is enforced through existing tender routes:
 - `GET /api/loadboard/loads/tenders`
 - `GET /api/loadboard/loads/tenders/:tender_id/events`
 - `POST /api/loadboard/loads/tenders/:tender_id/retry-response`
+
+`GET /api/loadboard/loads/tenders/:tender_id/acknowledgments` requires `loads.tenders.read`, company scope, and trading-partner scope. `POST /api/loadboard/loads/tenders/:tender_id/acknowledgments` requires `loads.tenders.acknowledgments`, `x-sabertms-csrf: loads.v1`, `idempotency-key`, company scope, trading-partner scope, and stable validation for message type, state, direction, control number, related response state, payload reference, and timestamp.
 
 These routes expose acknowledgment state, saved views, partner health, acknowledgment processing, and acknowledgment retries. They do not publish, withdraw, close, requeue, or mutate STLoads board records from Saber TMS.

@@ -9350,6 +9350,15 @@ tr:focus-visible td {
   cursor: not-allowed;
 }
 
+.edi-bulk-status {
+  min-width: 104px;
+  max-width: 164px;
+  color: #9fb3c1;
+  font-size: 0.68rem;
+  font-weight: 820;
+  line-height: 1.2;
+}
+
 .edi-advanced-filter-panel {
   display: flex;
   align-items: center;

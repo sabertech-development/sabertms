@@ -20,9 +20,9 @@ STLoads remains the loadboard of record. These routes manage Saber TMS tender in
 | GET | `/api/loadboard/loads/tenders/:tender_id/raw-payload` | implemented | `loads.tenders.raw_payload` | none | `CustomerTenderPayloadResponse` with `contract_version`, `tender_id`, `payload`, `restricted`, `route` |
 | GET | `/api/loadboard/loads/tenders/:tender_id/parsed-payload` | implemented | `loads.tenders.payload` | none | `CustomerTenderPayloadResponse` with parsed payload and restricted flags |
 | GET | `/api/loadboard/loads/tenders/export` | implemented | `loads.tenders.export` | same filter set as list; export-specific row cap applies | CSV stream with `contract_version` route metadata and redacted allowlist columns |
-| GET | `/api/loadboard/loads/tenders/partners/health` | implemented | `loads.tenders.partner_admin` | `customer`, `partner`, `state`, `limit`, `cursor` | `CustomerTenderPartnerHealthResponse` |
-| GET | `/api/loadboard/loads/tenders/partners/:partner_id/health` | implemented | `loads.tenders.partner_admin` | `limit`, `cursor` | partner-specific health detail |
-| GET | `/api/loadboard/loads/tenders/dashboard` | implemented | `loads.tenders.read` | `date_range`, `partner`, `customer` | aggregate tender counts, SLA, exception, and partner state |
+| GET | `/api/loadboard/loads/tenders/partners/health` | implemented | `loads.tenders.partner_admin` | `customer`, `partner`, `state`, `limit`, `cursor` | `CustomerTenderPartnerHealthResponse` with acceptance rate, rejection rate, late acknowledgments, failed transmissions, mapping failures, reprocess count, duplicate messages, SLA misses, health score, route target, and redacted company/partner scope |
+| GET | `/api/loadboard/loads/tenders/partners/:partner_id/health` | implemented | `loads.tenders.partner_admin` | `limit`, `cursor` | partner-specific health detail with the same health-score fields |
+| GET | `/api/loadboard/loads/tenders/dashboard` | implemented | `loads.tenders.read` | `date_range`, `partner`, `customer` | aggregate tender counts plus data-quality counts for missing references, bad mapping, stuck outbound, late acknowledgment, duplicate control numbers, missing partner profile, parser failures, expired tenders, and orphaned generated loads |
 | GET | `/api/loadboard/loads/tenders/:tender_id/legal-hold` | implemented | `loads.tenders.admin` | none | legal/audit hold state, reason, release state, audit summary |
 
 ## Mutation Routes
@@ -30,8 +30,9 @@ STLoads remains the loadboard of record. These routes manage Saber TMS tender in
 | Method | Route | Status | Permission | Request Shape | Response Shape |
 | --- | --- | --- | --- | --- | --- |
 | POST | `/api/loadboard/loads/tenders` | implemented | `loads.tenders.create` | persisted tender intake fields; partner, customer, lane, payload references, idempotency key | created tender response with `contract_version`, `tender_id`, `state`, `route` |
+| POST | `/api/loadboard/loads/tenders/bulk` | implemented | `loads.tenders.read` plus action-specific permission | `action`, `tender_ids`, optional `confirmed`, `notes`, `reason`, `owner`, CSRF, idempotency key | `CustomerTenderBulkResponse` with preview or confirmed row results |
 | POST | `/api/loadboard/loads/tenders/:tender_id/accept` | implemented | `loads.tenders.accept` | `expected_updated_at`, optional notes, idempotency key | `CustomerTenderMutationResponse` with local `load_id` when created |
-| POST | `/api/loadboard/loads/tenders/:tender_id/reject` | implemented | `loads.tenders.reject` | `expected_updated_at`, reason code, optional notes, idempotency key | `CustomerTenderMutationResponse` |
+| POST | `/api/loadboard/loads/tenders/:tender_id/reject` | implemented | `loads.tenders.reject` | `expected_updated_at`, `reason_code`, optional compatible `reason_code=` notes, optional notes, idempotency key | `CustomerTenderMutationResponse` |
 | POST | `/api/loadboard/loads/tenders/:tender_id/hold` | implemented | `loads.tenders.hold` | `expected_updated_at`, hold reason, owner, idempotency key | `CustomerTenderActionResponse` |
 | POST | `/api/loadboard/loads/tenders/:tender_id/owner` | implemented | `loads.tenders.assign` | `expected_updated_at`, owner, reason, idempotency key | `CustomerTenderActionResponse` |
 | POST | `/api/loadboard/loads/tenders/:tender_id/pricing-review` | implemented | `loads.tenders.pricing_review` | `expected_updated_at`, review reason, queue, idempotency key | `CustomerTenderActionResponse` |
@@ -56,10 +57,10 @@ These routes are referenced by the frontend, documentation, or route contracts b
 | POST | `/api/loadboard/loads/tenders/:tender_id/updates` | planned | integration-authenticated partner route | ingest customer/partner tender updates |
 | GET | `/api/loadboard/loads/tenders/:tender_id/cancellation` | planned | `loads.tenders.read` | read cancellation evidence |
 | POST | `/api/loadboard/loads/tenders/:tender_id/cancellation` | planned | `loads.tenders.update` | process inbound cancellation evidence |
-| GET | `/api/loadboard/loads/tenders/:tender_id/acknowledgments` | planned | `loads.tenders.read` | list partner acknowledgments |
+| GET | `/api/loadboard/loads/tenders/:tender_id/acknowledgments` | implemented | `loads.tenders.read` | list partner acknowledgments from `customer_tender_acknowledgments` |
 | GET | `/api/loadboard/loads/tenders/:tender_id/acknowledgments/:ack_id` | planned | `loads.tenders.read` | read one partner acknowledgment |
 | GET | `/api/loadboard/loads/tenders/:tender_id/acknowledgments/:ack_id/payload` | planned | `loads.tenders.raw_payload` | read restricted acknowledgment payload |
-| POST | `/api/loadboard/loads/tenders/:tender_id/acknowledgments` | planned | integration-authenticated partner route | ingest partner acknowledgments |
+| POST | `/api/loadboard/loads/tenders/:tender_id/acknowledgments` | implemented | `loads.tenders.acknowledgments` | record 997/999/824 partner acknowledgments with CSRF, idempotency, partner scope, and audit |
 | GET | `/api/loadboard/loads/tenders/:tender_id/response-sla/alerts` | planned | `loads.tenders.read` | read response deadline alerts |
 | POST | `/api/loadboard/loads/tenders/:tender_id/response-sla/alerts` | planned | `loads.tenders.update` | acknowledge or create response SLA alert evidence |
 | GET | `/api/loadboard/loads/tenders/auto-accept-rules` | planned | `loads.tenders.rules` | list auto-accept rules |
@@ -104,4 +105,10 @@ These routes are referenced by the frontend, documentation, or route contracts b
 
 Protected reads require authentication, company scope, partner scope where applicable, route permission, and read rate limits. Protected writes require authentication, company scope, partner scope where applicable, route permission, write rate limits, `x-sabertms-csrf: loads.v1`, idempotency key, current `expected_updated_at`, validated payload, and audit evidence before side effects.
 
-Common stable errors include `loads_csrf_required`, `loads_idempotency_required`, `loads_idempotency_conflict`, `customer_tender_concurrency_required`, `customer_tender_updated_by_another_user`, `customer_tender_partner_scope_required`, `invalid_customer_tender_query`, `invalid_customer_tender_status`, `invalid_customer_tender_archive_scope`, `customer_tender_legal_hold_active`, `customer_tender_payload_hold_active`, and `customer_tender_destructive_action_blocked`.
+Common stable errors include `loads_csrf_required`, `loads_idempotency_required`, `loads_idempotency_conflict`, `customer_tender_concurrency_required`, `customer_tender_updated_by_another_user`, `customer_tender_partner_scope_required`, `invalid_customer_tender_query`, `invalid_customer_tender_status`, `invalid_customer_tender_archive_scope`, `customer_tender_reject_reason_required`, `invalid_customer_tender_reject_reason`, `edi_tender_incident_mode_active`, `customer_tender_dashboard_audit_failed`, `customer_tender_partner_health_audit_failed`, `customer_tender_legal_hold_active`, `customer_tender_payload_hold_active`, and `customer_tender_destructive_action_blocked`.
+
+## Batch 03 Advanced Controls
+
+The full advanced-control matrix is `docs/edi-tender-advanced-controls.md`. It documents duplicate tender rules, revision review, cancellation handling, reject reason governance, deadline SLA timers, outbound retry policy, partner credential rotation evidence, data quality dashboard, partner health score, customer-specific acceptance rules, financial variance review, incident mode, and customer-safe notification previews. Runtime route coverage remains on the implemented route family above plus Admin Integrations credential routes: `GET /api/admin/integrations`, `POST /api/admin/integrations/:integration_id/rotate-secret`, and `GET /api/admin/integrations/:integration_id/events`.
+
+When `EDI_TENDERS_INCIDENT_MODE` is enabled, unsafe intake, accept, reject, create-load, acknowledgment recording, retry-response, and bulk accept/reject/reprocess/retry routes fail closed with `edi_tender_incident_mode_active`; read-only review, partner health, dashboard, event history, hold, owner, pricing review, capacity review, duplicate resolution, validation resolution, and export stay available where permissions allow.

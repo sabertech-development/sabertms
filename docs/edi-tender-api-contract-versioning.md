@@ -4,7 +4,7 @@ Contract version: edi.tenders.v1
 
 ## Scope
 
-EDI tender API contract versioning applies to Saber TMS tender list, detail, event, payload, decision, retry, load creation, partner health, and export response contracts.
+EDI tender API contract versioning applies to Saber TMS tender list, detail, event, payload, decision, bulk, retry, load creation, partner health, and export response contracts.
 
 Covered routes:
 
@@ -15,6 +15,7 @@ Covered routes:
 - GET /api/loadboard/loads/tenders/:tender_id/parsed-payload
 - POST /api/loadboard/loads/tenders/:tender_id/accept
 - POST /api/loadboard/loads/tenders/:tender_id/reject
+- POST /api/loadboard/loads/tenders/bulk
 - POST /api/loadboard/loads/tenders/:tender_id/retry-response
 - POST /api/loadboard/loads/tenders/:tender_id/create-load
 - GET /api/loadboard/loads/tenders/partners/health

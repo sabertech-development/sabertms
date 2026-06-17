@@ -8,6 +8,8 @@ Saber TMS processes partner 824 application advice messages when supported by th
 
 824 results must never be treated as a transport receipt by themselves. They are business feedback from the partner and must be linked to the EDI message they reference.
 
+824 advice is recorded through `POST /api/loadboard/loads/tenders/:tender_id/acknowledgments` with message type `824` and persisted in `customer_tender_acknowledgments`; warnings and rejections update tender acknowledgment evidence and can route the tender back to pending review.
+
 ## Syntax Versus Business Feedback
 
 Saber TMS must distinguish syntax acknowledgments from business-level warnings and rejections.

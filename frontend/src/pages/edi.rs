@@ -14,6 +14,7 @@ use wasm_bindgen_futures::spawn_local;
 
 const EDI_TENDER_TABLE_ROUTE: &str = "/api/loadboard/loads/tenders";
 const EDI_TENDER_EXPORT_ROUTE: &str = "/api/loadboard/loads/tenders/export";
+const EDI_TENDER_BULK_ROUTE: &str = "/api/loadboard/loads/tenders/bulk";
 const EDI_TENDER_TASK_CREATE_ROUTE: &str = "/api/dashboard/actions/create-task";
 const EDI_SESSION_ROUTE: &str = "/api/auth/session";
 const EDI_USER_PREFERENCES_ROUTE: &str = "/api/users/me/preferences/edi-tenders";
@@ -51,6 +52,7 @@ const EDI_COMMAND_CONTROLS: &[EdiCommandControl] = &[
     EdiCommandControl::filter("exception", "Exception"),
     EdiCommandControl::action("refresh", "Refresh"),
     EdiCommandControl::action("export", "Export"),
+    EdiCommandControl::action("bulk", "Bulk"),
     EdiCommandControl::action("create_task", "Task"),
 ];
 
@@ -211,6 +213,7 @@ struct EdiFilterChip {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct EdiCommandPermissions {
     can_export: bool,
+    can_bulk_review: bool,
     can_create_task: bool,
 }
 
@@ -221,6 +224,22 @@ struct EdiTenderExportAction {
     columns: Vec<&'static str>,
     redacted_fields: Vec<&'static str>,
     audit_required: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct EdiTenderBulkAction {
+    action: &'static str,
+    method: &'static str,
+    route: &'static str,
+    csrf_header: &'static str,
+    idempotency_header: &'static str,
+    idempotency_key: String,
+    confirmed: bool,
+    tender_ids: Vec<String>,
+    duplicate_count: usize,
+    disabled_reason: Option<&'static str>,
+    audit_preview: &'static str,
+    audit_confirmed: &'static str,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -3265,6 +3284,7 @@ pub fn EdiPage() -> impl IntoView {
     let edi_inspector_open = create_rw_signal(false);
     let refresh_token = create_rw_signal(0_u64);
     let error = create_rw_signal(None::<String>);
+    let bulk_status = create_rw_signal(None::<String>);
     let permissions = create_rw_signal(Vec::<String>::new());
     let command_filters = create_rw_signal(EdiCommandFilters::from_query_string(
         &query_map.get_untracked().to_query_string(),
@@ -3774,6 +3794,84 @@ pub fn EdiPage() -> impl IntoView {
                                     >
                                         "Task"
                                     </button>
+                                    <button
+                                        type="button"
+                                        aria-label="Review selected EDI tender bulk action"
+                                        title=move || {
+                                            edi_tender_bulk_action(
+                                                "mark_reviewed",
+                                                &[selected_tender_id.get()],
+                                                &permissions.get(),
+                                                false,
+                                            )
+                                            .disabled_reason
+                                            .unwrap_or("Bulk")
+                                        }
+                                        on:click=move |_| {
+                                            let action = edi_tender_bulk_action(
+                                                "mark_reviewed",
+                                                &[selected_tender_id.get_untracked()],
+                                                &permissions.get_untracked(),
+                                                false,
+                                            );
+                                            if let Some(reason) = action.disabled_reason {
+                                                bulk_status.set(Some(reason.to_string()));
+                                                return;
+                                            }
+                                            let route = action.route.to_string();
+                                            let idempotency_key = action.idempotency_key.clone();
+                                            let payload = serde_json::json!({
+                                                "action": action.action,
+                                                "tender_ids": action.tender_ids,
+                                                "confirmed": false,
+                                                "reason": "operator_bulk_preview"
+                                            });
+                                            let bulk_status_after = bulk_status;
+                                            let refresh_after_bulk = refresh_token;
+                                            bulk_status.set(Some("Reviewing bulk action".to_string()));
+                                            spawn_local(async move {
+                                                let request = Request::post(&route)
+                                                    .header("x-sabertms-csrf", "loads.v1")
+                                                    .header("idempotency-key", &idempotency_key)
+                                                    .json(&payload);
+                                                match request {
+                                                    Ok(request) => match request.send().await {
+                                                        Ok(response) if response.ok() => {
+                                                            let _ = bulk_status_after.try_set(Some(
+                                                                "Bulk preview ready".to_string(),
+                                                            ));
+                                                            let _ = refresh_after_bulk.try_update(|token| *token += 1);
+                                                        }
+                                                        _ => {
+                                                            let _ = bulk_status_after.try_set(Some(
+                                                                "Bulk preview failed".to_string(),
+                                                            ));
+                                                        }
+                                                    },
+                                                    Err(_) => {
+                                                        let _ = bulk_status_after.try_set(Some(
+                                                            "Bulk preview failed".to_string(),
+                                                        ));
+                                                    }
+                                                }
+                                            });
+                                        }
+                                        disabled=move || {
+                                            edi_tender_bulk_action(
+                                                "mark_reviewed",
+                                                &[selected_tender_id.get()],
+                                                &permissions.get(),
+                                                false,
+                                            )
+                                            .disabled_reason
+                                            .is_some()
+                                        }
+                                    >
+                                        "Bulk"
+                                    </button>
+                                    <span class="edi-bulk-status" aria-live="polite">
+                                        {move || bulk_status.get().unwrap_or_default()}
+                                    </span>
                                 }
                             }}
                         </div>
@@ -4193,6 +4291,7 @@ pub fn EdiPage() -> impl IntoView {
                                                                             &deadline_token,
                                                                         );
                                                                         payload = serde_json::json!({
+                                                                            "reason_code": reason_code,
                                                                             "notes": edi_reject_note_payload(&reason_code, notes.as_deref()),
                                                                         });
                                                                     } else if requires_change_request {
@@ -4980,6 +5079,9 @@ fn edi_command_permissions(permissions: &[String]) -> EdiCommandPermissions {
         can_export: edi_has_permission(permissions, "loads.tenders.export")
             || edi_has_permission(permissions, "loads.export")
             || edi_has_permission(permissions, "search.export"),
+        can_bulk_review: edi_has_permission(permissions, "loads.tenders.read")
+            || edi_has_permission(permissions, "loads.update")
+            || edi_has_permission(permissions, "search.admin"),
         can_create_task: edi_can_create_tender_task(permissions),
     }
 }
@@ -5070,6 +5172,98 @@ fn edi_tender_export_url(filters: &EdiCommandFilters) -> String {
         &normalize_edi_sort_token(&filters.sort),
     );
     format!("{EDI_TENDER_EXPORT_ROUTE}?{}", params.join("&"))
+}
+
+fn edi_tender_bulk_action(
+    action: &str,
+    tender_ids: &[String],
+    permissions: &[String],
+    confirmed: bool,
+) -> EdiTenderBulkAction {
+    let action = edi_tender_bulk_action_token(action).unwrap_or("invalid");
+    let submitted_count = tender_ids
+        .iter()
+        .filter(|id| !id.trim().is_empty())
+        .count();
+    let tender_ids = edi_unique_tender_ids(tender_ids);
+    let duplicate_count = submitted_count.saturating_sub(tender_ids.len());
+    let disabled_reason = if action == "invalid" {
+        Some("Invalid bulk action")
+    } else if tender_ids.is_empty() {
+        Some("No tender selected")
+    } else if submitted_count > 100 {
+        Some("Too many tenders")
+    } else if !edi_command_permissions(permissions).can_bulk_review {
+        Some("Bulk review requires permission")
+    } else if !edi_can_apply_tender_bulk_action(permissions, action) {
+        Some("Bulk action requires permission")
+    } else {
+        None
+    };
+    let id_token = tender_ids
+        .iter()
+        .map(|id| edi_idempotency_token(id))
+        .collect::<Vec<_>>()
+        .join("-");
+    let mode = if confirmed { "confirmed" } else { "preview" };
+
+    EdiTenderBulkAction {
+        action,
+        method: "POST",
+        route: EDI_TENDER_BULK_ROUTE,
+        csrf_header: EDI_TENDER_CSRF_HEADER,
+        idempotency_header: EDI_TENDER_IDEMPOTENCY_HEADER,
+        idempotency_key: format!("edi-tender:bulk:{action}:{id_token}:{mode}"),
+        confirmed,
+        tender_ids,
+        duplicate_count,
+        disabled_reason,
+        audit_preview: "customer_tender_bulk_preview",
+        audit_confirmed: "customer_tender_bulk_confirmed",
+    }
+}
+
+fn edi_tender_bulk_action_token(action: &str) -> Option<&'static str> {
+    match action.trim().to_ascii_lowercase().replace([' ', '-'], "_").as_str() {
+        "accept" | "bulk_accept" => Some("accept"),
+        "reject" | "bulk_reject" => Some("reject"),
+        "assign" | "assign_owner" | "owner" => Some("assign_owner"),
+        "reprocess" | "reprocess_request" | "request_reprocess" => Some("reprocess_request"),
+        "archive" => Some("archive"),
+        "export" => Some("export"),
+        "create_task" | "task" => Some("create_task"),
+        "retry" | "retry_outbound" | "retry_response" => Some("retry_outbound"),
+        "mark_reviewed" | "reviewed" => Some("mark_reviewed"),
+        _ => None,
+    }
+}
+
+fn edi_unique_tender_ids(tender_ids: &[String]) -> Vec<String> {
+    tender_ids.iter().fold(Vec::new(), |mut ids, tender_id| {
+        let tender_id = tender_id.trim();
+        if !tender_id.is_empty() && !ids.iter().any(|id| id == tender_id) {
+            ids.push(tender_id.to_string());
+        }
+        ids
+    })
+}
+
+fn edi_can_apply_tender_bulk_action(permissions: &[String], action: &str) -> bool {
+    match action {
+        "accept" => edi_can_accept_tender(permissions),
+        "reject" => edi_can_reject_tender(permissions),
+        "assign_owner" => edi_can_assign_tender_owner(permissions),
+        "reprocess_request" | "archive" => edi_has_permission(permissions, "loads.tenders.admin")
+            || edi_has_permission(permissions, "loads.admin")
+            || edi_has_permission(permissions, "search.admin"),
+        "export" => edi_command_permissions(permissions).can_export,
+        "create_task" => edi_can_create_tender_task(permissions),
+        "retry_outbound" => edi_can_retry_failed_response(permissions),
+        "mark_reviewed" => edi_has_permission(permissions, "loads.tenders.validation_correction")
+            || edi_has_permission(permissions, "loads.update")
+            || edi_has_permission(permissions, "loads.tenders.admin"),
+        _ => false,
+    }
 }
 
 fn edi_tender_filter_params(filters: &EdiCommandFilters) -> Vec<String> {
@@ -12601,6 +12795,7 @@ mod tests {
                 "exception",
                 "refresh",
                 "export",
+                "bulk",
                 "create_task",
             ]
         );
@@ -12650,19 +12845,106 @@ mod tests {
 
     #[test]
     fn edi_tender_command_actions_are_permission_gated() {
-        let no_export = edi_command_permissions(&["loads.read".to_string()]);
+        let no_export = edi_command_permissions(&["documents.read".to_string()]);
         assert!(!no_export.can_export);
+        assert!(!no_export.can_bulk_review);
         assert!(!no_export.can_create_task);
 
         let export = edi_command_permissions(&["loads.export".to_string()]);
         assert!(export.can_export);
+
+        let bulk = edi_command_permissions(&["loads.tenders.read".to_string()]);
+        assert!(bulk.can_bulk_review);
 
         let task_create = edi_command_permissions(&["tasks.create".to_string()]);
         assert!(task_create.can_create_task);
 
         let admin = edi_command_permissions(&["search.admin".to_string()]);
         assert!(admin.can_export);
+        assert!(admin.can_bulk_review);
         assert!(admin.can_create_task);
+    }
+
+    #[test]
+    fn edi_tender_bulk_action_uses_route_preview_confirmation_permissions_and_idempotency() {
+        let tenders = vec![
+            "T-100".to_string(),
+            "T-100".to_string(),
+            "T-200".to_string(),
+            " ".to_string(),
+        ];
+        let preview = edi_tender_bulk_action(
+            "bulk accept",
+            &tenders,
+            &[
+                "loads.tenders.read".to_string(),
+                "loads.tenders.accept".to_string(),
+            ],
+            false,
+        );
+
+        assert_eq!(preview.action, "accept");
+        assert_eq!(preview.method, "POST");
+        assert_eq!(preview.route, EDI_TENDER_BULK_ROUTE);
+        assert_eq!(preview.csrf_header, "x-sabertms-csrf: loads.v1");
+        assert_eq!(preview.idempotency_header, "idempotency-key");
+        assert_eq!(
+            preview.idempotency_key,
+            "edi-tender:bulk:accept:t-100-t-200:preview"
+        );
+        assert!(!preview.confirmed);
+        assert_eq!(preview.tender_ids, vec!["T-100", "T-200"]);
+        assert_eq!(preview.duplicate_count, 1);
+        assert_eq!(preview.disabled_reason, None);
+        assert_eq!(preview.audit_preview, "customer_tender_bulk_preview");
+        assert_eq!(preview.audit_confirmed, "customer_tender_bulk_confirmed");
+
+        let confirmed = edi_tender_bulk_action(
+            "mark reviewed",
+            &["T-300".to_string()],
+            &[
+                "loads.tenders.read".to_string(),
+                "loads.tenders.validation_correction".to_string(),
+            ],
+            true,
+        );
+        assert_eq!(confirmed.action, "mark_reviewed");
+        assert!(confirmed.confirmed);
+        assert_eq!(
+            confirmed.idempotency_key,
+            "edi-tender:bulk:mark_reviewed:t-300:confirmed"
+        );
+
+        let no_permission =
+            edi_tender_bulk_action(
+                "reject",
+                &["T-400".to_string()],
+                &["documents.read".to_string()],
+                false,
+            );
+        assert_eq!(
+            no_permission.disabled_reason,
+            Some("Bulk review requires permission")
+        );
+
+        let no_action_permission = edi_tender_bulk_action(
+            "reject",
+            &["T-400".to_string()],
+            &["loads.tenders.read".to_string()],
+            false,
+        );
+        assert_eq!(
+            no_action_permission.disabled_reason,
+            Some("Bulk action requires permission")
+        );
+
+        let empty = edi_tender_bulk_action(
+            "export",
+            &[],
+            &["loads.tenders.export".to_string()],
+            false,
+        );
+        assert_eq!(empty.disabled_reason, Some("No tender selected"));
     }
 
     #[test]
@@ -13553,6 +13835,7 @@ mod tests {
         assert!(source.contains("aria-label=\"Refresh EDI tenders\""));
         assert!(source.contains("aria-label=\"Create task from selected EDI tender\""));
         assert!(source.contains("aria-label=\"Export EDI tenders\""));
+        assert!(source.contains("aria-label=\"Review selected EDI tender bulk action\""));
         assert!(source.contains("aria-label=format!(\"Clear {} filter\", chip.label)"));
         assert!(source.contains("aria-label=\"Clear all EDI tender filters\""));
         assert!(
@@ -13635,6 +13918,7 @@ mod tests {
             "validation correction",
             "response retry",
             "load creation",
+            "bulk",
             "export",
             "raw payload permissions",
             "empty state",
@@ -13673,6 +13957,7 @@ mod tests {
             "edi_validation_resolution_action(",
             "edi_failed_response_retry_action(",
             "edi_create_load_from_tender_action(",
+            "edi_tender_bulk_action(",
             "edi_tender_export_action(",
             "edi_payload_rows(",
             "edi_keyboard_navigation_action(",
@@ -13697,6 +13982,8 @@ mod tests {
             "aria-label=\"Sort EDI tenders\"",
             "aria-label=\"Export EDI tenders\"",
             "aria-label=\"Create task from selected EDI tender\"",
+            "aria-label=\"Review selected EDI tender bulk action\"",
+            "Bulk preview ready",
             "ArrowDown",
             "ArrowUp",
             "Escape",
@@ -13712,6 +13999,7 @@ mod tests {
             ".edi-table-scroll",
             ".edi-tender-table",
             ".edi-tender-row.selected",
+            ".edi-bulk-status",
             ".edi-tender-inspector",
             ".edi-keyboard-inspector",
             "@media (max-width: 1120px)",
@@ -13744,6 +14032,7 @@ mod tests {
             "GET /api/loadboard/loads/tenders/partners/health",
             "GET /api/loadboard/loads/tenders/partners/:partner_id/health",
             "GET /api/loadboard/loads/tenders/dashboard",
+            "POST /api/loadboard/loads/tenders/bulk",
             "POST /api/loadboard/loads/tenders/:tender_id/accept",
             "POST /api/loadboard/loads/tenders/:tender_id/reject",
             "POST /api/loadboard/loads/tenders/:tender_id/hold",

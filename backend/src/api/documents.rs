@@ -25,6 +25,7 @@ pub fn document_routes() -> Router<AppState> {
     Router::new()
         .route("/", get(list_documents).post(upload_document))
         .route("/batch", post(upload_document_batch))
+        .route("/generate", post(generate_document))
         .route("/email/ingest", post(ingest_email_documents))
         .route("/stloads/sync", post(sync_stloads_documents))
         .route("/billing/handoff", post(create_document_billing_handoff))
@@ -315,6 +316,22 @@ pub struct DocumentBatchUploadRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct DocumentGenerationRequest {
+    pub document_type: String,
+    pub linked_record_type: String,
+    pub linked_record_id: Option<Uuid>,
+    pub file_name: Option<String>,
+    pub content_type: Option<String>,
+    pub file_size_bytes: Option<i64>,
+    pub file_hash: Option<String>,
+    pub template_id: Option<Uuid>,
+    pub template_version: Option<String>,
+    pub source_data_snapshot: Option<serde_json::Value>,
+    pub reason: Option<String>,
+    pub external_source_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct DocumentTagAssignmentRequest {
     pub tags: Vec<String>,
 }
@@ -385,6 +402,10 @@ pub struct DocumentBillingPacketReadinessRequest {
     pub required_document_types: Option<Vec<String>>,
     pub accessorial_proof_required: Option<bool>,
     pub accessorial_document_types: Option<Vec<String>>,
+    pub invoice_hold: Option<bool>,
+    pub invoice_approval_state: Option<String>,
+    pub rate_approval_state: Option<String>,
+    pub accessorial_approval_state: Option<String>,
     pub reason: Option<String>,
 }
 
@@ -396,6 +417,8 @@ pub struct DocumentClaimsPacketReadinessRequest {
     pub deadline: Option<String>,
     pub customer_visible_required: Option<bool>,
     pub carrier_visible_required: Option<bool>,
+    pub manager_override_approved: Option<bool>,
+    pub manager_override_reason: Option<String>,
     pub reason: Option<String>,
 }
 
@@ -448,6 +471,10 @@ pub struct DocumentRequestCreateRequest {
     pub linked_record_type: String,
     pub linked_record_id: Option<Uuid>,
     pub requested_document_types: Vec<String>,
+    pub due_at: Option<String>,
+    pub template_id: Option<Uuid>,
+    pub owner_user_id: Option<Uuid>,
+    pub request_purpose: Option<String>,
     pub message: Option<String>,
 }
 
@@ -470,6 +497,8 @@ pub struct DocumentRequestTemplateSendRequest {
     pub linked_record_type: String,
     pub linked_record_id: Option<Uuid>,
     pub channel: Option<String>,
+    pub due_at: Option<String>,
+    pub owner_user_id: Option<Uuid>,
     pub message_overrides: Option<String>,
 }
 
@@ -525,6 +554,11 @@ pub struct DocumentRequestLinkRequest {
 pub struct DocumentRequestReminderRequest {
     pub document_types: Vec<String>,
     pub channel: Option<String>,
+    pub schedule_at: Option<String>,
+    pub escalation_owner_user_id: Option<Uuid>,
+    pub quiet_hours_suppressed: Option<bool>,
+    pub suppression_key: Option<String>,
+    pub delivery_failed: Option<bool>,
     pub note: Option<String>,
 }
 
@@ -877,6 +911,23 @@ struct NormalizedDocumentUpload {
     received_at: DateTime<Utc>,
 }
 
+#[derive(Debug, PartialEq)]
+struct NormalizedDocumentGeneration {
+    document_type: String,
+    linked_record_type: String,
+    linked_record_id: Uuid,
+    file_name: String,
+    content_type: String,
+    file_size_bytes: i64,
+    file_hash: Option<String>,
+    template_id: Option<Uuid>,
+    template_version: Option<String>,
+    source_data_snapshot: serde_json::Value,
+    source_snapshot_redacted: bool,
+    reason: Option<String>,
+    external_source_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct DocumentControlledTag {
     pub folder_code: &'static str,
@@ -986,6 +1037,10 @@ struct NormalizedDocumentBillingPacketReadiness {
     required_document_types: Vec<String>,
     accessorial_proof_required: bool,
     accessorial_document_types: Vec<String>,
+    invoice_hold: bool,
+    invoice_approval_state: String,
+    rate_approval_state: String,
+    accessorial_approval_state: String,
     reason: Option<String>,
 }
 
@@ -997,6 +1052,8 @@ struct NormalizedDocumentClaimsPacketReadiness {
     deadline: NaiveDate,
     customer_visible_required: bool,
     carrier_visible_required: bool,
+    manager_override_approved: bool,
+    manager_override_reason: Option<String>,
     reason: Option<String>,
 }
 
@@ -1063,6 +1120,10 @@ struct NormalizedDocumentRequestCreate {
     linked_record_type: String,
     linked_record_id: Uuid,
     requested_document_types: Vec<String>,
+    due_at: Option<DateTime<Utc>>,
+    template_id: Option<Uuid>,
+    owner_user_id: Option<Uuid>,
+    request_purpose: Option<String>,
     message: Option<String>,
     response_state: String,
 }
@@ -1087,6 +1148,8 @@ struct NormalizedDocumentRequestTemplateSend {
     linked_record_type: String,
     linked_record_id: Uuid,
     requested_document_types: Vec<String>,
+    due_at: Option<DateTime<Utc>>,
+    owner_user_id: Option<Uuid>,
     message: String,
 }
 
@@ -1141,6 +1204,10 @@ struct NormalizedDocumentRequestLink {
 struct NormalizedDocumentRequestReminder {
     document_types: Vec<String>,
     channel: String,
+    schedule_at: Option<DateTime<Utc>>,
+    escalation_owner_user_id: Option<Uuid>,
+    quiet_hours_suppressed: bool,
+    suppression_key: Option<String>,
     note: Option<String>,
     delivery_state: String,
     reminder_count: i32,
@@ -1597,6 +1664,18 @@ pub struct DocumentUploadResponse {
 }
 
 #[derive(Debug, Serialize)]
+pub struct DocumentGenerationResponse {
+    pub document: DocumentRecord,
+    pub generated_kind: String,
+    pub template_id: Option<Uuid>,
+    pub template_version: Option<String>,
+    pub source_snapshot_redacted: bool,
+    pub download_route: String,
+    pub export_route: String,
+    pub audit_event: &'static str,
+}
+
+#[derive(Debug, Serialize)]
 pub struct DocumentBatchUploadResponse {
     pub batch_id: Uuid,
     pub requested_count: usize,
@@ -1882,6 +1961,10 @@ pub struct DocumentRequestRecord {
     pub requested_document_types: Vec<String>,
     pub message: Option<String>,
     pub response_state: String,
+    pub due_at: Option<DateTime<Utc>>,
+    pub template_id: Option<Uuid>,
+    pub owner_user_id: Option<Uuid>,
+    pub request_purpose: Option<String>,
     pub requested_by_email: String,
     pub requested_at: DateTime<Utc>,
     pub responded_at: Option<DateTime<Utc>>,
@@ -2022,6 +2105,10 @@ pub struct DocumentRequestReminderRecord {
     pub delivery_state: String,
     pub reminder_count: i32,
     pub rate_limited_until: Option<DateTime<Utc>>,
+    pub schedule_at: Option<DateTime<Utc>>,
+    pub escalation_owner_user_id: Option<Uuid>,
+    pub quiet_hours_suppressed: bool,
+    pub suppression_key: Option<String>,
     pub note: Option<String>,
     pub sent_by_email: String,
     pub sent_at: DateTime<Utc>,
@@ -3449,6 +3536,72 @@ async fn upload_document_batch(
         .into_response()
 }
 
+async fn generate_document(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<DocumentGenerationRequest>,
+) -> Response {
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::Upload).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let generation = match validate_document_generation_request(&request) {
+        Ok(generation) => generation,
+        Err(error) => return api_error(StatusCode::BAD_REQUEST, error),
+    };
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    match linked_record_exists(
+        db,
+        company_name,
+        &generation.linked_record_type,
+        generation.linked_record_id,
+    )
+    .await
+    {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "linked_record_not_found"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "linked_record_lookup_failed",
+            )
+        }
+    }
+
+    let response =
+        match create_generated_document_record(db, company_name, &generation, &user).await {
+            Ok(response) => response,
+            Err(error) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, error),
+        };
+
+    let correlation_id = correlation_id_from_headers(&headers);
+    let audit = document_generation_audit_event(
+        &user,
+        company_name,
+        &response.document,
+        &generation,
+        correlation_id.as_deref(),
+    );
+    if write_search_audit(db, audit).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "document_generation_audit_failed",
+        );
+    }
+
+    (StatusCode::CREATED, Json(response)).into_response()
+}
+
 async fn create_uploaded_document_record(
     db: &PgPool,
     company_name: &str,
@@ -3515,6 +3668,92 @@ async fn create_uploaded_document_record(
     .fetch_one(db)
     .await
     .map_err(|_| "document_upload_failed")
+}
+
+async fn create_generated_document_record(
+    db: &PgPool,
+    company_name: &str,
+    generation: &NormalizedDocumentGeneration,
+    user: &AuthUser,
+) -> Result<DocumentGenerationResponse, &'static str> {
+    let id = Uuid::new_v4();
+    let immutable_metadata = document_immutable_original_metadata(
+        company_name,
+        id,
+        &generation.file_name,
+        &generation.content_type,
+        generation.file_size_bytes,
+        generation.file_hash.as_deref(),
+    );
+    let mut storage_contract = document_storage_contract(
+        company_name,
+        id,
+        &immutable_metadata.original_object_key,
+        &immutable_metadata.content_type,
+        immutable_metadata.file_size_bytes,
+        immutable_metadata.file_hash.as_deref(),
+    )?;
+    storage_contract.metadata["generation"] = json!({
+        "generated_kind": generation.document_type.as_str(),
+        "template_id": generation.template_id.map(|value| value.to_string()),
+        "template_version": generation.template_version.as_deref(),
+        "source_snapshot": &generation.source_data_snapshot,
+        "source_snapshot_redacted": generation.source_snapshot_redacted,
+        "generated_by": user.email.as_str(),
+        "generated_at": Utc::now().to_rfc3339(),
+        "reason": generation.reason.as_deref().map(redact_document_sensitive_text),
+    });
+
+    let document = sqlx::query_as::<_, DocumentRecord>(
+        r#"
+        insert into documents (
+            id, entity_type, entity_id, file_name, document_type, status,
+            virus_scan_status, company_name, file_hash, file_size_bytes,
+            source, external_source_id, received_at, original_file_name,
+            content_type, immutable_original_object_key, storage_bucket,
+            storage_object_key, storage_signed_url_policy, storage_encryption,
+            storage_metadata
+        )
+        values ($1, $2, $3, $4, $5, 'generated', 'clean', $6, $7, $8, 'generated_template', $9, now(), $10, $11, $12, $13, $14, $15, $16, $17)
+        returning id, entity_type, entity_id, file_name, document_type, status,
+                  coalesce(nullif(virus_scan_status, ''), 'clean') as virus_scan_status,
+                  coalesce(nullif(source, ''), 'generated_template') as source,
+                  external_source_id,
+                  coalesce(received_at, created_at) as received_at,
+                  created_at, updated_at
+        "#,
+    )
+    .bind(id)
+    .bind(&generation.linked_record_type)
+    .bind(generation.linked_record_id)
+    .bind(&generation.file_name)
+    .bind(&generation.document_type)
+    .bind(company_name)
+    .bind(generation.file_hash.as_deref())
+    .bind(generation.file_size_bytes)
+    .bind(generation.external_source_id.as_deref())
+    .bind(&immutable_metadata.original_file_name)
+    .bind(&immutable_metadata.content_type)
+    .bind(&immutable_metadata.original_object_key)
+    .bind(storage_contract.bucket)
+    .bind(&storage_contract.object_key)
+    .bind(storage_contract.signed_url_policy)
+    .bind(storage_contract.encryption)
+    .bind(&storage_contract.metadata)
+    .fetch_one(db)
+    .await
+    .map_err(|_| "document_generation_failed")?;
+
+    Ok(DocumentGenerationResponse {
+        generated_kind: generation.document_type.clone(),
+        template_id: generation.template_id,
+        template_version: generation.template_version.clone(),
+        source_snapshot_redacted: generation.source_snapshot_redacted,
+        download_route: format!("/api/documents/{}/download", document.id),
+        export_route: "/api/documents/export".to_string(),
+        audit_event: "document_generated",
+        document,
+    })
 }
 
 async fn create_legacy_import_document_record(
@@ -4693,10 +4932,15 @@ async fn get_document(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Response {
-    match require_document_user_for(&state, &headers, DocumentPermission::View).await {
-        Ok(_) => {}
+    let user = match require_document_user_for(&state, &headers, DocumentPermission::View).await {
+        Ok(user) => user,
         Err(response) => return response,
-    }
+    };
+
+    let company_name = match required_document_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
 
     let Some(db) = &state.db else {
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
@@ -4708,13 +4952,15 @@ async fn get_document(
                coalesce(nullif(virus_scan_status, ''), 'pending') as virus_scan_status,
                coalesce(nullif(source, ''), 'upload') as source,
                external_source_id,
-               coalesce(received_at, created_at) as received_at,
-               created_at, updated_at
+                  coalesce(received_at, created_at) as received_at,
+                  created_at, updated_at
         from documents
         where id = $1
+          and company_name = $2
         "#,
     )
     .bind(id)
+    .bind(company_name)
     .fetch_optional(db)
     .await
     {
@@ -9655,7 +9901,7 @@ async fn send_document_request_template(
         }
     }
     let request_id = Uuid::new_v4();
-    let request_create = document_request_from_template(&send);
+    let request_create = document_request_from_template(&send, Some(template.id));
     let request_response =
         document_request_response(request_id, &request_create, &user, Utc::now());
     if insert_document_request(db, company_name, &request_response.request)
@@ -13549,6 +13795,46 @@ fn document_upload_audit_event(
     .with_correlation_id(correlation_id)
 }
 
+fn document_generation_audit_event(
+    user: &AuthUser,
+    company_name: &str,
+    document: &DocumentRecord,
+    generation: &NormalizedDocumentGeneration,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(user.id),
+        Some("generate"),
+        "documents",
+        json!({
+            "action": "generate",
+            "document_id": document.id,
+            "document_type": document.document_type.as_str(),
+            "file_name": redact_document_sensitive_text(&document.file_name),
+            "generated_kind": generation.document_type.as_str(),
+            "template_id": generation.template_id.map(|value| value.to_string()),
+            "template_version": generation.template_version.as_deref(),
+            "linked_record_type": generation.linked_record_type.as_str(),
+            "linked_record_id": generation.linked_record_id.to_string(),
+            "source_snapshot_redacted": generation.source_snapshot_redacted,
+            "download_route": format!("/api/documents/{}/download", document.id),
+            "export_route": "/api/documents/export",
+            "reason": generation.reason.as_deref().map(redact_document_sensitive_text),
+            "generated_by": user.email.as_str(),
+            "generated_at": Utc::now().to_rfc3339(),
+            "custody": document_custody_evidence(user, "generate", "source_record", "documents"),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("/api/documents/generate")
+    .with_operation("document_generated")
+    .with_record(Some("document"), Some(&document.id.to_string()))
+    .with_source("saber_tms")
+    .with_correlation_id(correlation_id)
+}
+
 fn document_review_audit_event(
     user: &AuthUser,
     company_name: &str,
@@ -14216,6 +14502,10 @@ fn document_request_audit_event(
             "linked_record_id": request.linked_record_id,
             "requested_document_types": request.requested_document_types,
             "response_state": request.response_state,
+            "due_at": request.due_at.map(|value| value.to_rfc3339()),
+            "template_id": request.template_id,
+            "owner_user_id": request.owner_user_id,
+            "request_purpose": request.request_purpose.as_deref(),
             "message": request.message.as_deref().map(redact_document_sensitive_text),
             "requested_by": request.requested_by_email,
             "requested_at": request.requested_at.to_rfc3339(),
@@ -14463,6 +14753,10 @@ fn document_request_reminder_audit_event(
             "delivery_state": reminder.delivery_state,
             "reminder_count": reminder.reminder_count,
             "rate_limited_until": reminder.rate_limited_until.map(|value| value.to_rfc3339()),
+            "schedule_at": reminder.schedule_at.map(|value| value.to_rfc3339()),
+            "escalation_owner_user_id": reminder.escalation_owner_user_id,
+            "quiet_hours_suppressed": reminder.quiet_hours_suppressed,
+            "suppression_key": reminder.suppression_key.as_deref().map(redact_document_sensitive_text),
             "note": reminder.note.as_deref().map(redact_document_sensitive_text),
             "sent_by": reminder.sent_by_email,
             "sent_at": reminder.sent_at.to_rfc3339(),
@@ -15809,6 +16103,10 @@ fn document_request_response(
             requested_document_types: request.requested_document_types.clone(),
             message: request.message.clone(),
             response_state: request.response_state.clone(),
+            due_at: request.due_at,
+            template_id: request.template_id,
+            owner_user_id: request.owner_user_id,
+            request_purpose: request.request_purpose.clone(),
             requested_by_email: user.email.clone(),
             requested_at: now,
             responded_at: None,
@@ -15846,6 +16144,7 @@ fn document_request_template_response(
 
 fn document_request_from_template(
     send: &NormalizedDocumentRequestTemplateSend,
+    template_id: Option<Uuid>,
 ) -> NormalizedDocumentRequestCreate {
     NormalizedDocumentRequestCreate {
         recipient_type: send.recipient_type.clone(),
@@ -15854,6 +16153,10 @@ fn document_request_from_template(
         linked_record_type: send.linked_record_type.clone(),
         linked_record_id: send.linked_record_id,
         requested_document_types: send.requested_document_types.clone(),
+        due_at: send.due_at,
+        template_id,
+        owner_user_id: send.owner_user_id,
+        request_purpose: Some("template".to_string()),
         message: Some(send.message.clone()),
         response_state: "pending".to_string(),
     }
@@ -16126,6 +16429,10 @@ fn document_request_reminder_response(
             delivery_state: reminder.delivery_state.clone(),
             reminder_count: reminder.reminder_count,
             rate_limited_until: reminder.rate_limited_until,
+            schedule_at: reminder.schedule_at,
+            escalation_owner_user_id: reminder.escalation_owner_user_id,
+            quiet_hours_suppressed: reminder.quiet_hours_suppressed,
+            suppression_key: reminder.suppression_key.clone(),
             note: reminder.note.clone(),
             sent_by_email: user.email.clone(),
             sent_at: now,
@@ -16923,6 +17230,16 @@ fn validate_document_billing_packet_readiness_request(
         required_document_types,
         accessorial_proof_required: request.accessorial_proof_required.unwrap_or(false),
         accessorial_document_types,
+        invoice_hold: request.invoice_hold.unwrap_or(false),
+        invoice_approval_state: normalize_document_packet_approval_state(
+            request.invoice_approval_state.as_deref(),
+        )?,
+        rate_approval_state: normalize_document_packet_approval_state(
+            request.rate_approval_state.as_deref(),
+        )?,
+        accessorial_approval_state: normalize_document_packet_approval_state(
+            request.accessorial_approval_state.as_deref(),
+        )?,
         reason,
     })
 }
@@ -16952,7 +17269,11 @@ fn validate_document_claims_packet_readiness_request(
         _ => vec![
             "photo".to_string(),
             "pod".to_string(),
-            "claim_document".to_string(),
+            "bol".to_string(),
+            "inspection_note".to_string(),
+            "carrier_notice".to_string(),
+            "customer_evidence".to_string(),
+            "claim_form".to_string(),
             "invoice".to_string(),
         ],
     };
@@ -16973,6 +17294,16 @@ fn validate_document_claims_packet_readiness_request(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(|value| value.chars().take(500).collect::<String>());
+    let manager_override_approved = request.manager_override_approved.unwrap_or(false);
+    let manager_override_reason = request
+        .manager_override_reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(500).collect::<String>());
+    if manager_override_approved && manager_override_reason.is_none() {
+        return Err("document_claims_packet_override_reason_required");
+    }
     Ok(NormalizedDocumentClaimsPacketReadiness {
         claim_id,
         document_ids,
@@ -16980,6 +17311,8 @@ fn validate_document_claims_packet_readiness_request(
         deadline,
         customer_visible_required: request.customer_visible_required.unwrap_or(false),
         carrier_visible_required: request.carrier_visible_required.unwrap_or(false),
+        manager_override_approved,
+        manager_override_reason,
         reason,
     })
 }
@@ -17008,10 +17341,15 @@ fn validate_document_compliance_handoff_request(
             .map(|value| normalize_document_classification(value))
             .collect::<Result<Vec<_>, _>>()?,
         _ if entity_type == "carrier" => vec![
+            "authority".to_string(),
             "carrier_packet".to_string(),
             "insurance".to_string(),
             "w_9".to_string(),
         ],
+        _ if entity_type == "asset" => {
+            vec!["insurance".to_string(), "compliance_document".to_string()]
+        }
+        _ if entity_type == "location" => vec!["compliance_document".to_string()],
         _ => vec!["w_9".to_string()],
     };
     let reason = request
@@ -17045,7 +17383,7 @@ fn validate_document_compliance_validation_rule_request(
     let document_type = normalize_document_classification(&request.document_type)?;
     if !matches!(
         document_type.as_str(),
-        "insurance" | "w_9" | "carrier_packet" | "custom"
+        "authority" | "insurance" | "w_9" | "carrier_packet" | "compliance_document" | "custom"
     ) {
         return Err("invalid_document_compliance_validation_type");
     }
@@ -17148,7 +17486,10 @@ fn document_compliance_normalized_fields(fields: &serde_json::Value) -> serde_js
 
 fn normalize_document_compliance_entity_type(value: &str) -> Option<String> {
     match normalize_document_token(value).as_str() {
-        "carrier" | "customer" => Some(normalize_document_token(value)),
+        "carrier" | "customer" | "location" | "asset" | "load" | "task" => {
+            Some(normalize_document_token(value))
+        }
+        "ltl" | "ltl_order" | "ltl_orders" | "ltl_shipment" => Some("ltl_order".to_string()),
         _ => None,
     }
 }
@@ -17290,8 +17631,12 @@ fn normalize_document_email_match_candidate(
 
 fn normalize_document_email_match_record_type(value: &str) -> Option<String> {
     match normalize_document_token(value).as_str() {
-        "load" | "carrier" | "customer" | "invoice" | "claim" => {
-            Some(normalize_document_token(value))
+        "load" | "carrier" | "customer" | "shipper" | "location" | "task" | "invoice" | "claim"
+        | "asset" => Some(normalize_document_token(value)),
+        "ltl" | "ltl_order" | "ltl_orders" | "ltl_shipment" => Some("ltl_order".to_string()),
+        "tracking" | "tracking_event" | "load_event" => Some("tracking_event".to_string()),
+        "edi" | "tender" | "edi_tender" | "customer_tender" | "customer_tenders" => {
+            Some("edi_tender".to_string())
         }
         _ => None,
     }
@@ -17373,10 +17718,13 @@ fn validate_document_correction_request(
 
 fn normalize_document_link_record_type(value: &str) -> Option<String> {
     match normalize_document_token(value).as_str() {
-        "load" | "location" | "task" | "invoice" | "claim" | "tracking_event" => {
-            Some(normalize_document_token(value))
-        }
+        "load" | "carrier" | "customer" | "shipper" | "location" | "asset" | "task" | "invoice"
+        | "claim" | "tracking_event" => Some(normalize_document_token(value)),
+        "ltl" | "ltl_order" | "ltl_orders" | "ltl_shipment" => Some("ltl_order".to_string()),
         "tracking" | "load_event" => Some("tracking_event".to_string()),
+        "edi" | "tender" | "edi_tender" | "customer_tender" | "customer_tenders" => {
+            Some("edi_tender".to_string())
+        }
         _ => None,
     }
 }
@@ -17432,6 +17780,78 @@ fn validate_document_upload_request(
         source,
         external_source_id,
         received_at,
+    })
+}
+
+fn validate_document_generation_request(
+    request: &DocumentGenerationRequest,
+) -> Result<NormalizedDocumentGeneration, &'static str> {
+    let document_type = normalize_generated_document_type(&request.document_type)?;
+    let linked_record_type = normalize_linked_record_type(&request.linked_record_type)
+        .ok_or("invalid_linked_record_type")?;
+    let linked_record_id = request.linked_record_id.ok_or("linked_record_required")?;
+
+    let source_snapshot = request
+        .source_data_snapshot
+        .as_ref()
+        .ok_or("document_generation_source_snapshot_required")?;
+    if !source_snapshot.is_object() {
+        return Err("invalid_document_generation_source_snapshot");
+    }
+    if !document_generation_source_data_complete(&document_type, source_snapshot) {
+        return Err("document_generation_source_data_missing");
+    }
+    let source_data_snapshot = redact_document_generation_snapshot(source_snapshot);
+    let source_snapshot_redacted = source_snapshot != &source_data_snapshot;
+
+    let file_name = match request.file_name.as_deref() {
+        Some(value) if !value.trim().is_empty() => normalize_document_file_name(value)?,
+        _ => generated_document_file_name(&document_type, linked_record_id),
+    };
+    let content_type = normalize_document_content_type(request.content_type.as_deref())
+        .unwrap_or_else(|| "application/pdf".to_string());
+    if !is_approved_document_content_type(&content_type) {
+        return Err("unsupported_document_file_type");
+    }
+    let file_size_bytes = request.file_size_bytes.unwrap_or(1);
+    if file_size_bytes <= 0 {
+        return Err("invalid_file_size");
+    }
+    if file_size_bytes > MAX_DOCUMENT_UPLOAD_BYTES {
+        return Err("document_file_too_large");
+    }
+
+    let file_hash = normalize_document_file_hash(request.file_hash.as_deref())?;
+    let template_version =
+        normalize_document_generation_template_version(request.template_version.as_deref())?;
+    let reason = request
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(500).collect::<String>());
+    let external_source_id = match request.external_source_id.as_deref() {
+        Some(value) if !value.trim().is_empty() => Some(
+            normalize_document_external_source_id(Some(value))?
+                .ok_or("invalid_document_external_source_id")?,
+        ),
+        _ => Some(format!("generated:{}:{}", document_type, linked_record_id)),
+    };
+
+    Ok(NormalizedDocumentGeneration {
+        document_type,
+        linked_record_type,
+        linked_record_id,
+        file_name,
+        content_type,
+        file_size_bytes,
+        file_hash,
+        template_id: request.template_id,
+        template_version,
+        source_data_snapshot,
+        source_snapshot_redacted,
+        reason,
+        external_source_id,
     })
 }
 
@@ -17925,7 +18345,9 @@ fn validate_document_note_request(
 ) -> Result<NormalizedDocumentNote, &'static str> {
     let note = normalize_document_note_text(Some(&request.note), "document_note_required")?;
     let visibility = normalize_document_note_visibility(request.visibility.as_deref())?;
-    if visibility == "external" && document_text_contains_sensitive_markers(&note) {
+    if document_note_visibility_is_external(&visibility)
+        && document_text_contains_sensitive_markers(&note)
+    {
         return Err("document_note_external_sensitive");
     }
     let reason = request
@@ -17938,7 +18360,7 @@ fn validate_document_note_request(
     Ok(NormalizedDocumentNote {
         redacted_note: redact_document_sensitive_text(&note),
         note,
-        external_visible: visibility == "external",
+        external_visible: document_note_visibility_is_external(&visibility),
         visibility,
         reason,
     })
@@ -17954,7 +18376,9 @@ fn validate_document_annotation_request(
     }
     let note = normalize_document_note_text(Some(&request.note), "document_annotation_required")?;
     let visibility = normalize_document_annotation_visibility(request.visibility.as_deref())?;
-    if visibility == "published" && document_text_contains_sensitive_markers(&note) {
+    if document_annotation_visibility_is_published(&visibility)
+        && document_text_contains_sensitive_markers(&note)
+    {
         return Err("document_annotation_publish_sensitive");
     }
     let color = normalize_document_annotation_color(request.color.as_deref())?;
@@ -17978,7 +18402,7 @@ fn validate_document_annotation_request(
         redacted_note: redact_document_sensitive_text(&note),
         note,
         color,
-        published: visibility == "published",
+        published: document_annotation_visibility_is_published(&visibility),
         visibility,
         reason,
     })
@@ -18584,6 +19008,11 @@ fn validate_document_request_create_request(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(|value| value.chars().take(500).collect::<String>());
+    let due_at = normalize_document_optional_datetime(
+        request.due_at.as_deref(),
+        "invalid_document_request_due_at",
+    )?;
+    let request_purpose = normalize_document_request_purpose(request.request_purpose.as_deref())?;
 
     Ok(NormalizedDocumentRequestCreate {
         recipient_type,
@@ -18592,6 +19021,10 @@ fn validate_document_request_create_request(
         linked_record_type,
         linked_record_id,
         requested_document_types,
+        due_at,
+        template_id: request.template_id,
+        owner_user_id: request.owner_user_id,
+        request_purpose,
         message,
         response_state: "pending".to_string(),
     })
@@ -18701,6 +19134,10 @@ fn validate_document_request_template_send_request(
         .filter(|value| !value.is_empty())
         .map(|value| value.chars().take(1_000).collect::<String>())
         .unwrap_or_else(|| template.message.clone());
+    let due_at = normalize_document_optional_datetime(
+        request.due_at.as_deref(),
+        "invalid_document_request_due_at",
+    )?;
     Ok(NormalizedDocumentRequestTemplateSend {
         recipient_type,
         recipient,
@@ -18708,6 +19145,8 @@ fn validate_document_request_template_send_request(
         linked_record_type,
         linked_record_id,
         requested_document_types: template.requested_document_types.clone(),
+        due_at,
+        owner_user_id: request.owner_user_id,
         message,
     })
 }
@@ -18971,19 +19410,44 @@ fn validate_document_request_reminder_request(
         return Err("document_request_reminder_type_required");
     }
     let channel = normalize_document_request_channel(request.channel.as_deref())?;
+    let schedule_at = normalize_document_optional_datetime(
+        request.schedule_at.as_deref(),
+        "invalid_document_request_reminder_schedule",
+    )?;
+    let quiet_hours_suppressed = request.quiet_hours_suppressed.unwrap_or(false);
+    let suppression_key =
+        normalize_document_reminder_suppression_key(request.suppression_key.as_deref())?;
     let note = request
         .note
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(|value| value.chars().take(500).collect::<String>());
+    let delivery_state = if request.delivery_failed.unwrap_or(false) {
+        "failed"
+    } else if quiet_hours_suppressed {
+        "suppressed_quiet_hours"
+    } else if schedule_at.is_some() {
+        "queued"
+    } else {
+        "sent"
+    };
+    let rate_limited_until = if quiet_hours_suppressed {
+        Some(now + Duration::hours(12))
+    } else {
+        None
+    };
     Ok(NormalizedDocumentRequestReminder {
         document_types,
         channel,
+        schedule_at,
+        escalation_owner_user_id: request.escalation_owner_user_id,
+        quiet_hours_suppressed,
+        suppression_key,
         note,
-        delivery_state: "sent".to_string(),
+        delivery_state: delivery_state.to_string(),
         reminder_count: 1,
-        rate_limited_until: None,
+        rate_limited_until,
     })
 }
 
@@ -19118,7 +19582,19 @@ fn validate_document_matching_conflict_resolution_request(
 fn document_request_reminder_type_is_supported(document_type: &str) -> bool {
     matches!(
         document_type,
-        "pod" | "invoice" | "claim_document" | "insurance" | "w_9" | "carrier_packet"
+        "pod"
+            | "rate_confirmation"
+            | "invoice"
+            | "claim_document"
+            | "claim_form"
+            | "insurance"
+            | "authority"
+            | "w_9"
+            | "carrier_packet"
+            | "compliance_document"
+            | "customer_required_document"
+            | "carrier_required_document"
+            | "internal_review"
     )
 }
 
@@ -19137,6 +19613,72 @@ fn normalize_document_request_channel(value: Option<&str>) -> Result<String, &'s
             Ok(normalize_document_token(value.unwrap_or_default()))
         }
         _ => Err("invalid_document_request_channel"),
+    }
+}
+
+fn normalize_document_optional_datetime(
+    value: Option<&str>,
+    invalid_error: &'static str,
+) -> Result<Option<DateTime<Utc>>, &'static str> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    DateTime::parse_from_rfc3339(value)
+        .map(|value| Some(value.with_timezone(&Utc)))
+        .map_err(|_| invalid_error)
+}
+
+fn normalize_document_request_purpose(value: Option<&str>) -> Result<Option<String>, &'static str> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let token = normalize_document_token(value);
+    let purpose = match token.as_str() {
+        "pod" | "proof_of_delivery" => "pod",
+        "rate_confirmation" | "rate_confirm" | "ratecon" => "rate_confirmation",
+        "invoice" => "invoice",
+        "claim" | "claim_evidence" | "claim_document" => "claim_evidence",
+        "compliance" | "compliance_document" | "compliance_docs" => "compliance_document",
+        "customer" | "customer_document" | "customer_documents" | "customer_docs" => {
+            "customer_document"
+        }
+        "carrier" | "carrier_document" | "carrier_documents" | "carrier_docs" => "carrier_document",
+        "internal" | "internal_review" | "review" => "internal_review",
+        "template" => "template",
+        "other" | "custom" => "other",
+        _ => return Err("invalid_document_request_purpose"),
+    };
+    Ok(Some(purpose.to_string()))
+}
+
+fn normalize_document_reminder_suppression_key(
+    value: Option<&str>,
+) -> Result<Option<String>, &'static str> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let key = normalize_document_token(value);
+    if key.is_empty() || key.len() > 120 {
+        return Err("invalid_document_request_reminder_suppression_key");
+    }
+    if key
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    {
+        Ok(Some(key))
+    } else {
+        Err("invalid_document_request_reminder_suppression_key")
+    }
+}
+
+fn normalize_document_packet_approval_state(value: Option<&str>) -> Result<String, &'static str> {
+    match value.map(normalize_document_token).as_deref() {
+        None | Some("") | Some("approved") | Some("complete") | Some("completed")
+        | Some("ready") => Ok("approved".to_string()),
+        Some("pending") | Some("requested") | Some("needs_review") => Ok("pending".to_string()),
+        Some("hold") | Some("held") | Some("on_hold") => Ok("hold".to_string()),
+        Some("rejected") | Some("denied") => Ok("rejected".to_string()),
+        _ => Err("invalid_document_packet_approval_state"),
     }
 }
 
@@ -19277,12 +19819,13 @@ fn normalize_document_photo_evidence_review_state(
 
 fn normalize_document_package_type(value: &str) -> Option<String> {
     match normalize_document_token(value).as_str() {
-        "billing" | "claims" | "carrier_onboarding" | "customer_request" => {
-            Some(normalize_document_token(value))
-        }
-        "claim" => Some("claims".to_string()),
-        "carrier" | "carrier_packet" => Some("carrier_onboarding".to_string()),
-        "customer" => Some("customer_request".to_string()),
+        "billing" | "billing_packet" | "invoice_packet" => Some("billing_packet".to_string()),
+        "claims" | "claim" | "claims_packet" | "claim_packet" => Some("claims_packet".to_string()),
+        "carrier" | "carrier_packet" | "carrier_onboarding" => Some("carrier_packet".to_string()),
+        "customer" | "customer_packet" | "customer_request" => Some("customer_packet".to_string()),
+        "compliance" | "compliance_packet" => Some("compliance_packet".to_string()),
+        "load" | "load_packet" => Some("load_packet".to_string()),
+        "ltl" | "ltl_packet" | "ltl_order_packet" => Some("ltl_packet".to_string()),
         _ => None,
     }
 }
@@ -19351,15 +19894,18 @@ fn validate_document_note_update_request(
     }
     let effective_visibility = visibility.as_deref().unwrap_or(current_visibility);
     let effective_note = note.as_deref().unwrap_or(current_note_text);
-    if effective_visibility == "external"
+    if document_note_visibility_is_external(effective_visibility)
         && document_text_contains_sensitive_markers(effective_note)
     {
         return Err("document_note_external_sensitive");
     }
     let external_visible = visibility
         .as_deref()
-        .map(|value| value == "external")
-        .or_else(|| note.as_deref().map(|_| effective_visibility == "external"));
+        .map(document_note_visibility_is_external)
+        .or_else(|| {
+            note.as_deref()
+                .map(|_| document_note_visibility_is_external(effective_visibility))
+        });
 
     Ok(NormalizedDocumentNoteUpdate {
         redacted_note: note.as_deref().map(redact_document_sensitive_text),
@@ -19418,7 +19964,9 @@ fn validate_document_annotation_update_request(
     {
         return Err("document_annotation_update_required");
     }
-    if visibility.as_deref() == Some("published")
+    if visibility
+        .as_deref()
+        .is_some_and(document_annotation_visibility_is_published)
         && note
             .as_deref()
             .is_some_and(document_text_contains_sensitive_markers)
@@ -19433,7 +19981,9 @@ fn validate_document_annotation_update_request(
         redacted_note: note.as_deref().map(redact_document_sensitive_text),
         note,
         color,
-        published: visibility.as_deref().map(|value| value == "published"),
+        published: visibility
+            .as_deref()
+            .map(document_annotation_visibility_is_published),
         visibility,
         reason,
     })
@@ -19453,6 +20003,9 @@ fn validate_document_annotation_resolution_request(
 fn normalize_document_annotation_type(value: &str) -> Option<String> {
     match normalize_document_token(value).as_str() {
         "note" | "comment" => Some("note".to_string()),
+        "field" | "field_comment" | "field_level_comment" => Some("field_comment".to_string()),
+        "pinned" | "pinned_issue" | "issue" => Some("pinned_issue".to_string()),
+        "resolution" | "resolution_note" => Some("resolution_note".to_string()),
         "highlight" => Some("highlight".to_string()),
         "redline" | "red_line" | "replace" => Some("redline".to_string()),
         "strikeout" | "strike" | "strikethrough" => Some("strikeout".to_string()),
@@ -19464,11 +20017,27 @@ fn normalize_document_annotation_type(value: &str) -> Option<String> {
 fn normalize_document_annotation_visibility(value: Option<&str>) -> Result<String, &'static str> {
     match value.map(normalize_document_token).as_deref() {
         None | Some("") | Some("internal") => Ok("internal".to_string()),
-        Some("published") | Some("publish") | Some("external") | Some("customer_visible") => {
-            Ok("published".to_string())
+        Some("published") | Some("publish") | Some("external") => Ok("published".to_string()),
+        Some("customer") | Some("customer_visible") => Ok("customer".to_string()),
+        Some("carrier") | Some("carrier_visible") => Ok("carrier".to_string()),
+        Some("billing") | Some("billing_visible") | Some("billing_only") => {
+            Ok("billing".to_string())
+        }
+        Some("compliance") | Some("compliance_visible") | Some("compliance_only") => {
+            Ok("compliance".to_string())
+        }
+        Some("claims") | Some("claim") | Some("claims_visible") | Some("claims_only") => {
+            Ok("claims".to_string())
         }
         _ => Err("invalid_document_annotation_visibility"),
     }
+}
+
+fn document_annotation_visibility_is_published(value: &str) -> bool {
+    matches!(
+        normalize_document_token(value).as_str(),
+        "published" | "customer" | "carrier"
+    )
 }
 
 fn normalize_document_annotation_color(
@@ -19541,9 +20110,27 @@ fn normalize_document_note_visibility(value: Option<&str>) -> Result<String, &'s
         Some("review") | Some("review_note") | Some("controlled_review") => {
             Ok("review".to_string())
         }
-        Some("external") | Some("customer_visible") | Some("public") => Ok("external".to_string()),
+        Some("external") | Some("public") => Ok("external".to_string()),
+        Some("customer") | Some("customer_visible") => Ok("customer".to_string()),
+        Some("carrier") | Some("carrier_visible") => Ok("carrier".to_string()),
+        Some("billing") | Some("billing_visible") | Some("billing_only") => {
+            Ok("billing".to_string())
+        }
+        Some("compliance") | Some("compliance_visible") | Some("compliance_only") => {
+            Ok("compliance".to_string())
+        }
+        Some("claims") | Some("claim") | Some("claims_visible") | Some("claims_only") => {
+            Ok("claims".to_string())
+        }
         _ => Err("invalid_document_note_visibility"),
     }
+}
+
+fn document_note_visibility_is_external(value: &str) -> bool {
+    matches!(
+        normalize_document_token(value).as_str(),
+        "external" | "customer" | "carrier"
+    )
 }
 
 fn normalize_document_legal_hold_type(value: &str) -> Option<String> {
@@ -20652,9 +21239,10 @@ async fn insert_document_request(
         insert into document_requests (
             id, company_name, recipient_type, recipient, channel, linked_record_type,
             linked_record_id, requested_document_types, message, response_state,
+            due_at, template_id, owner_user_id, request_purpose,
             requested_by_email, requested_at, responded_at, updated_at
         )
-        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
         "#,
     )
     .bind(request.id)
@@ -20667,6 +21255,10 @@ async fn insert_document_request(
     .bind(&request.requested_document_types)
     .bind(request.message.as_deref())
     .bind(&request.response_state)
+    .bind(request.due_at)
+    .bind(request.template_id)
+    .bind(request.owner_user_id)
+    .bind(request.request_purpose.as_deref())
     .bind(&request.requested_by_email)
     .bind(request.requested_at)
     .bind(request.responded_at)
@@ -21170,6 +21762,7 @@ async fn fetch_document_request_response(
         r#"
         select id, recipient_type, recipient, channel, linked_record_type, linked_record_id,
                requested_document_types, message, response_state, requested_by_email,
+               due_at, template_id, owner_user_id, request_purpose,
                requested_at, responded_at, updated_at
         from document_requests
         where company_name = $1
@@ -21277,9 +21870,10 @@ async fn insert_document_request_reminder(
         insert into document_request_reminders (
             id, company_name, request_id, recipient_type, recipient, channel,
             document_types, delivery_state, reminder_count, rate_limited_until,
-            note, sent_by_email, sent_at
+            schedule_at, escalation_owner_user_id, quiet_hours_suppressed,
+            suppression_key, note, sent_by_email, sent_at
         )
-        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
         "#,
     )
     .bind(reminder.id)
@@ -21292,6 +21886,10 @@ async fn insert_document_request_reminder(
     .bind(&reminder.delivery_state)
     .bind(reminder.reminder_count)
     .bind(reminder.rate_limited_until)
+    .bind(reminder.schedule_at)
+    .bind(reminder.escalation_owner_user_id)
+    .bind(reminder.quiet_hours_suppressed)
+    .bind(reminder.suppression_key.as_deref())
     .bind(reminder.note.as_deref())
     .bind(&reminder.sent_by_email)
     .bind(reminder.sent_at)
@@ -21677,6 +22275,61 @@ fn redact_document_sensitive_text(value: &str) -> String {
         .join("\n")
 }
 
+fn redact_document_generation_snapshot(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(fields) => {
+            let mut redacted = serde_json::Map::new();
+            for (key, value) in fields {
+                let value = if document_generation_snapshot_key_is_sensitive(key) {
+                    serde_json::Value::String("[redacted]".to_string())
+                } else {
+                    redact_document_generation_snapshot(value)
+                };
+                redacted.insert(key.clone(), value);
+            }
+            serde_json::Value::Object(redacted)
+        }
+        serde_json::Value::Array(values) => serde_json::Value::Array(
+            values
+                .iter()
+                .map(redact_document_generation_snapshot)
+                .collect(),
+        ),
+        serde_json::Value::String(value) => {
+            serde_json::Value::String(redact_document_sensitive_text(value))
+        }
+        _ => value.clone(),
+    }
+}
+
+fn document_generation_snapshot_key_is_sensitive(key: &str) -> bool {
+    let normalized = normalize_document_sensitive_marker(key);
+    [
+        "password",
+        "passcode",
+        "secret",
+        "token",
+        "api key",
+        "apikey",
+        "authorization",
+        "bank account",
+        "routing",
+        "ach",
+        "wire",
+        "credit card",
+        "card number",
+        "ssn",
+        "social security",
+        "tax id",
+        "tin",
+        "ein",
+        "internal note",
+        "private note",
+    ]
+    .iter()
+    .any(|marker| normalized.contains(marker))
+}
+
 fn redact_document_sensitive_line(value: &str) -> String {
     if document_line_contains_internal_note(value) {
         return "[redacted-internal-note]".to_string();
@@ -21840,9 +22493,13 @@ fn document_duplicate_match_reasons(
 
 fn normalize_linked_record_type(value: &str) -> Option<String> {
     match normalize_document_token(value).as_str() {
-        "load" | "carrier" | "customer" | "location" | "task" | "claim" | "invoice"
-        | "tracking_event" => Some(normalize_document_token(value)),
+        "load" | "carrier" | "customer" | "shipper" | "location" | "asset" | "task" | "claim"
+        | "invoice" | "tracking_event" => Some(normalize_document_token(value)),
+        "ltl" | "ltl_order" | "ltl_orders" | "ltl_shipment" => Some("ltl_order".to_string()),
         "tracking" | "load_event" => Some("tracking_event".to_string()),
+        "edi" | "tender" | "edi_tender" | "customer_tender" | "customer_tenders" => {
+            Some("edi_tender".to_string())
+        }
         _ => None,
     }
 }
@@ -21967,14 +22624,35 @@ fn normalize_document_classification(value: &str) -> Result<String, &'static str
         "pod" | "proof_of_delivery" => "pod",
         "rate_confirmation" | "rate_confirm" | "ratecon" => "rate_confirmation",
         "invoice" => "invoice",
+        "label" | "labels" | "shipping_label" | "shipping_labels" => "label",
         "lumper_receipt" | "lumper" => "lumper_receipt",
         "scale_ticket" | "scale" => "scale_ticket",
         "accessorial_proof" | "accessorial" => "accessorial_proof",
         "carrier_packet" => "carrier_packet",
         "insurance" | "insurance_certificate" => "insurance",
+        "authority" | "carrier_authority" | "operating_authority" => "authority",
         "w_9" | "w9" => "w_9",
-        "claim_document" | "claim" => "claim_document",
+        "claim_document" | "claim" | "claim_evidence" => "claim_document",
+        "claim_form" | "claims_form" => "claim_form",
+        "inspection_note" | "inspection_notes" | "inspection" => "inspection_note",
+        "carrier_notice" | "carrier_notices" => "carrier_notice",
+        "customer_evidence" | "customer_claim_evidence" => "customer_evidence",
+        "compliance_document" | "compliance_docs" | "compliance_doc" => "compliance_document",
         "photo" | "image" => "photo",
+        "osd_photo" | "os_d_photo" | "os_and_d_photo" | "damage_photo" => "photo",
+        "photo_evidence" | "claim_photo" | "claim_photos" => "photo_evidence",
+        "invoice_packet" | "invoice_package" => "invoice_packet",
+        "pod_checklist" | "proof_of_delivery_checklist" => "pod_checklist",
+        "claim_packet" | "claims_packet" => "claim_packet",
+        "compliance_packet" => "compliance_packet",
+        "pickup_document" | "pickup_documents" | "pickup_docs" => "pickup_document",
+        "customer_required_document" | "customer_required_documents" | "customer_docs" => {
+            "customer_required_document"
+        }
+        "carrier_required_document" | "carrier_required_documents" | "carrier_docs" => {
+            "carrier_required_document"
+        }
+        "internal_review" | "review_request" | "review" => "internal_review",
         "email_attachment" | "email" => "email_attachment",
         "custom" | "custom_document" | "custom_documents" => "custom",
         _ => return Err("invalid_document_type"),
@@ -21989,17 +22667,179 @@ fn document_type_label(value: &str) -> &'static str {
         "pod" => "POD",
         "rate_confirmation" => "Rate confirmation",
         "invoice" => "Invoice",
+        "label" => "Label",
         "lumper_receipt" => "Lumper receipt",
         "scale_ticket" => "Scale ticket",
         "accessorial_proof" => "Accessorial proof",
         "carrier_packet" => "Carrier packet",
         "insurance" => "Insurance",
+        "authority" => "Authority",
         "w_9" | "w9" => "W-9",
         "claim_document" => "Claim document",
+        "claim_form" => "Claim form",
+        "inspection_note" => "Inspection note",
+        "carrier_notice" => "Carrier notice",
+        "customer_evidence" => "Customer evidence",
+        "compliance_document" => "Compliance document",
         "photo" => "Photo",
+        "photo_evidence" => "Photo evidence",
+        "invoice_packet" => "Invoice packet",
+        "pod_checklist" => "POD checklist",
+        "claim_packet" => "Claim packet",
+        "compliance_packet" => "Compliance packet",
+        "pickup_document" => "Pickup document",
+        "customer_required_document" => "Customer-required document",
+        "carrier_required_document" => "Carrier-required document",
+        "internal_review" => "Internal review",
         "email_attachment" => "Email attachment",
         _ => "Document",
     }
+}
+
+fn normalize_generated_document_type(value: &str) -> Result<String, &'static str> {
+    let document_type = normalize_document_classification(value)?;
+    if document_generated_document_types()
+        .iter()
+        .any(|supported| *supported == document_type.as_str())
+    {
+        Ok(document_type)
+    } else {
+        Err("invalid_generated_document_type")
+    }
+}
+
+fn document_generated_document_types() -> &'static [&'static str] {
+    &[
+        "bol",
+        "label",
+        "rate_confirmation",
+        "invoice_packet",
+        "pod_checklist",
+        "claim_packet",
+        "compliance_packet",
+        "pickup_document",
+        "customer_required_document",
+    ]
+}
+
+fn generated_document_file_name(document_type: &str, linked_record_id: Uuid) -> String {
+    format!(
+        "{}-{}.pdf",
+        document_type.replace('_', "-"),
+        linked_record_id
+    )
+}
+
+fn normalize_document_generation_template_version(
+    value: Option<&str>,
+) -> Result<Option<String>, &'static str> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    if value.len() > 80
+        || !value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_' | '+'))
+    {
+        return Err("invalid_document_generation_template_version");
+    }
+    Ok(Some(value.to_string()))
+}
+
+fn document_generation_source_data_complete(
+    document_type: &str,
+    snapshot: &serde_json::Value,
+) -> bool {
+    match document_type {
+        "bol" => {
+            document_generation_snapshot_has_any_field(snapshot, &["load_number", "load_id"])
+                && document_generation_snapshot_has_any_field(
+                    snapshot,
+                    &["shipper", "shipper_name", "pickup_location"],
+                )
+                && document_generation_snapshot_has_any_field(
+                    snapshot,
+                    &["consignee", "receiver", "delivery_location"],
+                )
+        }
+        "label" => {
+            document_generation_snapshot_has_any_field(snapshot, &["load_number", "load_id"])
+                && document_generation_snapshot_has_any_field(
+                    snapshot,
+                    &["stop", "stop_id", "location"],
+                )
+        }
+        "rate_confirmation" => {
+            document_generation_snapshot_has_any_field(snapshot, &["load_number", "load_id"])
+                && document_generation_snapshot_has_any_field(snapshot, &["carrier", "carrier_id"])
+                && document_generation_snapshot_has_any_field(snapshot, &["rate", "rate_total"])
+        }
+        "invoice_packet" => {
+            document_generation_snapshot_has_any_field(snapshot, &["invoice_number", "invoice_id"])
+                && document_generation_snapshot_has_any_field(
+                    snapshot,
+                    &["customer", "customer_id"],
+                )
+        }
+        "pod_checklist" => {
+            document_generation_snapshot_has_any_field(snapshot, &["load_number", "load_id"])
+                && document_generation_snapshot_has_any_field(
+                    snapshot,
+                    &["delivery_stop", "delivery_location", "consignee"],
+                )
+        }
+        "claim_packet" => {
+            document_generation_snapshot_has_any_field(snapshot, &["claim_id", "claim_number"])
+                && document_generation_snapshot_has_any_field(
+                    snapshot,
+                    &["claim_reason", "reason", "incident"],
+                )
+        }
+        "compliance_packet" => {
+            document_generation_snapshot_has_any_field(snapshot, &["entity_type", "entity"])
+                && document_generation_snapshot_has_any_field(
+                    snapshot,
+                    &["compliance_items", "requirements"],
+                )
+        }
+        "pickup_document" => {
+            document_generation_snapshot_has_any_field(snapshot, &["load_number", "load_id"])
+                && document_generation_snapshot_has_any_field(
+                    snapshot,
+                    &["pickup_stop", "pickup_location", "shipper"],
+                )
+        }
+        "customer_required_document" => {
+            document_generation_snapshot_has_any_field(snapshot, &["customer", "customer_id"])
+                && document_generation_snapshot_has_any_field(
+                    snapshot,
+                    &["requirement", "required_document"],
+                )
+        }
+        _ => false,
+    }
+}
+
+fn document_generation_snapshot_has_any_field(
+    snapshot: &serde_json::Value,
+    field_names: &[&str],
+) -> bool {
+    field_names
+        .iter()
+        .any(|field_name| document_generation_snapshot_has_field(snapshot, field_name))
+}
+
+fn document_generation_snapshot_has_field(snapshot: &serde_json::Value, field_name: &str) -> bool {
+    snapshot
+        .as_object()
+        .and_then(|fields| fields.get(field_name))
+        .is_some_and(|value| match value {
+            serde_json::Value::Null => false,
+            serde_json::Value::String(value) => !value.trim().is_empty(),
+            serde_json::Value::Array(values) => !values.is_empty(),
+            serde_json::Value::Object(values) => !values.is_empty(),
+            _ => true,
+        })
 }
 
 fn is_approved_document_content_type(value: &str) -> bool {
@@ -22193,6 +23033,9 @@ async fn linked_record_exists(
 ) -> Result<bool, sqlx::Error> {
     let query = match linked_record_type {
         "load" => "select exists(select 1 from loads where company_name = $1 and id = $2)",
+        "ltl_order" => {
+            "select exists(select 1 from ltl_orders where company_name = $1 and id = $2)"
+        }
         "load_stop" => {
             "select exists(
                 select 1
@@ -22203,9 +23046,14 @@ async fn linked_record_exists(
         }
         "carrier" => "select exists(select 1 from carriers where company_name = $1 and id = $2)",
         "customer" => "select exists(select 1 from customers where company_name = $1 and id = $2)",
+        "shipper" => "select exists(select 1 from shippers where company_name = $1 and id = $2)",
         "location" => "select exists(select 1 from locations where company_name = $1 and id = $2)",
+        "asset" => "select exists(select 1 from assets where company_name = $1 and id = $2)",
         "task" => "select exists(select 1 from tasks where company_name = $1 and id = $2)",
         "invoice" => "select exists(select 1 from invoices where company_name = $1 and id = $2)",
+        "edi_tender" => {
+            "select exists(select 1 from customer_tenders where company_name = $1 and id = $2)"
+        }
         "claim" => {
             "select exists(
                 select 1
@@ -22650,6 +23498,24 @@ fn document_billing_packet_readiness_response(
     {
         blockers.push("accessorial_proof_missing".to_string());
     }
+    if readiness.invoice_hold {
+        blockers.push("invoice_hold".to_string());
+    }
+    if readiness.invoice_approval_state != "approved" {
+        blockers.push(format!(
+            "invoice_approval_{}",
+            readiness.invoice_approval_state
+        ));
+    }
+    if readiness.rate_approval_state != "approved" {
+        blockers.push(format!("rate_approval_{}", readiness.rate_approval_state));
+    }
+    if readiness.accessorial_proof_required && readiness.accessorial_approval_state != "approved" {
+        blockers.push(format!(
+            "accessorial_approval_{}",
+            readiness.accessorial_approval_state
+        ));
+    }
     blockers.sort();
     blockers.dedup();
     let packet_state = if blockers.is_empty() {
@@ -22749,10 +23615,18 @@ fn document_claims_packet_readiness_response(
     if !visibility_confirmed {
         blockers.push("visibility_not_confirmed".to_string());
     }
+    let manager_override_allows_submission = readiness.manager_override_approved
+        && readiness.manager_override_reason.is_some()
+        && !blockers.is_empty();
+    if manager_override_allows_submission {
+        blockers.push("manager_override_approved".to_string());
+    }
     blockers.sort();
     blockers.dedup();
     let packet_state = if blockers.is_empty() {
         "claim_ready"
+    } else if manager_override_allows_submission {
+        "claim_override_ready"
     } else {
         "claim_hold"
     };
@@ -22763,7 +23637,7 @@ fn document_claims_packet_readiness_response(
             id: packet_id,
             claim_id: readiness.claim_id,
             packet_state: packet_state.to_string(),
-            claim_submission_allowed: blockers.is_empty(),
+            claim_submission_allowed: blockers.is_empty() || manager_override_allows_submission,
             required_document_types: readiness.required_document_types.clone(),
             present_document_types,
             missing_document_types,
@@ -22784,7 +23658,12 @@ fn document_claims_packet_readiness_response(
 fn document_claims_packet_allows_submission(
     packet: &DocumentClaimsPacketReadinessRecord,
 ) -> Result<(), &'static str> {
-    if packet.claim_submission_allowed && packet.packet_state == "claim_ready" {
+    if packet.claim_submission_allowed
+        && matches!(
+            packet.packet_state.as_str(),
+            "claim_ready" | "claim_override_ready"
+        )
+    {
         Ok(())
     } else {
         Err("document_claim_submission_packet_not_ready")
@@ -22995,7 +23874,7 @@ fn document_compliance_state(
 fn document_compliance_type_allowed(document_type: &str) -> bool {
     matches!(
         normalize_document_token(document_type).as_str(),
-        "carrier_packet" | "insurance" | "w_9" | "custom"
+        "authority" | "carrier_packet" | "insurance" | "w_9" | "compliance_document" | "custom"
     )
 }
 
@@ -23542,10 +24421,26 @@ mod tests {
         assert!(external_note.external_visible);
         assert_eq!(external_note.redacted_note, "Customer-safe delivery note");
 
+        for (visibility, external_visible) in [
+            ("customer visible", true),
+            ("carrier visible", true),
+            ("billing", false),
+            ("compliance", false),
+            ("claims", false),
+        ] {
+            let note = validate_document_note_request(&DocumentNoteRequest {
+                note: "Visibility bucket note".to_string(),
+                visibility: Some(visibility.to_string()),
+                reason: Some("Visibility bucket check".to_string()),
+            })
+            .expect("bucketed note");
+            assert_eq!(note.external_visible, external_visible);
+        }
+
         assert_eq!(
             validate_document_note_request(&DocumentNoteRequest {
                 note: "internal note: do not share with customer".to_string(),
-                visibility: Some("external".to_string()),
+                visibility: Some("customer".to_string()),
                 reason: None,
             })
             .unwrap_err(),
@@ -23657,6 +24552,47 @@ mod tests {
         assert!(!create.published);
         assert_eq!(create.color.as_deref(), Some("#d92d20"));
 
+        for (annotation_type, expected) in [
+            ("pinned issue", "pinned_issue"),
+            ("field comment", "field_comment"),
+            ("resolution note", "resolution_note"),
+        ] {
+            let annotation = validate_document_annotation_request(&DocumentAnnotationRequest {
+                annotation_type: annotation_type.to_string(),
+                page_number: 1,
+                anchor_text: Some("Reference field".to_string()),
+                note: "Operator follow-up note".to_string(),
+                color: Some("yellow".to_string()),
+                visibility: Some("billing".to_string()),
+                reason: Some("Bucketed annotation".to_string()),
+            })
+            .expect("batch 05 annotation type");
+            assert_eq!(annotation.annotation_type, expected);
+            assert_eq!(annotation.visibility, "billing");
+            assert!(!annotation.published);
+        }
+
+        for (visibility, published) in [
+            ("customer", true),
+            ("carrier", true),
+            ("billing", false),
+            ("compliance", false),
+            ("claims", false),
+        ] {
+            let annotation = validate_document_annotation_request(&DocumentAnnotationRequest {
+                annotation_type: "note".to_string(),
+                page_number: 1,
+                anchor_text: None,
+                note: "Visibility-safe annotation".to_string(),
+                color: None,
+                visibility: Some(visibility.to_string()),
+                reason: Some("Visibility bucket".to_string()),
+            })
+            .expect("visibility annotation");
+            assert_eq!(annotation.visibility, visibility);
+            assert_eq!(annotation.published, published);
+        }
+
         assert_eq!(
             validate_document_annotation_request(&DocumentAnnotationRequest {
                 annotation_type: "note".to_string(),
@@ -23664,7 +24600,7 @@ mod tests {
                 anchor_text: None,
                 note: "SSN should never be published".to_string(),
                 color: None,
-                visibility: Some("published".to_string()),
+                visibility: Some("carrier".to_string()),
                 reason: Some("publish it".to_string()),
             })
             .unwrap_err(),
@@ -24559,6 +25495,7 @@ mod tests {
         for route in [
             "get /api/documents",
             "post /api/documents",
+            "post /api/documents/generate",
             "post /api/documents/email/ingest",
             "post /api/documents/stloads/sync",
             "post /api/documents/billing/handoff",
@@ -25312,6 +26249,10 @@ mod tests {
             linked_record_type: "load".to_string(),
             linked_record_id: Some(load_id),
             requested_document_types: vec!["pod".to_string(), "lumper receipt".to_string()],
+            due_at: Some("2026-06-01T19:00:00Z".to_string()),
+            template_id: Some(Uuid::from_u128(594)),
+            owner_user_id: Some(Uuid::from_u128(595)),
+            request_purpose: Some("pod".to_string()),
             message: Some("Please upload POD and lumper receipt".to_string()),
         })
         .expect("valid document request");
@@ -25324,6 +26265,13 @@ mod tests {
             vec!["pod", "lumper_receipt"]
         );
         assert_eq!(request.response_state, "pending");
+        assert_eq!(
+            request.due_at,
+            Some(Utc.with_ymd_and_hms(2026, 6, 1, 19, 0, 0).unwrap())
+        );
+        assert_eq!(request.template_id, Some(Uuid::from_u128(594)));
+        assert_eq!(request.owner_user_id, Some(Uuid::from_u128(595)));
+        assert_eq!(request.request_purpose.as_deref(), Some("pod"));
 
         assert_eq!(
             validate_document_request_create_request(&DocumentRequestCreateRequest {
@@ -25333,6 +26281,10 @@ mod tests {
                 linked_record_type: "load".to_string(),
                 linked_record_id: Some(load_id),
                 requested_document_types: vec!["pod".to_string()],
+                due_at: None,
+                template_id: None,
+                owner_user_id: None,
+                request_purpose: None,
                 message: None,
             })
             .unwrap_err(),
@@ -25346,6 +26298,10 @@ mod tests {
                 linked_record_type: "load".to_string(),
                 linked_record_id: None,
                 requested_document_types: vec!["pod".to_string()],
+                due_at: None,
+                template_id: None,
+                owner_user_id: None,
+                request_purpose: None,
                 message: None,
             })
             .unwrap_err(),
@@ -25474,6 +26430,8 @@ mod tests {
                 linked_record_type: "load".to_string(),
                 linked_record_id: Some(load_id),
                 channel: None,
+                due_at: Some("2026-06-02T17:00:00Z".to_string()),
+                owner_user_id: Some(Uuid::from_u128(683)),
                 message_overrides: None,
             },
             &record,
@@ -25483,6 +26441,11 @@ mod tests {
         assert_eq!(send.channel, "email");
         assert_eq!(send.requested_document_types, vec!["pod"]);
         assert_eq!(
+            send.due_at,
+            Some(Utc.with_ymd_and_hms(2026, 6, 2, 17, 0, 0).unwrap())
+        );
+        assert_eq!(send.owner_user_id, Some(Uuid::from_u128(683)));
+        assert_eq!(
             validate_document_request_template_send_request(
                 &DocumentRequestTemplateSendRequest {
                     recipient_type: "customer".to_string(),
@@ -25490,6 +26453,8 @@ mod tests {
                     linked_record_type: "load".to_string(),
                     linked_record_id: Some(load_id),
                     channel: None,
+                    due_at: None,
+                    owner_user_id: None,
                     message_overrides: None,
                 },
                 &record,
@@ -25498,8 +26463,9 @@ mod tests {
             "document_request_template_recipient_blocked"
         );
 
-        let request = document_request_from_template(&send);
+        let request = document_request_from_template(&send, Some(record.id));
         assert_eq!(request.message.as_deref(), Some(record.message.as_str()));
+        assert_eq!(request.template_id, Some(record.id));
         let request_response =
             document_request_response(Uuid::from_u128(683), &request, &actor, now);
         let send_response = document_request_template_send_response(
@@ -25781,6 +26747,10 @@ mod tests {
             ],
             message: Some("Need the remaining packet documents".to_string()),
             response_state: "pending".to_string(),
+            due_at: Some(now + Duration::hours(12)),
+            template_id: Some(Uuid::from_u128(613)),
+            owner_user_id: Some(Uuid::from_u128(614)),
+            request_purpose: Some("invoice".to_string()),
             requested_by_email: "requests@saber.example".to_string(),
             requested_at: now - Duration::hours(6),
             responded_at: None,
@@ -25791,6 +26761,11 @@ mod tests {
             &DocumentRequestReminderRequest {
                 document_types: vec!["POD".to_string(), "invoice".to_string()],
                 channel: Some("email".to_string()),
+                schedule_at: Some("2026-06-01T12:00:00Z".to_string()),
+                escalation_owner_user_id: Some(Uuid::from_u128(615)),
+                quiet_hours_suppressed: None,
+                suppression_key: Some("carrier-packet-reminder".to_string()),
+                delivery_failed: None,
                 note: Some("Second request for missing billing docs".to_string()),
             },
             &request,
@@ -25800,15 +26775,32 @@ mod tests {
         .expect("valid reminder");
         assert_eq!(reminder.document_types, vec!["pod", "invoice"]);
         assert_eq!(reminder.channel, "email");
-        assert_eq!(reminder.delivery_state, "sent");
+        assert_eq!(reminder.delivery_state, "queued");
         assert_eq!(reminder.reminder_count, 1);
         assert_eq!(reminder.rate_limited_until, None);
+        assert_eq!(
+            reminder.schedule_at,
+            Some(Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap())
+        );
+        assert_eq!(
+            reminder.escalation_owner_user_id,
+            Some(Uuid::from_u128(615))
+        );
+        assert_eq!(
+            reminder.suppression_key.as_deref(),
+            Some("carrier_packet_reminder")
+        );
 
         assert_eq!(
             validate_document_request_reminder_request(
                 &DocumentRequestReminderRequest {
                     document_types: vec!["insurance".to_string()],
                     channel: Some("email".to_string()),
+                    schedule_at: None,
+                    escalation_owner_user_id: None,
+                    quiet_hours_suppressed: None,
+                    suppression_key: None,
+                    delivery_failed: None,
                     note: None,
                 },
                 &request,
@@ -25824,6 +26816,11 @@ mod tests {
                 &DocumentRequestReminderRequest {
                     document_types: vec!["pod".to_string()],
                     channel: Some("email".to_string()),
+                    schedule_at: None,
+                    escalation_owner_user_id: None,
+                    quiet_hours_suppressed: None,
+                    suppression_key: None,
+                    delivery_failed: None,
                     note: None,
                 },
                 &request,
@@ -25845,8 +26842,14 @@ mod tests {
         assert_eq!(response.reminder.recipient_type, "carrier");
         assert_eq!(response.reminder.recipient, "[redacted-email]");
         assert_eq!(response.reminder.document_types, vec!["pod", "invoice"]);
-        assert_eq!(response.reminder.delivery_state, "sent");
+        assert_eq!(response.reminder.delivery_state, "queued");
         assert_eq!(response.reminder.reminder_count, 1);
+        assert_eq!(response.reminder.schedule_at, reminder.schedule_at);
+        assert_eq!(
+            response.reminder.escalation_owner_user_id,
+            Some(Uuid::from_u128(615))
+        );
+        assert!(!response.reminder.quiet_hours_suppressed);
         assert_eq!(response.request.response_state, "pending");
 
         let audit = document_request_reminder_audit_event(
@@ -25859,8 +26862,29 @@ mod tests {
         assert_eq!(audit.operation, "document_request_reminder_sent");
         assert_eq!(audit.filters["document_types"][0], "pod");
         assert_eq!(audit.filters["recipient"], "[redacted-email]");
-        assert_eq!(audit.filters["delivery_state"], "sent");
+        assert_eq!(audit.filters["delivery_state"], "queued");
+        assert_eq!(audit.filters["schedule_at"], "2026-06-01T12:00:00+00:00");
+        assert_eq!(audit.filters["suppression_key"], "carrier_packet_reminder");
         assert_eq!(audit.correlation_id.as_deref(), Some("corr-reminder"));
+
+        let suppressed = validate_document_request_reminder_request(
+            &DocumentRequestReminderRequest {
+                document_types: vec!["pod".to_string()],
+                channel: Some("email".to_string()),
+                schedule_at: None,
+                escalation_owner_user_id: None,
+                quiet_hours_suppressed: Some(true),
+                suppression_key: Some("quiet-hours".to_string()),
+                delivery_failed: None,
+                note: Some("Hold until business hours".to_string()),
+            },
+            &request,
+            None,
+            now,
+        )
+        .expect("quiet hours suppression");
+        assert_eq!(suppressed.delivery_state, "suppressed_quiet_hours");
+        assert!(suppressed.rate_limited_until.is_some());
     }
 
     #[test]
@@ -26028,7 +27052,7 @@ mod tests {
         })
         .expect("valid package");
         assert_eq!(package.package_name, "Billing packet");
-        assert_eq!(package.package_type, "billing");
+        assert_eq!(package.package_type, "billing_packet");
         assert_eq!(package.document_ids, vec![second.id, first.id]);
 
         assert_eq!(
@@ -26086,7 +27110,7 @@ mod tests {
         );
         assert_eq!(audit.route, "/api/documents/packages");
         assert_eq!(audit.operation, "document_package_created");
-        assert_eq!(audit.filters["package_type"], "billing");
+        assert_eq!(audit.filters["package_type"], "billing_packet");
         assert_eq!(audit.filters["document_count"], 2);
         assert_eq!(
             audit.filters["document_ids"][0],
@@ -26114,6 +27138,24 @@ mod tests {
         );
         assert_eq!(download_audit.operation, "document_package_downloaded");
         assert_eq!(download_audit.filters["document_count"], 2);
+    }
+
+    #[test]
+    fn document_package_types_cover_billing_claims_carrier_customer_compliance_load_and_ltl() {
+        for (input, expected) in [
+            ("billing", "billing_packet"),
+            ("claims", "claims_packet"),
+            ("carrier onboarding", "carrier_packet"),
+            ("customer request", "customer_packet"),
+            ("compliance", "compliance_packet"),
+            ("load", "load_packet"),
+            ("ltl order packet", "ltl_packet"),
+        ] {
+            assert_eq!(
+                normalize_document_package_type(input).as_deref(),
+                Some(expected)
+            );
+        }
     }
 
     #[test]
@@ -28490,6 +29532,37 @@ mod tests {
     }
 
     #[test]
+    fn document_matching_and_linking_cover_batch05_relationship_targets() {
+        for (input, expected) in [
+            ("load", "load"),
+            ("ltl order", "ltl_order"),
+            ("carrier", "carrier"),
+            ("customer", "customer"),
+            ("shipper", "shipper"),
+            ("location", "location"),
+            ("asset", "asset"),
+            ("task", "task"),
+            ("claim", "claim"),
+            ("invoice", "invoice"),
+            ("tracking", "tracking_event"),
+            ("EDI tender", "edi_tender"),
+        ] {
+            assert_eq!(
+                normalize_document_email_match_record_type(input).as_deref(),
+                Some(expected)
+            );
+            assert_eq!(
+                normalize_linked_record_type(input).as_deref(),
+                Some(expected)
+            );
+            assert_eq!(
+                normalize_document_link_record_type(input).as_deref(),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
     fn document_matching_conflict_resolution_records_selection_reason_and_audit() {
         let actor = AuthUser {
             id: Uuid::from_u128(24),
@@ -28733,6 +29806,10 @@ mod tests {
             required_document_types: Some(vec!["pod".to_string(), "invoice".to_string()]),
             accessorial_proof_required: Some(true),
             accessorial_document_types: Some(vec!["accessorial proof".to_string()]),
+            invoice_hold: Some(false),
+            invoice_approval_state: Some("approved".to_string()),
+            rate_approval_state: Some("approved".to_string()),
+            accessorial_approval_state: Some("approved".to_string()),
             reason: Some("Check billing packet before accounting handoff".to_string()),
         };
         let readiness = validate_document_billing_packet_readiness_request(&request)
@@ -28780,6 +29857,24 @@ mod tests {
             document_billing_packet_allows_handoff(&hold.packet).unwrap_err(),
             "document_billing_handoff_packet_not_ready"
         );
+        let invoice_hold_request = DocumentBillingPacketReadinessRequest {
+            invoice_hold: Some(true),
+            ..request.clone()
+        };
+        let invoice_hold_readiness =
+            validate_document_billing_packet_readiness_request(&invoice_hold_request)
+                .expect("invoice hold request");
+        let invoice_hold = document_billing_packet_readiness_response(
+            Uuid::from_u128(827),
+            &invoice_hold_readiness,
+            &[pod.clone(), invoice.clone()],
+            &actor,
+            now,
+        );
+        assert!(invoice_hold
+            .packet
+            .blockers
+            .contains(&"invoice_hold".to_string()));
 
         let accessorial = DocumentRecord {
             id: accessorial_id,
@@ -28834,6 +29929,34 @@ mod tests {
         let invoice_id = Uuid::from_u128(845);
         let correspondence_id = Uuid::from_u128(846);
         let now = Utc.with_ymd_and_hms(2026, 6, 1, 15, 0, 0).unwrap();
+        let default_readiness = validate_document_claims_packet_readiness_request(
+            &DocumentClaimsPacketReadinessRequest {
+                claim_id: Some(claim_id),
+                document_ids: vec![photo_id],
+                required_document_types: None,
+                deadline: None,
+                customer_visible_required: None,
+                carrier_visible_required: None,
+                manager_override_approved: None,
+                manager_override_reason: None,
+                reason: None,
+            },
+            now.date_naive(),
+        )
+        .expect("default claims readiness request");
+        assert_eq!(
+            default_readiness.required_document_types,
+            vec![
+                "photo".to_string(),
+                "pod".to_string(),
+                "bol".to_string(),
+                "inspection_note".to_string(),
+                "carrier_notice".to_string(),
+                "customer_evidence".to_string(),
+                "claim_form".to_string(),
+                "invoice".to_string(),
+            ]
+        );
 
         let request = DocumentClaimsPacketReadinessRequest {
             claim_id: Some(claim_id),
@@ -28847,6 +29970,8 @@ mod tests {
             deadline: Some("2026-06-15".to_string()),
             customer_visible_required: Some(true),
             carrier_visible_required: Some(true),
+            manager_override_approved: None,
+            manager_override_reason: None,
             reason: Some("Prepare claim submission packet".to_string()),
         };
         let readiness =
@@ -28922,6 +30047,37 @@ mod tests {
             document_claims_packet_allows_submission(&hold.packet).unwrap_err(),
             "document_claim_submission_packet_not_ready"
         );
+        let override_request = DocumentClaimsPacketReadinessRequest {
+            manager_override_approved: Some(true),
+            manager_override_reason: Some(
+                "Manager approved claim filing before notice arrives".to_string(),
+            ),
+            ..request.clone()
+        };
+        let override_readiness =
+            validate_document_claims_packet_readiness_request(&override_request, now.date_naive())
+                .expect("manager override claims readiness request");
+        let override_ready = document_claims_packet_readiness_response(
+            Uuid::from_u128(849),
+            &override_readiness,
+            &[
+                photo.clone(),
+                pod.clone(),
+                osd.clone(),
+                claim_form.clone(),
+                invoice.clone(),
+            ],
+            &[],
+            &actor,
+            now,
+        );
+        assert_eq!(override_ready.packet.packet_state, "claim_override_ready");
+        assert!(override_ready.packet.claim_submission_allowed);
+        assert!(override_ready
+            .packet
+            .blockers
+            .contains(&"manager_override_approved".to_string()));
+        assert!(document_claims_packet_allows_submission(&override_ready.packet).is_ok());
 
         let correspondence = DocumentRecord {
             id: correspondence_id,
@@ -29053,6 +30209,44 @@ mod tests {
             document_compliance_handoff_policy(&normalized, &rejected_items, &[]).unwrap_err(),
             "document_compliance_handoff_rejected"
         );
+    }
+
+    #[test]
+    fn document_compliance_handoff_covers_location_asset_load_task_and_ltl_entities() {
+        for (entity_type, expected_defaults) in [
+            (
+                "carrier",
+                vec![
+                    "authority".to_string(),
+                    "carrier_packet".to_string(),
+                    "insurance".to_string(),
+                    "w_9".to_string(),
+                ],
+            ),
+            (
+                "asset",
+                vec!["insurance".to_string(), "compliance_document".to_string()],
+            ),
+            ("location", vec!["compliance_document".to_string()]),
+            ("load", vec!["w_9".to_string()]),
+            ("task", vec!["w_9".to_string()]),
+            ("ltl order", vec!["w_9".to_string()]),
+        ] {
+            let normalized =
+                validate_document_compliance_handoff_request(&DocumentComplianceHandoffRequest {
+                    entity_type: entity_type.to_string(),
+                    entity_id: Some(Uuid::from_u128(900)),
+                    document_ids: vec![Uuid::from_u128(901)],
+                    required_document_types: None,
+                    reason: Some("Compliance handoff".to_string()),
+                })
+                .expect("compliance entity");
+            assert_eq!(normalized.required_document_types, expected_defaults);
+        }
+
+        for document_type in ["authority", "compliance_document", "insurance", "w_9"] {
+            assert!(document_compliance_type_allowed(document_type));
+        }
     }
 
     #[test]
@@ -29517,20 +30711,185 @@ mod tests {
     }
 
     #[test]
+    fn document_generation_validates_source_data_redacts_snapshot_and_audits_route() {
+        let linked_record_id = Uuid::from_u128(991);
+        let actor_id = Uuid::from_u128(12);
+        let actor = AuthUser {
+            id: actor_id,
+            email: "generator@saber.example".to_string(),
+            display_name: "Generator".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec![DOCUMENT_PERMISSION_UPLOAD.to_string()],
+        };
+
+        let request = DocumentGenerationRequest {
+            document_type: "rate confirmation".to_string(),
+            linked_record_type: "load".to_string(),
+            linked_record_id: Some(linked_record_id),
+            file_name: None,
+            content_type: None,
+            file_size_bytes: Some(2048),
+            file_hash: Some("abcdef1234567890abcdef1234567890".to_string()),
+            template_id: Some(Uuid::from_u128(123)),
+            template_version: Some("v2.1".to_string()),
+            source_data_snapshot: Some(json!({
+                "load_number": "SBR-991",
+                "carrier": "Blue Line",
+                "rate": "1250.00",
+                "bank_account": "123456789"
+            })),
+            reason: Some("Customer resend".to_string()),
+            external_source_id: None,
+        };
+
+        let generation = validate_document_generation_request(&request).expect("valid generation");
+        assert_eq!(generation.document_type, "rate_confirmation");
+        assert_eq!(generation.linked_record_type, "load");
+        assert_eq!(
+            generation.file_name,
+            format!("rate-confirmation-{linked_record_id}.pdf")
+        );
+        assert_eq!(generation.content_type, "application/pdf");
+        assert!(generation.source_snapshot_redacted);
+        assert_eq!(
+            generation.source_data_snapshot["bank_account"],
+            "[redacted]"
+        );
+        let expected_external_source_id = format!("generated:rate_confirmation:{linked_record_id}");
+        assert_eq!(
+            generation.external_source_id.as_deref(),
+            Some(expected_external_source_id.as_str())
+        );
+
+        assert_eq!(
+            validate_document_generation_request(&DocumentGenerationRequest {
+                document_type: "invoice packet".to_string(),
+                linked_record_type: "load".to_string(),
+                linked_record_id: Some(linked_record_id),
+                file_name: None,
+                content_type: None,
+                file_size_bytes: Some(1),
+                file_hash: None,
+                template_id: None,
+                template_version: None,
+                source_data_snapshot: Some(json!({"customer": "Acme Foods"})),
+                reason: None,
+                external_source_id: None,
+            })
+            .unwrap_err(),
+            "document_generation_source_data_missing"
+        );
+        assert_eq!(
+            normalize_generated_document_type("invoice").unwrap_err(),
+            "invalid_generated_document_type"
+        );
+
+        let now = Utc.with_ymd_and_hms(2026, 6, 1, 17, 0, 0).unwrap();
+        let document = DocumentRecord {
+            id: Uuid::from_u128(992),
+            entity_type: generation.linked_record_type.clone(),
+            entity_id: Some(linked_record_id),
+            file_name: generation.file_name.clone(),
+            document_type: generation.document_type.clone(),
+            status: "generated".to_string(),
+            virus_scan_status: "clean".to_string(),
+            source: "generated_template".to_string(),
+            external_source_id: generation.external_source_id.clone(),
+            received_at: now,
+            created_at: now,
+            updated_at: now,
+        };
+        let audit = document_generation_audit_event(
+            &actor,
+            "Saber Logistics",
+            &document,
+            &generation,
+            Some("corr-generate"),
+        );
+        assert_eq!(audit.user_id, Some(actor_id));
+        assert_eq!(audit.route, "/api/documents/generate");
+        assert_eq!(audit.operation, "document_generated");
+        assert_eq!(audit.filters["generated_kind"], "rate_confirmation");
+        assert_eq!(
+            audit.filters["download_route"],
+            "/api/documents/00000000-0000-0000-0000-0000000003e0/download"
+        );
+        assert_eq!(audit.filters["export_route"], "/api/documents/export");
+        assert_eq!(audit.correlation_id.as_deref(), Some("corr-generate"));
+    }
+
+    #[test]
+    fn documents_batch04_contract_is_documented_and_company_scoped() {
+        let api_routes = include_str!("../../../apiroutes.md").to_ascii_lowercase();
+        let backend_source = include_str!("documents.rs").to_ascii_lowercase();
+
+        for route in [
+            "get /api/documents",
+            "post /api/documents",
+            "post /api/documents/generate",
+            "get /api/documents/:id",
+            "get /api/documents/:id/text",
+            "post /api/documents/:id/text/extract",
+        ] {
+            assert!(
+                api_routes.contains(route),
+                "documents batch 04 missing route {route}"
+            );
+        }
+
+        for contract in [
+            "documents batch 04 core production contract",
+            "inbox",
+            "needs review",
+            "missing",
+            "expiring",
+            "rejected",
+            "approved",
+            "billing ready",
+            "compliance ready",
+            "claims",
+            "archived",
+            "tenant-scoped storage keys",
+            "document_generated",
+            "document_text_extracted",
+        ] {
+            assert!(
+                api_routes.contains(contract),
+                "documents batch 04 missing contract {contract}"
+            );
+        }
+
+        assert!(backend_source.contains(".route(\"/generate\", post(generate_document))"));
+        assert!(backend_source.contains("where id = $1"));
+        assert!(backend_source.contains("and company_name = $2"));
+    }
+
+    #[test]
     fn document_upload_classification_allows_supported_types_and_blocks_unknowns() {
         let supported = [
             ("BOL", "bol"),
             ("POD", "pod"),
             ("rate confirmation", "rate_confirmation"),
             ("invoice", "invoice"),
+            ("label", "label"),
             ("lumper receipt", "lumper_receipt"),
             ("scale ticket", "scale_ticket"),
             ("accessorial proof", "accessorial_proof"),
             ("carrier packet", "carrier_packet"),
             ("insurance", "insurance"),
+            ("authority", "authority"),
             ("W-9", "w_9"),
             ("claim document", "claim_document"),
+            ("claim evidence", "claim_document"),
+            ("compliance document", "compliance_document"),
             ("photo", "photo"),
+            ("photo evidence", "photo_evidence"),
+            ("invoice packet", "invoice_packet"),
+            ("POD checklist", "pod_checklist"),
+            ("claim packet", "claim_packet"),
+            ("compliance packet", "compliance_packet"),
+            ("pickup document", "pickup_document"),
+            ("customer-required document", "customer_required_document"),
             ("email attachment", "email_attachment"),
             ("custom document", "custom"),
         ];
