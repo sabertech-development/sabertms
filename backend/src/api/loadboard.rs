@@ -240,7 +240,11 @@ fn edi_tender_advanced_control_contracts() -> &'static [EdiTenderAdvancedControl
                 "customer_tender_cancellation_received",
                 "customer_tender_cancellation_reviewed",
             ],
-            redaction_rules: &["customer_safe_notice", "internal_note_redaction", "partner_scope"],
+            redaction_rules: &[
+                "customer_safe_notice",
+                "internal_note_redaction",
+                "partner_scope",
+            ],
         },
         EdiTenderAdvancedControlContract {
             task: 310,
@@ -259,10 +263,7 @@ fn edi_tender_advanced_control_contracts() -> &'static [EdiTenderAdvancedControl
                 "analytics_reason",
                 "audit_reason",
             ],
-            audit_events: &[
-                "customer_tender_rejected",
-                "customer_tender_bulk_confirmed",
-            ],
+            audit_events: &["customer_tender_rejected", "customer_tender_bulk_confirmed"],
             redaction_rules: &["safe_notes", "no_margin", "no_internal_notes"],
         },
         EdiTenderAdvancedControlContract {
@@ -284,7 +285,10 @@ fn edi_tender_advanced_control_contracts() -> &'static [EdiTenderAdvancedControl
                 "escalation",
                 "tenant_isolation",
             ],
-            audit_events: &["customer_tender_deadline_reviewed", "customer_tender_export"],
+            audit_events: &[
+                "customer_tender_deadline_reviewed",
+                "customer_tender_export",
+            ],
             redaction_rules: &["company_scope", "partner_scope", "export_redaction"],
         },
         EdiTenderAdvancedControlContract {
@@ -321,7 +325,10 @@ fn edi_tender_advanced_control_contracts() -> &'static [EdiTenderAdvancedControl
                 "POST /api/admin/integrations/:integration_id/rotate-secret",
                 "GET /api/admin/integrations/:integration_id/events",
             ],
-            permissions: &[LOADS_TENDER_PARTNER_ADMIN, "admin.integrations.rotate_secret"],
+            permissions: &[
+                LOADS_TENDER_PARTNER_ADMIN,
+                "admin.integrations.rotate_secret",
+            ],
             required_controls: &[
                 "owner",
                 "last_rotated",
@@ -360,8 +367,15 @@ fn edi_tender_advanced_control_contracts() -> &'static [EdiTenderAdvancedControl
                 "orphaned_generated_loads",
                 "safe_remediation",
             ],
-            audit_events: &["customer_tender_dashboard_read", "customer_tender_bulk_confirmed"],
-            redaction_rules: &["tenant_isolation", "false_positive_suppression", "no_raw_payload"],
+            audit_events: &[
+                "customer_tender_dashboard_read",
+                "customer_tender_bulk_confirmed",
+            ],
+            redaction_rules: &[
+                "tenant_isolation",
+                "false_positive_suppression",
+                "no_raw_payload",
+            ],
         },
         EdiTenderAdvancedControlContract {
             task: 315,
@@ -383,7 +397,10 @@ fn edi_tender_advanced_control_contracts() -> &'static [EdiTenderAdvancedControl
                 "sla_misses",
                 "transport_uptime",
             ],
-            audit_events: &["customer_tender_partner_health_read", "customer_tender_export"],
+            audit_events: &[
+                "customer_tender_partner_health_read",
+                "customer_tender_export",
+            ],
             redaction_rules: &["no_payload", "no_partner_secret", "company_scope"],
         },
         EdiTenderAdvancedControlContract {
@@ -441,7 +458,10 @@ fn edi_tender_advanced_control_contracts() -> &'static [EdiTenderAdvancedControl
                 "manager_review",
                 "billing_hold",
             ],
-            audit_events: &["customer_tender_pricing_review_requested", "customer_tender_export"],
+            audit_events: &[
+                "customer_tender_pricing_review_requested",
+                "customer_tender_export",
+            ],
             redaction_rules: &["financial_permission", "margin_redaction", "customer_safe"],
         },
         EdiTenderAdvancedControlContract {
@@ -465,7 +485,10 @@ fn edi_tender_advanced_control_contracts() -> &'static [EdiTenderAdvancedControl
                 "read_only_access",
                 "manual_review_safe",
             ],
-            audit_events: &["edi_tender_incident_mode_blocked", "customer_tender_bulk_preview"],
+            audit_events: &[
+                "edi_tender_incident_mode_blocked",
+                "customer_tender_bulk_preview",
+            ],
             redaction_rules: &["operator_safe_reason", "no_credentials", "no_raw_payload"],
         },
         EdiTenderAdvancedControlContract {
@@ -18173,7 +18196,10 @@ async fn bulk_customer_tenders(
         return api_error(StatusCode::BAD_REQUEST, "customer_tender_bulk_empty");
     }
     if unique_ids.len() > 100 {
-        return api_error(StatusCode::BAD_REQUEST, "customer_tender_bulk_limit_exceeded");
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "customer_tender_bulk_limit_exceeded",
+        );
     }
 
     let idempotency_payload = serde_json::json!({
@@ -18192,7 +18218,12 @@ async fn bulk_customer_tenders(
 
     let records = match customer_tender_bulk_records(db, &company_name, &unique_ids).await {
         Ok(records) => records,
-        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "customer_tender_bulk_failed"),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "customer_tender_bulk_failed",
+            )
+        }
     };
     let records_by_id = records
         .into_iter()
@@ -18241,7 +18272,13 @@ async fn bulk_customer_tenders(
         )
         .await
         {
-            Ok(state) if state != tender.state || !matches!(action, "accept" | "reject" | "archive" | "mark_reviewed" | "reprocess_request") => {
+            Ok(state)
+                if state != tender.state
+                    || !matches!(
+                        action,
+                        "accept" | "reject" | "archive" | "mark_reviewed" | "reprocess_request"
+                    ) =>
+            {
                 rows.push(CustomerTenderBulkRow {
                     tender_id: tender.id,
                     state,
@@ -18372,7 +18409,12 @@ fn customer_tender_bulk_unique_ids(ids: &[Uuid]) -> Vec<Uuid> {
 }
 
 fn normalize_customer_tender_bulk_action(value: &str) -> Result<&'static str, Response> {
-    match value.trim().to_ascii_lowercase().replace([' ', '-'], "_").as_str() {
+    match value
+        .trim()
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_")
+        .as_str()
+    {
         "accept" | "bulk_accept" => Ok("accept"),
         "reject" | "bulk_reject" => Ok("reject"),
         "assign" | "assign_owner" | "owner" => Ok("assign_owner"),
@@ -18400,7 +18442,9 @@ fn customer_tender_user_can_bulk_action(user: &AuthUser, action: &str) -> bool {
             "reprocess_request" => has_permission(user, LOADS_TENDER_ADMIN),
             "archive" => has_permission(user, LOADS_TENDER_ADMIN),
             "export" => has_permission(user, LOADS_TENDER_EXPORT),
-            "create_task" => has_permission(user, LOADS_TENDER_READ) || has_permission(user, SEARCH_LOADS),
+            "create_task" => {
+                has_permission(user, LOADS_TENDER_READ) || has_permission(user, SEARCH_LOADS)
+            }
             "retry_outbound" => has_permission(user, LOADS_TENDER_RETRY),
             "mark_reviewed" => has_permission(user, LOADS_TENDER_VALIDATION_CORRECTION),
             _ => false,
@@ -18783,10 +18827,11 @@ async fn create_customer_tender_acknowledgment(
         Ok(tender) => tender,
         Err(response) => return response,
     };
-    let message_type = match normalize_customer_tender_ack_message_type(request.message_type.as_deref()) {
-        Ok(value) => value,
-        Err(response) => return response,
-    };
+    let message_type =
+        match normalize_customer_tender_ack_message_type(request.message_type.as_deref()) {
+            Ok(value) => value,
+            Err(response) => return response,
+        };
     let acknowledgment_state =
         match normalize_customer_tender_ack_state(request.acknowledgment_state.as_deref()) {
             Ok(value) => value,
@@ -18844,11 +18889,12 @@ async fn create_customer_tender_acknowledgment(
         "payload_reference": &payload_reference,
         "acknowledged_at": acknowledged_at.to_rfc3339()
     });
-    let idempotency = match loads_idempotency_claim(db, &user, &headers, route, &idempotency_payload).await {
-        Ok(LoadsIdempotencyClaim::Replay(response)) => return response,
-        Ok(LoadsIdempotencyClaim::Reserved(reservation)) => reservation,
-        Err(response) => return response,
-    };
+    let idempotency =
+        match loads_idempotency_claim(db, &user, &headers, route, &idempotency_payload).await {
+            Ok(LoadsIdempotencyClaim::Replay(response)) => return response,
+            Ok(LoadsIdempotencyClaim::Reserved(reservation)) => reservation,
+            Err(response) => return response,
+        };
 
     let acknowledgment_id = Uuid::new_v4();
     let event_data = customer_tender_acknowledgment_event_data(
@@ -18912,7 +18958,8 @@ async fn create_customer_tender_acknowledgment(
         );
     }
 
-    let issue_state = customer_tender_acknowledgment_issue_state(&message_type, &acknowledgment_state);
+    let issue_state =
+        customer_tender_acknowledgment_issue_state(&message_type, &acknowledgment_state);
     if sqlx::query(
         r#"
         update customer_tenders
@@ -19054,16 +19101,17 @@ fn customer_tender_acknowledgment_event_data(
 }
 
 fn normalize_customer_tender_ack_message_type(value: Option<&str>) -> Result<String, Response> {
-    let raw = value.map(str::trim).filter(|value| !value.is_empty()).unwrap_or("997");
+    let raw = value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("997");
     let token = raw
         .chars()
         .filter(|ch| !matches!(ch, ' ' | '-' | '_'))
         .collect::<String>()
         .to_ascii_lowercase();
     match token.as_str() {
-        "997" | "edi997" | "functionalack" | "functionalacknowledgment" => {
-            Ok("997".to_string())
-        }
+        "997" | "edi997" | "functionalack" | "functionalacknowledgment" => Ok("997".to_string()),
         "999" | "edi999" | "implementationack" | "implementationacknowledgment" => {
             Ok("999".to_string())
         }
@@ -19129,7 +19177,12 @@ fn customer_tender_ack_event_at(value: Option<&str>) -> Result<DateTime<Utc>, Re
     };
     DateTime::parse_from_rfc3339(value)
         .map(|value| value.with_timezone(&Utc))
-        .map_err(|_| api_error(StatusCode::BAD_REQUEST, "invalid_customer_tender_ack_event_at"))
+        .map_err(|_| {
+            api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_customer_tender_ack_event_at",
+            )
+        })
 }
 
 struct CustomerTenderAcknowledgmentIssueState {
@@ -19143,7 +19196,13 @@ fn customer_tender_acknowledgment_issue_state(
 ) -> CustomerTenderAcknowledgmentIssueState {
     let issue = matches!(
         acknowledgment_state,
-        "accepted_with_errors" | "rejected" | "missing" | "late" | "mismatched" | "timeout" | "warning"
+        "accepted_with_errors"
+            | "rejected"
+            | "missing"
+            | "late"
+            | "mismatched"
+            | "timeout"
+            | "warning"
     );
     let core_state = if message_type == "824" && issue {
         Some("pending_review")
@@ -19767,10 +19826,9 @@ async fn decide_customer_tender(
     if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::TenderWrite).await {
         return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
     }
-    if let Err(response) = edi_tender_incident_mode_guard(
-        route,
-        Some(if creates_load { "accept" } else { "reject" }),
-    ) {
+    if let Err(response) =
+        edi_tender_incident_mode_guard(route, Some(if creates_load { "accept" } else { "reject" }))
+    {
         return response;
     }
 
@@ -39384,8 +39442,15 @@ fn customer_tender_reject_reason_code(
         });
 
     candidate.ok_or_else(|| {
-        if explicit_reason_code.is_some() || notes.and_then(customer_tender_reason_code_from_note).is_some() {
-            api_error(StatusCode::BAD_REQUEST, "invalid_customer_tender_reject_reason")
+        if explicit_reason_code.is_some()
+            || notes
+                .and_then(customer_tender_reason_code_from_note)
+                .is_some()
+        {
+            api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_customer_tender_reject_reason",
+            )
         } else {
             api_error(
                 StatusCode::BAD_REQUEST,
@@ -39459,11 +39524,7 @@ fn edi_tender_incident_mode_blocks(route: &str, action: Option<&str>) -> bool {
     edi_tender_incident_mode_blocks_when(edi_tender_incident_mode_enabled(), route, action)
 }
 
-fn edi_tender_incident_mode_blocks_when(
-    enabled: bool,
-    route: &str,
-    action: Option<&str>,
-) -> bool {
+fn edi_tender_incident_mode_blocks_when(enabled: bool, route: &str, action: Option<&str>) -> bool {
     if !enabled {
         return false;
     }
@@ -40150,7 +40211,6 @@ async fn customer_tender_payload_response(
     route: &'static str,
     raw: bool,
 ) -> Response {
-    let started = Instant::now();
     let (user, db, company_name) = match customer_tender_route_context(
         state,
         headers,
@@ -40202,6 +40262,7 @@ async fn customer_tender_partner_health_response(
     limit: Option<usize>,
     cursor: Option<usize>,
 ) -> Response {
+    let started = Instant::now();
     let (user, db, company_name) = match customer_tender_route_context(
         state,
         headers,
@@ -74132,23 +74193,19 @@ mod tests {
             created_at: now,
             updated_at: now,
         };
-        let partner_scope =
-            CustomerTenderPartnerScope::Restricted(vec!["acme-edi".to_string()]);
+        let partner_scope = CustomerTenderPartnerScope::Restricted(vec!["acme-edi".to_string()]);
 
-        let ready =
-            customer_tender_bulk_readiness(&tender, "accept", &partner_scope, true, now);
+        let ready = customer_tender_bulk_readiness(&tender, "accept", &partner_scope, true, now);
         assert_eq!(ready.result, "ready");
 
         tender.pickup_at = now - Duration::hours(1);
-        let expired =
-            customer_tender_bulk_readiness(&tender, "accept", &partner_scope, true, now);
+        let expired = customer_tender_bulk_readiness(&tender, "accept", &partner_scope, true, now);
         assert_eq!(expired.result, "expired");
         assert_eq!(expired.reason, "expired_pickup_window");
 
         tender.pickup_at = now + Duration::days(1);
         tender.state = "accepted".to_string();
-        let stale =
-            customer_tender_bulk_readiness(&tender, "reject", &partner_scope, true, now);
+        let stale = customer_tender_bulk_readiness(&tender, "reject", &partner_scope, true, now);
         assert_eq!(stale.result, "stale");
         assert_eq!(stale.reason, "terminal_state");
 
@@ -74159,8 +74216,7 @@ mod tests {
         assert_eq!(restricted.result, "restricted");
 
         tender.trading_partner = "ACME-EDI".to_string();
-        let denied =
-            customer_tender_bulk_readiness(&tender, "accept", &partner_scope, false, now);
+        let denied = customer_tender_bulk_readiness(&tender, "accept", &partner_scope, false, now);
         assert_eq!(denied.result, "permission_denied");
 
         let response = customer_tender_bulk_response(
