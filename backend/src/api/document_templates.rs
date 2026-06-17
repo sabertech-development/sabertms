@@ -2,7 +2,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{get, post},
     Json, Router,
 };
 use chrono::{DateTime, Datelike, Duration, FixedOffset, NaiveDate, Utc};
@@ -6374,7 +6374,7 @@ fn document_template_supported_timezone(value: &str) -> bool {
     )
 }
 
-fn document_template_format_currency(cents: i64, currency: &str) -> String {
+fn document_template_format_currency_cents(cents: i64, currency: &str) -> String {
     let sign = if cents < 0 { "-" } else { "" };
     let absolute = cents.abs();
     let symbol = match currency {
@@ -6501,7 +6501,7 @@ fn document_template_localization_preview(
         formatted_time_window,
         formatted_currency: request
             .amount_cents
-            .map(|cents| document_template_format_currency(cents, &currency)),
+            .map(|cents| document_template_format_currency_cents(cents, &currency)),
         formatted_distance,
         formatted_address: request
             .address
