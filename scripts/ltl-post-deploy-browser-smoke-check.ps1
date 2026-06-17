@@ -31,6 +31,8 @@ Assert-FileContains -Path $doc -Terms @(
     '/ltl-orders/new',
     'PLAYWRIGHT_BASE_URL',
     'PLAYWRIGHT_SKIP_WEB_SERVER=1',
+    'LTL_DEPLOYED_SMOKE_MODE=real',
+    'LTL_SMOKE_ORDER_ID',
     'npm run test:e2e:post-deploy:ltl',
     'IBM Code Engine',
     'no local web server',
@@ -44,10 +46,24 @@ Assert-FileContains -Path $spec -Terms @(
     '/ltl-orders',
     '/ltl-orders/new',
     'PLAYWRIGHT_SKIP_WEB_SERVER',
+    'LTL_DEPLOYED_SMOKE_MODE',
+    'LTL_DEPLOYED_SMOKE_MUTATIONS',
+    'LTL_SMOKE_ORDER_ID',
+    'verifyDeployedBackendSmoke',
     "route('**/api/**'",
     'console',
     'pageerror',
     'badResponses',
+    'POST /api/ltl/orders/rates',
+    'POST /api/ltl/orders/:order_id/tenders',
+    'POST /api/ltl/orders/:order_id/pickup/request',
+    'POST /api/ltl/orders/:order_id/documents/generate',
+    'POST /api/ltl/orders/:order_id/billing-handoff',
+    'POST /api/ltl/orders/:order_id/claims',
+    'POST /api/ltl/orders/:order_id/exceptions',
+    'GET /api/ltl/orders/:order_id/carrier-invoice-audit',
+    'GET /api/ltl/orders/:order_id/overcharge-disputes',
+    'GET /api/ltl/orders/:order_id/closeout-checklist',
     'New Order',
     'Export',
     'Print Labels/BOL',
@@ -63,7 +79,8 @@ Assert-FileContains -Path $apiRoutes -Terms @(
     'scripts/ltl-post-deploy-browser-smoke-check.ps1',
     'e2e/ltl_post_deploy_smoke.spec.ts',
     'npm run test:e2e:post-deploy:ltl',
-    'PLAYWRIGHT_SKIP_WEB_SERVER=1'
+    'PLAYWRIGHT_SKIP_WEB_SERVER=1',
+    'LTL_DEPLOYED_SMOKE_MODE=real'
 )
 Assert-FileContains -Path $releaseChecklist -Terms @('LTL post-deploy browser smoke')
 

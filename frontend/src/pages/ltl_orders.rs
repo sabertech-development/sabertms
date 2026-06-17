@@ -14,6 +14,7 @@ const LTL_ORDER_RATING_ROUTE: &str = "/api/ltl/orders/rates";
 const LTL_ORDER_RATE_EXPIRATION_ROUTE_SUFFIX: &str = "rate-expiration";
 const LTL_ORDER_CARRIER_SELECTION_ROUTE_SUFFIX: &str = "carrier-selection";
 const LTL_ORDER_TENDER_ROUTE_SUFFIX: &str = "tenders";
+const LTL_ORDER_ACCESSORIALS_ROUTE_SUFFIX: &str = "accessorials";
 const LTL_ORDER_ACCESSORIAL_EVIDENCE_ROUTE_SUFFIX: &str = "accessorial-evidence";
 const LTL_ORDER_DOCUMENT_GENERATE_ROUTE_SUFFIX: &str = "documents/generate";
 const LTL_ORDER_PICKUP_SCHEDULE_ROUTE_SUFFIX: &str = "pickup-schedule";
@@ -41,20 +42,50 @@ const LTL_ORDER_TEMPERATURE_PROTECTION_ROUTE_SUFFIX: &str = "temperature-protect
 const LTL_ORDER_TEMPERATURE_EMBARGOES_ROUTE_SUFFIX: &str = "temperature-embargoes";
 const LTL_ORDER_PROVIDER_EDI_ROUTE_SUFFIX: &str = "providers/edi";
 const LTL_ORDER_PROVIDER_API_ROUTE_SUFFIX: &str = "providers/api";
+const LTL_ORDER_PROVIDER_CREDENTIALS_ROUTE_SUFFIX: &str = "providers/credentials";
+const LTL_ORDER_PROVIDER_CAPABILITIES_ROUTE_SUFFIX: &str = "providers/capabilities";
 const LTL_ORDER_PROVIDER_HEALTH_ROUTE_SUFFIX: &str = "providers/health";
+const LTL_ORDER_PROVIDER_OUTAGES_ROUTE_SUFFIX: &str = "providers/outages";
+const LTL_ORDER_PROVIDER_MAINTENANCE_ROUTE_SUFFIX: &str = "providers/maintenance-windows";
+const LTL_ORDER_PROVIDER_ACCOUNT_MAPPING_ROUTE_SUFFIX: &str = "providers/account-mapping";
 const LTL_ORDER_PROVIDER_RETRY_QUEUE_ROUTE_SUFFIX: &str = "providers/retry-queue";
+const LTL_ORDER_PROVIDER_INCIDENTS_ROUTE_SUFFIX: &str = "providers/incidents";
+const LTL_ORDER_PROVIDER_EVENTS_ROUTE_SUFFIX: &str = "providers/events";
+const LTL_ORDER_PROVIDER_POLLING_ROUTE_SUFFIX: &str = "providers/polling";
+const LTL_ORDER_PROVIDER_TRACKING_SYNC_ROUTE_SUFFIX: &str = "providers/tracking-sync";
+const LTL_ORDER_PROVIDER_STATUS_RECONCILIATION_ROUTE_SUFFIX: &str =
+    "providers/status-reconciliation";
+const LTL_ORDER_PROVIDER_DOCUMENT_INGEST_ROUTE_SUFFIX: &str = "providers/documents/ingest";
+const LTL_ORDER_PROVIDER_LABEL_INGEST_ROUTE_SUFFIX: &str = "providers/labels/ingest";
+const LTL_ORDER_PROVIDER_POD_INGEST_ROUTE_SUFFIX: &str = "providers/pod/ingest";
+const LTL_ORDER_PROVIDER_WEBHOOKS_ROUTE_SUFFIX: &str = "providers/webhooks";
 const LTL_ORDER_CUSTOMER_VISIBILITY_ROUTE_SUFFIX: &str = "customer-visibility";
 const LTL_ORDER_CUSTOMER_QUOTE_EXPIRATION_ROUTE_SUFFIX: &str = "customer-quote-expiration";
 const LTL_ORDER_QUOTE_CONVERSION_ROUTE_SUFFIX: &str = "quotes";
+const LTL_ORDER_QUOTE_REQUEST_ROUTE_SUFFIX: &str = "quotes/request";
+const LTL_ORDER_QUOTE_COMPARE_ROUTE_SUFFIX: &str = "quotes/compare";
+const LTL_ORDER_QUOTE_AUDIT_ROUTE_SUFFIX: &str = "quotes/audit";
 const LTL_ORDER_CUSTOMER_APPROVALS_ROUTE_SUFFIX: &str = "customer-approvals";
 const LTL_ORDER_MANUAL_QUOTES_ROUTE_SUFFIX: &str = "manual-quotes";
 const LTL_ORDER_CUSTOMER_NOTIFICATIONS_ROUTE_SUFFIX: &str = "customer-notifications";
 const LTL_ORDER_CARRIER_COMMUNICATIONS_ROUTE_SUFFIX: &str = "carrier-communications";
+const LTL_ORDER_PROVIDER_NOTIFICATIONS_ROUTE_SUFFIX: &str = "provider-notifications";
+const LTL_ORDER_NOTIFICATIONS_ROUTE_SUFFIX: &str = "notifications";
 const LTL_ORDER_BILLING_READINESS_ROUTE_SUFFIX: &str = "billing-readiness";
 const LTL_ORDER_BILLING_HANDOFF_ROUTE_SUFFIX: &str = "billing-handoff";
 const LTL_ORDER_REWEIGH_RECLASS_ROUTE_SUFFIX: &str = "reweigh-reclass";
 const LTL_ORDER_CLAIMS_ROUTE_SUFFIX: &str = "claims";
 const LTL_ORDER_MARGIN_CONTROLS_ROUTE_SUFFIX: &str = "margin-controls";
+const LTL_ORDER_DATA_QUALITY_ROUTE_SUFFIX: &str = "data-quality";
+const LTL_ORDER_PROVIDER_READINESS_ROUTE_SUFFIX: &str = "provider-readiness";
+const LTL_ORDER_ACCOUNTING_READINESS_ROUTE_SUFFIX: &str = "accounting-readiness";
+const LTL_ORDER_ROUTE_MISMATCHES_ROUTE_SUFFIX: &str = "route-mismatches";
+const LTL_ORDER_STALE_EVENTS_ROUTE_SUFFIX: &str = "stale-events";
+const LTL_ORDER_MISSING_EVIDENCE_ROUTE_SUFFIX: &str = "missing-evidence";
+const LTL_ORDER_RELEASE_BLOCKERS_ROUTE_SUFFIX: &str = "release-blockers";
+const LTL_ORDER_CLOSEOUT_CHECKLIST_ROUTE_SUFFIX: &str = "closeout-checklist";
+const LTL_ORDER_CLOSEOUT_ROUTE_SUFFIX: &str = "closeout";
+const LTL_ORDER_FREEZE_READINESS_ROUTE_SUFFIX: &str = "freeze-readiness";
 const LTL_ORDER_EXPORT_ROUTE_SUFFIX: &str = "export";
 const LTL_ORDER_CANCEL_ROUTE_SUFFIX: &str = "cancel";
 const LTL_ORDER_DELETE_ROUTE_SUFFIX: &str = "delete";
@@ -80,16 +111,29 @@ const LTL_ORDER_IMPORTS_ROUTE_SUFFIX: &str = "imports";
 const LTL_ORDER_ROUTING_CONSTRAINTS_ROUTE_SUFFIX: &str = "routing-constraints";
 const LTL_ORDER_CARRIER_CREDENTIALS_ROUTE_SUFFIX: &str = "carrier-credentials";
 const LTL_ORDER_APPOINTMENTS_ROUTE_SUFFIX: &str = "appointments";
+const LTL_ORDER_PICKUP_REQUEST_ROUTE_SUFFIX: &str = "pickup/request";
+const LTL_ORDER_PICKUP_CONFIRM_ROUTE_SUFFIX: &str = "pickup/confirm";
+const LTL_ORDER_PICKUP_DOCK_READY_ROUTE_SUFFIX: &str = "pickup/dock-ready";
+const LTL_ORDER_PICKUP_MISSED_ROUTE_SUFFIX: &str = "pickup/missed";
+const LTL_ORDER_PICKUP_RESCHEDULE_ROUTE_SUFFIX: &str = "pickup/reschedule";
+const LTL_ORDER_PICKUP_DOCUMENTS_ROUTE_SUFFIX: &str = "pickup/documents";
+const LTL_ORDER_PICKUP_EXCEPTIONS_ROUTE_SUFFIX: &str = "pickup/exceptions";
+const LTL_ORDER_PICKUP_MOUNTED_MANIFESTS_ROUTE_SUFFIX: &str = "pickup/manifests";
+const LTL_ORDER_PICKUP_MOUNTED_SIGNOFFS_ROUTE_SUFFIX: &str = "pickup/signoffs";
+const LTL_ORDER_PICKUP_MOUNTED_DOCK_EVENTS_ROUTE_SUFFIX: &str = "pickup/dock-events";
 const LTL_ORDER_TERMINAL_HOLDS_ROUTE_SUFFIX: &str = "terminal-holds";
 const LTL_ORDER_BLIND_SHIPMENT_ROUTE_SUFFIX: &str = "blind-shipment";
 const LTL_ORDER_THIRD_PARTY_BILLING_ROUTE_SUFFIX: &str = "third-party-billing";
+const LTL_ORDER_CUSTOMER_BILLING_RULES_ROUTE_SUFFIX: &str = "customer-billing-rules";
 const LTL_ORDER_CARRIER_INVOICE_AUDIT_ROUTE_SUFFIX: &str = "carrier-invoice-audit";
 const LTL_ORDER_OVERCHARGE_DISPUTES_ROUTE_SUFFIX: &str = "overcharge-disputes";
 const LTL_ORDER_CUSTOMER_REBILLS_ROUTE_SUFFIX: &str = "customer-rebills";
 const LTL_ORDER_INSURANCE_LIABILITY_ROUTE_SUFFIX: &str = "insurance-liability";
 const LTL_ORDER_HIGH_VALUE_CONTROLS_ROUTE_SUFFIX: &str = "high-value-controls";
+const LTL_ORDER_RESTRICTED_COMMODITIES_ROUTE_SUFFIX: &str = "restricted-commodities";
 const LTL_ORDER_DELIVERY_RECEIPTS_ROUTE_SUFFIX: &str = "delivery-receipts";
 const LTL_ORDER_OSD_DETAILS_ROUTE_SUFFIX: &str = "osd-details";
+const LTL_ORDER_POD_ROUTE_SUFFIX: &str = "pod";
 const LTL_BILLING_TERMS: &[&str] = &["prepaid", "collect", "third_party"];
 const LTL_DELIVERY_RECEIPT_STATES: &[&str] = &[
     "signed",
@@ -230,6 +274,147 @@ const LTL_PERMISSION_GATES: &[LtlPermissionGate] = &[
         error: "ltl_permission_admin_required",
     },
 ];
+const LTL_ROLE_PERMISSION_PROFILES: &[LtlRolePermissionProfile] = &[
+    LtlRolePermissionProfile {
+        role: "ltl_readonly",
+        permissions: &[
+            "ltl.orders.view",
+            "ltl.orders.customer_visibility",
+            "ltl.orders.audit",
+        ],
+        hidden_actions: &[
+            "create",
+            "edit",
+            "rate",
+            "tender",
+            "cancel",
+            "generate_documents",
+            "approve_billing",
+            "manage_claims",
+            "export",
+        ],
+    },
+    LtlRolePermissionProfile {
+        role: "ltl_operator",
+        permissions: &[
+            "ltl.orders.view",
+            "ltl.orders.create",
+            "ltl.orders.edit",
+            "ltl.orders.rate",
+            "ltl.orders.select_carrier",
+            "ltl.orders.appointments",
+            "ltl.orders.documents",
+            "ltl.orders.tracking",
+            "ltl.orders.customer_visibility",
+            "ltl.orders.notifications",
+            "ltl.orders.export",
+        ],
+        hidden_actions: &[
+            "tender",
+            "cancel",
+            "approve_billing",
+            "manage_claims",
+            "admin",
+        ],
+    },
+    LtlRolePermissionProfile {
+        role: "ltl_dispatcher",
+        permissions: &[
+            "ltl.orders.view",
+            "ltl.orders.edit",
+            "ltl.orders.replay",
+            "ltl.orders.rate",
+            "ltl.orders.select_carrier",
+            "ltl.orders.tender",
+            "ltl.orders.appointments",
+            "ltl.orders.documents",
+            "ltl.orders.tracking",
+            "ltl.orders.cancel",
+            "ltl.orders.provider_operations",
+            "ltl.orders.customer_visibility",
+            "ltl.orders.notifications",
+            "ltl.orders.import",
+            "ltl.orders.export",
+            "ltl.orders.audit",
+        ],
+        hidden_actions: &["approve_billing", "manage_claims", "admin"],
+    },
+    LtlRolePermissionProfile {
+        role: "ltl_accounting",
+        permissions: &[
+            "ltl.orders.view",
+            "ltl.orders.documents",
+            "ltl.orders.billing",
+            "ltl.orders.claims",
+            "ltl.orders.export",
+            "ltl.orders.audit",
+            "ltl.orders.accounting_audit",
+            "ltl.orders.dispute_management",
+            "ltl.orders.closeout",
+        ],
+        hidden_actions: &["create", "edit", "rate", "tender", "cancel", "admin"],
+    },
+    LtlRolePermissionProfile {
+        role: "ltl_claims",
+        permissions: &[
+            "ltl.orders.view",
+            "ltl.orders.documents",
+            "ltl.orders.tracking",
+            "ltl.orders.claims",
+            "ltl.orders.exceptions",
+            "ltl.orders.customer_visibility",
+            "ltl.orders.notifications",
+            "ltl.orders.export",
+            "ltl.orders.audit",
+        ],
+        hidden_actions: &["create", "edit", "rate", "tender", "cancel", "admin"],
+    },
+    LtlRolePermissionProfile {
+        role: "ltl_integration",
+        permissions: &[
+            "ltl.orders.view",
+            "ltl.orders.rate",
+            "ltl.orders.tender",
+            "ltl.orders.documents",
+            "ltl.orders.tracking",
+            "ltl.orders.notifications",
+            "ltl.orders.import",
+            "ltl.orders.provider_operations",
+            "ltl.orders.audit",
+        ],
+        hidden_actions: &["create", "edit", "cancel", "approve_billing", "manage_claims", "admin"],
+    },
+    LtlRolePermissionProfile {
+        role: "ltl_admin",
+        permissions: &[
+            "ltl.orders.view",
+            "ltl.orders.create",
+            "ltl.orders.edit",
+            "ltl.orders.replay",
+            "ltl.orders.rate",
+            "ltl.orders.select_carrier",
+            "ltl.orders.tender",
+            "ltl.orders.appointments",
+            "ltl.orders.documents",
+            "ltl.orders.tracking",
+            "ltl.orders.billing",
+            "ltl.orders.claims",
+            "ltl.orders.exceptions",
+            "ltl.orders.customer_visibility",
+            "ltl.orders.notifications",
+            "ltl.orders.import",
+            "ltl.orders.export",
+            "ltl.orders.audit",
+            "ltl.orders.cancel",
+            "ltl.orders.provider_operations",
+            "ltl.orders.accounting_audit",
+            "ltl.orders.dispute_management",
+            "ltl.orders.closeout",
+            "ltl.orders.admin",
+        ],
+        hidden_actions: &[],
+    },
+];
 const LTL_TRACKING_EVENT_STATUSES: &[&str] = &[
     "pickup",
     "in_transit",
@@ -363,6 +548,13 @@ struct LtlPermissionGate {
     legacy: Option<&'static str>,
     route: &'static str,
     error: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LtlRolePermissionProfile {
+    role: &'static str,
+    permissions: &'static [&'static str],
+    hidden_actions: &'static [&'static str],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4321,6 +4513,26 @@ fn ltl_order_provider_api_flow_route(order_id: &str, flow: &str) -> String {
     )
 }
 
+fn ltl_order_provider_credentials_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_PROVIDER_CREDENTIALS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_provider_credentials_validate_route(order_id: &str) -> String {
+    format!("{}/validate", ltl_order_provider_credentials_route(order_id))
+}
+
+fn ltl_order_provider_capabilities_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_PROVIDER_CAPABILITIES_ROUTE_SUFFIX
+    )
+}
+
 fn ltl_order_provider_health_route(order_id: &str) -> String {
     format!(
         "/api/ltl/orders/{}/{}",
@@ -4329,11 +4541,127 @@ fn ltl_order_provider_health_route(order_id: &str) -> String {
     )
 }
 
+fn ltl_order_provider_outages_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_PROVIDER_OUTAGES_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_provider_maintenance_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_PROVIDER_MAINTENANCE_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_provider_account_mapping_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_PROVIDER_ACCOUNT_MAPPING_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_provider_api_tender_route(order_id: &str, action: &str) -> String {
+    ltl_order_provider_api_flow_route(order_id, &format!("tender/{}", action.trim_matches('/')))
+}
+
+fn ltl_order_provider_tender_status_reconciliation_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/providers/tender/status-reconciliation",
+        order_id.trim_matches('/')
+    )
+}
+
 fn ltl_order_provider_retry_queue_route(order_id: &str) -> String {
     format!(
         "/api/ltl/orders/{}/{}",
         order_id.trim_matches('/'),
         LTL_ORDER_PROVIDER_RETRY_QUEUE_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_provider_retry_queue_action_route(order_id: &str, action: &str) -> String {
+    format!(
+        "{}/{}",
+        ltl_order_provider_retry_queue_route(order_id),
+        action.trim_matches('/')
+    )
+}
+
+fn ltl_order_provider_incidents_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_PROVIDER_INCIDENTS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_provider_events_inbound_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}/inbound",
+        order_id.trim_matches('/'),
+        LTL_ORDER_PROVIDER_EVENTS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_provider_polling_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_PROVIDER_POLLING_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_provider_tracking_sync_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_PROVIDER_TRACKING_SYNC_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_provider_status_reconciliation_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_PROVIDER_STATUS_RECONCILIATION_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_provider_document_ingest_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_PROVIDER_DOCUMENT_INGEST_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_provider_label_ingest_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_PROVIDER_LABEL_INGEST_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_provider_pod_ingest_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_PROVIDER_POD_INGEST_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_provider_webhook_route(order_id: &str, provider_key: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_PROVIDER_WEBHOOKS_ROUTE_SUFFIX,
+        provider_key.trim_matches('/')
     )
 }
 
@@ -4372,6 +4700,39 @@ fn ltl_order_quote_conversion_route(quote_id: &str) -> String {
         "/api/ltl/orders/{}/{}/convert",
         LTL_ORDER_QUOTE_CONVERSION_ROUTE_SUFFIX,
         quote_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_quote_request_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_QUOTE_REQUEST_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_quote_compare_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_QUOTE_COMPARE_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_quote_audit_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_QUOTE_AUDIT_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_quote_state_route(order_id: &str, quote_id: &str, action: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/quotes/{}/{}",
+        order_id.trim_matches('/'),
+        quote_id.trim_matches('/'),
+        action.trim_matches('/')
     )
 }
 
@@ -4441,6 +4802,30 @@ fn ltl_order_carrier_communication_response_route(
     )
 }
 
+fn ltl_order_provider_notifications_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_PROVIDER_NOTIFICATIONS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_notifications_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_NOTIFICATIONS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_notification_retry_route(order_id: &str) -> String {
+    format!("{}/retry", ltl_order_notifications_route(order_id))
+}
+
+fn ltl_order_notification_audit_route(order_id: &str) -> String {
+    format!("{}/audit", ltl_order_notifications_route(order_id))
+}
+
 fn ltl_order_billing_readiness_route(order_id: &str) -> String {
     format!(
         "/api/ltl/orders/{}/{}",
@@ -4457,6 +4842,71 @@ fn ltl_order_billing_handoff_route(order_id: &str) -> String {
     )
 }
 
+fn ltl_order_accessorials_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_ACCESSORIALS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_accessorial_route(order_id: &str, accessorial_id: &str) -> String {
+    format!(
+        "{}/{}",
+        ltl_order_accessorials_route(order_id),
+        accessorial_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_accessorial_approval_route(order_id: &str, accessorial_id: &str) -> String {
+    format!(
+        "{}/approve",
+        ltl_order_accessorial_route(order_id, accessorial_id)
+    )
+}
+
+fn ltl_order_accessorial_rejection_route(order_id: &str, accessorial_id: &str) -> String {
+    format!(
+        "{}/reject",
+        ltl_order_accessorial_route(order_id, accessorial_id)
+    )
+}
+
+fn ltl_order_accessorial_dispute_route(order_id: &str, accessorial_id: &str) -> String {
+    format!(
+        "{}/dispute",
+        ltl_order_accessorial_route(order_id, accessorial_id)
+    )
+}
+
+fn ltl_order_accessorial_evidence_upload_route(order_id: &str, accessorial_id: &str) -> String {
+    format!(
+        "{}/evidence",
+        ltl_order_accessorial_route(order_id, accessorial_id)
+    )
+}
+
+fn ltl_order_accessorial_provider_evidence_route(order_id: &str, accessorial_id: &str) -> String {
+    format!(
+        "{}/provider-evidence",
+        ltl_order_accessorial_route(order_id, accessorial_id)
+    )
+}
+
+fn ltl_order_accessorial_customer_visible_route(order_id: &str, accessorial_id: &str) -> String {
+    format!(
+        "{}/customer-visible",
+        ltl_order_accessorial_route(order_id, accessorial_id)
+    )
+}
+
+fn ltl_order_accessorial_billing_handoff_route(order_id: &str, accessorial_id: &str) -> String {
+    format!(
+        "{}/billing-handoff",
+        ltl_order_accessorial_route(order_id, accessorial_id)
+    )
+}
+
 fn ltl_order_third_party_billing_route(order_id: &str) -> String {
     format!(
         "/api/ltl/orders/{}/{}",
@@ -4469,12 +4919,93 @@ fn ltl_order_third_party_billing_validation_route(order_id: &str) -> String {
     format!("{}/validate", ltl_order_third_party_billing_route(order_id))
 }
 
+fn ltl_order_third_party_billing_account_approval_route(order_id: &str) -> String {
+    format!(
+        "{}/account-approval",
+        ltl_order_third_party_billing_route(order_id)
+    )
+}
+
+fn ltl_order_third_party_billing_terms_override_route(order_id: &str) -> String {
+    format!(
+        "{}/terms-override",
+        ltl_order_third_party_billing_route(order_id)
+    )
+}
+
+fn ltl_order_customer_billing_rules_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_CUSTOMER_BILLING_RULES_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_customer_billing_tax_surcharge_route(order_id: &str) -> String {
+    format!("{}/tax-surcharge", ltl_order_customer_billing_rules_route(order_id))
+}
+
+fn ltl_order_customer_billing_currency_route(order_id: &str) -> String {
+    format!("{}/currency", ltl_order_customer_billing_rules_route(order_id))
+}
+
+fn ltl_order_customer_billing_contact_route(order_id: &str) -> String {
+    format!("{}/contact", ltl_order_customer_billing_rules_route(order_id))
+}
+
 fn ltl_order_carrier_invoice_audit_route(order_id: &str) -> String {
     format!(
         "/api/ltl/orders/{}/{}",
         order_id.trim_matches('/'),
         LTL_ORDER_CARRIER_INVOICE_AUDIT_ROUTE_SUFFIX
     )
+}
+
+fn ltl_order_carrier_invoice_audit_action_route(
+    order_id: &str,
+    invoice_audit_id: &str,
+    action: &str,
+) -> String {
+    format!(
+        "{}/{}/{}",
+        ltl_order_carrier_invoice_audit_route(order_id),
+        invoice_audit_id.trim_matches('/'),
+        action.trim_matches('/')
+    )
+}
+
+fn ltl_order_carrier_invoice_audit_match_route(order_id: &str, invoice_audit_id: &str) -> String {
+    ltl_order_carrier_invoice_audit_action_route(order_id, invoice_audit_id, "match")
+}
+
+fn ltl_order_carrier_invoice_audit_variance_review_route(
+    order_id: &str,
+    invoice_audit_id: &str,
+) -> String {
+    ltl_order_carrier_invoice_audit_action_route(order_id, invoice_audit_id, "variance-review")
+}
+
+fn ltl_order_carrier_invoice_audit_approve_route(order_id: &str, invoice_audit_id: &str) -> String {
+    ltl_order_carrier_invoice_audit_action_route(order_id, invoice_audit_id, "approve")
+}
+
+fn ltl_order_carrier_invoice_audit_reject_route(order_id: &str, invoice_audit_id: &str) -> String {
+    ltl_order_carrier_invoice_audit_action_route(order_id, invoice_audit_id, "reject")
+}
+
+fn ltl_order_carrier_invoice_audit_dispute_route(order_id: &str, invoice_audit_id: &str) -> String {
+    ltl_order_carrier_invoice_audit_action_route(order_id, invoice_audit_id, "dispute")
+}
+
+fn ltl_order_carrier_invoice_audit_documents_route(
+    order_id: &str,
+    invoice_audit_id: &str,
+) -> String {
+    ltl_order_carrier_invoice_audit_action_route(order_id, invoice_audit_id, "documents")
+}
+
+fn ltl_order_carrier_invoice_audit_export_route(order_id: &str, invoice_audit_id: &str) -> String {
+    ltl_order_carrier_invoice_audit_action_route(order_id, invoice_audit_id, "export")
 }
 
 fn ltl_order_overcharge_disputes_route(order_id: &str) -> String {
@@ -4493,6 +5024,49 @@ fn ltl_order_overcharge_dispute_route(order_id: &str, dispute_id: &str) -> Strin
     )
 }
 
+fn ltl_order_overcharge_dispute_action_route(
+    order_id: &str,
+    dispute_id: &str,
+    action: &str,
+) -> String {
+    format!(
+        "{}/{}",
+        ltl_order_overcharge_dispute_route(order_id, dispute_id),
+        action.trim_matches('/')
+    )
+}
+
+fn ltl_order_overcharge_dispute_submit_route(order_id: &str, dispute_id: &str) -> String {
+    ltl_order_overcharge_dispute_action_route(order_id, dispute_id, "submit")
+}
+
+fn ltl_order_overcharge_dispute_carrier_response_route(
+    order_id: &str,
+    dispute_id: &str,
+) -> String {
+    ltl_order_overcharge_dispute_action_route(order_id, dispute_id, "carrier-response")
+}
+
+fn ltl_order_overcharge_dispute_accept_route(order_id: &str, dispute_id: &str) -> String {
+    ltl_order_overcharge_dispute_action_route(order_id, dispute_id, "accept")
+}
+
+fn ltl_order_overcharge_dispute_deny_route(order_id: &str, dispute_id: &str) -> String {
+    ltl_order_overcharge_dispute_action_route(order_id, dispute_id, "deny")
+}
+
+fn ltl_order_overcharge_dispute_escalate_route(order_id: &str, dispute_id: &str) -> String {
+    ltl_order_overcharge_dispute_action_route(order_id, dispute_id, "escalate")
+}
+
+fn ltl_order_overcharge_dispute_close_route(order_id: &str, dispute_id: &str) -> String {
+    ltl_order_overcharge_dispute_action_route(order_id, dispute_id, "close")
+}
+
+fn ltl_order_overcharge_dispute_documents_route(order_id: &str, dispute_id: &str) -> String {
+    ltl_order_overcharge_dispute_action_route(order_id, dispute_id, "documents")
+}
+
 fn ltl_order_customer_rebills_route(order_id: &str) -> String {
     format!(
         "/api/ltl/orders/{}/{}",
@@ -4509,6 +5083,38 @@ fn ltl_order_customer_rebill_approval_route(order_id: &str, rebill_id: &str) -> 
     )
 }
 
+fn ltl_order_customer_rebill_action_route(order_id: &str, rebill_id: &str, action: &str) -> String {
+    format!(
+        "{}/{}",
+        ltl_order_customer_rebills_route(order_id),
+        format!("{}/{}", rebill_id.trim_matches('/'), action.trim_matches('/'))
+    )
+}
+
+fn ltl_order_customer_rebill_approve_route(order_id: &str, rebill_id: &str) -> String {
+    ltl_order_customer_rebill_action_route(order_id, rebill_id, "approve")
+}
+
+fn ltl_order_customer_rebill_reject_route(order_id: &str, rebill_id: &str) -> String {
+    ltl_order_customer_rebill_action_route(order_id, rebill_id, "reject")
+}
+
+fn ltl_order_customer_rebill_credit_route(order_id: &str, rebill_id: &str) -> String {
+    ltl_order_customer_rebill_action_route(order_id, rebill_id, "credit")
+}
+
+fn ltl_order_customer_rebill_customer_dispute_route(order_id: &str, rebill_id: &str) -> String {
+    ltl_order_customer_rebill_action_route(order_id, rebill_id, "customer-dispute")
+}
+
+fn ltl_order_customer_rebill_invoice_adjustment_route(order_id: &str, rebill_id: &str) -> String {
+    ltl_order_customer_rebill_action_route(order_id, rebill_id, "invoice-adjustment")
+}
+
+fn ltl_order_customer_rebill_export_route(order_id: &str, rebill_id: &str) -> String {
+    ltl_order_customer_rebill_action_route(order_id, rebill_id, "export")
+}
+
 fn ltl_order_insurance_liability_route(order_id: &str) -> String {
     format!(
         "/api/ltl/orders/{}/{}",
@@ -4519,6 +5125,42 @@ fn ltl_order_insurance_liability_route(order_id: &str) -> String {
 
 fn ltl_order_insurance_liability_approval_route(order_id: &str) -> String {
     format!("{}/approval", ltl_order_insurance_liability_route(order_id))
+}
+
+fn ltl_order_declared_value_route(order_id: &str) -> String {
+    format!(
+        "{}/declared-value",
+        ltl_order_insurance_liability_route(order_id)
+    )
+}
+
+fn ltl_order_carrier_liability_route(order_id: &str) -> String {
+    format!(
+        "{}/carrier-liability",
+        ltl_order_insurance_liability_route(order_id)
+    )
+}
+
+fn ltl_order_claim_exposure_route(order_id: &str) -> String {
+    format!(
+        "{}/claim-exposure",
+        ltl_order_insurance_liability_route(order_id)
+    )
+}
+
+fn ltl_order_settlement_approval_route(order_id: &str) -> String {
+    format!(
+        "{}/settlement-approval",
+        ltl_order_insurance_liability_route(order_id)
+    )
+}
+
+fn ltl_order_restricted_commodities_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_RESTRICTED_COMMODITIES_ROUTE_SUFFIX
+    )
 }
 
 fn ltl_order_high_value_controls_route(order_id: &str) -> String {
@@ -4549,6 +5191,22 @@ fn ltl_order_delivery_receipt_review_route(order_id: &str, receipt_id: &str) -> 
     )
 }
 
+fn ltl_order_pod_upload_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}/upload",
+        order_id.trim_matches('/'),
+        LTL_ORDER_POD_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_pod_provider_ingestion_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}/provider-ingestion",
+        order_id.trim_matches('/'),
+        LTL_ORDER_POD_ROUTE_SUFFIX
+    )
+}
+
 fn ltl_order_osd_details_route(order_id: &str) -> String {
     format!(
         "/api/ltl/orders/{}/{}",
@@ -4565,6 +5223,46 @@ fn ltl_order_osd_claim_link_route(order_id: &str, osd_id: &str) -> String {
     )
 }
 
+fn ltl_order_osd_shortage_route(order_id: &str, osd_id: &str) -> String {
+    format!(
+        "{}/{}/shortage",
+        ltl_order_osd_details_route(order_id),
+        osd_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_osd_overage_route(order_id: &str, osd_id: &str) -> String {
+    format!(
+        "{}/{}/overage",
+        ltl_order_osd_details_route(order_id),
+        osd_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_osd_damage_route(order_id: &str, osd_id: &str) -> String {
+    format!(
+        "{}/{}/damage",
+        ltl_order_osd_details_route(order_id),
+        osd_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_osd_refusal_route(order_id: &str, osd_id: &str) -> String {
+    format!(
+        "{}/{}/refusal",
+        ltl_order_osd_details_route(order_id),
+        osd_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_osd_concealed_damage_route(order_id: &str, osd_id: &str) -> String {
+    format!(
+        "{}/{}/concealed-damage",
+        ltl_order_osd_details_route(order_id),
+        osd_id.trim_matches('/')
+    )
+}
+
 fn ltl_order_reweigh_reclass_route(order_id: &str) -> String {
     format!(
         "/api/ltl/orders/{}/{}",
@@ -4576,6 +5274,66 @@ fn ltl_order_reweigh_reclass_route(order_id: &str) -> String {
 fn ltl_order_reweigh_reclass_decision_route(order_id: &str, change_id: &str) -> String {
     format!(
         "{}/{}/decision",
+        ltl_order_reweigh_reclass_route(order_id),
+        change_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_reweigh_reclass_packet_route(order_id: &str) -> String {
+    format!("{}/packets", ltl_order_reweigh_reclass_route(order_id))
+}
+
+fn ltl_order_reweigh_reclass_packet_export_route(order_id: &str, packet_id: &str) -> String {
+    format!(
+        "{}/{}/export",
+        ltl_order_reweigh_reclass_packet_route(order_id),
+        packet_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_reweigh_reclass_dispute_route(order_id: &str, change_id: &str) -> String {
+    format!(
+        "{}/{}/dispute",
+        ltl_order_reweigh_reclass_route(order_id),
+        change_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_reweigh_reclass_carrier_evidence_route(order_id: &str, change_id: &str) -> String {
+    format!(
+        "{}/{}/carrier-evidence",
+        ltl_order_reweigh_reclass_route(order_id),
+        change_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_reweigh_reclass_customer_approval_route(order_id: &str, change_id: &str) -> String {
+    format!(
+        "{}/{}/customer-approval",
+        ltl_order_reweigh_reclass_route(order_id),
+        change_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_reweigh_reclass_billing_impact_route(order_id: &str, change_id: &str) -> String {
+    format!(
+        "{}/{}/billing-impact",
+        ltl_order_reweigh_reclass_route(order_id),
+        change_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_reweigh_reclass_document_packet_route(order_id: &str, change_id: &str) -> String {
+    format!(
+        "{}/{}/document-packet",
+        ltl_order_reweigh_reclass_route(order_id),
+        change_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_reweigh_reclass_export_route(order_id: &str, change_id: &str) -> String {
+    format!(
+        "{}/{}/export",
         ltl_order_reweigh_reclass_route(order_id),
         change_id.trim_matches('/')
     )
@@ -4611,6 +5369,138 @@ fn ltl_order_margin_controls_route(order_id: &str) -> String {
 
 fn ltl_order_margin_approval_route(order_id: &str) -> String {
     format!("{}/approval", ltl_order_margin_controls_route(order_id))
+}
+
+fn ltl_order_margin_exception_route(order_id: &str) -> String {
+    format!("{}/exception", ltl_order_margin_controls_route(order_id))
+}
+
+fn ltl_order_restricted_rates_route(order_id: &str) -> String {
+    format!(
+        "{}/restricted-rates",
+        ltl_order_margin_controls_route(order_id)
+    )
+}
+
+fn ltl_order_cost_visibility_route(order_id: &str) -> String {
+    format!(
+        "{}/cost-visibility",
+        ltl_order_margin_controls_route(order_id)
+    )
+}
+
+fn ltl_order_sell_visibility_route(order_id: &str) -> String {
+    format!(
+        "{}/sell-visibility",
+        ltl_order_margin_controls_route(order_id)
+    )
+}
+
+fn ltl_order_margin_export_redaction_route(order_id: &str) -> String {
+    format!(
+        "{}/export-redaction",
+        ltl_order_margin_controls_route(order_id)
+    )
+}
+
+fn ltl_order_data_quality_route() -> String {
+    format!("/api/ltl/orders/{LTL_ORDER_DATA_QUALITY_ROUTE_SUFFIX}")
+}
+
+fn ltl_order_data_quality_bulk_review_route() -> String {
+    format!("{}/bulk-review", ltl_order_data_quality_route())
+}
+
+fn ltl_order_data_quality_remediate_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}/remediate",
+        order_id.trim_matches('/'),
+        LTL_ORDER_DATA_QUALITY_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_provider_readiness_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_PROVIDER_READINESS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_accounting_readiness_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_ACCOUNTING_READINESS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_route_mismatches_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_ROUTE_MISMATCHES_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_stale_events_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_STALE_EVENTS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_missing_evidence_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_MISSING_EVIDENCE_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_release_blockers_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_RELEASE_BLOCKERS_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_closeout_checklist_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_CLOSEOUT_CHECKLIST_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_closeout_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_CLOSEOUT_ROUTE_SUFFIX
+    )
+}
+
+fn ltl_order_closeout_override_route(order_id: &str) -> String {
+    format!("{}/manager-override", ltl_order_closeout_route(order_id))
+}
+
+fn ltl_order_closeout_reopen_route(order_id: &str) -> String {
+    format!("{}/reopen", ltl_order_closeout_route(order_id))
+}
+
+fn ltl_order_freeze_readiness_route() -> String {
+    format!("/api/ltl/orders/{LTL_ORDER_FREEZE_READINESS_ROUTE_SUFFIX}")
+}
+
+fn ltl_order_detail_freeze_readiness_route(order_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        LTL_ORDER_FREEZE_READINESS_ROUTE_SUFFIX
+    )
 }
 
 fn ltl_order_export_route() -> String {
@@ -4802,6 +5692,62 @@ fn ltl_order_dock_event_exception_route(order_id: &str, event_id: &str) -> Strin
         "{}/{}/exception",
         ltl_order_dock_events_route(order_id),
         event_id.trim_matches('/')
+    )
+}
+
+fn ltl_order_mounted_pickup_route(order_id: &str, suffix: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/{}",
+        order_id.trim_matches('/'),
+        suffix.trim_matches('/')
+    )
+}
+
+fn ltl_order_pickup_request_route(order_id: &str) -> String {
+    ltl_order_mounted_pickup_route(order_id, LTL_ORDER_PICKUP_REQUEST_ROUTE_SUFFIX)
+}
+
+fn ltl_order_pickup_confirm_route(order_id: &str) -> String {
+    ltl_order_mounted_pickup_route(order_id, LTL_ORDER_PICKUP_CONFIRM_ROUTE_SUFFIX)
+}
+
+fn ltl_order_pickup_dock_ready_route(order_id: &str) -> String {
+    ltl_order_mounted_pickup_route(order_id, LTL_ORDER_PICKUP_DOCK_READY_ROUTE_SUFFIX)
+}
+
+fn ltl_order_pickup_missed_route(order_id: &str) -> String {
+    ltl_order_mounted_pickup_route(order_id, LTL_ORDER_PICKUP_MISSED_ROUTE_SUFFIX)
+}
+
+fn ltl_order_pickup_reschedule_route(order_id: &str) -> String {
+    ltl_order_mounted_pickup_route(order_id, LTL_ORDER_PICKUP_RESCHEDULE_ROUTE_SUFFIX)
+}
+
+fn ltl_order_pickup_documents_route(order_id: &str) -> String {
+    ltl_order_mounted_pickup_route(order_id, LTL_ORDER_PICKUP_DOCUMENTS_ROUTE_SUFFIX)
+}
+
+fn ltl_order_pickup_exceptions_route(order_id: &str) -> String {
+    ltl_order_mounted_pickup_route(order_id, LTL_ORDER_PICKUP_EXCEPTIONS_ROUTE_SUFFIX)
+}
+
+fn ltl_order_mounted_pickup_manifests_route(order_id: &str) -> String {
+    ltl_order_mounted_pickup_route(order_id, LTL_ORDER_PICKUP_MOUNTED_MANIFESTS_ROUTE_SUFFIX)
+}
+
+fn ltl_order_mounted_pickup_signoffs_route(order_id: &str) -> String {
+    ltl_order_mounted_pickup_route(order_id, LTL_ORDER_PICKUP_MOUNTED_SIGNOFFS_ROUTE_SUFFIX)
+}
+
+fn ltl_order_mounted_dock_events_route(order_id: &str) -> String {
+    ltl_order_mounted_pickup_route(order_id, LTL_ORDER_PICKUP_MOUNTED_DOCK_EVENTS_ROUTE_SUFFIX)
+}
+
+fn ltl_order_pickup_appointment_link_route(order_id: &str, appointment_id: &str) -> String {
+    format!(
+        "/api/ltl/orders/{}/pickup/appointments/{}/link",
+        order_id.trim_matches('/'),
+        appointment_id.trim_matches('/')
     )
 }
 
@@ -5006,6 +5952,27 @@ fn ltl_permission_gates() -> &'static [LtlPermissionGate] {
     LTL_PERMISSION_GATES
 }
 
+fn ltl_role_permission_profiles() -> &'static [LtlRolePermissionProfile] {
+    LTL_ROLE_PERMISSION_PROFILES
+}
+
+fn ltl_role_permission_profile(role: &str) -> Option<LtlRolePermissionProfile> {
+    ltl_role_permission_profiles()
+        .iter()
+        .copied()
+        .find(|profile| profile.role == role.trim())
+}
+
+fn ltl_role_has_permission(role: &str, permission: &str) -> bool {
+    ltl_role_permission_profile(role)
+        .is_some_and(|profile| profile.permissions.contains(&permission.trim()))
+}
+
+fn ltl_role_hides_action(role: &str, action: &str) -> bool {
+    ltl_role_permission_profile(role)
+        .is_some_and(|profile| profile.hidden_actions.contains(&action.trim()))
+}
+
 fn ltl_permission_gate(action: &str) -> Option<LtlPermissionGate> {
     ltl_permission_gates()
         .iter()
@@ -5055,16 +6022,34 @@ fn ltl_operator_action_allowed(action: &str, permissions: &[&str]) -> bool {
         return true;
     }
     match action.trim() {
-        "manual_quote" => ltl_has_permission(permissions, "ltl.orders.rate"),
+        "manual_quote" | "rate_order" | "request_quote" | "compare_quotes" => {
+            ltl_has_permission(permissions, "ltl.orders.rate")
+        }
         "select_carrier" => ltl_has_permission(permissions, "ltl.orders.select_carrier"),
         "create_tender" => ltl_has_permission(permissions, "ltl.orders.tender"),
-        "schedule_appointment" => ltl_has_permission(permissions, "ltl.orders.appointments"),
-        "add_tracking_event" => ltl_has_permission(permissions, "ltl.orders.tracking"),
+        "schedule_appointment"
+        | "request_pickup"
+        | "confirm_pickup"
+        | "pickup_manifest"
+        | "pickup_signoff" => ltl_has_permission(permissions, "ltl.orders.appointments"),
+        "cancel_order" => ltl_has_permission(permissions, "ltl.orders.cancel"),
+        "add_tracking_event" | "pickup_dock_event" | "pickup_exception" => {
+            ltl_has_permission(permissions, "ltl.orders.tracking")
+        }
         "generate_document" | "generate_label" => {
             ltl_has_permission(permissions, "ltl.orders.documents")
                 || ltl_has_permission(permissions, "search.documents")
         }
-        "review_billing_readiness" => ltl_has_permission(permissions, "ltl.orders.billing"),
+        "review_billing_readiness" | "billing_handoff" => {
+            ltl_has_permission(permissions, "ltl.orders.billing")
+        }
+        "create_claim" => ltl_has_permission(permissions, "ltl.orders.claims"),
+        "create_exception" => ltl_has_permission(permissions, "ltl.orders.exceptions"),
+        "bulk_export" => ltl_has_permission(permissions, "ltl.orders.export"),
+        "bulk_print" => {
+            ltl_has_permission(permissions, "ltl.orders.documents")
+                || ltl_has_permission(permissions, "search.documents")
+        }
         "review_audit" => ltl_has_permission(permissions, "ltl.orders.audit"),
         _ => false,
     }
@@ -5112,6 +6097,11 @@ fn ltl_operator_action_workflow_requests(order: &LtlOrderApiRow) -> Vec<LtlOpera
         .clone()
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| "2026-06-01T12:00:00Z".to_string());
+    let pickup_confirmation = order
+        .bol_number
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "PICKUP-CONFIRMATION".to_string());
     let weight_lbs = order
         .total_weight_lbs
         .trim()
@@ -5122,6 +6112,20 @@ fn ltl_operator_action_workflow_requests(order: &LtlOrderApiRow) -> Vec<LtlOpera
     let customer_revenue_cents = linehaul_cents + 15000;
 
     vec![
+        ltl_operator_action_request(
+            order,
+            "rate_order",
+            "Refresh rates",
+            "POST",
+            ltl_order_rating_route().to_string(),
+            serde_json::json!({
+                "order_id": order.id,
+                "provider": "saber_ltl_tariff",
+                "selected_rate_id": null,
+                "actor": "operator@saber.example"
+            }),
+            "Rates refreshed.",
+        ),
         ltl_operator_action_request(
             order,
             "manual_quote",
@@ -5143,6 +6147,42 @@ fn ltl_operator_action_workflow_requests(order: &LtlOrderApiRow) -> Vec<LtlOpera
         ),
         ltl_operator_action_request(
             order,
+            "request_quote",
+            "Request quote",
+            "POST",
+            ltl_order_quote_request_route(&order.id),
+            serde_json::json!({
+                "carrier_name": carrier_name,
+                "service_level": "Standard LTL",
+                "customer_total_cents": customer_revenue_cents,
+                "carrier_cost_cents": linehaul_cents,
+                "fuel_surcharge_cents": 0,
+                "accessorial_total_cents": 0,
+                "provider": "saber_ltl_tariff",
+                "guaranteed_service": false,
+                "volume_quote": false,
+                "dimensional_rating": false,
+                "linear_feet": null,
+                "lane_reliability_score": 95,
+                "customer_approval": "not_required",
+                "actor": "operator@saber.example"
+            }),
+            "Quote requested.",
+        ),
+        ltl_operator_action_request(
+            order,
+            "compare_quotes",
+            "Compare quotes",
+            "OPEN",
+            ltl_order_quote_compare_route(&order.id),
+            serde_json::json!({
+                "review": "quote_compare",
+                "order_id": order.id
+            }),
+            "Quote comparison loaded.",
+        ),
+        ltl_operator_action_request(
+            order,
             "select_carrier",
             "Select carrier",
             "POST",
@@ -5153,6 +6193,24 @@ fn ltl_operator_action_workflow_requests(order: &LtlOrderApiRow) -> Vec<LtlOpera
                 "reason": "Selected from LTL order desk"
             }),
             "Carrier selection recorded.",
+        ),
+        ltl_operator_action_request(
+            order,
+            "cancel_order",
+            "Cancel order",
+            "POST",
+            ltl_order_cancel_route(&order.id),
+            serde_json::json!({
+                "reason_code": "operator_request",
+                "reason_note": "Canceled from LTL order desk",
+                "carrier": carrier_name,
+                "tender_id": order.pro_number,
+                "pickup_confirmation": order.bol_number,
+                "disposition_evidence": "Operator cancellation review",
+                "return_required": matches!(order.status.as_str(), "picked_up" | "in_transit" | "delivered"),
+                "actor": "operator@saber.example"
+            }),
+            "Cancellation recorded.",
         ),
         ltl_operator_action_request(
             order,
@@ -5185,6 +6243,97 @@ fn ltl_operator_action_workflow_requests(order: &LtlOrderApiRow) -> Vec<LtlOpera
                 "notes": "Scheduled from LTL order desk"
             }),
             "Appointment scheduled.",
+        ),
+        ltl_operator_action_request(
+            order,
+            "request_pickup",
+            "Request pickup",
+            "POST",
+            ltl_order_pickup_request_route(&order.id),
+            serde_json::json!({
+                "appointment_at": appointment_at,
+                "appointment_window_start": null,
+                "appointment_window_end": null,
+                "timezone": "America/New_York",
+                "contact_name": order.shipper_name,
+                "contact_phone": null,
+                "carrier_name": carrier_name,
+                "reason": "Pickup requested from LTL order desk",
+                "actor": "operator@saber.example"
+            }),
+            "Pickup requested.",
+        ),
+        ltl_operator_action_request(
+            order,
+            "confirm_pickup",
+            "Confirm pickup",
+            "POST",
+            ltl_order_pickup_confirm_route(&order.id),
+            serde_json::json!({
+                "appointment_at": appointment_at,
+                "timezone": "America/New_York",
+                "confirmation_number": pickup_confirmation,
+                "carrier_name": carrier_name,
+                "notes": "Pickup confirmed from LTL order desk",
+                "actor": "operator@saber.example"
+            }),
+            "Pickup confirmed.",
+        ),
+        ltl_operator_action_request(
+            order,
+            "pickup_manifest",
+            "Pickup manifest",
+            "POST",
+            ltl_order_mounted_pickup_manifests_route(&order.id),
+            serde_json::json!({
+                "document_type": "pickup_manifest",
+                "timezone": "America/New_York",
+                "notes": "Manifest linked from LTL order desk",
+                "actor": "operator@saber.example"
+            }),
+            "Pickup manifest linked.",
+        ),
+        ltl_operator_action_request(
+            order,
+            "pickup_signoff",
+            "Pickup signoff",
+            "POST",
+            ltl_order_mounted_pickup_signoffs_route(&order.id),
+            serde_json::json!({
+                "document_type": "pickup_signoff",
+                "timezone": "America/New_York",
+                "signoff_state": "signed",
+                "notes": "Pickup signoff recorded from LTL order desk",
+                "actor": "operator@saber.example"
+            }),
+            "Pickup signoff recorded.",
+        ),
+        ltl_operator_action_request(
+            order,
+            "pickup_dock_event",
+            "Dock event",
+            "POST",
+            ltl_order_mounted_dock_events_route(&order.id),
+            serde_json::json!({
+                "dock_event_type": "dock_ready",
+                "timezone": "America/New_York",
+                "reason": "Dock event recorded from LTL order desk",
+                "actor": "operator@saber.example"
+            }),
+            "Dock event recorded.",
+        ),
+        ltl_operator_action_request(
+            order,
+            "pickup_exception",
+            "Pickup exception",
+            "POST",
+            ltl_order_pickup_exceptions_route(&order.id),
+            serde_json::json!({
+                "reason": "Pickup exception recorded from LTL order desk",
+                "timezone": "America/New_York",
+                "actor": "operator@saber.example"
+            }),
+            "Pickup exception recorded.",
         ),
         ltl_operator_action_request(
             order,
@@ -5229,6 +6378,84 @@ fn ltl_operator_action_workflow_requests(order: &LtlOrderApiRow) -> Vec<LtlOpera
                 "document_state": "generated"
             }),
             "Shipping label generated.",
+        ),
+        ltl_operator_action_request(
+            order,
+            "billing_handoff",
+            "Send to billing",
+            "POST",
+            ltl_order_billing_handoff_route(&order.id),
+            serde_json::json!({
+                "override_reason": null,
+                "accounting_correlation_id": null,
+                "actor": "billing@saber.example"
+            }),
+            "Billing handoff recorded.",
+        ),
+        ltl_operator_action_request(
+            order,
+            "create_claim",
+            "Start claim",
+            "POST",
+            ltl_order_claims_route(&order.id),
+            serde_json::json!({
+                "claim_type": "concealed_damage",
+                "status": "submitted",
+                "document_ids": [],
+                "deadline_at": "2026-08-15T00:00:00Z",
+                "delivery_receipt_id": order.bol_number,
+                "settlement_cents": null,
+                "notes": "Started from LTL order desk",
+                "actor": "claims@saber.example"
+            }),
+            "Claim started.",
+        ),
+        ltl_operator_action_request(
+            order,
+            "create_exception",
+            "Log exception",
+            "POST",
+            ltl_order_exceptions_route(&order.id),
+            serde_json::json!({
+                "exception_type": "missing_document",
+                "owner": "ltl-ops",
+                "reason": "Review from LTL order desk",
+                "severity": "normal",
+                "due_at": null,
+                "customer_visible": false,
+                "actor": "operator@saber.example"
+            }),
+            "Exception logged.",
+        ),
+        ltl_operator_action_request(
+            order,
+            "bulk_export",
+            "Export selection",
+            "POST",
+            ltl_order_bulk_export_route(),
+            serde_json::json!({
+                "action": "export",
+                "order_ids": [order.id],
+                "preview": false,
+                "confirmed": true,
+                "actor": "operator@saber.example"
+            }),
+            "Bulk export prepared.",
+        ),
+        ltl_operator_action_request(
+            order,
+            "bulk_print",
+            "Print packet",
+            "POST",
+            ltl_order_bulk_print_route(),
+            serde_json::json!({
+                "action": "print_packet",
+                "order_ids": [order.id],
+                "preview": false,
+                "confirmed": true,
+                "actor": "operator@saber.example"
+            }),
+            "Print packet prepared.",
         ),
         ltl_operator_action_request(
             order,
@@ -6527,9 +7754,79 @@ fn ltl_order_test_route_contracts() -> Vec<LtlRouteContract> {
             route: "/api/ltl/orders/:order_id/carrier-invoice-audit",
             methods: &["GET", "POST"],
             permission: "ltl.orders.billing,search.accounting",
-            request_fields: "order_id,invoice_id,carrier,carrier_invoice_cents,quoted_total_cents,tariff_total_cents,approved_accessorial_cents,reweigh_adjustment_cents,reclass_adjustment_cents,document_ids,matched_invoice,actor",
-            response_fields: "carrier_invoice_audit,expected_total_cents,tariff_expected_total_cents,overcharge_cents,flags,result_state,reason",
-            stable_errors: "ltl_carrier_invoice_order_required,ltl_carrier_invoice_id_required,ltl_carrier_invoice_carrier_required,ltl_carrier_invoice_amount_invalid,ltl_carrier_invoice_actor_required,ltl_carrier_invoice_audit_failed",
+            request_fields: "order_id,invoice_id,carrier,carrier_invoice_cents,selected_quote_cents,tender_cents,accessorial_cents,fuel_cents,reweigh_reclass_cents,detention_cents,storage_cents,guaranteed_service_cents,approved_override_cents,variance_threshold_cents,document_ids,matched_invoice,actor,idempotency_key,csrf_token",
+            response_fields: "carrier_invoice_audits,invoice_audit_id,invoice_id,invoice_state,variance_state,expected_total_cents,variance_cents,overcharge_cents,undercharge_cents,billing_state,blockers,audit_state",
+            stable_errors: "ltl_carrier_invoice_id_required,ltl_carrier_invoice_carrier_required,ltl_carrier_invoice_amount_invalid,ltl_carrier_invoice_duplicate,ltl_carrier_invoice_document_required,ltl_carrier_invoice_manager_approval_required,ltl_carrier_invoice_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "carrier_invoice_audit",
+            route: "/api/ltl/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/match",
+            methods: &["POST"],
+            permission: "ltl.orders.accounting_audit,ltl.orders.billing,search.accounting",
+            request_fields: "order_id,invoice_audit_id,matched_invoice,document_ids,actor,reason,idempotency_key,csrf_token",
+            response_fields: "invoice_audit_id,invoice_state,variance_state,billing_state,blockers,audit_state",
+            stable_errors: "ltl_carrier_invoice_locked,ltl_carrier_invoice_unmatched,ltl_carrier_invoice_document_required,ltl_carrier_invoice_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "carrier_invoice_audit",
+            route: "/api/ltl/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/variance-review",
+            methods: &["POST"],
+            permission: "ltl.orders.accounting_audit,ltl.orders.billing,search.accounting",
+            request_fields: "order_id,invoice_audit_id,variance_threshold_cents,manager_approval_state,approved_by,reason,document_ids,actor,idempotency_key,csrf_token",
+            response_fields: "invoice_audit_id,invoice_state,variance_state,variance_cents,overcharge_cents,undercharge_cents,blockers,audit_state",
+            stable_errors: "ltl_carrier_invoice_variance_threshold_invalid,ltl_carrier_invoice_manager_state_invalid,ltl_carrier_invoice_reason_required,ltl_carrier_invoice_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "carrier_invoice_audit",
+            route: "/api/ltl/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/approve",
+            methods: &["POST"],
+            permission: "ltl.orders.accounting_audit,ltl.orders.billing,search.accounting",
+            request_fields: "order_id,invoice_audit_id,approved_by,reason,lock_state,redaction_applied,actor,idempotency_key,csrf_token",
+            response_fields: "invoice_audit_id,invoice_state,variance_state,billing_state,lock_state,blockers,audit_state",
+            stable_errors: "ltl_carrier_invoice_manager_approval_required,ltl_carrier_invoice_locked,ltl_carrier_invoice_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "carrier_invoice_audit",
+            route: "/api/ltl/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/reject",
+            methods: &["POST"],
+            permission: "ltl.orders.accounting_audit,ltl.orders.billing,search.accounting",
+            request_fields: "order_id,invoice_audit_id,reason,actor,idempotency_key,csrf_token",
+            response_fields: "invoice_audit_id,invoice_state,variance_state,billing_state,blockers,audit_state",
+            stable_errors: "ltl_carrier_invoice_reason_required,ltl_carrier_invoice_locked,ltl_carrier_invoice_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "carrier_invoice_audit",
+            route: "/api/ltl/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/dispute",
+            methods: &["POST"],
+            permission: "ltl.orders.accounting_audit,ltl.orders.billing,ltl.orders.dispute_management",
+            request_fields: "order_id,invoice_audit_id,reason,document_ids,actor,idempotency_key,csrf_token",
+            response_fields: "invoice_audit_id,invoice_state,variance_state,billing_state,blockers,audit_state",
+            stable_errors: "ltl_carrier_invoice_reason_required,ltl_carrier_invoice_locked,ltl_carrier_invoice_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "carrier_invoice_audit",
+            route: "/api/ltl/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/documents",
+            methods: &["POST"],
+            permission: "ltl.orders.accounting_audit,ltl.orders.billing,search.documents",
+            request_fields: "order_id,invoice_audit_id,document_ids,actor,idempotency_key,csrf_token",
+            response_fields: "invoice_audit_id,document_count,invoice_state,blockers,audit_state",
+            stable_errors: "ltl_carrier_invoice_document_required,ltl_carrier_invoice_document_link_failed,ltl_carrier_invoice_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "carrier_invoice_audit",
+            route: "/api/ltl/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/export",
+            methods: &["GET"],
+            permission: "ltl.orders.billing,ltl.orders.export,search.accounting",
+            request_fields: "order_id,invoice_audit_id",
+            response_fields: "carrier_invoice_audits,summary,redacted_fields,route",
+            stable_errors: "ltl_carrier_invoice_audit_query_failed,forbidden,missing_company_scope,not_found",
             audit_required: true,
         },
         LtlRouteContract {
@@ -6537,9 +7834,9 @@ fn ltl_order_test_route_contracts() -> Vec<LtlRouteContract> {
             route: "/api/ltl/orders/:order_id/overcharge-disputes",
             methods: &["GET", "POST"],
             permission: "ltl.orders.billing,search.accounting",
-            request_fields: "order_id,invoice_id,carrier,audit_result_id,dispute_amount_cents,reason,deadline,status,evidence_documents,actor",
-            response_fields: "overcharge_disputes,overcharge_dispute,dispute_id,invoice_id,dispute_amount_cents,deadline,status,evidence_count,link_state",
-            stable_errors: "ltl_overcharge_dispute_order_required,ltl_overcharge_dispute_invoice_required,ltl_overcharge_dispute_amount_required,ltl_overcharge_dispute_reason_required,ltl_overcharge_dispute_deadline_required,ltl_overcharge_dispute_evidence_required,ltl_overcharge_dispute_status_invalid",
+            request_fields: "order_id,carrier_invoice_audit_id,invoice_id,carrier,dispute_amount_cents,deadline,dispute_state,document_ids,provider_evidence,actor,reason,idempotency_key,csrf_token",
+            response_fields: "overcharge_disputes,dispute_id,invoice_id,dispute_state,dispute_amount_cents,accounting_hold_state,blockers,audit_state",
+            stable_errors: "ltl_overcharge_dispute_invoice_required,ltl_overcharge_dispute_amount_required,ltl_overcharge_dispute_reason_required,ltl_overcharge_dispute_deadline_required,ltl_overcharge_dispute_evidence_required,ltl_overcharge_dispute_status_invalid,ltl_overcharge_dispute_duplicate",
             audit_required: true,
         },
         LtlRouteContract {
@@ -6547,9 +7844,79 @@ fn ltl_order_test_route_contracts() -> Vec<LtlRouteContract> {
             route: "/api/ltl/orders/:order_id/overcharge-disputes/:dispute_id",
             methods: &["PATCH"],
             permission: "ltl.orders.billing,search.accounting",
-            request_fields: "order_id,dispute_id,status,status_note,actor",
-            response_fields: "overcharge_dispute,dispute_id,status,status_note,updated_by",
-            stable_errors: "ltl_overcharge_dispute_status_invalid,ltl_overcharge_dispute_status_note_required,ltl_overcharge_dispute_actor_required",
+            request_fields: "order_id,dispute_id,dispute_state,status_note,document_ids,provider_evidence,actor,idempotency_key,csrf_token",
+            response_fields: "dispute_id,dispute_state,dispute_amount_cents,accounting_hold_state,blockers,audit_state",
+            stable_errors: "ltl_overcharge_dispute_status_invalid,ltl_overcharge_dispute_reason_required,ltl_overcharge_dispute_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "overcharge_dispute",
+            route: "/api/ltl/orders/:order_id/overcharge-disputes/:dispute_id/submit",
+            methods: &["POST"],
+            permission: "ltl.orders.billing,ltl.orders.dispute_management,search.accounting",
+            request_fields: "order_id,dispute_id,deadline,document_ids,redaction_applied,deadline_override_reason,actor,idempotency_key,csrf_token",
+            response_fields: "dispute_id,dispute_state,accounting_hold_state,blockers,audit_state",
+            stable_errors: "ltl_overcharge_dispute_deadline_required,ltl_overcharge_dispute_deadline_missed,ltl_overcharge_dispute_redaction_required,ltl_overcharge_dispute_evidence_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "overcharge_dispute",
+            route: "/api/ltl/orders/:order_id/overcharge-disputes/:dispute_id/carrier-response",
+            methods: &["POST"],
+            permission: "ltl.orders.billing,ltl.orders.dispute_management,search.accounting",
+            request_fields: "order_id,dispute_id,carrier_response_state,carrier_response_cents,provider_evidence,redaction_applied,actor,idempotency_key,csrf_token",
+            response_fields: "dispute_id,dispute_state,carrier_response_state,accounting_hold_state,blockers,audit_state",
+            stable_errors: "ltl_overcharge_dispute_carrier_response_required,ltl_overcharge_dispute_response_state_invalid,ltl_overcharge_dispute_redaction_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "overcharge_dispute",
+            route: "/api/ltl/orders/:order_id/overcharge-disputes/:dispute_id/accept",
+            methods: &["POST"],
+            permission: "ltl.orders.billing,ltl.orders.dispute_management,search.accounting",
+            request_fields: "order_id,dispute_id,reason,document_ids,actor,idempotency_key,csrf_token",
+            response_fields: "dispute_id,dispute_state,accounting_hold_state,blockers,audit_state",
+            stable_errors: "ltl_overcharge_dispute_reason_required,ltl_overcharge_dispute_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "overcharge_dispute",
+            route: "/api/ltl/orders/:order_id/overcharge-disputes/:dispute_id/deny",
+            methods: &["POST"],
+            permission: "ltl.orders.billing,ltl.orders.dispute_management,search.accounting",
+            request_fields: "order_id,dispute_id,reason,document_ids,actor,idempotency_key,csrf_token",
+            response_fields: "dispute_id,dispute_state,accounting_hold_state,blockers,audit_state",
+            stable_errors: "ltl_overcharge_dispute_reason_required,ltl_overcharge_dispute_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "overcharge_dispute",
+            route: "/api/ltl/orders/:order_id/overcharge-disputes/:dispute_id/escalate",
+            methods: &["POST"],
+            permission: "ltl.orders.billing,ltl.orders.dispute_management,search.accounting",
+            request_fields: "order_id,dispute_id,reason,escalation_state,actor,idempotency_key,csrf_token",
+            response_fields: "dispute_id,dispute_state,accounting_hold_state,blockers,audit_state",
+            stable_errors: "ltl_overcharge_dispute_reason_required,ltl_overcharge_dispute_escalation_state_invalid",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "overcharge_dispute",
+            route: "/api/ltl/orders/:order_id/overcharge-disputes/:dispute_id/close",
+            methods: &["POST"],
+            permission: "ltl.orders.billing,ltl.orders.dispute_management,search.accounting",
+            request_fields: "order_id,dispute_id,reason,accounting_hold_state,actor,idempotency_key,csrf_token",
+            response_fields: "dispute_id,dispute_state,accounting_hold_state,blockers,audit_state",
+            stable_errors: "ltl_overcharge_dispute_reason_required,ltl_overcharge_dispute_hold_state_invalid",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "overcharge_dispute",
+            route: "/api/ltl/orders/:order_id/overcharge-disputes/:dispute_id/documents",
+            methods: &["POST"],
+            permission: "ltl.orders.billing,ltl.orders.dispute_management,search.documents",
+            request_fields: "order_id,dispute_id,document_ids,actor,idempotency_key,csrf_token",
+            response_fields: "dispute_id,document_count,dispute_state,blockers,audit_state",
+            stable_errors: "ltl_overcharge_dispute_evidence_required,ltl_overcharge_dispute_document_link_failed",
             audit_required: true,
         },
         LtlRouteContract {
@@ -6557,9 +7924,9 @@ fn ltl_order_test_route_contracts() -> Vec<LtlRouteContract> {
             route: "/api/ltl/orders/:order_id/customer-rebills",
             methods: &["GET", "POST"],
             permission: "ltl.orders.billing,search.accounting",
-            request_fields: "order_id,invoice_id,source_type,carrier_cost_delta_cents,customer_rebill_cents,explanation,approval_state,approved_by,evidence_documents,actor",
-            response_fields: "customer_rebills,customer_rebill,rebill_id,invoice_id,source_type,customer_rebill_cents,approval_state,release_state,evidence_count",
-            stable_errors: "ltl_customer_rebill_order_required,ltl_customer_rebill_invoice_required,ltl_customer_rebill_source_invalid,ltl_customer_rebill_amount_required,ltl_customer_rebill_explanation_required,ltl_customer_rebill_evidence_required,ltl_customer_rebill_approval_state_invalid",
+            request_fields: "order_id,invoice_id,source_type,carrier_cost_delta_cents,customer_rebill_cents,approval_state,approved_by,approval_note,customer_visible,notification_state,document_ids,linked_overcharge_dispute_id,linked_claim_id,actor,reason,idempotency_key,csrf_token",
+            response_fields: "customer_rebills,rebill_id,invoice_id,source_type,approval_state,customer_rebill_cents,credit_cents,adjustment_cents,release_state,blockers,audit_state",
+            stable_errors: "ltl_customer_rebill_invoice_required,ltl_customer_rebill_source_invalid,ltl_customer_rebill_amount_required,ltl_customer_rebill_explanation_required,ltl_customer_rebill_evidence_required,ltl_customer_rebill_approval_state_invalid,ltl_customer_rebill_duplicate",
             audit_required: true,
         },
         LtlRouteContract {
@@ -6567,9 +7934,69 @@ fn ltl_order_test_route_contracts() -> Vec<LtlRouteContract> {
             route: "/api/ltl/orders/:order_id/customer-rebills/:rebill_id/approval",
             methods: &["POST"],
             permission: "ltl.orders.billing,search.accounting",
-            request_fields: "order_id,rebill_id,approval_state,approved_by,approval_note",
-            response_fields: "customer_rebill,rebill_id,approval_state,approved_by,release_state",
-            stable_errors: "ltl_customer_rebill_approval_state_invalid,ltl_customer_rebill_approver_required,ltl_customer_rebill_approval_note_required",
+            request_fields: "order_id,rebill_id,approval_state,approved_by,approval_note,redaction_applied,actor,idempotency_key,csrf_token",
+            response_fields: "rebill_id,approval_state,release_state,blockers,audit_state",
+            stable_errors: "ltl_customer_rebill_approval_state_invalid,ltl_customer_rebill_approval_note_required,ltl_customer_rebill_redaction_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "customer_rebill",
+            route: "/api/ltl/orders/:order_id/customer-rebills/:rebill_id/approve",
+            methods: &["POST"],
+            permission: "ltl.orders.billing,search.accounting",
+            request_fields: "order_id,rebill_id,approved_by,approval_note,redaction_applied,actor,idempotency_key,csrf_token",
+            response_fields: "rebill_id,approval_state,release_state,blockers,audit_state",
+            stable_errors: "ltl_customer_rebill_approval_note_required,ltl_customer_rebill_redaction_required,ltl_customer_rebill_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "customer_rebill",
+            route: "/api/ltl/orders/:order_id/customer-rebills/:rebill_id/reject",
+            methods: &["POST"],
+            permission: "ltl.orders.billing,search.accounting",
+            request_fields: "order_id,rebill_id,approval_note,reason,actor,idempotency_key,csrf_token",
+            response_fields: "rebill_id,approval_state,release_state,blockers,audit_state",
+            stable_errors: "ltl_customer_rebill_approval_note_required,ltl_customer_rebill_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "customer_rebill",
+            route: "/api/ltl/orders/:order_id/customer-rebills/:rebill_id/credit",
+            methods: &["POST"],
+            permission: "ltl.orders.billing,search.accounting",
+            request_fields: "order_id,rebill_id,credit_cents,reason,document_ids,actor,idempotency_key,csrf_token",
+            response_fields: "rebill_id,credit_cents,release_state,blockers,audit_state",
+            stable_errors: "ltl_customer_credit_amount_required,ltl_customer_rebill_evidence_required,ltl_customer_rebill_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "customer_rebill",
+            route: "/api/ltl/orders/:order_id/customer-rebills/:rebill_id/customer-dispute",
+            methods: &["POST"],
+            permission: "ltl.orders.billing,search.accounting",
+            request_fields: "order_id,rebill_id,customer_dispute_state,reason,document_ids,actor,idempotency_key,csrf_token",
+            response_fields: "rebill_id,customer_dispute_state,release_state,blockers,audit_state",
+            stable_errors: "ltl_customer_rebill_dispute_state_invalid,ltl_customer_rebill_customer_dispute_open,ltl_customer_rebill_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "customer_rebill",
+            route: "/api/ltl/orders/:order_id/customer-rebills/:rebill_id/invoice-adjustment",
+            methods: &["POST"],
+            permission: "ltl.orders.billing,search.accounting",
+            request_fields: "order_id,rebill_id,adjustment_cents,reason,document_ids,actor,idempotency_key,csrf_token",
+            response_fields: "rebill_id,adjustment_cents,release_state,blockers,audit_state",
+            stable_errors: "ltl_customer_rebill_adjustment_amount_required,ltl_customer_rebill_evidence_required,ltl_customer_rebill_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "customer_rebill",
+            route: "/api/ltl/orders/:order_id/customer-rebills/:rebill_id/export",
+            methods: &["GET"],
+            permission: "ltl.orders.billing,ltl.orders.export,search.accounting",
+            request_fields: "order_id,rebill_id",
+            response_fields: "customer_rebills,summary,redacted_fields,route",
+            stable_errors: "ltl_customer_rebill_query_failed,forbidden,missing_company_scope,not_found",
             audit_required: true,
         },
         LtlRouteContract {
@@ -6617,9 +8044,29 @@ fn ltl_order_test_route_contracts() -> Vec<LtlRouteContract> {
             route: "/api/ltl/orders/:order_id/delivery-receipts",
             methods: &["GET", "POST"],
             permission: "ltl.orders.claims,search.accounting",
-            request_fields: "order_id,receipt_state,signer,signature_time,notation,delivery_condition,document_id,actor",
-            response_fields: "delivery_receipts,delivery_receipt,receipt_id,receipt_state,signer,signature_time,notation,delivery_condition,review_required,review_reason",
-            stable_errors: "ltl_delivery_receipt_order_required,ltl_delivery_receipt_state_invalid,ltl_delivery_receipt_signer_required,ltl_delivery_receipt_signature_time_required,ltl_delivery_receipt_condition_required,ltl_delivery_receipt_document_required",
+            request_fields: "order_id,receipt_state,signer,signature_time,notation,delivery_condition,document_id,customer_visible,actor,idempotency_key,csrf_token",
+            response_fields: "rows,summary,control_id,receipt_state,review_state,billing_state,blockers,audit_state,redacted_fields",
+            stable_errors: "ltl_delivery_receipt_state_invalid,ltl_delivery_receipt_signer_required,ltl_delivery_receipt_signature_time_required,ltl_delivery_receipt_condition_required,ltl_pod_document_required,ltl_pod_review_required,ltl_pod_osd_redaction_required,ltl_pod_osd_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "pod",
+            route: "/api/ltl/orders/:order_id/pod/upload",
+            methods: &["POST"],
+            permission: "ltl.orders.claims,search.accounting",
+            request_fields: "order_id,pod_document_id,document_ids,receipt_state,quarantined,contradictory,customer_visible,actor,idempotency_key,csrf_token",
+            response_fields: "control_id,control_type,receipt_state,billing_state,blockers,audit_state,redacted_fields",
+            stable_errors: "ltl_pod_document_required,ltl_pod_document_quarantined,ltl_pod_contradictory,ltl_pod_osd_redaction_required,ltl_pod_osd_provider_payload_forbidden",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "pod",
+            route: "/api/ltl/orders/:order_id/pod/provider-ingestion",
+            methods: &["POST"],
+            permission: "ltl.orders.claims,search.accounting",
+            request_fields: "order_id,provider_key,provider_evidence,pod_document_id,receipt_state,quarantined,contradictory,actor,idempotency_key,csrf_token",
+            response_fields: "control_id,control_type,receipt_state,billing_state,blockers,audit_state,redacted_fields",
+            stable_errors: "ltl_pod_document_required,ltl_pod_document_quarantined,ltl_pod_contradictory,ltl_pod_osd_provider_payload_forbidden,ltl_pod_osd_audit_failed",
             audit_required: true,
         },
         LtlRouteContract {
@@ -6627,9 +8074,9 @@ fn ltl_order_test_route_contracts() -> Vec<LtlRouteContract> {
             route: "/api/ltl/orders/:order_id/delivery-receipts/:receipt_id/review",
             methods: &["POST"],
             permission: "ltl.orders.claims,search.accounting",
-            request_fields: "order_id,receipt_id,review_state,review_reason,actor",
-            response_fields: "delivery_receipt,receipt_id,review_required,review_reason",
-            stable_errors: "ltl_delivery_receipt_review_required,ltl_delivery_receipt_actor_required",
+            request_fields: "order_id,receipt_id,review_state,review_reason,redaction_applied,actor,idempotency_key,csrf_token",
+            response_fields: "control_id,control_type,receipt_state,billing_state,blockers,audit_state,redacted_fields",
+            stable_errors: "ltl_delivery_receipt_review_required,ltl_pod_review_required,ltl_pod_osd_redaction_required,ltl_pod_osd_audit_failed",
             audit_required: true,
         },
         LtlRouteContract {
@@ -6637,9 +8084,9 @@ fn ltl_order_test_route_contracts() -> Vec<LtlRouteContract> {
             route: "/api/ltl/orders/:order_id/osd-details",
             methods: &["GET", "POST"],
             permission: "ltl.orders.claims,search.accounting",
-            request_fields: "order_id,osd_type,carrier,pieces_affected,description,photos,documents,liability_notes,claim_id,actor",
-            response_fields: "osd_details,osd_detail,osd_id,osd_type,pieces_affected,photo_count,document_count,liability_notes,claim_link_state",
-            stable_errors: "ltl_osd_order_required,ltl_osd_type_invalid,ltl_osd_carrier_required,ltl_osd_pieces_required,ltl_osd_description_required,ltl_osd_evidence_required,ltl_osd_liability_notes_required",
+            request_fields: "order_id,osd_type,carrier,pieces_affected,description,photo_ids,document_ids,liability_notes,claim_id,customer_visible,actor,idempotency_key,csrf_token",
+            response_fields: "rows,summary,control_id,control_type,osd_type,claim_id,billing_state,blockers,audit_state,redacted_fields",
+            stable_errors: "ltl_osd_type_invalid,ltl_osd_carrier_required,ltl_osd_pieces_required,ltl_osd_description_required,ltl_osd_evidence_required,ltl_osd_liability_notes_required,ltl_osd_claim_link_required,ltl_pod_osd_redaction_required",
             audit_required: true,
         },
         LtlRouteContract {
@@ -6653,23 +8100,153 @@ fn ltl_order_test_route_contracts() -> Vec<LtlRouteContract> {
             audit_required: true,
         },
         LtlRouteContract {
+            domain: "osd_detail",
+            route: "/api/ltl/orders/:order_id/osd-details/:osd_id/shortage",
+            methods: &["POST"],
+            permission: "ltl.orders.claims,search.accounting",
+            request_fields: "order_id,osd_id,carrier,pieces_affected,description,photo_ids,document_ids,liability_notes,claim_id,actor,idempotency_key,csrf_token",
+            response_fields: "control_id,control_type,osd_type,claim_id,billing_state,blockers,audit_state",
+            stable_errors: "ltl_osd_pieces_required,ltl_osd_evidence_required,ltl_osd_claim_link_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "osd_detail",
+            route: "/api/ltl/orders/:order_id/osd-details/:osd_id/overage",
+            methods: &["POST"],
+            permission: "ltl.orders.claims,search.accounting",
+            request_fields: "order_id,osd_id,carrier,pieces_affected,description,photo_ids,document_ids,liability_notes,claim_id,actor,idempotency_key,csrf_token",
+            response_fields: "control_id,control_type,osd_type,claim_id,billing_state,blockers,audit_state",
+            stable_errors: "ltl_osd_pieces_required,ltl_osd_evidence_required,ltl_osd_claim_link_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "osd_detail",
+            route: "/api/ltl/orders/:order_id/osd-details/:osd_id/damage",
+            methods: &["POST"],
+            permission: "ltl.orders.claims,search.accounting",
+            request_fields: "order_id,osd_id,carrier,pieces_affected,description,photo_ids,document_ids,liability_notes,claim_id,actor,idempotency_key,csrf_token",
+            response_fields: "control_id,control_type,osd_type,claim_id,billing_state,blockers,audit_state",
+            stable_errors: "ltl_osd_pieces_required,ltl_osd_evidence_required,ltl_osd_claim_link_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "osd_detail",
+            route: "/api/ltl/orders/:order_id/osd-details/:osd_id/refusal",
+            methods: &["POST"],
+            permission: "ltl.orders.claims,search.accounting",
+            request_fields: "order_id,osd_id,carrier,pieces_affected,description,photo_ids,document_ids,liability_notes,claim_id,actor,idempotency_key,csrf_token",
+            response_fields: "control_id,control_type,osd_type,claim_id,billing_state,blockers,audit_state",
+            stable_errors: "ltl_osd_pieces_required,ltl_osd_evidence_required,ltl_osd_claim_link_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "osd_detail",
+            route: "/api/ltl/orders/:order_id/osd-details/:osd_id/concealed-damage",
+            methods: &["POST"],
+            permission: "ltl.orders.claims,search.accounting",
+            request_fields: "order_id,osd_id,carrier,pieces_affected,description,photo_ids,document_ids,liability_notes,claim_id,actor,idempotency_key,csrf_token",
+            response_fields: "control_id,control_type,osd_type,claim_id,billing_state,blockers,audit_state",
+            stable_errors: "ltl_osd_pieces_required,ltl_osd_evidence_required,ltl_osd_claim_link_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
             domain: "reweigh",
             route: "/api/ltl/orders/:order_id/reweigh-reclass",
+            methods: &["GET", "POST"],
+            permission: "ltl.orders.billing,ltl.orders.dispute_management,ltl.orders.claims",
+            request_fields: "order_id,change_type,carrier,original_weight_lbs,revised_weight_lbs,original_class,revised_class,document_ids,approval_state,dispute_state,customer_approval_state,actor,idempotency_key,csrf_token",
+            response_fields: "rows,summary,change_id,change_type,approval_state,dispute_state,customer_approval_state,billing_state,blockers,audit_state,redacted_fields",
+            stable_errors: "ltl_reweigh_reclass_type_invalid,ltl_reweigh_reclass_carrier_required,ltl_reweigh_reclass_evidence_required,ltl_reweigh_reclass_weight_required,ltl_reweigh_reclass_class_required,ltl_reweigh_reclass_approval_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "reweigh",
+            route: "/api/ltl/orders/:order_id/reweigh-reclass/packets",
             methods: &["POST"],
-            permission: "ltl.orders.reweigh_reclass",
-            request_fields: "order_id,change_type,carrier,evidence_documents,revised_weight,margin_impact_cents,actor",
-            response_fields: "change_id,change_type,approval_state,customer_dispute_state",
-            stable_errors: "ltl_reweigh_reclass_type_invalid,ltl_reweigh_reclass_carrier_required,ltl_reweigh_reclass_evidence_required",
+            permission: "ltl.orders.billing,ltl.orders.dispute_management,ltl.orders.claims",
+            request_fields: "order_id,packet_id,change_type,carrier,document_ids,carrier_evidence,redaction_applied,actor,idempotency_key,csrf_token",
+            response_fields: "change_id,control_type,change_type,approval_state,dispute_state,billing_state,blockers,audit_state",
+            stable_errors: "ltl_reweigh_reclass_evidence_required,ltl_reweigh_reclass_redaction_required,ltl_reweigh_reclass_audit_failed",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "reweigh",
+            route: "/api/ltl/orders/:order_id/reweigh-reclass/packets/:packet_id/export",
+            methods: &["GET"],
+            permission: "ltl.orders.billing,ltl.orders.dispute_management,ltl.orders.claims",
+            request_fields: "order_id,packet_id",
+            response_fields: "rows,summary,redacted_fields",
+            stable_errors: "ltl_reweigh_reclass_query_failed",
             audit_required: true,
         },
         LtlRouteContract {
             domain: "reclass",
             route: "/api/ltl/orders/:order_id/reweigh-reclass/:change_id/decision",
             methods: &["POST"],
-            permission: "ltl.orders.reweigh_reclass",
-            request_fields: "order_id,change_id,approval_state,customer_dispute_state,decided_by",
-            response_fields: "change_id,approval_state,customer_dispute_state,decided_by",
-            stable_errors: "ltl_reweigh_reclass_approval_state_invalid,ltl_reweigh_reclass_dispute_state_invalid,ltl_reweigh_reclass_decision_actor_required",
+            permission: "ltl.orders.billing,ltl.orders.dispute_management,ltl.orders.claims",
+            request_fields: "order_id,change_id,approval_state,approved_by,dispute_state,actor,idempotency_key,csrf_token",
+            response_fields: "change_id,approval_state,dispute_state,customer_approval_state,billing_state,blockers,audit_state",
+            stable_errors: "ltl_reweigh_reclass_approval_state_invalid,ltl_reweigh_reclass_dispute_state_invalid,ltl_reweigh_reclass_decision_actor_required,ltl_reweigh_reclass_evidence_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "reclass",
+            route: "/api/ltl/orders/:order_id/reweigh-reclass/:change_id/dispute",
+            methods: &["POST"],
+            permission: "ltl.orders.billing,ltl.orders.dispute_management,ltl.orders.claims",
+            request_fields: "order_id,change_id,dispute_state,reason,document_ids,actor,idempotency_key,csrf_token",
+            response_fields: "change_id,dispute_state,billing_state,blockers,audit_state",
+            stable_errors: "ltl_reweigh_reclass_dispute_state_invalid,ltl_reweigh_reclass_evidence_required,ltl_reweigh_reclass_dispute_open",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "reclass",
+            route: "/api/ltl/orders/:order_id/reweigh-reclass/:change_id/carrier-evidence",
+            methods: &["POST"],
+            permission: "ltl.orders.billing,ltl.orders.dispute_management,ltl.orders.claims",
+            request_fields: "order_id,change_id,carrier_evidence,document_ids,actor,idempotency_key,csrf_token",
+            response_fields: "change_id,control_type,billing_state,blockers,audit_state",
+            stable_errors: "ltl_reweigh_reclass_payload_forbidden,ltl_reweigh_reclass_evidence_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "reclass",
+            route: "/api/ltl/orders/:order_id/reweigh-reclass/:change_id/customer-approval",
+            methods: &["POST"],
+            permission: "ltl.orders.billing,ltl.orders.dispute_management,ltl.orders.claims",
+            request_fields: "order_id,change_id,customer_approval_state,redaction_applied,customer_visible,actor,idempotency_key,csrf_token",
+            response_fields: "change_id,customer_approval_state,billing_state,blockers,audit_state",
+            stable_errors: "ltl_reweigh_reclass_customer_approval_invalid,ltl_reweigh_reclass_redaction_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "reclass",
+            route: "/api/ltl/orders/:order_id/reweigh-reclass/:change_id/billing-impact",
+            methods: &["POST"],
+            permission: "ltl.orders.billing,ltl.orders.dispute_management,ltl.orders.claims",
+            request_fields: "order_id,change_id,carrier_invoice_delta_cents,quote_delta_cents,customer_rebill_cents,claim_impact_cents,margin_impact_cents,accounting_sync_state,actor,idempotency_key,csrf_token",
+            response_fields: "change_id,carrier_invoice_delta_cents,customer_rebill_cents,claim_impact_cents,margin_impact_cents,billing_state,blockers,audit_state",
+            stable_errors: "ltl_reweigh_reclass_accounting_sync_invalid,ltl_reweigh_reclass_accounting_sync_pending,ltl_reweigh_reclass_approval_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "reclass",
+            route: "/api/ltl/orders/:order_id/reweigh-reclass/:change_id/document-packet",
+            methods: &["POST"],
+            permission: "ltl.orders.billing,ltl.orders.dispute_management,ltl.orders.claims",
+            request_fields: "order_id,change_id,document_ids,redaction_applied,actor,idempotency_key,csrf_token",
+            response_fields: "change_id,control_type,billing_state,blockers,audit_state,redacted_fields",
+            stable_errors: "ltl_reweigh_reclass_evidence_required,ltl_reweigh_reclass_redaction_required",
+            audit_required: true,
+        },
+        LtlRouteContract {
+            domain: "reclass",
+            route: "/api/ltl/orders/:order_id/reweigh-reclass/:change_id/export",
+            methods: &["GET"],
+            permission: "ltl.orders.billing,ltl.orders.dispute_management,ltl.orders.claims",
+            request_fields: "order_id,change_id",
+            response_fields: "rows,summary,redacted_fields",
+            stable_errors: "ltl_reweigh_reclass_query_failed",
             audit_required: true,
         },
         LtlRouteContract {
@@ -10934,6 +12511,227 @@ fn ltl_supported_edi_transactions() -> Vec<&'static str> {
 
 fn ltl_supported_provider_api_flows() -> Vec<&'static str> {
     vec!["rating", "pickup", "tracking", "documents", "invoicing"]
+}
+
+fn ltl_provider_operations_route_coverage() -> Vec<&'static str> {
+    vec![
+        "/api/ltl/orders/:order_id/providers/credentials",
+        "/api/ltl/orders/:order_id/providers/credentials/validate",
+        "/api/ltl/orders/:order_id/providers/capabilities",
+        "/api/ltl/orders/:order_id/providers/health",
+        "/api/ltl/orders/:order_id/providers/outages",
+        "/api/ltl/orders/:order_id/providers/maintenance-windows",
+        "/api/ltl/orders/:order_id/providers/account-mapping",
+        "/api/ltl/orders/:order_id/providers/edi/dispatch",
+        "/api/ltl/orders/:order_id/providers/edi/204",
+        "/api/ltl/orders/:order_id/providers/edi/990/acknowledge",
+        "/api/ltl/orders/:order_id/providers/edi/990/reject",
+        "/api/ltl/orders/:order_id/providers/api/tender/send",
+        "/api/ltl/orders/:order_id/providers/api/tender/retry",
+        "/api/ltl/orders/:order_id/providers/api/tender/cancel",
+        "/api/ltl/orders/:order_id/providers/api/tender/timeout",
+        "/api/ltl/orders/:order_id/providers/tender/status-reconciliation",
+        "/api/ltl/orders/:order_id/providers/retry-queue",
+        "/api/ltl/orders/:order_id/providers/retry-queue/preview",
+        "/api/ltl/orders/:order_id/providers/retry-queue/execute",
+        "/api/ltl/orders/:order_id/providers/retry-queue/dead-letter",
+        "/api/ltl/orders/:order_id/providers/retry-queue/manual-recovery",
+        "/api/ltl/orders/:order_id/providers/retry-queue/replay",
+        "/api/ltl/orders/:order_id/providers/incidents",
+        "/api/ltl/orders/:order_id/providers/events/inbound",
+        "/api/ltl/orders/:order_id/providers/polling",
+        "/api/ltl/orders/:order_id/providers/tracking-sync",
+        "/api/ltl/orders/:order_id/providers/status-reconciliation",
+        "/api/ltl/orders/:order_id/providers/documents/ingest",
+        "/api/ltl/orders/:order_id/providers/labels/ingest",
+        "/api/ltl/orders/:order_id/providers/pod/ingest",
+        "/api/ltl/orders/:order_id/providers/webhooks/:provider_key",
+    ]
+}
+
+fn ltl_provider_operations_stable_errors() -> Vec<&'static str> {
+    vec![
+        "ltl_provider_required",
+        "ltl_provider_key_invalid",
+        "ltl_provider_secret_forbidden",
+        "ltl_provider_secret_reference_required",
+        "ltl_provider_secret_reference_invalid",
+        "ltl_provider_credentials_missing",
+        "ltl_provider_credentials_invalid",
+        "ltl_provider_capability_disabled",
+        "ltl_provider_outage_active",
+        "ltl_provider_duplicate_event",
+        "ltl_provider_event_stale",
+        "ltl_provider_attachment_unsafe",
+        "ltl_provider_webhook_signature_required",
+        "ltl_provider_webhook_signature_invalid",
+        "ltl_provider_retry_parent_not_found",
+    ]
+}
+
+fn ltl_provider_operations_redacted_fields() -> Vec<&'static str> {
+    vec![
+        "credential_secret_ref",
+        "raw_provider_payload",
+        "raw_edi_payload",
+        "api_token",
+        "authorization",
+        "cookies",
+        "provider_secret",
+        "document_contents",
+        "pricing_internals",
+        "margin",
+    ]
+}
+
+fn ltl_batch15a_route_coverage() -> Vec<&'static str> {
+    vec![
+        "/api/ltl/orders/:order_id/accessorials",
+        "/api/ltl/orders/:order_id/accessorials/:accessorial_id/approve",
+        "/api/ltl/orders/:order_id/accessorials/:accessorial_id/reject",
+        "/api/ltl/orders/:order_id/accessorials/:accessorial_id/dispute",
+        "/api/ltl/orders/:order_id/accessorials/:accessorial_id/evidence",
+        "/api/ltl/orders/:order_id/accessorials/:accessorial_id/provider-evidence",
+        "/api/ltl/orders/:order_id/accessorials/:accessorial_id/customer-visible",
+        "/api/ltl/orders/:order_id/accessorials/:accessorial_id/billing-handoff",
+        "/api/ltl/orders/:order_id/third-party-billing",
+        "/api/ltl/orders/:order_id/third-party-billing/validate",
+        "/api/ltl/orders/:order_id/third-party-billing/account-approval",
+        "/api/ltl/orders/:order_id/third-party-billing/terms-override",
+        "/api/ltl/orders/:order_id/customer-billing-rules",
+        "/api/ltl/orders/:order_id/customer-billing-rules/tax-surcharge",
+        "/api/ltl/orders/:order_id/customer-billing-rules/currency",
+        "/api/ltl/orders/:order_id/customer-billing-rules/contact",
+        "/api/ltl/orders/:order_id/billing-readiness",
+        "/api/ltl/orders/:order_id/billing-handoff",
+    ]
+}
+
+fn ltl_batch15a_stable_errors() -> Vec<&'static str> {
+    vec![
+        "ltl_accessorial_code_invalid",
+        "ltl_accessorial_state_invalid",
+        "ltl_accessorial_amount_invalid",
+        "ltl_accessorial_evidence_required",
+        "ltl_accessorial_provider_payload_forbidden",
+        "ltl_accessorial_reason_required",
+        "ltl_accessorial_redaction_required",
+        "ltl_accessorial_duplicate",
+        "ltl_accessorial_billing_handoff_blocked",
+        "ltl_billing_terms_invalid",
+        "ltl_billing_account_required",
+        "ltl_billing_customer_authorization_required",
+        "ltl_third_party_payer_required",
+        "ltl_billing_restricted_note_redaction_required",
+        "ltl_billing_currency_invalid",
+        "ltl_billing_approval_required",
+        "ltl_billing_override_reason_required",
+        "ltl_customer_billing_duplicate",
+    ]
+}
+
+fn ltl_batch15a_redacted_fields() -> Vec<&'static str> {
+    vec![
+        "provider_evidence",
+        "raw_provider_payload",
+        "internal_dispute_notes",
+        "carrier_cost",
+        "customer_sell",
+        "margin",
+        "private_billing_rules",
+        "billing_account",
+        "remittance_profile",
+        "restricted_billing_notes",
+        "private_customer_contract",
+        "carrier_billing_rules",
+        "tax_profile",
+        "surcharge_internals",
+        "private_notes",
+    ]
+}
+
+fn ltl_batch16_enterprise_route_coverage() -> Vec<&'static str> {
+    vec![
+        "/api/ltl/orders/:order_id/insurance-liability",
+        "/api/ltl/orders/:order_id/insurance-liability/approval",
+        "/api/ltl/orders/:order_id/insurance-liability/declared-value",
+        "/api/ltl/orders/:order_id/insurance-liability/carrier-liability",
+        "/api/ltl/orders/:order_id/insurance-liability/claim-exposure",
+        "/api/ltl/orders/:order_id/insurance-liability/settlement-approval",
+        "/api/ltl/orders/:order_id/restricted-commodities",
+        "/api/ltl/orders/:order_id/high-value-controls",
+        "/api/ltl/orders/:order_id/high-value-controls/approval",
+        "/api/ltl/orders/:order_id/carrier-communications",
+        "/api/ltl/orders/:order_id/carrier-communications/:communication_id/response",
+        "/api/ltl/orders/:order_id/customer-notifications",
+        "/api/ltl/orders/:order_id/customer-notifications/preview",
+        "/api/ltl/orders/:order_id/provider-notifications",
+        "/api/ltl/orders/:order_id/notifications/retry",
+        "/api/ltl/orders/:order_id/notifications/audit",
+        "/api/ltl/orders/:order_id/margin-controls",
+        "/api/ltl/orders/:order_id/margin-controls/approval",
+        "/api/ltl/orders/:order_id/margin-controls/exception",
+        "/api/ltl/orders/:order_id/margin-controls/restricted-rates",
+        "/api/ltl/orders/:order_id/margin-controls/cost-visibility",
+        "/api/ltl/orders/:order_id/margin-controls/sell-visibility",
+        "/api/ltl/orders/:order_id/margin-controls/export-redaction",
+        "/api/ltl/orders/data-quality",
+        "/api/ltl/orders/data-quality/bulk-review",
+        "/api/ltl/orders/:order_id/data-quality/remediate",
+        "/api/ltl/orders/:order_id/provider-readiness",
+        "/api/ltl/orders/:order_id/accounting-readiness",
+        "/api/ltl/orders/:order_id/route-mismatches",
+        "/api/ltl/orders/:order_id/stale-events",
+        "/api/ltl/orders/:order_id/missing-evidence",
+        "/api/ltl/orders/:order_id/release-blockers",
+        "/api/ltl/orders/:order_id/closeout-checklist",
+        "/api/ltl/orders/:order_id/closeout",
+        "/api/ltl/orders/:order_id/closeout/manager-override",
+        "/api/ltl/orders/:order_id/closeout/reopen",
+        "/api/ltl/orders/freeze-readiness",
+        "/api/ltl/orders/:order_id/freeze-readiness",
+    ]
+}
+
+fn ltl_batch16_enterprise_stable_errors() -> Vec<&'static str> {
+    vec![
+        "ltl_liability_approval_required",
+        "ltl_liability_amount_invalid",
+        "ltl_restricted_commodity_approval_required",
+        "ltl_notification_event_invalid",
+        "ltl_notification_duplicate",
+        "ltl_notification_recipient_scope_required",
+        "ltl_notification_template_required",
+        "ltl_notification_redaction_required",
+        "ltl_margin_redaction_required",
+        "ltl_margin_approval_required",
+        "ltl_data_quality_issue_invalid",
+        "ltl_data_quality_remediation_required",
+        "ltl_closeout_not_ready",
+        "ltl_closeout_override_reason_required",
+        "ltl_freeze_readiness_blocked",
+    ]
+}
+
+fn ltl_batch16_enterprise_redacted_fields() -> Vec<&'static str> {
+    vec![
+        "restricted_liability",
+        "insurance_details",
+        "restricted_commodity",
+        "claim_settlement",
+        "restricted_rates",
+        "carrier_cost",
+        "customer_sell",
+        "margin",
+        "private_tariffs",
+        "provider_rates",
+        "negotiated_discounts",
+        "invoice_variance",
+        "raw_provider_payload",
+        "credentials",
+        "tokens",
+        "private_notes",
+    ]
 }
 
 fn ltl_provider_integration_contract(
@@ -22299,6 +24097,323 @@ mod tests {
     }
 
     #[test]
+    fn ltl_provider_operations_cover_credentials_dispatch_retry_tracking_and_ingestion_routes() {
+        assert_eq!(
+            ltl_order_provider_credentials_route(":order_id"),
+            "/api/ltl/orders/:order_id/providers/credentials"
+        );
+        assert_eq!(
+            ltl_order_provider_credentials_validate_route(":order_id"),
+            "/api/ltl/orders/:order_id/providers/credentials/validate"
+        );
+        assert_eq!(
+            ltl_order_provider_capabilities_route(":order_id"),
+            "/api/ltl/orders/:order_id/providers/capabilities"
+        );
+        assert_eq!(
+            ltl_order_provider_outages_route(":order_id"),
+            "/api/ltl/orders/:order_id/providers/outages"
+        );
+        assert_eq!(
+            ltl_order_provider_maintenance_route(":order_id"),
+            "/api/ltl/orders/:order_id/providers/maintenance-windows"
+        );
+        assert_eq!(
+            ltl_order_provider_account_mapping_route(":order_id"),
+            "/api/ltl/orders/:order_id/providers/account-mapping"
+        );
+        assert_eq!(
+            ltl_order_provider_edi_transaction_route(":order_id", "990/acknowledge"),
+            "/api/ltl/orders/:order_id/providers/edi/990/acknowledge"
+        );
+        assert_eq!(
+            ltl_order_provider_api_tender_route(":order_id", "send"),
+            "/api/ltl/orders/:order_id/providers/api/tender/send"
+        );
+        assert_eq!(
+            ltl_order_provider_tender_status_reconciliation_route(":order_id"),
+            "/api/ltl/orders/:order_id/providers/tender/status-reconciliation"
+        );
+        assert_eq!(
+            ltl_order_provider_retry_queue_action_route(":order_id", "manual-recovery"),
+            "/api/ltl/orders/:order_id/providers/retry-queue/manual-recovery"
+        );
+        assert_eq!(
+            ltl_order_provider_incidents_route(":order_id"),
+            "/api/ltl/orders/:order_id/providers/incidents"
+        );
+        assert_eq!(
+            ltl_order_provider_events_inbound_route(":order_id"),
+            "/api/ltl/orders/:order_id/providers/events/inbound"
+        );
+        assert_eq!(
+            ltl_order_provider_polling_route(":order_id"),
+            "/api/ltl/orders/:order_id/providers/polling"
+        );
+        assert_eq!(
+            ltl_order_provider_tracking_sync_route(":order_id"),
+            "/api/ltl/orders/:order_id/providers/tracking-sync"
+        );
+        assert_eq!(
+            ltl_order_provider_status_reconciliation_route(":order_id"),
+            "/api/ltl/orders/:order_id/providers/status-reconciliation"
+        );
+        assert_eq!(
+            ltl_order_provider_document_ingest_route(":order_id"),
+            "/api/ltl/orders/:order_id/providers/documents/ingest"
+        );
+        assert_eq!(
+            ltl_order_provider_label_ingest_route(":order_id"),
+            "/api/ltl/orders/:order_id/providers/labels/ingest"
+        );
+        assert_eq!(
+            ltl_order_provider_pod_ingest_route(":order_id"),
+            "/api/ltl/orders/:order_id/providers/pod/ingest"
+        );
+        assert_eq!(
+            ltl_order_provider_webhook_route(":order_id", ":provider_key"),
+            "/api/ltl/orders/:order_id/providers/webhooks/:provider_key"
+        );
+
+        let routes = ltl_provider_operations_route_coverage();
+        assert_eq!(routes.len(), 31);
+        assert!(routes.contains(&"/api/ltl/orders/:order_id/providers/credentials"));
+        assert!(routes.contains(&"/api/ltl/orders/:order_id/providers/api/tender/retry"));
+        assert!(routes.contains(&"/api/ltl/orders/:order_id/providers/webhooks/:provider_key"));
+
+        let errors = ltl_provider_operations_stable_errors();
+        assert!(errors.contains(&"ltl_provider_secret_reference_required"));
+        assert!(errors.contains(&"ltl_provider_duplicate_event"));
+        assert!(errors.contains(&"ltl_provider_webhook_signature_invalid"));
+        assert!(errors.contains(&"ltl_provider_retry_parent_not_found"));
+
+        let redacted = ltl_provider_operations_redacted_fields();
+        assert!(redacted.contains(&"credential_secret_ref"));
+        assert!(redacted.contains(&"raw_provider_payload"));
+        assert!(redacted.contains(&"authorization"));
+        assert!(redacted.contains(&"document_contents"));
+    }
+
+    #[test]
+    fn ltl_batch15a_accessorial_and_customer_billing_routes_cover_lifecycle_validation_and_redaction(
+    ) {
+        assert_eq!(
+            ltl_order_accessorials_route(":order_id"),
+            "/api/ltl/orders/:order_id/accessorials"
+        );
+        assert_eq!(
+            ltl_order_accessorial_approval_route(":order_id", ":accessorial_id"),
+            "/api/ltl/orders/:order_id/accessorials/:accessorial_id/approve"
+        );
+        assert_eq!(
+            ltl_order_accessorial_rejection_route(":order_id", ":accessorial_id"),
+            "/api/ltl/orders/:order_id/accessorials/:accessorial_id/reject"
+        );
+        assert_eq!(
+            ltl_order_accessorial_dispute_route(":order_id", ":accessorial_id"),
+            "/api/ltl/orders/:order_id/accessorials/:accessorial_id/dispute"
+        );
+        assert_eq!(
+            ltl_order_accessorial_evidence_upload_route(":order_id", ":accessorial_id"),
+            "/api/ltl/orders/:order_id/accessorials/:accessorial_id/evidence"
+        );
+        assert_eq!(
+            ltl_order_accessorial_provider_evidence_route(":order_id", ":accessorial_id"),
+            "/api/ltl/orders/:order_id/accessorials/:accessorial_id/provider-evidence"
+        );
+        assert_eq!(
+            ltl_order_accessorial_customer_visible_route(":order_id", ":accessorial_id"),
+            "/api/ltl/orders/:order_id/accessorials/:accessorial_id/customer-visible"
+        );
+        assert_eq!(
+            ltl_order_accessorial_billing_handoff_route(":order_id", ":accessorial_id"),
+            "/api/ltl/orders/:order_id/accessorials/:accessorial_id/billing-handoff"
+        );
+        assert_eq!(
+            ltl_order_third_party_billing_route(":order_id"),
+            "/api/ltl/orders/:order_id/third-party-billing"
+        );
+        assert_eq!(
+            ltl_order_third_party_billing_validation_route(":order_id"),
+            "/api/ltl/orders/:order_id/third-party-billing/validate"
+        );
+        assert_eq!(
+            ltl_order_third_party_billing_account_approval_route(":order_id"),
+            "/api/ltl/orders/:order_id/third-party-billing/account-approval"
+        );
+        assert_eq!(
+            ltl_order_third_party_billing_terms_override_route(":order_id"),
+            "/api/ltl/orders/:order_id/third-party-billing/terms-override"
+        );
+        assert_eq!(
+            ltl_order_customer_billing_rules_route(":order_id"),
+            "/api/ltl/orders/:order_id/customer-billing-rules"
+        );
+        assert_eq!(
+            ltl_order_customer_billing_tax_surcharge_route(":order_id"),
+            "/api/ltl/orders/:order_id/customer-billing-rules/tax-surcharge"
+        );
+        assert_eq!(
+            ltl_order_customer_billing_currency_route(":order_id"),
+            "/api/ltl/orders/:order_id/customer-billing-rules/currency"
+        );
+        assert_eq!(
+            ltl_order_customer_billing_contact_route(":order_id"),
+            "/api/ltl/orders/:order_id/customer-billing-rules/contact"
+        );
+
+        let routes = ltl_batch15a_route_coverage();
+        assert_eq!(routes.len(), 18);
+        assert!(routes.contains(&"/api/ltl/orders/:order_id/accessorials/:accessorial_id/customer-visible"));
+        assert!(routes.contains(&"/api/ltl/orders/:order_id/third-party-billing/account-approval"));
+        assert!(routes.contains(&"/api/ltl/orders/:order_id/customer-billing-rules/contact"));
+
+        let errors = ltl_batch15a_stable_errors();
+        assert!(errors.contains(&"ltl_accessorial_evidence_required"));
+        assert!(errors.contains(&"ltl_accessorial_billing_handoff_blocked"));
+        assert!(errors.contains(&"ltl_billing_customer_authorization_required"));
+        assert!(errors.contains(&"ltl_customer_billing_duplicate"));
+
+        let redacted = ltl_batch15a_redacted_fields();
+        assert!(redacted.contains(&"provider_evidence"));
+        assert!(redacted.contains(&"billing_account"));
+        assert!(redacted.contains(&"restricted_billing_notes"));
+        assert!(redacted.contains(&"private_customer_contract"));
+    }
+
+    #[test]
+    fn ltl_batch16_enterprise_controls_cover_liability_notification_margin_quality_closeout_and_freeze_routes() {
+        assert_eq!(
+            ltl_order_declared_value_route(":order_id"),
+            "/api/ltl/orders/:order_id/insurance-liability/declared-value"
+        );
+        assert_eq!(
+            ltl_order_carrier_liability_route(":order_id"),
+            "/api/ltl/orders/:order_id/insurance-liability/carrier-liability"
+        );
+        assert_eq!(
+            ltl_order_claim_exposure_route(":order_id"),
+            "/api/ltl/orders/:order_id/insurance-liability/claim-exposure"
+        );
+        assert_eq!(
+            ltl_order_settlement_approval_route(":order_id"),
+            "/api/ltl/orders/:order_id/insurance-liability/settlement-approval"
+        );
+        assert_eq!(
+            ltl_order_restricted_commodities_route(":order_id"),
+            "/api/ltl/orders/:order_id/restricted-commodities"
+        );
+        assert_eq!(
+            ltl_order_provider_notifications_route(":order_id"),
+            "/api/ltl/orders/:order_id/provider-notifications"
+        );
+        assert_eq!(
+            ltl_order_notification_retry_route(":order_id"),
+            "/api/ltl/orders/:order_id/notifications/retry"
+        );
+        assert_eq!(
+            ltl_order_notification_audit_route(":order_id"),
+            "/api/ltl/orders/:order_id/notifications/audit"
+        );
+        assert_eq!(
+            ltl_order_margin_exception_route(":order_id"),
+            "/api/ltl/orders/:order_id/margin-controls/exception"
+        );
+        assert_eq!(
+            ltl_order_restricted_rates_route(":order_id"),
+            "/api/ltl/orders/:order_id/margin-controls/restricted-rates"
+        );
+        assert_eq!(
+            ltl_order_cost_visibility_route(":order_id"),
+            "/api/ltl/orders/:order_id/margin-controls/cost-visibility"
+        );
+        assert_eq!(
+            ltl_order_sell_visibility_route(":order_id"),
+            "/api/ltl/orders/:order_id/margin-controls/sell-visibility"
+        );
+        assert_eq!(
+            ltl_order_margin_export_redaction_route(":order_id"),
+            "/api/ltl/orders/:order_id/margin-controls/export-redaction"
+        );
+        assert_eq!(
+            ltl_order_data_quality_route(),
+            "/api/ltl/orders/data-quality"
+        );
+        assert_eq!(
+            ltl_order_data_quality_bulk_review_route(),
+            "/api/ltl/orders/data-quality/bulk-review"
+        );
+        assert_eq!(
+            ltl_order_data_quality_remediate_route(":order_id"),
+            "/api/ltl/orders/:order_id/data-quality/remediate"
+        );
+        assert_eq!(
+            ltl_order_provider_readiness_route(":order_id"),
+            "/api/ltl/orders/:order_id/provider-readiness"
+        );
+        assert_eq!(
+            ltl_order_accounting_readiness_route(":order_id"),
+            "/api/ltl/orders/:order_id/accounting-readiness"
+        );
+        assert_eq!(
+            ltl_order_route_mismatches_route(":order_id"),
+            "/api/ltl/orders/:order_id/route-mismatches"
+        );
+        assert_eq!(
+            ltl_order_stale_events_route(":order_id"),
+            "/api/ltl/orders/:order_id/stale-events"
+        );
+        assert_eq!(
+            ltl_order_missing_evidence_route(":order_id"),
+            "/api/ltl/orders/:order_id/missing-evidence"
+        );
+        assert_eq!(
+            ltl_order_release_blockers_route(":order_id"),
+            "/api/ltl/orders/:order_id/release-blockers"
+        );
+        assert_eq!(
+            ltl_order_closeout_checklist_route(":order_id"),
+            "/api/ltl/orders/:order_id/closeout-checklist"
+        );
+        assert_eq!(
+            ltl_order_closeout_route(":order_id"),
+            "/api/ltl/orders/:order_id/closeout"
+        );
+        assert_eq!(
+            ltl_order_closeout_override_route(":order_id"),
+            "/api/ltl/orders/:order_id/closeout/manager-override"
+        );
+        assert_eq!(
+            ltl_order_closeout_reopen_route(":order_id"),
+            "/api/ltl/orders/:order_id/closeout/reopen"
+        );
+        assert_eq!(
+            ltl_order_freeze_readiness_route(),
+            "/api/ltl/orders/freeze-readiness"
+        );
+        assert_eq!(
+            ltl_order_detail_freeze_readiness_route(":order_id"),
+            "/api/ltl/orders/:order_id/freeze-readiness"
+        );
+
+        let routes = ltl_batch16_enterprise_route_coverage();
+        assert_eq!(routes.len(), 38);
+        assert!(routes.contains(&"/api/ltl/orders/:order_id/closeout"));
+        assert!(routes.contains(&"/api/ltl/orders/data-quality/bulk-review"));
+        assert!(routes.contains(&"/api/ltl/orders/:order_id/freeze-readiness"));
+
+        let errors = ltl_batch16_enterprise_stable_errors();
+        assert!(errors.contains(&"ltl_notification_duplicate"));
+        assert!(errors.contains(&"ltl_margin_redaction_required"));
+        assert!(errors.contains(&"ltl_freeze_readiness_blocked"));
+
+        let redacted = ltl_batch16_enterprise_redacted_fields();
+        assert!(redacted.contains(&"restricted_liability"));
+        assert!(redacted.contains(&"carrier_cost"));
+        assert!(redacted.contains(&"raw_provider_payload"));
+    }
+
+    #[test]
     fn ltl_pickup_scheduling_validates_window_carrier_requirements_history_and_audit() {
         assert_eq!(
             ltl_order_pickup_schedule_route(":order_id"),
@@ -24890,6 +27005,37 @@ mod tests {
             ltl_order_carrier_invoice_audit_route(":order_id"),
             "/api/ltl/orders/:order_id/carrier-invoice-audit"
         );
+        assert_eq!(
+            ltl_order_carrier_invoice_audit_match_route(":order_id", ":invoice_audit_id"),
+            "/api/ltl/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/match"
+        );
+        assert_eq!(
+            ltl_order_carrier_invoice_audit_variance_review_route(
+                ":order_id",
+                ":invoice_audit_id"
+            ),
+            "/api/ltl/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/variance-review"
+        );
+        assert_eq!(
+            ltl_order_carrier_invoice_audit_approve_route(":order_id", ":invoice_audit_id"),
+            "/api/ltl/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/approve"
+        );
+        assert_eq!(
+            ltl_order_carrier_invoice_audit_reject_route(":order_id", ":invoice_audit_id"),
+            "/api/ltl/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/reject"
+        );
+        assert_eq!(
+            ltl_order_carrier_invoice_audit_dispute_route(":order_id", ":invoice_audit_id"),
+            "/api/ltl/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/dispute"
+        );
+        assert_eq!(
+            ltl_order_carrier_invoice_audit_documents_route(":order_id", ":invoice_audit_id"),
+            "/api/ltl/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/documents"
+        );
+        assert_eq!(
+            ltl_order_carrier_invoice_audit_export_route(":order_id", ":invoice_audit_id"),
+            "/api/ltl/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/export"
+        );
 
         let clean = LtlCarrierInvoiceAuditInput {
             order_id: "ltl-101".to_string(),
@@ -24972,6 +27118,34 @@ mod tests {
         assert_eq!(
             ltl_order_overcharge_dispute_route(":order_id", ":dispute_id"),
             "/api/ltl/orders/:order_id/overcharge-disputes/:dispute_id"
+        );
+        assert_eq!(
+            ltl_order_overcharge_dispute_submit_route(":order_id", ":dispute_id"),
+            "/api/ltl/orders/:order_id/overcharge-disputes/:dispute_id/submit"
+        );
+        assert_eq!(
+            ltl_order_overcharge_dispute_carrier_response_route(":order_id", ":dispute_id"),
+            "/api/ltl/orders/:order_id/overcharge-disputes/:dispute_id/carrier-response"
+        );
+        assert_eq!(
+            ltl_order_overcharge_dispute_accept_route(":order_id", ":dispute_id"),
+            "/api/ltl/orders/:order_id/overcharge-disputes/:dispute_id/accept"
+        );
+        assert_eq!(
+            ltl_order_overcharge_dispute_deny_route(":order_id", ":dispute_id"),
+            "/api/ltl/orders/:order_id/overcharge-disputes/:dispute_id/deny"
+        );
+        assert_eq!(
+            ltl_order_overcharge_dispute_escalate_route(":order_id", ":dispute_id"),
+            "/api/ltl/orders/:order_id/overcharge-disputes/:dispute_id/escalate"
+        );
+        assert_eq!(
+            ltl_order_overcharge_dispute_close_route(":order_id", ":dispute_id"),
+            "/api/ltl/orders/:order_id/overcharge-disputes/:dispute_id/close"
+        );
+        assert_eq!(
+            ltl_order_overcharge_dispute_documents_route(":order_id", ":dispute_id"),
+            "/api/ltl/orders/:order_id/overcharge-disputes/:dispute_id/documents"
         );
 
         let request = LtlOverchargeDisputeInput {
@@ -25065,6 +27239,30 @@ mod tests {
         assert_eq!(
             ltl_order_customer_rebill_approval_route(":order_id", ":rebill_id"),
             "/api/ltl/orders/:order_id/customer-rebills/:rebill_id/approval"
+        );
+        assert_eq!(
+            ltl_order_customer_rebill_approve_route(":order_id", ":rebill_id"),
+            "/api/ltl/orders/:order_id/customer-rebills/:rebill_id/approve"
+        );
+        assert_eq!(
+            ltl_order_customer_rebill_reject_route(":order_id", ":rebill_id"),
+            "/api/ltl/orders/:order_id/customer-rebills/:rebill_id/reject"
+        );
+        assert_eq!(
+            ltl_order_customer_rebill_credit_route(":order_id", ":rebill_id"),
+            "/api/ltl/orders/:order_id/customer-rebills/:rebill_id/credit"
+        );
+        assert_eq!(
+            ltl_order_customer_rebill_customer_dispute_route(":order_id", ":rebill_id"),
+            "/api/ltl/orders/:order_id/customer-rebills/:rebill_id/customer-dispute"
+        );
+        assert_eq!(
+            ltl_order_customer_rebill_invoice_adjustment_route(":order_id", ":rebill_id"),
+            "/api/ltl/orders/:order_id/customer-rebills/:rebill_id/invoice-adjustment"
+        );
+        assert_eq!(
+            ltl_order_customer_rebill_export_route(":order_id", ":rebill_id"),
+            "/api/ltl/orders/:order_id/customer-rebills/:rebill_id/export"
         );
 
         let request = LtlCustomerRebillInput {
@@ -25180,6 +27378,26 @@ mod tests {
             "/api/ltl/orders/:order_id/osd-details/:osd_id/claim-link"
         );
         assert_eq!(
+            ltl_order_osd_shortage_route(":order_id", ":osd_id"),
+            "/api/ltl/orders/:order_id/osd-details/:osd_id/shortage"
+        );
+        assert_eq!(
+            ltl_order_osd_overage_route(":order_id", ":osd_id"),
+            "/api/ltl/orders/:order_id/osd-details/:osd_id/overage"
+        );
+        assert_eq!(
+            ltl_order_osd_damage_route(":order_id", ":osd_id"),
+            "/api/ltl/orders/:order_id/osd-details/:osd_id/damage"
+        );
+        assert_eq!(
+            ltl_order_osd_refusal_route(":order_id", ":osd_id"),
+            "/api/ltl/orders/:order_id/osd-details/:osd_id/refusal"
+        );
+        assert_eq!(
+            ltl_order_osd_concealed_damage_route(":order_id", ":osd_id"),
+            "/api/ltl/orders/:order_id/osd-details/:osd_id/concealed-damage"
+        );
+        assert_eq!(
             ltl_valid_osd_types(),
             vec![
                 "overage",
@@ -25287,6 +27505,14 @@ mod tests {
         assert_eq!(
             ltl_order_delivery_receipt_review_route(":order_id", ":receipt_id"),
             "/api/ltl/orders/:order_id/delivery-receipts/:receipt_id/review"
+        );
+        assert_eq!(
+            ltl_order_pod_upload_route(":order_id"),
+            "/api/ltl/orders/:order_id/pod/upload"
+        );
+        assert_eq!(
+            ltl_order_pod_provider_ingestion_route(":order_id"),
+            "/api/ltl/orders/:order_id/pod/provider-ingestion"
         );
         assert_eq!(
             ltl_valid_delivery_receipt_states(),
@@ -25402,6 +27628,38 @@ mod tests {
         assert_eq!(
             ltl_order_reweigh_reclass_decision_route(":order_id", ":change_id"),
             "/api/ltl/orders/:order_id/reweigh-reclass/:change_id/decision"
+        );
+        assert_eq!(
+            ltl_order_reweigh_reclass_packet_route(":order_id"),
+            "/api/ltl/orders/:order_id/reweigh-reclass/packets"
+        );
+        assert_eq!(
+            ltl_order_reweigh_reclass_packet_export_route(":order_id", ":packet_id"),
+            "/api/ltl/orders/:order_id/reweigh-reclass/packets/:packet_id/export"
+        );
+        assert_eq!(
+            ltl_order_reweigh_reclass_dispute_route(":order_id", ":change_id"),
+            "/api/ltl/orders/:order_id/reweigh-reclass/:change_id/dispute"
+        );
+        assert_eq!(
+            ltl_order_reweigh_reclass_carrier_evidence_route(":order_id", ":change_id"),
+            "/api/ltl/orders/:order_id/reweigh-reclass/:change_id/carrier-evidence"
+        );
+        assert_eq!(
+            ltl_order_reweigh_reclass_customer_approval_route(":order_id", ":change_id"),
+            "/api/ltl/orders/:order_id/reweigh-reclass/:change_id/customer-approval"
+        );
+        assert_eq!(
+            ltl_order_reweigh_reclass_billing_impact_route(":order_id", ":change_id"),
+            "/api/ltl/orders/:order_id/reweigh-reclass/:change_id/billing-impact"
+        );
+        assert_eq!(
+            ltl_order_reweigh_reclass_document_packet_route(":order_id", ":change_id"),
+            "/api/ltl/orders/:order_id/reweigh-reclass/:change_id/document-packet"
+        );
+        assert_eq!(
+            ltl_order_reweigh_reclass_export_route(":order_id", ":change_id"),
+            "/api/ltl/orders/:order_id/reweigh-reclass/:change_id/export"
         );
 
         let request = LtlReweighReclassInput {
@@ -25992,13 +28250,28 @@ mod tests {
         assert_eq!(
             action_names,
             vec![
+                "rate_order",
                 "manual_quote",
+                "request_quote",
+                "compare_quotes",
                 "select_carrier",
+                "cancel_order",
                 "create_tender",
                 "schedule_appointment",
+                "request_pickup",
+                "confirm_pickup",
+                "pickup_manifest",
+                "pickup_signoff",
+                "pickup_dock_event",
+                "pickup_exception",
                 "add_tracking_event",
                 "generate_document",
                 "generate_label",
+                "billing_handoff",
+                "create_claim",
+                "create_exception",
+                "bulk_export",
+                "bulk_print",
                 "review_billing_readiness",
                 "review_audit"
             ]
@@ -26008,8 +28281,8 @@ mod tests {
             assert!(
                 action
                     .route
-                    .starts_with("/api/ltl/orders/00000000-0000-0000-0000-000000000101"),
-                "operator action must target the selected order route: {}",
+                    .starts_with("/api/ltl/orders"),
+                "operator action must target a mounted LTL orders route: {}",
                 action.route
             );
             assert_ne!(
@@ -26037,16 +28310,46 @@ mod tests {
 
         assert!(actions
             .iter()
+            .any(|action| action.route == "/api/ltl/orders/rates"));
+        assert!(actions
+            .iter()
             .any(|action| action.route.ends_with("/manual-quotes")));
         assert!(actions
             .iter()
+            .any(|action| action.route.ends_with("/quotes/request")));
+        assert!(actions
+            .iter()
+            .any(|action| action.route.ends_with("/quotes/compare")));
+        assert!(actions
+            .iter()
             .any(|action| action.route.ends_with("/carrier-selection")));
+        assert!(actions
+            .iter()
+            .any(|action| action.route.ends_with("/cancel")));
         assert!(actions
             .iter()
             .any(|action| action.route.ends_with("/tenders")));
         assert!(actions
             .iter()
             .any(|action| action.route.ends_with("/appointments")));
+        assert!(actions
+            .iter()
+            .any(|action| action.route.ends_with("/pickup/request")));
+        assert!(actions
+            .iter()
+            .any(|action| action.route.ends_with("/pickup/confirm")));
+        assert!(actions
+            .iter()
+            .any(|action| action.route.ends_with("/pickup/manifests")));
+        assert!(actions
+            .iter()
+            .any(|action| action.route.ends_with("/pickup/signoffs")));
+        assert!(actions
+            .iter()
+            .any(|action| action.route.ends_with("/pickup/dock-events")));
+        assert!(actions
+            .iter()
+            .any(|action| action.route.ends_with("/pickup/exceptions")));
         assert!(actions
             .iter()
             .any(|action| action.route.ends_with("/tracking-events")));
@@ -26056,6 +28359,21 @@ mod tests {
         assert!(actions
             .iter()
             .any(|action| action.route.ends_with("/labels")));
+        assert!(actions
+            .iter()
+            .any(|action| action.route.ends_with("/billing-handoff")));
+        assert!(actions
+            .iter()
+            .any(|action| action.route.ends_with("/claims")));
+        assert!(actions
+            .iter()
+            .any(|action| action.route.ends_with("/exceptions")));
+        assert!(actions
+            .iter()
+            .any(|action| action.route == "/api/ltl/orders/bulk/export"));
+        assert!(actions
+            .iter()
+            .any(|action| action.route == "/api/ltl/orders/bulk/print"));
         assert!(actions
             .iter()
             .any(|action| action.route.ends_with("/billing-readiness")));
@@ -26070,8 +28388,24 @@ mod tests {
             &["ltl.orders.rate"]
         ));
         assert!(ltl_operator_action_allowed(
+            "rate_order",
+            &["ltl.orders.rate"]
+        ));
+        assert!(ltl_operator_action_allowed(
+            "request_quote",
+            &["ltl.orders.rate"]
+        ));
+        assert!(ltl_operator_action_allowed(
+            "compare_quotes",
+            &["ltl.orders.rate"]
+        ));
+        assert!(ltl_operator_action_allowed(
             "select_carrier",
             &["ltl.orders.select_carrier"]
+        ));
+        assert!(ltl_operator_action_allowed(
+            "cancel_order",
+            &["ltl.orders.cancel"]
         ));
         assert!(ltl_operator_action_allowed(
             "create_tender",
@@ -26082,6 +28416,30 @@ mod tests {
             &["ltl.orders.appointments"]
         ));
         assert!(ltl_operator_action_allowed(
+            "request_pickup",
+            &["ltl.orders.appointments"]
+        ));
+        assert!(ltl_operator_action_allowed(
+            "confirm_pickup",
+            &["ltl.orders.appointments"]
+        ));
+        assert!(ltl_operator_action_allowed(
+            "pickup_manifest",
+            &["ltl.orders.appointments"]
+        ));
+        assert!(ltl_operator_action_allowed(
+            "pickup_signoff",
+            &["ltl.orders.appointments"]
+        ));
+        assert!(ltl_operator_action_allowed(
+            "pickup_dock_event",
+            &["ltl.orders.tracking"]
+        ));
+        assert!(ltl_operator_action_allowed(
+            "pickup_exception",
+            &["ltl.orders.tracking"]
+        ));
+        assert!(ltl_operator_action_allowed(
             "add_tracking_event",
             &["ltl.orders.tracking"]
         ));
@@ -26090,9 +28448,141 @@ mod tests {
             &["ltl.orders.documents"]
         ));
         assert!(ltl_operator_action_allowed(
+            "billing_handoff",
+            &["ltl.orders.billing"]
+        ));
+        assert!(ltl_operator_action_allowed(
+            "create_claim",
+            &["ltl.orders.claims"]
+        ));
+        assert!(ltl_operator_action_allowed(
+            "create_exception",
+            &["ltl.orders.exceptions"]
+        ));
+        assert!(ltl_operator_action_allowed(
+            "bulk_export",
+            &["ltl.orders.export"]
+        ));
+        assert!(ltl_operator_action_allowed(
+            "bulk_print",
+            &["ltl.orders.documents"]
+        ));
+        assert!(ltl_operator_action_allowed(
             "review_billing_readiness",
             &["ltl.orders.billing"]
         ));
+    }
+
+    #[test]
+    fn ltl_role_permission_profiles_hide_unsafe_actions_and_cover_batch13_routes() {
+        let migration = include_str!("../../../backend/migrations/0393_ltl_role_permission_provisioning.sql");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let profiles = ltl_role_permission_profiles();
+        let roles = profiles
+            .iter()
+            .map(|profile| profile.role)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            roles,
+            vec![
+                "ltl_readonly",
+                "ltl_operator",
+                "ltl_dispatcher",
+                "ltl_accounting",
+                "ltl_claims",
+                "ltl_integration",
+                "ltl_admin"
+            ]
+        );
+
+        for permission in [
+            "ltl.orders.view",
+            "ltl.orders.create",
+            "ltl.orders.edit",
+            "ltl.orders.replay",
+            "ltl.orders.rate",
+            "ltl.orders.select_carrier",
+            "ltl.orders.tender",
+            "ltl.orders.appointments",
+            "ltl.orders.documents",
+            "ltl.orders.tracking",
+            "ltl.orders.billing",
+            "ltl.orders.claims",
+            "ltl.orders.exceptions",
+            "ltl.orders.customer_visibility",
+            "ltl.orders.notifications",
+            "ltl.orders.import",
+            "ltl.orders.export",
+            "ltl.orders.audit",
+            "ltl.orders.cancel",
+            "ltl.orders.provider_operations",
+            "ltl.orders.accounting_audit",
+            "ltl.orders.dispute_management",
+            "ltl.orders.closeout",
+            "ltl.orders.admin",
+        ] {
+            assert!(
+                migration.contains(permission),
+                "migration must seed permission {permission}"
+            );
+            assert!(
+                route_docs.contains(permission),
+                "apiroutes must document permission {permission}"
+            );
+            assert!(
+                ltl_role_has_permission("ltl_admin", permission),
+                "admin role must include permission {permission}"
+            );
+        }
+
+        assert!(ltl_role_has_permission("ltl_readonly", "ltl.orders.view"));
+        assert!(!ltl_role_has_permission("ltl_readonly", "ltl.orders.create"));
+        assert!(!ltl_role_has_permission("ltl_readonly", "ltl.orders.edit"));
+        assert!(!ltl_role_has_permission("ltl_readonly", "ltl.orders.tender"));
+        assert!(ltl_role_hides_action("ltl_readonly", "create"));
+        assert!(ltl_role_hides_action("ltl_readonly", "tender"));
+        assert!(!ltl_action_allowed("rate", &["search.loads"]));
+        assert!(ltl_action_allowed("admin", &["search.admin"]));
+        assert!(ltl_role_has_permission(
+            "ltl_dispatcher",
+            "ltl.orders.provider_operations"
+        ));
+        assert!(ltl_role_has_permission(
+            "ltl_accounting",
+            "ltl.orders.accounting_audit"
+        ));
+        assert!(ltl_role_has_permission(
+            "ltl_accounting",
+            "ltl.orders.dispute_management"
+        ));
+        assert!(ltl_role_has_permission("ltl_accounting", "ltl.orders.closeout"));
+
+        for route in [
+            ltl_order_quote_request_route(":order_id"),
+            ltl_order_quote_compare_route(":order_id"),
+            ltl_order_quote_audit_route(":order_id"),
+            ltl_order_quote_state_route(":order_id", ":quote_id", "select"),
+            ltl_order_quote_state_route(":order_id", ":quote_id", "expire"),
+            ltl_order_quote_state_route(":order_id", ":quote_id", "reject"),
+            ltl_order_quote_state_route(":order_id", ":quote_id", "requote"),
+            ltl_order_quote_conversion_route(":quote_id"),
+            ltl_order_pickup_request_route(":order_id"),
+            ltl_order_pickup_confirm_route(":order_id"),
+            ltl_order_pickup_dock_ready_route(":order_id"),
+            ltl_order_pickup_missed_route(":order_id"),
+            ltl_order_pickup_reschedule_route(":order_id"),
+            ltl_order_pickup_documents_route(":order_id"),
+            ltl_order_pickup_exceptions_route(":order_id"),
+            ltl_order_mounted_pickup_manifests_route(":order_id"),
+            ltl_order_mounted_pickup_signoffs_route(":order_id"),
+            ltl_order_mounted_dock_events_route(":order_id"),
+            ltl_order_pickup_appointment_link_route(":order_id", ":appointment_id"),
+        ] {
+            assert!(
+                route_docs.contains(route.as_str()),
+                "apiroutes must document mounted Batch 13 route {route}"
+            );
+        }
     }
 
     #[test]
@@ -26275,8 +28765,25 @@ mod tests {
             "/api/ltl/orders/:order_id/high-value-controls/approval",
             "/api/ltl/orders/:order_id/delivery-receipts",
             "/api/ltl/orders/:order_id/delivery-receipts/:receipt_id/review",
+            "/api/ltl/orders/:order_id/pod/upload",
+            "/api/ltl/orders/:order_id/pod/provider-ingestion",
             "/api/ltl/orders/:order_id/osd-details",
             "/api/ltl/orders/:order_id/osd-details/:osd_id/claim-link",
+            "/api/ltl/orders/:order_id/osd-details/:osd_id/shortage",
+            "/api/ltl/orders/:order_id/osd-details/:osd_id/overage",
+            "/api/ltl/orders/:order_id/osd-details/:osd_id/damage",
+            "/api/ltl/orders/:order_id/osd-details/:osd_id/refusal",
+            "/api/ltl/orders/:order_id/osd-details/:osd_id/concealed-damage",
+            "/api/ltl/orders/:order_id/reweigh-reclass",
+            "/api/ltl/orders/:order_id/reweigh-reclass/packets",
+            "/api/ltl/orders/:order_id/reweigh-reclass/packets/:packet_id/export",
+            "/api/ltl/orders/:order_id/reweigh-reclass/:change_id/decision",
+            "/api/ltl/orders/:order_id/reweigh-reclass/:change_id/dispute",
+            "/api/ltl/orders/:order_id/reweigh-reclass/:change_id/carrier-evidence",
+            "/api/ltl/orders/:order_id/reweigh-reclass/:change_id/customer-approval",
+            "/api/ltl/orders/:order_id/reweigh-reclass/:change_id/billing-impact",
+            "/api/ltl/orders/:order_id/reweigh-reclass/:change_id/document-packet",
+            "/api/ltl/orders/:order_id/reweigh-reclass/:change_id/export",
             "/api/ltl/orders/:order_id/accessorial-evidence",
             "/api/ltl/orders/:order_id/exceptions",
             "/api/ltl/orders/:order_id/billing-readiness",
@@ -26417,23 +28924,44 @@ mod tests {
         assert!(route_docs.contains("POST /api/ltl/orders"));
         assert!(route_docs.contains("PATCH /api/ltl/orders/:order_id"));
         assert!(route_docs.contains("POST /api/ltl/orders/:order_id/lifecycle-transitions"));
-        assert!(route_docs.contains("planned POST /api/ltl/orders/rates"));
+        assert!(route_docs.contains("LTL mounted core Batch 12 APIs"));
+        assert!(route_docs.contains("POST /api/ltl/orders/rates"));
+        assert!(route_docs.contains("POST /api/ltl/orders/:order_id/cancel"));
+        assert!(route_docs.contains("POST /api/ltl/orders/:order_id/billing-handoff"));
         assert!(route_docs.contains("POST /api/ltl/orders/:order_id/carrier-selection"));
         assert!(route_docs.contains("GET/POST /api/ltl/orders/:order_id/appointments"));
         assert!(route_docs.contains("POST /api/ltl/orders/:order_id/tenders"));
         assert!(route_docs.contains("GET /api/ltl/orders/:order_id/documents"));
         assert!(route_docs.contains("GET /api/ltl/orders/:order_id/tracking-events"));
         assert!(route_docs.contains("GET /api/ltl/orders/:order_id/billing-readiness"));
-        assert!(
-            route_docs.contains("planned GET/POST /api/ltl/orders/:order_id/carrier-invoice-audit")
-        );
-        assert!(route_docs.contains("planned POST /api/ltl/orders/:order_id/reweigh-reclass"));
-        assert!(route_docs.contains("planned GET/POST /api/ltl/orders/:order_id/osd-details"));
-        assert!(route_docs.contains("planned GET/POST /api/ltl/orders/:order_id/claims"));
-        assert!(route_docs.contains("planned GET /api/ltl/orders/export"));
+        assert!(route_docs.contains("GET /api/ltl/orders/:order_id/claims"));
+        assert!(route_docs.contains("POST /api/ltl/orders/:order_id/claims"));
+        assert!(route_docs.contains("PATCH /api/ltl/orders/:order_id/claims/:claim_id"));
+        assert!(route_docs.contains("GET /api/ltl/orders/:order_id/exceptions"));
+        assert!(route_docs.contains("POST /api/ltl/orders/:order_id/exceptions"));
+        assert!(route_docs.contains("GET/POST /api/ltl/orders/:order_id/carrier-invoice-audit"));
+        assert!(route_docs.contains(
+            "POST /api/ltl/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/variance-review"
+        ));
+        assert!(route_docs.contains(
+            "POST /api/ltl/orders/:order_id/overcharge-disputes/:dispute_id/carrier-response"
+        ));
+        assert!(route_docs.contains(
+            "POST /api/ltl/orders/:order_id/customer-rebills/:rebill_id/invoice-adjustment"
+        ));
+        assert!(route_docs.contains("GET/POST /api/ltl/orders/:order_id/reweigh-reclass"));
+        assert!(route_docs.contains("GET/POST /api/ltl/orders/:order_id/osd-details"));
+        assert!(route_docs.contains("POST /api/ltl/orders/:order_id/pod/upload"));
+        assert!(route_docs.contains(
+            "POST /api/ltl/orders/:order_id/reweigh-reclass/:change_id/billing-impact"
+        ));
+        assert!(route_docs.contains("GET /api/ltl/orders/export"));
         assert!(route_docs.contains("GET /api/ltl/orders/:order_id/audit"));
-        assert!(route_docs.contains("planned GET/PUT /api/ltl/orders/saved-views"));
-        assert!(route_docs.contains("planned POST /api/ltl/orders/bulk"));
+        assert!(route_docs.contains("GET /api/ltl/orders/saved-views"));
+        assert!(route_docs.contains("PUT /api/ltl/orders/saved-views"));
+        assert!(route_docs.contains("POST /api/ltl/orders/bulk"));
+        assert!(route_docs.contains("POST /api/ltl/orders/bulk/export"));
+        assert!(route_docs.contains("POST /api/ltl/orders/bulk/print"));
 
         for milestone in [
             "draft to rated to carrier selected to tendered to pickup scheduled to in transit to delivered to billing-ready",

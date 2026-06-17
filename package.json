@@ -31,7 +31,14 @@
     "test:document-templates:batch08": "powershell -ExecutionPolicy Bypass -File scripts/document-templates-batch08-check.ps1",
     "test:document-templates:batch09": "powershell -ExecutionPolicy Bypass -File scripts/document-templates-batch09-check.ps1",
     "test:document-templates:batch10": "powershell -ExecutionPolicy Bypass -File scripts/document-templates-batch10-check.ps1",
-    "test:document-templates:batch11": "powershell -ExecutionPolicy Bypass -File scripts/document-templates-batch11-check.ps1"
+    "test:document-templates:batch11": "powershell -ExecutionPolicy Bypass -File scripts/document-templates-batch11-check.ps1",
+    "test:ltl:batch12": "powershell -ExecutionPolicy Bypass -File scripts/ltl-batch12-mounted-core-check.ps1",
+    "test:ltl:batch13": "powershell -ExecutionPolicy Bypass -File scripts/ltl-batch13-permissions-smoke-quotes-pickup-check.ps1",
+    "test:ltl:batch14": "powershell -ExecutionPolicy Bypass -File scripts/ltl-batch14-provider-operations-check.ps1",
+    "test:ltl:batch15a": "powershell -ExecutionPolicy Bypass -File scripts/ltl-batch15a-billing-controls-check.ps1",
+    "test:ltl:batch15b": "powershell -ExecutionPolicy Bypass -File scripts/ltl-batch15b-invoice-dispute-rebill-check.ps1",
+    "test:ltl:batch15c": "powershell -ExecutionPolicy Bypass -File scripts/ltl-batch15c-pod-osd-reweigh-check.ps1",
+    "test:ltl:batch16": "powershell -ExecutionPolicy Bypass -File scripts/ltl-batch16-enterprise-controls-check.ps1"
   },
   "devDependencies": {
     "@playwright/test": "^1.56.1"

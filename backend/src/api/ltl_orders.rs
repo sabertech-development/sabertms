@@ -1,15 +1,15 @@
 use axum::{
     extract::{Path, Query, State},
-    http::{HeaderMap, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, patch, post},
+    routing::{get, patch, post, put},
     Json, Router,
 };
-use chrono::{DateTime, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, Postgres, Transaction};
+use sqlx::{FromRow, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
@@ -39,6 +39,11 @@ const LTL_ORDERS_IMPORT: &str = "ltl.orders.import";
 const LTL_ORDERS_EXPORT: &str = "ltl.orders.export";
 const LTL_ORDERS_AUDIT: &str = "ltl.orders.audit";
 const LTL_ORDERS_ADMIN: &str = "ltl.orders.admin";
+const LTL_ORDERS_CANCEL: &str = "ltl.orders.cancel";
+const LTL_ORDERS_PROVIDER_OPERATIONS: &str = "ltl.orders.provider_operations";
+const LTL_ORDERS_ACCOUNTING_AUDIT: &str = "ltl.orders.accounting_audit";
+const LTL_ORDERS_DISPUTE_MANAGEMENT: &str = "ltl.orders.dispute_management";
+const LTL_ORDERS_CLOSEOUT: &str = "ltl.orders.closeout";
 const SEARCH_ADMIN: &str = "search.admin";
 const LTL_CSRF_HEADER: &str = "x-sabertms-csrf";
 const LTL_CSRF_TOKEN: &str = "ltl-orders.v1";
@@ -49,10 +54,42 @@ const LTL_IDEMPOTENCY_TTL_HOURS: i32 = 24;
 pub fn ltl_order_routes() -> Router<AppState> {
     Router::new()
         .route("/orders", get(list_ltl_orders).post(create_ltl_order))
+        .route("/orders/rates", post(rate_ltl_orders))
+        .route("/orders/export", get(export_ltl_orders))
+        .route(
+            "/orders/saved-views",
+            get(list_ltl_saved_views).put(upsert_ltl_saved_view),
+        )
+        .route(
+            "/orders/saved-views/:view_id",
+            get(get_ltl_saved_view).delete(delete_ltl_saved_view),
+        )
+        .route("/orders/bulk", post(apply_ltl_bulk_action))
+        .route("/orders/bulk/export", post(export_ltl_bulk_orders))
+        .route("/orders/bulk/print", post(print_ltl_bulk_orders))
+        .route(
+            "/orders/production-acceptance",
+            get(get_ltl_production_acceptance),
+        )
+        .route(
+            "/orders/production-acceptance/signoff",
+            post(signoff_ltl_production_acceptance),
+        )
+        .route("/orders/data-quality", get(get_ltl_data_quality_dashboard))
+        .route(
+            "/orders/data-quality/bulk-review",
+            post(review_ltl_data_quality_bulk),
+        )
+        .route(
+            "/orders/freeze-readiness",
+            get(get_ltl_global_freeze_readiness),
+        )
+        .route("/orders/quotes/:quote_id/convert", post(convert_ltl_quote))
         .route(
             "/orders/:order_id",
             get(get_ltl_order_detail).patch(update_ltl_order),
         )
+        .route("/orders/:order_id/cancel", post(cancel_ltl_order))
         .route("/orders/:order_id/replay-runs", post(create_ltl_replay_run))
         .route(
             "/orders/:order_id/lifecycle-transitions",
@@ -65,6 +102,34 @@ pub fn ltl_order_routes() -> Router<AppState> {
         .route(
             "/orders/:order_id/manual-quotes/:manual_quote_id/select",
             post(select_ltl_manual_quote),
+        )
+        .route(
+            "/orders/:order_id/quotes/request",
+            post(request_ltl_quote),
+        )
+        .route(
+            "/orders/:order_id/quotes/compare",
+            get(compare_ltl_quotes),
+        )
+        .route(
+            "/orders/:order_id/quotes/audit",
+            get(list_ltl_quote_audit),
+        )
+        .route(
+            "/orders/:order_id/quotes/:quote_id/select",
+            post(select_ltl_quote),
+        )
+        .route(
+            "/orders/:order_id/quotes/:quote_id/expire",
+            post(expire_ltl_quote),
+        )
+        .route(
+            "/orders/:order_id/quotes/:quote_id/reject",
+            post(reject_ltl_quote),
+        )
+        .route(
+            "/orders/:order_id/quotes/:quote_id/requote",
+            post(requote_ltl_quote),
         )
         .route(
             "/orders/:order_id/carrier-selection",
@@ -110,6 +175,587 @@ pub fn ltl_order_routes() -> Router<AppState> {
         .route(
             "/orders/:order_id/billing-readiness",
             get(get_ltl_billing_readiness),
+        )
+        .route(
+            "/orders/:order_id/billing-handoff",
+            post(create_ltl_billing_handoff),
+        )
+        .route(
+            "/orders/:order_id/accessorials",
+            get(list_ltl_accessorial_controls).post(create_ltl_accessorial_control),
+        )
+        .route(
+            "/orders/:order_id/accessorials/:accessorial_id/approve",
+            post(approve_ltl_accessorial_control),
+        )
+        .route(
+            "/orders/:order_id/accessorials/:accessorial_id/reject",
+            post(reject_ltl_accessorial_control),
+        )
+        .route(
+            "/orders/:order_id/accessorials/:accessorial_id/dispute",
+            post(dispute_ltl_accessorial_control),
+        )
+        .route(
+            "/orders/:order_id/accessorials/:accessorial_id/evidence",
+            post(upload_ltl_accessorial_evidence),
+        )
+        .route(
+            "/orders/:order_id/accessorials/:accessorial_id/provider-evidence",
+            post(record_ltl_accessorial_provider_evidence),
+        )
+        .route(
+            "/orders/:order_id/accessorials/:accessorial_id/customer-visible",
+            get(get_ltl_accessorial_customer_visible),
+        )
+        .route(
+            "/orders/:order_id/accessorials/:accessorial_id/billing-handoff",
+            post(handoff_ltl_accessorial_billing),
+        )
+        .route(
+            "/orders/:order_id/third-party-billing",
+            get(get_ltl_third_party_billing).put(upsert_ltl_third_party_billing),
+        )
+        .route(
+            "/orders/:order_id/third-party-billing/validate",
+            post(validate_ltl_third_party_billing),
+        )
+        .route(
+            "/orders/:order_id/third-party-billing/account-approval",
+            post(approve_ltl_billing_account),
+        )
+        .route(
+            "/orders/:order_id/third-party-billing/terms-override",
+            post(override_ltl_billing_terms),
+        )
+        .route(
+            "/orders/:order_id/customer-billing-rules",
+            put(upsert_ltl_customer_billing_rule),
+        )
+        .route(
+            "/orders/:order_id/customer-billing-rules/tax-surcharge",
+            put(upsert_ltl_tax_surcharge_rule),
+        )
+        .route(
+            "/orders/:order_id/customer-billing-rules/currency",
+            put(upsert_ltl_currency_rule),
+        )
+        .route(
+            "/orders/:order_id/customer-billing-rules/contact",
+            put(upsert_ltl_billing_contact),
+        )
+        .route(
+            "/orders/:order_id/carrier-invoice-audit",
+            get(list_ltl_carrier_invoice_audits).post(create_ltl_carrier_invoice_audit),
+        )
+        .route(
+            "/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/match",
+            post(match_ltl_carrier_invoice_audit),
+        )
+        .route(
+            "/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/variance-review",
+            post(review_ltl_carrier_invoice_variance),
+        )
+        .route(
+            "/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/approve",
+            post(approve_ltl_carrier_invoice_audit),
+        )
+        .route(
+            "/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/reject",
+            post(reject_ltl_carrier_invoice_audit),
+        )
+        .route(
+            "/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/dispute",
+            post(dispute_ltl_carrier_invoice_audit),
+        )
+        .route(
+            "/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/documents",
+            post(link_ltl_carrier_invoice_document),
+        )
+        .route(
+            "/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/export",
+            get(export_ltl_carrier_invoice_audit),
+        )
+        .route(
+            "/orders/:order_id/overcharge-disputes",
+            get(list_ltl_overcharge_disputes).post(create_ltl_overcharge_dispute),
+        )
+        .route(
+            "/orders/:order_id/overcharge-disputes/:dispute_id",
+            patch(update_ltl_overcharge_dispute),
+        )
+        .route(
+            "/orders/:order_id/overcharge-disputes/:dispute_id/submit",
+            post(submit_ltl_overcharge_dispute),
+        )
+        .route(
+            "/orders/:order_id/overcharge-disputes/:dispute_id/carrier-response",
+            post(record_ltl_overcharge_carrier_response),
+        )
+        .route(
+            "/orders/:order_id/overcharge-disputes/:dispute_id/accept",
+            post(accept_ltl_overcharge_dispute),
+        )
+        .route(
+            "/orders/:order_id/overcharge-disputes/:dispute_id/deny",
+            post(deny_ltl_overcharge_dispute),
+        )
+        .route(
+            "/orders/:order_id/overcharge-disputes/:dispute_id/escalate",
+            post(escalate_ltl_overcharge_dispute),
+        )
+        .route(
+            "/orders/:order_id/overcharge-disputes/:dispute_id/close",
+            post(close_ltl_overcharge_dispute),
+        )
+        .route(
+            "/orders/:order_id/overcharge-disputes/:dispute_id/documents",
+            post(link_ltl_overcharge_dispute_document),
+        )
+        .route(
+            "/orders/:order_id/customer-rebills",
+            get(list_ltl_customer_rebills).post(create_ltl_customer_rebill),
+        )
+        .route(
+            "/orders/:order_id/customer-rebills/:rebill_id/approval",
+            post(decide_ltl_customer_rebill_approval),
+        )
+        .route(
+            "/orders/:order_id/customer-rebills/:rebill_id/approve",
+            post(approve_ltl_customer_rebill),
+        )
+        .route(
+            "/orders/:order_id/customer-rebills/:rebill_id/reject",
+            post(reject_ltl_customer_rebill),
+        )
+        .route(
+            "/orders/:order_id/customer-rebills/:rebill_id/credit",
+            post(record_ltl_customer_credit),
+        )
+        .route(
+            "/orders/:order_id/customer-rebills/:rebill_id/customer-dispute",
+            post(record_ltl_customer_rebill_dispute),
+        )
+        .route(
+            "/orders/:order_id/customer-rebills/:rebill_id/invoice-adjustment",
+            post(record_ltl_customer_invoice_adjustment),
+        )
+        .route(
+            "/orders/:order_id/customer-rebills/:rebill_id/export",
+            get(export_ltl_customer_rebill),
+        )
+        .route(
+            "/orders/:order_id/delivery-receipts",
+            get(list_ltl_delivery_receipts).post(create_ltl_delivery_receipt),
+        )
+        .route(
+            "/orders/:order_id/pod/upload",
+            post(upload_ltl_pod_document),
+        )
+        .route(
+            "/orders/:order_id/pod/provider-ingestion",
+            post(ingest_ltl_pod_provider_document),
+        )
+        .route(
+            "/orders/:order_id/delivery-receipts/:receipt_id/review",
+            post(review_ltl_delivery_receipt),
+        )
+        .route(
+            "/orders/:order_id/osd-details",
+            get(list_ltl_osd_details).post(create_ltl_osd_detail),
+        )
+        .route(
+            "/orders/:order_id/osd-details/:osd_id/claim-link",
+            post(link_ltl_osd_claim),
+        )
+        .route(
+            "/orders/:order_id/osd-details/:osd_id/shortage",
+            post(record_ltl_osd_shortage),
+        )
+        .route(
+            "/orders/:order_id/osd-details/:osd_id/overage",
+            post(record_ltl_osd_overage),
+        )
+        .route(
+            "/orders/:order_id/osd-details/:osd_id/damage",
+            post(record_ltl_osd_damage),
+        )
+        .route(
+            "/orders/:order_id/osd-details/:osd_id/refusal",
+            post(record_ltl_osd_refusal),
+        )
+        .route(
+            "/orders/:order_id/osd-details/:osd_id/concealed-damage",
+            post(record_ltl_osd_concealed_damage),
+        )
+        .route(
+            "/orders/:order_id/reweigh-reclass",
+            get(list_ltl_reweigh_reclass).post(create_ltl_reweigh_reclass),
+        )
+        .route(
+            "/orders/:order_id/reweigh-reclass/packets",
+            post(create_ltl_reweigh_reclass_packet),
+        )
+        .route(
+            "/orders/:order_id/reweigh-reclass/packets/:packet_id/export",
+            get(export_ltl_reweigh_reclass_packet),
+        )
+        .route(
+            "/orders/:order_id/reweigh-reclass/:change_id/decision",
+            post(decide_ltl_reweigh_reclass),
+        )
+        .route(
+            "/orders/:order_id/reweigh-reclass/:change_id/dispute",
+            post(dispute_ltl_reweigh_reclass),
+        )
+        .route(
+            "/orders/:order_id/reweigh-reclass/:change_id/carrier-evidence",
+            post(record_ltl_reweigh_reclass_carrier_evidence),
+        )
+        .route(
+            "/orders/:order_id/reweigh-reclass/:change_id/customer-approval",
+            post(record_ltl_reweigh_reclass_customer_approval),
+        )
+        .route(
+            "/orders/:order_id/reweigh-reclass/:change_id/billing-impact",
+            post(record_ltl_reweigh_reclass_billing_impact),
+        )
+        .route(
+            "/orders/:order_id/reweigh-reclass/:change_id/document-packet",
+            post(record_ltl_reweigh_reclass_document_packet),
+        )
+        .route(
+            "/orders/:order_id/reweigh-reclass/:change_id/export",
+            get(export_ltl_reweigh_reclass_change),
+        )
+        .route(
+            "/orders/:order_id/claims",
+            get(list_ltl_claims).post(create_ltl_claim),
+        )
+        .route(
+            "/orders/:order_id/claims/:claim_id",
+            patch(update_ltl_claim),
+        )
+        .route(
+            "/orders/:order_id/claims/:claim_id/documents",
+            post(attach_ltl_claim_document),
+        )
+        .route(
+            "/orders/:order_id/exceptions",
+            get(list_ltl_exceptions).post(create_ltl_exception),
+        )
+        .route(
+            "/orders/:order_id/exceptions/:exception_id/escalations",
+            post(escalate_ltl_exception),
+        )
+        .route(
+            "/orders/:order_id/exceptions/:exception_id/resolution",
+            post(resolve_ltl_exception),
+        )
+        .route(
+            "/orders/:order_id/pickup/request",
+            post(request_ltl_pickup),
+        )
+        .route(
+            "/orders/:order_id/pickup/confirm",
+            post(confirm_ltl_pickup),
+        )
+        .route(
+            "/orders/:order_id/pickup/dock-ready",
+            post(record_ltl_pickup_dock_ready),
+        )
+        .route(
+            "/orders/:order_id/pickup/missed",
+            post(record_ltl_pickup_missed),
+        )
+        .route(
+            "/orders/:order_id/pickup/reschedule",
+            post(reschedule_ltl_pickup),
+        )
+        .route(
+            "/orders/:order_id/pickup/documents",
+            get(list_ltl_pickup_documents).post(link_ltl_pickup_document),
+        )
+        .route(
+            "/orders/:order_id/pickup/exceptions",
+            post(create_ltl_pickup_exception),
+        )
+        .route(
+            "/orders/:order_id/pickup/manifests",
+            get(list_ltl_pickup_manifests).post(create_ltl_pickup_manifest),
+        )
+        .route(
+            "/orders/:order_id/pickup/signoffs",
+            get(list_ltl_pickup_signoffs).post(signoff_ltl_pickup),
+        )
+        .route(
+            "/orders/:order_id/pickup/dock-events",
+            get(list_ltl_pickup_dock_events).post(record_ltl_pickup_dock_event),
+        )
+        .route(
+            "/orders/:order_id/pickup/appointments/:appointment_id/link",
+            post(link_ltl_pickup_appointment),
+        )
+        .route(
+            "/orders/:order_id/providers/credentials",
+            get(get_ltl_provider_credentials).put(upsert_ltl_provider_credentials),
+        )
+        .route(
+            "/orders/:order_id/providers/credentials/validate",
+            post(validate_ltl_provider_credentials),
+        )
+        .route(
+            "/orders/:order_id/providers/capabilities",
+            get(get_ltl_provider_capabilities).put(upsert_ltl_provider_capabilities),
+        )
+        .route(
+            "/orders/:order_id/providers/health",
+            get(get_ltl_provider_health),
+        )
+        .route(
+            "/orders/:order_id/providers/outages",
+            post(record_ltl_provider_outage),
+        )
+        .route(
+            "/orders/:order_id/providers/maintenance-windows",
+            post(record_ltl_provider_maintenance_window),
+        )
+        .route(
+            "/orders/:order_id/providers/account-mapping",
+            put(upsert_ltl_provider_account_mapping),
+        )
+        .route(
+            "/orders/:order_id/providers/edi/dispatch",
+            post(dispatch_ltl_provider_edi),
+        )
+        .route(
+            "/orders/:order_id/providers/edi/204",
+            post(send_ltl_provider_edi_204),
+        )
+        .route(
+            "/orders/:order_id/providers/edi/990/acknowledge",
+            post(acknowledge_ltl_provider_tender),
+        )
+        .route(
+            "/orders/:order_id/providers/edi/990/reject",
+            post(reject_ltl_provider_tender),
+        )
+        .route(
+            "/orders/:order_id/providers/api/tender/send",
+            post(send_ltl_provider_api_tender),
+        )
+        .route(
+            "/orders/:order_id/providers/api/tender/retry",
+            post(retry_ltl_provider_api_tender),
+        )
+        .route(
+            "/orders/:order_id/providers/api/tender/cancel",
+            post(cancel_ltl_provider_tender),
+        )
+        .route(
+            "/orders/:order_id/providers/api/tender/timeout",
+            post(timeout_ltl_provider_tender),
+        )
+        .route(
+            "/orders/:order_id/providers/tender/status-reconciliation",
+            post(reconcile_ltl_provider_tender_status),
+        )
+        .route(
+            "/orders/:order_id/providers/retry-queue",
+            get(list_ltl_provider_retry_queue),
+        )
+        .route(
+            "/orders/:order_id/providers/retry-queue/preview",
+            post(preview_ltl_provider_retry),
+        )
+        .route(
+            "/orders/:order_id/providers/retry-queue/execute",
+            post(execute_ltl_provider_retry),
+        )
+        .route(
+            "/orders/:order_id/providers/retry-queue/dead-letter",
+            post(dead_letter_ltl_provider_retry),
+        )
+        .route(
+            "/orders/:order_id/providers/retry-queue/manual-recovery",
+            post(record_ltl_provider_manual_recovery),
+        )
+        .route(
+            "/orders/:order_id/providers/retry-queue/replay",
+            post(replay_ltl_provider_operation),
+        )
+        .route(
+            "/orders/:order_id/providers/incidents",
+            post(record_ltl_provider_incident),
+        )
+        .route(
+            "/orders/:order_id/providers/events/inbound",
+            post(ingest_ltl_provider_inbound_event),
+        )
+        .route(
+            "/orders/:order_id/providers/polling",
+            post(poll_ltl_provider_events),
+        )
+        .route(
+            "/orders/:order_id/providers/tracking-sync",
+            post(sync_ltl_provider_tracking),
+        )
+        .route(
+            "/orders/:order_id/providers/status-reconciliation",
+            post(reconcile_ltl_provider_status),
+        )
+        .route(
+            "/orders/:order_id/providers/documents/ingest",
+            post(ingest_ltl_provider_document),
+        )
+        .route(
+            "/orders/:order_id/providers/labels/ingest",
+            post(ingest_ltl_provider_label),
+        )
+        .route(
+            "/orders/:order_id/providers/pod/ingest",
+            post(ingest_ltl_provider_pod),
+        )
+        .route(
+            "/orders/:order_id/providers/webhooks/:provider_key",
+            post(ingest_ltl_provider_webhook),
+        )
+        .route(
+            "/orders/:order_id/insurance-liability",
+            get(get_ltl_insurance_liability).post(record_ltl_insurance_liability),
+        )
+        .route(
+            "/orders/:order_id/insurance-liability/approval",
+            post(approve_ltl_insurance_liability),
+        )
+        .route(
+            "/orders/:order_id/insurance-liability/declared-value",
+            put(update_ltl_declared_value),
+        )
+        .route(
+            "/orders/:order_id/insurance-liability/carrier-liability",
+            put(update_ltl_carrier_liability),
+        )
+        .route(
+            "/orders/:order_id/insurance-liability/claim-exposure",
+            get(get_ltl_claim_exposure),
+        )
+        .route(
+            "/orders/:order_id/insurance-liability/settlement-approval",
+            post(approve_ltl_settlement),
+        )
+        .route(
+            "/orders/:order_id/restricted-commodities",
+            put(update_ltl_restricted_commodities),
+        )
+        .route(
+            "/orders/:order_id/high-value-controls",
+            get(get_ltl_high_value_controls).put(upsert_ltl_high_value_controls),
+        )
+        .route(
+            "/orders/:order_id/high-value-controls/approval",
+            post(approve_ltl_high_value_controls),
+        )
+        .route(
+            "/orders/:order_id/carrier-communications",
+            post(create_ltl_carrier_communication),
+        )
+        .route(
+            "/orders/:order_id/carrier-communications/:communication_id/response",
+            post(record_ltl_carrier_communication_response),
+        )
+        .route(
+            "/orders/:order_id/customer-notifications",
+            post(create_ltl_customer_notification),
+        )
+        .route(
+            "/orders/:order_id/customer-notifications/preview",
+            post(preview_ltl_customer_notification),
+        )
+        .route(
+            "/orders/:order_id/provider-notifications",
+            post(create_ltl_provider_notification),
+        )
+        .route(
+            "/orders/:order_id/notifications/retry",
+            post(retry_ltl_notification),
+        )
+        .route(
+            "/orders/:order_id/notifications/audit",
+            get(list_ltl_notification_audit),
+        )
+        .route(
+            "/orders/:order_id/margin-controls",
+            get(get_ltl_margin_controls).patch(update_ltl_margin_controls),
+        )
+        .route(
+            "/orders/:order_id/margin-controls/approval",
+            post(approve_ltl_margin_controls),
+        )
+        .route(
+            "/orders/:order_id/margin-controls/exception",
+            post(record_ltl_margin_exception),
+        )
+        .route(
+            "/orders/:order_id/margin-controls/restricted-rates",
+            get(get_ltl_restricted_rates_visibility),
+        )
+        .route(
+            "/orders/:order_id/margin-controls/cost-visibility",
+            get(get_ltl_cost_visibility),
+        )
+        .route(
+            "/orders/:order_id/margin-controls/sell-visibility",
+            get(get_ltl_sell_visibility),
+        )
+        .route(
+            "/orders/:order_id/margin-controls/export-redaction",
+            post(record_ltl_margin_export_redaction),
+        )
+        .route(
+            "/orders/:order_id/data-quality/remediate",
+            post(remediate_ltl_data_quality_issue),
+        )
+        .route(
+            "/orders/:order_id/provider-readiness",
+            get(get_ltl_provider_readiness),
+        )
+        .route(
+            "/orders/:order_id/accounting-readiness",
+            get(get_ltl_accounting_readiness),
+        )
+        .route(
+            "/orders/:order_id/route-mismatches",
+            get(get_ltl_route_mismatches),
+        )
+        .route(
+            "/orders/:order_id/stale-events",
+            get(get_ltl_stale_events),
+        )
+        .route(
+            "/orders/:order_id/missing-evidence",
+            get(get_ltl_missing_evidence),
+        )
+        .route(
+            "/orders/:order_id/release-blockers",
+            get(get_ltl_release_blockers),
+        )
+        .route(
+            "/orders/:order_id/closeout-checklist",
+            get(get_ltl_closeout_checklist),
+        )
+        .route("/orders/:order_id/closeout", post(execute_ltl_closeout))
+        .route(
+            "/orders/:order_id/closeout/manager-override",
+            post(override_ltl_closeout),
+        )
+        .route(
+            "/orders/:order_id/closeout/reopen",
+            post(reopen_ltl_closeout),
+        )
+        .route(
+            "/orders/:order_id/freeze-readiness",
+            get(get_ltl_order_freeze_readiness),
         )
         .route("/orders/:order_id/audit", get(list_ltl_audit_events))
 }
@@ -925,6 +1571,1276 @@ struct LtlAuditEventsResponse {
     route: &'static str,
 }
 
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub struct LtlRateRequest {
+    pub order_id: Option<Uuid>,
+    pub shipment: Option<LtlOrderCreateRequest>,
+    pub provider: Option<String>,
+    pub selected_rate_id: Option<String>,
+    pub actor: Option<String>,
+}
+
+#[derive(Debug, Serialize, Clone)]
+struct LtlRateOption {
+    carrier: String,
+    service_level: String,
+    quote_id: String,
+    rate_id: String,
+    customer_total_cents: i64,
+    carrier_cost_cents: i64,
+    fuel_surcharge_cents: i64,
+    accessorial_total_cents: i64,
+    transit_days: i32,
+    expires_at: DateTime<Utc>,
+    accessorial_evidence: Value,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlRateResponse {
+    request_id: Uuid,
+    order_id: Option<Uuid>,
+    state: &'static str,
+    rates: Vec<LtlRateOption>,
+    selected_rate_id: Option<String>,
+    expires_at: DateTime<Utc>,
+    source_responses: Value,
+    audit_state: &'static str,
+    route: &'static str,
+}
+
+#[derive(Debug, Deserialize)]
+struct LtlOrderExportQuery {
+    #[serde(flatten)]
+    filters: LtlOrderListQuery,
+    format: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlExportResponse {
+    route: &'static str,
+    format: String,
+    row_count: usize,
+    redacted_fields: Vec<&'static str>,
+    rows: Vec<LtlOrderListRow>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct LtlSavedViewsQuery {
+    role: Option<String>,
+    include_shared: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+struct LtlSavedViewMutationRequest {
+    view_id: String,
+    label: String,
+    #[serde(default = "default_ltl_saved_view_scope")]
+    scope: String,
+    #[serde(default)]
+    filters: Value,
+    #[serde(default)]
+    sort: Option<String>,
+    #[serde(default)]
+    columns: Vec<String>,
+    #[serde(default)]
+    tab: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlSavedViewsResponse {
+    route: &'static str,
+    default_views: Vec<LtlSavedViewResponseItem>,
+    custom_views: Vec<LtlSavedViewResponseItem>,
+    reset_route: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlSavedViewMutationResponse {
+    route: &'static str,
+    view: LtlSavedViewResponseItem,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlSavedViewDeleteResponse {
+    route: &'static str,
+    view_id: String,
+    deleted: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct LtlSavedViewResponseItem {
+    view_id: String,
+    label: String,
+    scope: String,
+    filters: Value,
+    sort: String,
+    columns: Vec<String>,
+    tab: String,
+    system: bool,
+}
+
+#[derive(Debug, FromRow)]
+struct LtlSavedViewRecord {
+    view_id: String,
+    label: String,
+    scope: String,
+    filters: Value,
+    sort: String,
+    columns: Value,
+    tab: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+struct LtlCancellationApiRequest {
+    reason_code: String,
+    reason_note: Option<String>,
+    carrier: Option<String>,
+    tender_id: Option<String>,
+    pickup_confirmation: Option<String>,
+    disposition_evidence: Option<String>,
+    #[serde(default)]
+    return_required: bool,
+    actor: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlCancellationApiResponse {
+    order_id: Uuid,
+    previous_status: String,
+    status: &'static str,
+    stage: &'static str,
+    carrier_notification_state: &'static str,
+    tender_id: Option<String>,
+    pickup_confirmation: Option<String>,
+    return_required: bool,
+    billing_state: &'static str,
+    audit_state: &'static str,
+    route: &'static str,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+struct LtlBillingHandoffRequest {
+    override_reason: Option<String>,
+    accounting_correlation_id: Option<String>,
+    actor: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlBillingHandoffResponse {
+    order_id: Uuid,
+    handoff_id: String,
+    billing_state: &'static str,
+    blockers: Vec<String>,
+    override_applied: bool,
+    accounting_correlation_id: Option<String>,
+    audit_state: &'static str,
+    route: &'static str,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+struct LtlClaimRequest {
+    claim_type: String,
+    status: Option<String>,
+    #[serde(default)]
+    document_ids: Vec<Uuid>,
+    deadline_at: Option<DateTime<Utc>>,
+    delivery_receipt_id: Option<String>,
+    settlement_cents: Option<i64>,
+    notes: Option<String>,
+    actor: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+struct LtlClaimDocumentRequest {
+    document_id: Uuid,
+    document_type: Option<String>,
+    file_name: Option<String>,
+    evidence_type: Option<String>,
+}
+
+#[derive(Debug, FromRow)]
+struct LtlClaimStateRecord {
+    id: Uuid,
+    claim_id: Option<String>,
+    claim_state: String,
+    osd_state: String,
+    reweigh_reclass_state: String,
+    delivery_receipt_state: String,
+    evidence_document_ids: Vec<Uuid>,
+    deadline_at: Option<DateTime<Utc>>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlClaimResponseItem {
+    id: Uuid,
+    claim_id: String,
+    claim_type: String,
+    status: String,
+    osd_state: String,
+    reweigh_reclass_state: String,
+    delivery_receipt_state: String,
+    evidence_document_ids: Vec<Uuid>,
+    deadline_at: Option<DateTime<Utc>>,
+    billing_blocker: bool,
+    updated_at: DateTime<Utc>,
+}
+
+impl From<LtlClaimStateRecord> for LtlClaimResponseItem {
+    fn from(row: LtlClaimStateRecord) -> Self {
+        let claim_type = if row.osd_state != "none" {
+            "osd"
+        } else if row.reweigh_reclass_state != "none" {
+            "reweigh_reclass"
+        } else if row.delivery_receipt_state != "not_received" {
+            "delivery_receipt"
+        } else {
+            "claim"
+        };
+        let billing_blocker = !matches!(row.claim_state.as_str(), "none" | "resolved" | "closed");
+        Self {
+            id: row.id,
+            claim_id: row
+                .claim_id
+                .unwrap_or_else(|| format!("claim-{}", row.id.simple())),
+            claim_type: claim_type.to_string(),
+            status: row.claim_state.clone(),
+            osd_state: row.osd_state,
+            reweigh_reclass_state: row.reweigh_reclass_state,
+            delivery_receipt_state: row.delivery_receipt_state,
+            evidence_document_ids: row.evidence_document_ids,
+            deadline_at: row.deadline_at,
+            billing_blocker,
+            updated_at: row.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct LtlClaimsResponse {
+    rows: Vec<LtlClaimResponseItem>,
+    route: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlClaimMutationResponse {
+    order_id: Uuid,
+    claim_id: String,
+    status: String,
+    billing_state: &'static str,
+    audit_state: &'static str,
+    route: &'static str,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+struct LtlExceptionRequest {
+    exception_type: String,
+    owner: String,
+    reason: String,
+    severity: Option<String>,
+    due_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    customer_visible: bool,
+    actor: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+struct LtlExceptionEscalationRequest {
+    owner: String,
+    reason: String,
+    severity: Option<String>,
+    due_at: Option<DateTime<Utc>>,
+    actor: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+struct LtlExceptionResolutionRequest {
+    resolution: String,
+    actor: Option<String>,
+}
+
+#[derive(Debug, FromRow)]
+struct LtlExceptionEventRecord {
+    id: Uuid,
+    notes: Option<String>,
+    event_at: DateTime<Utc>,
+    actor_email: Option<String>,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlExceptionResponseItem {
+    exception_id: Uuid,
+    exception_type: String,
+    owner: String,
+    reason: String,
+    severity: String,
+    due_at: Option<DateTime<Utc>>,
+    state: String,
+    customer_visible: bool,
+    event_at: DateTime<Utc>,
+    actor_email: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlExceptionsResponse {
+    rows: Vec<LtlExceptionResponseItem>,
+    route: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlExceptionMutationResponse {
+    order_id: Uuid,
+    exception_id: Uuid,
+    state: String,
+    billing_state: &'static str,
+    audit_state: &'static str,
+    route: &'static str,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+struct LtlBulkActionApiRequest {
+    action: String,
+    #[serde(default)]
+    order_ids: Vec<Uuid>,
+    #[serde(default)]
+    preview: bool,
+    #[serde(default)]
+    confirmed: bool,
+    owner: Option<String>,
+    status: Option<String>,
+    actor: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlBulkActionApiResult {
+    order_id: Uuid,
+    state: &'static str,
+    reason: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlBulkActionApiResponse {
+    route: &'static str,
+    action: String,
+    preview: bool,
+    confirmed: bool,
+    total: usize,
+    succeeded: usize,
+    failed: usize,
+    state: &'static str,
+    results: Vec<LtlBulkActionApiResult>,
+    audit_state: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlProductionAcceptanceResponse {
+    route: &'static str,
+    state: &'static str,
+    blockers: Vec<String>,
+    evidence: Value,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
+struct LtlQuoteLifecycleRequest {
+    carrier_name: Option<String>,
+    service_level: Option<String>,
+    customer_total_cents: Option<i64>,
+    carrier_cost_cents: Option<i64>,
+    fuel_surcharge_cents: Option<i64>,
+    accessorial_total_cents: Option<i64>,
+    transit_days: Option<i32>,
+    expires_at: Option<DateTime<Utc>>,
+    provider: Option<String>,
+    guaranteed_service: Option<bool>,
+    volume_quote: Option<bool>,
+    dimensional_rating: Option<bool>,
+    linear_feet: Option<f64>,
+    lane_reliability_score: Option<i32>,
+    customer_approval: Option<String>,
+    shipment: Option<LtlOrderCreateRequest>,
+    reason: Option<String>,
+    actor: Option<String>,
+}
+
+#[derive(Debug, Serialize, FromRow, Clone)]
+struct LtlQuoteLifecycleRow {
+    id: Uuid,
+    order_id: Option<Uuid>,
+    quote_id: String,
+    quote_state: String,
+    carrier_name: String,
+    service_level: String,
+    customer_total_cents: i64,
+    carrier_cost_cents: i64,
+    fuel_surcharge_cents: i64,
+    accessorial_total_cents: i64,
+    transit_days: Option<i32>,
+    expires_at: Option<DateTime<Utc>>,
+    provider_state: String,
+    approval_state: String,
+    guaranteed_service: bool,
+    volume_quote: bool,
+    dimensional_rating: bool,
+    linear_feet: Option<f64>,
+    lane_reliability_score: Option<i32>,
+    converted_order_id: Option<Uuid>,
+    metadata: Value,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlQuoteLifecycleListResponse {
+    route: &'static str,
+    rows: Vec<LtlQuoteLifecycleRow>,
+    redacted_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlQuoteLifecycleMutationResponse {
+    route: &'static str,
+    order_id: Option<Uuid>,
+    quote_id: String,
+    quote_state: String,
+    converted_order_id: Option<Uuid>,
+    blockers: Vec<String>,
+    audit_state: &'static str,
+    redacted_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
+struct LtlPickupExecutionRequest {
+    appointment_at: Option<DateTime<Utc>>,
+    appointment_window_start: Option<DateTime<Utc>>,
+    appointment_window_end: Option<DateTime<Utc>>,
+    timezone: Option<String>,
+    contact_name: Option<String>,
+    contact_phone: Option<String>,
+    confirmation_number: Option<String>,
+    carrier_name: Option<String>,
+    manifest_id: Option<Uuid>,
+    document_id: Option<Uuid>,
+    document_type: Option<String>,
+    reason: Option<String>,
+    dock_event_type: Option<String>,
+    signoff_state: Option<String>,
+    notes: Option<String>,
+    actor: Option<String>,
+}
+
+#[derive(Debug, Serialize, FromRow, Clone)]
+struct LtlPickupExecutionEventRow {
+    id: Uuid,
+    event_type: String,
+    event_state: String,
+    appointment_id: Option<Uuid>,
+    manifest_id: Option<Uuid>,
+    document_id: Option<Uuid>,
+    reason: Option<String>,
+    timezone: String,
+    occurred_at: DateTime<Utc>,
+    actor_email: Option<String>,
+    metadata: Value,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlPickupExecutionListResponse {
+    route: &'static str,
+    rows: Vec<LtlPickupExecutionEventRow>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlPickupExecutionMutationResponse {
+    route: &'static str,
+    order_id: Uuid,
+    event_id: Uuid,
+    event_type: String,
+    event_state: String,
+    appointment_id: Option<Uuid>,
+    tracking_status: Option<String>,
+    billing_state: Option<String>,
+    blockers: Vec<String>,
+    audit_state: &'static str,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
+struct LtlProviderGovernanceRequest {
+    provider_key: Option<String>,
+    provider_name: Option<String>,
+    account_reference: Option<String>,
+    credential_secret_ref: Option<String>,
+    credential_state: Option<String>,
+    capability_state: Option<String>,
+    health_state: Option<String>,
+    outage_state: Option<String>,
+    maintenance_window_start: Option<DateTime<Utc>>,
+    maintenance_window_end: Option<DateTime<Utc>>,
+    capabilities: Option<Value>,
+    account_mapping: Option<Value>,
+    credential_fingerprint: Option<String>,
+    reason: Option<String>,
+    actor: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
+struct LtlProviderOperationRequest {
+    provider_key: Option<String>,
+    operation_state: Option<String>,
+    provider_correlation_id: Option<String>,
+    provider_request_id: Option<String>,
+    provider_response_state: Option<String>,
+    retry_parent_operation_id: Option<Uuid>,
+    failure_class: Option<String>,
+    provider_event_id: Option<String>,
+    event_type: Option<String>,
+    event_at: Option<DateTime<Utc>>,
+    document_id: Option<Uuid>,
+    document_type: Option<String>,
+    file_name: Option<String>,
+    timeout_at: Option<DateTime<Utc>>,
+    next_retry_at: Option<DateTime<Utc>>,
+    reason: Option<String>,
+    signature: Option<String>,
+    attachment_safe: Option<bool>,
+    allow_duplicate: Option<bool>,
+    allow_stale: Option<bool>,
+    sanitized_payload: Option<Value>,
+    response_summary: Option<Value>,
+    actor: Option<String>,
+}
+
+#[derive(Debug, Serialize, FromRow, Clone)]
+struct LtlProviderAccountRow {
+    id: Uuid,
+    provider_key: String,
+    provider_name: String,
+    account_reference: String,
+    credential_state: String,
+    capability_state: String,
+    health_state: String,
+    outage_state: String,
+    maintenance_window_start: Option<DateTime<Utc>>,
+    maintenance_window_end: Option<DateTime<Utc>>,
+    capabilities: Value,
+    account_mapping: Value,
+    credential_fingerprint: Option<String>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, FromRow, Clone)]
+struct LtlProviderOperationRow {
+    id: Uuid,
+    provider_key: String,
+    operation_family: String,
+    operation_type: String,
+    operation_state: String,
+    provider_correlation_id: Option<String>,
+    provider_request_id: Option<String>,
+    provider_response_state: Option<String>,
+    retry_parent_operation_id: Option<Uuid>,
+    attempt_number: i32,
+    failure_class: Option<String>,
+    payload_hash: Option<String>,
+    response_summary: Value,
+    duplicate_key: Option<String>,
+    timeout_at: Option<DateTime<Utc>>,
+    next_retry_at: Option<DateTime<Utc>>,
+    dead_letter_reason: Option<String>,
+    manual_recovery_reason: Option<String>,
+    actor_email: Option<String>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlProviderAccountResponse {
+    route: &'static str,
+    order_id: Uuid,
+    rows: Vec<LtlProviderAccountRow>,
+    redacted_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlProviderOperationListResponse {
+    route: &'static str,
+    order_id: Uuid,
+    rows: Vec<LtlProviderOperationRow>,
+    redacted_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlProviderMutationResponse {
+    route: &'static str,
+    order_id: Uuid,
+    provider_key: String,
+    operation_id: Option<Uuid>,
+    operation_family: String,
+    operation_type: String,
+    operation_state: String,
+    failure_class: Option<String>,
+    retry_required: bool,
+    manual_fallback_available: bool,
+    blockers: Vec<String>,
+    audit_state: &'static str,
+    redacted_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
+struct LtlEnterpriseControlRequest {
+    actor: Option<String>,
+    reason: Option<String>,
+    control_state: Option<String>,
+    evidence: Option<Value>,
+    issue_type: Option<String>,
+    remediation_action: Option<String>,
+    duplicate_key: Option<String>,
+    allow_duplicate: Option<bool>,
+    declared_value_cents: Option<i64>,
+    carrier_liability_cents: Option<i64>,
+    excess_insurance_cents: Option<i64>,
+    high_value_threshold_cents: Option<i64>,
+    approval_state: Option<String>,
+    approved_by: Option<String>,
+    carrier: Option<String>,
+    carrier_supports_high_value: Option<bool>,
+    required_document_ids: Option<Vec<Uuid>>,
+    restricted_commodity: Option<bool>,
+    settlement_cents: Option<i64>,
+    notification_event: Option<String>,
+    recipient_scope: Option<String>,
+    template_id: Option<String>,
+    provider_state: Option<String>,
+    notification_id: Option<Uuid>,
+    communication_id: Option<Uuid>,
+    retry_of: Option<Uuid>,
+    margin_impact_cents: Option<i64>,
+    redaction_applied: Option<bool>,
+    manager_override: Option<bool>,
+    override_reason: Option<String>,
+    route_docs_complete: Option<bool>,
+    evidence_current: Option<bool>,
+    owner_approved: Option<bool>,
+    release_blockers: Option<i32>,
+    visual_checks_passed: Option<bool>,
+    accessibility_passed: Option<bool>,
+    smoke_evidence: Option<bool>,
+    accounting_ready: Option<bool>,
+    provider_ready: Option<bool>,
+    closeout_complete: Option<bool>,
+}
+
+#[derive(Debug, Serialize, FromRow, Clone)]
+struct LtlEnterpriseControlRow {
+    id: Uuid,
+    order_id: Option<Uuid>,
+    control_domain: String,
+    control_type: String,
+    control_state: String,
+    route: String,
+    actor_email: Option<String>,
+    reason: Option<String>,
+    blockers: Value,
+    evidence: Value,
+    redacted_fields: Value,
+    duplicate_key: Option<String>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlEnterpriseControlListResponse {
+    route: &'static str,
+    order_id: Option<Uuid>,
+    control_domain: &'static str,
+    rows: Vec<LtlEnterpriseControlRow>,
+    summary: Value,
+    redacted_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlEnterpriseControlMutationResponse {
+    route: &'static str,
+    order_id: Option<Uuid>,
+    control_id: Uuid,
+    control_domain: String,
+    control_type: String,
+    control_state: String,
+    blockers: Vec<String>,
+    audit_state: &'static str,
+    redacted_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
+struct LtlAccessorialControlRequest {
+    accessorial_id: Option<Uuid>,
+    accessorial_code: Option<String>,
+    accessorial_label: Option<String>,
+    accessorial_state: Option<String>,
+    accessorial_cents: Option<i64>,
+    evidence_document_ids: Option<Vec<Uuid>>,
+    photo_ids: Option<Vec<Uuid>>,
+    provider_key: Option<String>,
+    provider_evidence: Option<Value>,
+    customer_visible: Option<bool>,
+    billing_handoff_state: Option<String>,
+    approval_state: Option<String>,
+    approved_by: Option<String>,
+    dispute_reason: Option<String>,
+    actor: Option<String>,
+    reason: Option<String>,
+    duplicate_key: Option<String>,
+    allow_duplicate: Option<bool>,
+    evidence: Option<Value>,
+    redaction_applied: Option<bool>,
+}
+
+#[derive(Debug, Serialize, FromRow, Clone)]
+struct LtlAccessorialControlRow {
+    id: Uuid,
+    order_id: Uuid,
+    accessorial_code: String,
+    accessorial_label: String,
+    accessorial_state: String,
+    accessorial_cents: Option<i64>,
+    billing_handoff_state: String,
+    customer_visible: bool,
+    blockers: Value,
+    evidence: Value,
+    redacted_fields: Value,
+    actor_email: Option<String>,
+    reason: Option<String>,
+    duplicate_key: Option<String>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlAccessorialControlListResponse {
+    route: &'static str,
+    order_id: Uuid,
+    rows: Vec<LtlAccessorialControlRow>,
+    summary: Value,
+    redacted_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlAccessorialControlMutationResponse {
+    route: &'static str,
+    order_id: Uuid,
+    accessorial_id: Uuid,
+    accessorial_code: String,
+    accessorial_state: String,
+    billing_handoff_state: String,
+    blockers: Vec<String>,
+    audit_state: &'static str,
+    redacted_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
+struct LtlBillingControlRequest {
+    billing_terms: Option<String>,
+    payer: Option<String>,
+    billing_account: Option<String>,
+    third_party_payer: Option<String>,
+    customer_authorized: Option<bool>,
+    carrier_billing_required: Option<bool>,
+    invoice_recipient: Option<String>,
+    remittance_profile: Option<String>,
+    tax_jurisdiction: Option<String>,
+    surcharge_visibility: Option<String>,
+    currency: Option<String>,
+    billing_contact_name: Option<String>,
+    billing_contact_email: Option<String>,
+    restricted_note_redacted: Option<bool>,
+    approval_state: Option<String>,
+    approved_by: Option<String>,
+    override_reason: Option<String>,
+    actor: Option<String>,
+    reason: Option<String>,
+    duplicate_key: Option<String>,
+    allow_duplicate: Option<bool>,
+    evidence: Option<Value>,
+}
+
+#[derive(Debug, Serialize, FromRow, Clone)]
+struct LtlBillingControlRow {
+    id: Uuid,
+    order_id: Uuid,
+    control_type: String,
+    billing_terms: Option<String>,
+    payer: Option<String>,
+    billing_account: Option<String>,
+    third_party_payer: Option<String>,
+    invoice_recipient: Option<String>,
+    remittance_profile: Option<String>,
+    tax_jurisdiction: Option<String>,
+    surcharge_visibility: Option<String>,
+    currency: Option<String>,
+    billing_contact_name: Option<String>,
+    billing_contact_email: Option<String>,
+    validation_state: String,
+    approval_state: String,
+    blockers: Value,
+    evidence: Value,
+    redacted_fields: Value,
+    actor_email: Option<String>,
+    reason: Option<String>,
+    duplicate_key: Option<String>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlBillingControlListResponse {
+    route: &'static str,
+    order_id: Uuid,
+    rows: Vec<LtlBillingControlRow>,
+    summary: Value,
+    redacted_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlBillingControlMutationResponse {
+    route: &'static str,
+    order_id: Uuid,
+    control_id: Uuid,
+    control_type: String,
+    billing_terms: Option<String>,
+    validation_state: String,
+    approval_state: String,
+    blockers: Vec<String>,
+    audit_state: &'static str,
+    redacted_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
+struct LtlCarrierInvoiceAuditRequest {
+    invoice_audit_id: Option<Uuid>,
+    invoice_id: Option<Uuid>,
+    carrier: Option<String>,
+    carrier_invoice_cents: Option<i64>,
+    selected_quote_cents: Option<i64>,
+    quoted_total_cents: Option<i64>,
+    tender_cents: Option<i64>,
+    accessorial_cents: Option<i64>,
+    fuel_cents: Option<i64>,
+    reweigh_reclass_cents: Option<i64>,
+    detention_cents: Option<i64>,
+    storage_cents: Option<i64>,
+    guaranteed_service_cents: Option<i64>,
+    approved_override_cents: Option<i64>,
+    variance_threshold_cents: Option<i64>,
+    invoice_state: Option<String>,
+    manager_approval_state: Option<String>,
+    approved_by: Option<String>,
+    lock_state: Option<String>,
+    document_ids: Option<Vec<Uuid>>,
+    matched_invoice: Option<bool>,
+    actor: Option<String>,
+    reason: Option<String>,
+    duplicate_key: Option<String>,
+    allow_duplicate: Option<bool>,
+    evidence: Option<Value>,
+    redaction_applied: Option<bool>,
+}
+
+#[derive(Debug, Serialize, FromRow, Clone)]
+struct LtlCarrierInvoiceAuditControlRow {
+    id: Uuid,
+    order_id: Uuid,
+    invoice_id: Uuid,
+    carrier: String,
+    control_type: String,
+    invoice_state: String,
+    carrier_invoice_cents: i64,
+    selected_quote_cents: i64,
+    tender_cents: Option<i64>,
+    accessorial_cents: i64,
+    fuel_cents: i64,
+    reweigh_reclass_cents: i64,
+    detention_cents: i64,
+    storage_cents: i64,
+    guaranteed_service_cents: i64,
+    approved_override_cents: i64,
+    expected_total_cents: i64,
+    variance_cents: i64,
+    overcharge_cents: i64,
+    undercharge_cents: i64,
+    variance_state: String,
+    manager_approval_state: String,
+    lock_state: String,
+    document_ids: Vec<Uuid>,
+    blockers: Value,
+    evidence: Value,
+    redacted_fields: Value,
+    actor_email: Option<String>,
+    reason: Option<String>,
+    duplicate_key: Option<String>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlCarrierInvoiceAuditListResponse {
+    route: &'static str,
+    order_id: Uuid,
+    rows: Vec<LtlCarrierInvoiceAuditControlRow>,
+    summary: Value,
+    redacted_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlCarrierInvoiceAuditMutationResponse {
+    route: &'static str,
+    order_id: Uuid,
+    invoice_audit_id: Uuid,
+    invoice_id: Uuid,
+    invoice_state: String,
+    variance_state: String,
+    expected_total_cents: i64,
+    variance_cents: i64,
+    overcharge_cents: i64,
+    undercharge_cents: i64,
+    billing_state: &'static str,
+    blockers: Vec<String>,
+    audit_state: &'static str,
+    redacted_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
+struct LtlOverchargeDisputeRequest {
+    dispute_id: Option<Uuid>,
+    carrier_invoice_audit_id: Option<Uuid>,
+    invoice_id: Option<Uuid>,
+    carrier: Option<String>,
+    dispute_amount_cents: Option<i64>,
+    deadline: Option<String>,
+    submitted_at: Option<DateTime<Utc>>,
+    dispute_state: Option<String>,
+    status: Option<String>,
+    status_note: Option<String>,
+    carrier_response_state: Option<String>,
+    carrier_response_cents: Option<i64>,
+    escalation_state: Option<String>,
+    accounting_hold_state: Option<String>,
+    document_ids: Option<Vec<Uuid>>,
+    provider_evidence: Option<Value>,
+    actor: Option<String>,
+    reason: Option<String>,
+    duplicate_key: Option<String>,
+    allow_duplicate: Option<bool>,
+    evidence: Option<Value>,
+    redaction_applied: Option<bool>,
+    deadline_override_reason: Option<String>,
+}
+
+#[derive(Debug, Serialize, FromRow, Clone)]
+struct LtlOverchargeDisputeControlRow {
+    id: Uuid,
+    order_id: Uuid,
+    carrier_invoice_audit_id: Option<Uuid>,
+    invoice_id: Option<Uuid>,
+    carrier: Option<String>,
+    dispute_state: String,
+    dispute_amount_cents: i64,
+    deadline: Option<String>,
+    submitted_at: Option<DateTime<Utc>>,
+    carrier_response_state: String,
+    carrier_response_cents: Option<i64>,
+    escalation_state: String,
+    accounting_hold_state: String,
+    document_ids: Vec<Uuid>,
+    provider_evidence: Value,
+    blockers: Value,
+    evidence: Value,
+    redacted_fields: Value,
+    actor_email: Option<String>,
+    reason: Option<String>,
+    duplicate_key: Option<String>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlOverchargeDisputeListResponse {
+    route: &'static str,
+    order_id: Uuid,
+    rows: Vec<LtlOverchargeDisputeControlRow>,
+    summary: Value,
+    redacted_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlOverchargeDisputeMutationResponse {
+    route: &'static str,
+    order_id: Uuid,
+    dispute_id: Uuid,
+    invoice_id: Option<Uuid>,
+    dispute_state: String,
+    dispute_amount_cents: i64,
+    accounting_hold_state: String,
+    blockers: Vec<String>,
+    audit_state: &'static str,
+    redacted_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
+struct LtlCustomerRebillRequest {
+    rebill_id: Option<Uuid>,
+    invoice_id: Option<Uuid>,
+    source_type: Option<String>,
+    carrier_cost_delta_cents: Option<i64>,
+    customer_rebill_cents: Option<i64>,
+    credit_cents: Option<i64>,
+    adjustment_cents: Option<i64>,
+    approval_state: Option<String>,
+    approved_by: Option<String>,
+    approval_note: Option<String>,
+    customer_dispute_state: Option<String>,
+    customer_visibility_state: Option<String>,
+    customer_visible: Option<bool>,
+    notification_state: Option<String>,
+    document_ids: Option<Vec<Uuid>>,
+    linked_overcharge_dispute_id: Option<Uuid>,
+    linked_claim_id: Option<String>,
+    actor: Option<String>,
+    reason: Option<String>,
+    duplicate_key: Option<String>,
+    allow_duplicate: Option<bool>,
+    evidence: Option<Value>,
+    redaction_applied: Option<bool>,
+}
+
+#[derive(Debug, Serialize, FromRow, Clone)]
+struct LtlCustomerRebillControlRow {
+    id: Uuid,
+    order_id: Uuid,
+    invoice_id: Option<Uuid>,
+    source_type: String,
+    control_type: String,
+    carrier_cost_delta_cents: i64,
+    customer_rebill_cents: i64,
+    credit_cents: i64,
+    adjustment_cents: i64,
+    approval_state: String,
+    customer_dispute_state: String,
+    customer_visibility_state: String,
+    notification_state: String,
+    release_state: String,
+    document_ids: Vec<Uuid>,
+    linked_overcharge_dispute_id: Option<Uuid>,
+    linked_claim_id: Option<String>,
+    blockers: Value,
+    evidence: Value,
+    redacted_fields: Value,
+    actor_email: Option<String>,
+    reason: Option<String>,
+    duplicate_key: Option<String>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlCustomerRebillListResponse {
+    route: &'static str,
+    order_id: Uuid,
+    rows: Vec<LtlCustomerRebillControlRow>,
+    summary: Value,
+    redacted_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlCustomerRebillMutationResponse {
+    route: &'static str,
+    order_id: Uuid,
+    rebill_id: Uuid,
+    invoice_id: Option<Uuid>,
+    source_type: String,
+    approval_state: String,
+    customer_rebill_cents: i64,
+    credit_cents: i64,
+    adjustment_cents: i64,
+    release_state: String,
+    blockers: Vec<String>,
+    audit_state: &'static str,
+    redacted_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
+struct LtlPodOsdControlRequest {
+    receipt_id: Option<Uuid>,
+    document_id: Option<Uuid>,
+    pod_document_id: Option<Uuid>,
+    document_ids: Option<Vec<Uuid>>,
+    photo_ids: Option<Vec<Uuid>>,
+    provider_key: Option<String>,
+    provider_evidence: Option<Value>,
+    receipt_state: Option<String>,
+    signer: Option<String>,
+    signature_time: Option<DateTime<Utc>>,
+    delivery_condition: Option<String>,
+    notation: Option<String>,
+    review_state: Option<String>,
+    review_reason: Option<String>,
+    quarantined: Option<bool>,
+    contradictory: Option<bool>,
+    customer_visible: Option<bool>,
+    osd_id: Option<Uuid>,
+    osd_type: Option<String>,
+    carrier: Option<String>,
+    pieces_affected: Option<i32>,
+    description: Option<String>,
+    liability_notes: Option<String>,
+    claim_id: Option<String>,
+    actor: Option<String>,
+    reason: Option<String>,
+    duplicate_key: Option<String>,
+    allow_duplicate: Option<bool>,
+    evidence: Option<Value>,
+    redaction_applied: Option<bool>,
+}
+
+#[derive(Debug, Serialize, FromRow, Clone)]
+struct LtlPodOsdControlRow {
+    id: Uuid,
+    order_id: Uuid,
+    control_type: String,
+    receipt_state: Option<String>,
+    review_state: Option<String>,
+    osd_type: Option<String>,
+    claim_id: Option<String>,
+    document_ids: Vec<Uuid>,
+    photo_ids: Vec<Uuid>,
+    provider_key: Option<String>,
+    customer_visible: bool,
+    blockers: Value,
+    evidence: Value,
+    redacted_fields: Value,
+    actor_email: Option<String>,
+    reason: Option<String>,
+    duplicate_key: Option<String>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlPodOsdControlListResponse {
+    route: &'static str,
+    order_id: Uuid,
+    rows: Vec<LtlPodOsdControlRow>,
+    summary: Value,
+    redacted_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlPodOsdControlMutationResponse {
+    route: &'static str,
+    order_id: Uuid,
+    control_id: Uuid,
+    control_type: String,
+    receipt_state: Option<String>,
+    osd_type: Option<String>,
+    claim_id: Option<String>,
+    billing_state: &'static str,
+    blockers: Vec<String>,
+    audit_state: &'static str,
+    redacted_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
+struct LtlReweighReclassControlRequest {
+    change_id: Option<Uuid>,
+    packet_id: Option<Uuid>,
+    change_type: Option<String>,
+    carrier: Option<String>,
+    original_weight_lbs: Option<i64>,
+    revised_weight_lbs: Option<i64>,
+    original_class: Option<String>,
+    revised_class: Option<String>,
+    carrier_invoice_delta_cents: Option<i64>,
+    quote_delta_cents: Option<i64>,
+    customer_rebill_cents: Option<i64>,
+    claim_impact_cents: Option<i64>,
+    margin_impact_cents: Option<i64>,
+    approval_state: Option<String>,
+    approved_by: Option<String>,
+    dispute_state: Option<String>,
+    customer_approval_state: Option<String>,
+    document_ids: Option<Vec<Uuid>>,
+    carrier_evidence: Option<Value>,
+    customer_visible: Option<bool>,
+    accounting_sync_state: Option<String>,
+    actor: Option<String>,
+    reason: Option<String>,
+    duplicate_key: Option<String>,
+    allow_duplicate: Option<bool>,
+    evidence: Option<Value>,
+    redaction_applied: Option<bool>,
+}
+
+#[derive(Debug, Serialize, FromRow, Clone)]
+struct LtlReweighReclassControlRow {
+    id: Uuid,
+    order_id: Uuid,
+    control_type: String,
+    change_type: String,
+    carrier: Option<String>,
+    original_weight_lbs: Option<i64>,
+    revised_weight_lbs: Option<i64>,
+    original_class: Option<String>,
+    revised_class: Option<String>,
+    carrier_invoice_delta_cents: Option<i64>,
+    quote_delta_cents: Option<i64>,
+    customer_rebill_cents: Option<i64>,
+    claim_impact_cents: Option<i64>,
+    margin_impact_cents: Option<i64>,
+    approval_state: String,
+    dispute_state: String,
+    customer_approval_state: String,
+    accounting_sync_state: String,
+    document_ids: Vec<Uuid>,
+    customer_visible: bool,
+    blockers: Value,
+    evidence: Value,
+    redacted_fields: Value,
+    actor_email: Option<String>,
+    reason: Option<String>,
+    duplicate_key: Option<String>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlReweighReclassControlListResponse {
+    route: &'static str,
+    order_id: Uuid,
+    rows: Vec<LtlReweighReclassControlRow>,
+    summary: Value,
+    redacted_fields: Vec<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+struct LtlReweighReclassControlMutationResponse {
+    route: &'static str,
+    order_id: Uuid,
+    change_id: Uuid,
+    control_type: String,
+    change_type: String,
+    approval_state: String,
+    dispute_state: String,
+    customer_approval_state: String,
+    billing_state: &'static str,
+    carrier_invoice_delta_cents: Option<i64>,
+    customer_rebill_cents: Option<i64>,
+    claim_impact_cents: Option<i64>,
+    margin_impact_cents: Option<i64>,
+    blockers: Vec<String>,
+    audit_state: &'static str,
+    redacted_fields: Vec<&'static str>,
+}
+
 async fn list_ltl_orders(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -968,6 +2884,493 @@ async fn list_ltl_orders(
         filters: normalized.applied_filters(),
     })
     .into_response()
+}
+
+async fn rate_ltl_orders(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<LtlRateRequest>,
+) -> Response {
+    let user = match require_ltl_user(&state, &headers, can_rate_ltl_orders).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = ltl_require_csrf(&headers) {
+        return response;
+    }
+    let Some(company_name) = normalized_company_name(&user) else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if request
+        .provider
+        .as_deref()
+        .is_some_and(|provider| matches!(provider.trim(), "none" | "disabled" | "unavailable"))
+    {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "ltl_rating_source_unavailable");
+    }
+    if request.order_id.is_none() && request.shipment.is_none() {
+        return api_error(StatusCode::BAD_REQUEST, "ltl_rating_input_required");
+    }
+
+    let payload = json!({"request": request});
+    let idempotency =
+        match ltl_idempotency_claim(db, &user, &headers, "POST /api/ltl/orders/rates", &payload)
+            .await
+        {
+            Ok(LtlIdempotencyClaim::Reserved(reservation)) => reservation,
+            Ok(LtlIdempotencyClaim::Replay(response)) => return response,
+            Err(response) => return response,
+        };
+
+    let response_body =
+        match create_ltl_rate_response(db, &user, &headers, &company_name, request).await {
+            Ok(response) => response,
+            Err(response) => return response,
+        };
+
+    if ltl_store_idempotency_json(db, &idempotency, StatusCode::OK, &response_body)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ltl_idempotency_store_failed",
+        );
+    }
+    Json(response_body).into_response()
+}
+
+async fn export_ltl_orders(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<LtlOrderExportQuery>,
+) -> Response {
+    let user = match require_ltl_user(&state, &headers, can_export_ltl_orders).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Some(company_name) = normalized_company_name(&user) else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let format = query
+        .format
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("json")
+        .to_ascii_lowercase();
+    if !matches!(format.as_str(), "json" | "csv") {
+        return api_error(StatusCode::BAD_REQUEST, "ltl_export_format_invalid");
+    }
+    let mut normalized = normalize_ltl_order_list_query(query.filters);
+    normalized.limit = normalized.limit.min(500);
+    normalized.fetch_limit = normalized.limit;
+    let rows = match fetch_ltl_order_rows(db, &company_name, &normalized).await {
+        Ok(rows) => rows,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_export_failed"),
+    };
+    if ltl_write_global_audit_event(
+        db,
+        &user,
+        &headers,
+        &company_name,
+        "GET /api/ltl/orders/export",
+        "ltl_orders_exported",
+        json!({"format": format, "row_count": rows.len(), "filters": normalized.applied_filters()}),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_export_audit_failed");
+    }
+    if format == "csv" {
+        let body = ltl_orders_csv(&rows);
+        return (
+            [(header::CONTENT_TYPE, "text/csv; charset=utf-8")],
+            body,
+        )
+            .into_response();
+    }
+    Json(LtlExportResponse {
+        route: "GET /api/ltl/orders/export",
+        format,
+        row_count: rows.len(),
+        redacted_fields: vec![
+            "restricted_rates",
+            "margin",
+            "private_contacts",
+            "provider_payloads",
+            "claim_internals",
+        ],
+        rows,
+    })
+    .into_response()
+}
+
+async fn list_ltl_saved_views(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<LtlSavedViewsQuery>,
+) -> Response {
+    let user = match require_ltl_user(&state, &headers, can_view_ltl_orders).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Some(company_name) = normalized_company_name(&user) else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let rows = match fetch_ltl_saved_views(db, &company_name, &user, &query).await {
+        Ok(rows) => rows,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "ltl_saved_views_query_failed",
+            )
+        }
+    };
+    Json(LtlSavedViewsResponse {
+        route: "GET /api/ltl/orders/saved-views",
+        default_views: default_ltl_saved_view_items(),
+        custom_views: rows.into_iter().map(LtlSavedViewResponseItem::from).collect(),
+        reset_route: "DELETE /api/ltl/orders/saved-views/:view_id",
+    })
+    .into_response()
+}
+
+async fn get_ltl_saved_view(
+    State(state): State<AppState>,
+    Path(view_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match require_ltl_user(&state, &headers, can_view_ltl_orders).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Some(company_name) = normalized_company_name(&user) else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    match fetch_ltl_saved_view_by_id(db, &company_name, &user, &view_id).await {
+        Ok(Some(view)) => Json(LtlSavedViewMutationResponse {
+            route: "GET /api/ltl/orders/saved-views/:view_id",
+            view,
+        })
+        .into_response(),
+        Ok(None) => api_error(StatusCode::NOT_FOUND, "ltl_saved_view_not_found"),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ltl_saved_views_query_failed",
+        ),
+    }
+}
+
+async fn upsert_ltl_saved_view(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<LtlSavedViewMutationRequest>,
+) -> Response {
+    let user = match require_ltl_user(&state, &headers, can_view_ltl_orders).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = ltl_require_csrf(&headers) {
+        return response;
+    }
+    let Some(company_name) = normalized_company_name(&user) else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    if request.scope.trim() == "company" && !can_admin_ltl_orders(&user) {
+        return api_error(StatusCode::FORBIDDEN, "forbidden");
+    }
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let idempotency = match ltl_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "PUT /api/ltl/orders/saved-views",
+        &request,
+    )
+    .await
+    {
+        Ok(LtlIdempotencyClaim::Reserved(reservation)) => reservation,
+        Ok(LtlIdempotencyClaim::Replay(response)) => return response,
+        Err(response) => return response,
+    };
+    let view = match upsert_ltl_saved_view_record(db, &company_name, &user, &headers, request).await
+    {
+        Ok(view) => view,
+        Err(code) => return api_error(StatusCode::BAD_REQUEST, code),
+    };
+    let response_body = LtlSavedViewMutationResponse {
+        route: "PUT /api/ltl/orders/saved-views",
+        view,
+    };
+    if ltl_store_idempotency_json(db, &idempotency, StatusCode::OK, &response_body)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ltl_idempotency_store_failed",
+        );
+    }
+    Json(response_body).into_response()
+}
+
+async fn delete_ltl_saved_view(
+    State(state): State<AppState>,
+    Path(view_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match require_ltl_user(&state, &headers, can_view_ltl_orders).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = ltl_require_csrf(&headers) {
+        return response;
+    }
+    let Some(company_name) = normalized_company_name(&user) else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let payload = json!({"view_id": view_id.trim()});
+    let idempotency = match ltl_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "DELETE /api/ltl/orders/saved-views/:view_id",
+        &payload,
+    )
+    .await
+    {
+        Ok(LtlIdempotencyClaim::Reserved(reservation)) => reservation,
+        Ok(LtlIdempotencyClaim::Replay(response)) => return response,
+        Err(response) => return response,
+    };
+    let response_body = match delete_ltl_saved_view_record(db, &company_name, &user, &headers, &view_id).await {
+        Ok(Some(response)) => response,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "ltl_saved_view_not_found"),
+        Err(_) => return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ltl_saved_view_delete_failed",
+        ),
+    };
+    if ltl_store_idempotency_json(db, &idempotency, StatusCode::OK, &response_body)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ltl_idempotency_store_failed",
+        );
+    }
+    Json(response_body).into_response()
+}
+
+async fn apply_ltl_bulk_action(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<LtlBulkActionApiRequest>,
+) -> Response {
+    ltl_bulk_mutation(
+        state,
+        headers,
+        request,
+        "POST /api/ltl/orders/bulk",
+        can_edit_ltl_orders,
+        false,
+    )
+    .await
+}
+
+async fn export_ltl_bulk_orders(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlBulkActionApiRequest>,
+) -> Response {
+    request.action = "export".to_string();
+    ltl_bulk_mutation(
+        state,
+        headers,
+        request,
+        "POST /api/ltl/orders/bulk/export",
+        can_export_ltl_orders,
+        true,
+    )
+    .await
+}
+
+async fn print_ltl_bulk_orders(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlBulkActionApiRequest>,
+) -> Response {
+    request.action = "print_packet".to_string();
+    ltl_bulk_mutation(
+        state,
+        headers,
+        request,
+        "POST /api/ltl/orders/bulk/print",
+        can_manage_ltl_documents,
+        true,
+    )
+    .await
+}
+
+async fn get_ltl_production_acceptance(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match require_ltl_user(&state, &headers, can_admin_ltl_orders).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Some(company_name) = normalized_company_name(&user) else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    match ltl_production_acceptance_response(db, &company_name).await {
+        Ok(response) => Json(response).into_response(),
+        Err(_) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ltl_acceptance_release_blocker",
+        ),
+    }
+}
+
+async fn signoff_ltl_production_acceptance(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<Value>,
+) -> Response {
+    let user = match require_ltl_user(&state, &headers, can_admin_ltl_orders).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = ltl_require_csrf(&headers) {
+        return response;
+    }
+    let Some(company_name) = normalized_company_name(&user) else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(owner) = payload.get("owner").and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()) else {
+        return api_error(StatusCode::BAD_REQUEST, "ltl_acceptance_owner_approval_missing");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let idempotency = match ltl_idempotency_claim(
+        db,
+        &user,
+        &headers,
+        "POST /api/ltl/orders/production-acceptance/signoff",
+        &payload,
+    )
+    .await
+    {
+        Ok(LtlIdempotencyClaim::Reserved(reservation)) => reservation,
+        Ok(LtlIdempotencyClaim::Replay(response)) => return response,
+        Err(response) => return response,
+    };
+    let mut response = match ltl_production_acceptance_response(db, &company_name).await {
+        Ok(response) => response,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "ltl_acceptance_release_blocker",
+            )
+        }
+    };
+    if !response.blockers.is_empty() {
+        return api_error(StatusCode::CONFLICT, "ltl_acceptance_release_blocker");
+    }
+    if ltl_write_global_audit_event(
+        db,
+        &user,
+        &headers,
+        &company_name,
+        "POST /api/ltl/orders/production-acceptance/signoff",
+        "ltl_production_acceptance_signed",
+        json!({"owner": owner, "evidence": response.evidence}),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_acceptance_audit_failed");
+    }
+    response.state = "signed_off";
+    if ltl_store_idempotency_json(db, &idempotency, StatusCode::OK, &response)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ltl_idempotency_store_failed",
+        );
+    }
+    Json(response).into_response()
+}
+
+async fn ltl_bulk_mutation(
+    state: AppState,
+    headers: HeaderMap,
+    request: LtlBulkActionApiRequest,
+    route: &'static str,
+    permission: fn(&AuthUser) -> bool,
+    output_only: bool,
+) -> Response {
+    let user = match require_ltl_user(&state, &headers, permission).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = ltl_require_csrf(&headers) {
+        return response;
+    }
+    let Some(company_name) = normalized_company_name(&user) else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let idempotency = match ltl_idempotency_claim(db, &user, &headers, route, &request).await {
+        Ok(LtlIdempotencyClaim::Reserved(reservation)) => reservation,
+        Ok(LtlIdempotencyClaim::Replay(response)) => return response,
+        Err(response) => return response,
+    };
+    let response_body =
+        match apply_ltl_bulk_action_transaction(db, &user, &headers, &company_name, route, request, output_only)
+            .await
+        {
+            Ok(response) => response,
+            Err(response) => return response,
+        };
+    if ltl_store_idempotency_json(db, &idempotency, StatusCode::OK, &response_body)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ltl_idempotency_store_failed",
+        );
+    }
+    Json(response_body).into_response()
 }
 
 async fn create_ltl_order(
@@ -1394,6 +3797,269 @@ async fn select_ltl_manual_quote(
     .await
 }
 
+async fn request_ltl_quote(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlQuoteLifecycleRequest>,
+) -> Response {
+    ltl_mutation(
+        state,
+        headers,
+        order_id,
+        "POST /api/ltl/orders/:order_id/quotes/request",
+        request,
+        can_rate_ltl_orders,
+        |db, user, headers, order_id, company_name, request| async move {
+            create_ltl_quote_lifecycle_transaction(
+                db,
+                user,
+                headers,
+                Some(order_id),
+                &company_name,
+                &request,
+                "requested",
+                "POST /api/ltl/orders/:order_id/quotes/request",
+            )
+            .await
+        },
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn compare_ltl_quotes(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match require_ltl_user(&state, &headers, can_rate_ltl_orders).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Some(company_name) = normalized_company_name(&user) else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if let Err(response) = ensure_ltl_order_exists(db, &company_name, order_id).await {
+        return response;
+    }
+    let rows = match fetch_ltl_quote_lifecycle_rows(db, &company_name, Some(order_id)).await {
+        Ok(rows) => rows,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_query_failed"),
+    };
+    if let Err(response) =
+        record_ltl_quote_compare_audit(db, &user, &headers, &company_name, order_id, rows.len())
+            .await
+    {
+        return response;
+    }
+    Json(LtlQuoteLifecycleListResponse {
+        route: "GET /api/ltl/orders/:order_id/quotes/compare",
+        rows,
+        redacted_fields: ltl_quote_redacted_fields(&user),
+    })
+    .into_response()
+}
+
+async fn list_ltl_quote_audit(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match require_ltl_user(&state, &headers, can_view_ltl_audit).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Some(company_name) = normalized_company_name(&user) else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if let Err(response) = ensure_ltl_order_exists(db, &company_name, order_id).await {
+        return response;
+    }
+    let rows = match fetch_ltl_quote_audit_events(db, &company_name, order_id).await {
+        Ok(rows) => rows.into_iter().map(redact_ltl_audit_event).collect(),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_audit_failed"),
+    };
+    Json(LtlAuditEventsResponse {
+        rows,
+        route: "GET /api/ltl/orders/:order_id/quotes/audit",
+    })
+    .into_response()
+}
+
+async fn select_ltl_quote(
+    State(state): State<AppState>,
+    Path((order_id, quote_id)): Path<(Uuid, String)>,
+    headers: HeaderMap,
+    Json(request): Json<LtlQuoteLifecycleRequest>,
+) -> Response {
+    ltl_quote_state_action(
+        state,
+        headers,
+        order_id,
+        quote_id,
+        request,
+        "selected",
+        "POST /api/ltl/orders/:order_id/quotes/:quote_id/select",
+    )
+    .await
+}
+
+async fn expire_ltl_quote(
+    State(state): State<AppState>,
+    Path((order_id, quote_id)): Path<(Uuid, String)>,
+    headers: HeaderMap,
+    Json(request): Json<LtlQuoteLifecycleRequest>,
+) -> Response {
+    ltl_quote_state_action(
+        state,
+        headers,
+        order_id,
+        quote_id,
+        request,
+        "expired",
+        "POST /api/ltl/orders/:order_id/quotes/:quote_id/expire",
+    )
+    .await
+}
+
+async fn reject_ltl_quote(
+    State(state): State<AppState>,
+    Path((order_id, quote_id)): Path<(Uuid, String)>,
+    headers: HeaderMap,
+    Json(request): Json<LtlQuoteLifecycleRequest>,
+) -> Response {
+    ltl_quote_state_action(
+        state,
+        headers,
+        order_id,
+        quote_id,
+        request,
+        "rejected",
+        "POST /api/ltl/orders/:order_id/quotes/:quote_id/reject",
+    )
+    .await
+}
+
+async fn requote_ltl_quote(
+    State(state): State<AppState>,
+    Path((order_id, quote_id)): Path<(Uuid, String)>,
+    headers: HeaderMap,
+    Json(request): Json<LtlQuoteLifecycleRequest>,
+) -> Response {
+    ltl_quote_state_action(
+        state,
+        headers,
+        order_id,
+        quote_id,
+        request,
+        "requote",
+        "POST /api/ltl/orders/:order_id/quotes/:quote_id/requote",
+    )
+    .await
+}
+
+async fn ltl_quote_state_action(
+    state: AppState,
+    headers: HeaderMap,
+    order_id: Uuid,
+    quote_id: String,
+    request: LtlQuoteLifecycleRequest,
+    next_state: &'static str,
+    route: &'static str,
+) -> Response {
+    let payload = json!({"quote_id": quote_id, "request": request, "next_state": next_state});
+    ltl_mutation(
+        state,
+        headers,
+        order_id,
+        route,
+        payload,
+        can_rate_ltl_orders,
+        move |db, user, headers, order_id, company_name, payload| async move {
+            let quote_id = payload
+                .get("quote_id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "ltl_quote_required"))?;
+            let request: LtlQuoteLifecycleRequest =
+                serde_json::from_value(payload.get("request").cloned().unwrap_or(Value::Null))
+                    .map_err(|_| api_error(StatusCode::BAD_REQUEST, "ltl_quote_request_invalid"))?;
+            update_ltl_quote_lifecycle_state_transaction(
+                db,
+                user,
+                headers,
+                order_id,
+                &company_name,
+                &quote_id,
+                next_state,
+                &request,
+                route,
+            )
+            .await
+        },
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn convert_ltl_quote(
+    State(state): State<AppState>,
+    Path(quote_id): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<LtlQuoteLifecycleRequest>,
+) -> Response {
+    let user = match require_ltl_user(&state, &headers, can_create_ltl_orders).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = ltl_require_csrf(&headers) {
+        return response;
+    }
+    let Some(company_name) = normalized_company_name(&user) else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let route = "POST /api/ltl/orders/quotes/:quote_id/convert";
+    let payload = json!({"quote_id": quote_id, "request": request.clone()});
+    let idempotency = match ltl_idempotency_claim(db, &user, &headers, route, &payload).await {
+        Ok(LtlIdempotencyClaim::Reserved(reservation)) => reservation,
+        Ok(LtlIdempotencyClaim::Replay(response)) => return response,
+        Err(response) => return response,
+    };
+    let response_body = match convert_ltl_quote_transaction(
+        db.clone(),
+        user,
+        headers,
+        &company_name,
+        &quote_id,
+        &request,
+    )
+    .await
+    {
+        Ok(response) => response,
+        Err(response) => return response,
+    };
+    if ltl_store_idempotency_json(db, &idempotency, StatusCode::OK, &response_body)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ltl_idempotency_store_failed",
+        );
+    }
+    Json(response_body).into_response()
+}
+
 async fn select_ltl_order_carrier(
     State(state): State<AppState>,
     Path(order_id): Path<Uuid>,
@@ -1817,7 +4483,63 @@ async fn get_ltl_billing_readiness(
             )
         }
     };
-    let blockers = ltl_billing_readiness_blockers(&snapshot);
+    let mut blockers = ltl_billing_readiness_blockers(&snapshot);
+    match fetch_ltl_billing_controls(db, &company_name, order_id, None).await {
+        Ok(rows) => blockers.extend(ltl_customer_billing_handoff_blockers_from_rows(&rows)),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "ltl_customer_billing_controls_query_failed",
+            )
+        }
+    }
+    match fetch_ltl_pod_osd_controls(db, &company_name, order_id, None).await {
+        Ok(rows) => blockers.extend(ltl_pod_osd_handoff_blockers_from_rows(&rows)),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "ltl_pod_osd_query_failed",
+            )
+        }
+    }
+    match fetch_ltl_reweigh_reclass_controls(db, &company_name, order_id).await {
+        Ok(rows) => blockers.extend(ltl_reweigh_reclass_handoff_blockers_from_rows(&rows)),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "ltl_reweigh_reclass_query_failed",
+            )
+        }
+    }
+    match fetch_ltl_carrier_invoice_audit_controls(db, &company_name, order_id, None).await {
+        Ok(rows) => blockers.extend(ltl_carrier_invoice_handoff_blockers_from_rows(&rows)),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "ltl_carrier_invoice_audit_query_failed",
+            )
+        }
+    }
+    match fetch_ltl_overcharge_dispute_controls(db, &company_name, order_id, None).await {
+        Ok(rows) => blockers.extend(ltl_overcharge_handoff_blockers_from_rows(&rows)),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "ltl_overcharge_dispute_query_failed",
+            )
+        }
+    }
+    match fetch_ltl_customer_rebill_controls(db, &company_name, order_id, None).await {
+        Ok(rows) => blockers.extend(ltl_customer_rebill_handoff_blockers_from_rows(&rows)),
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "ltl_customer_rebill_query_failed",
+            )
+        }
+    }
+    blockers.sort();
+    blockers.dedup();
     Json(LtlBillingReadinessResponse {
         order_id,
         billing_state: if blockers.is_empty() {
@@ -1830,6 +4552,3487 @@ async fn get_ltl_billing_readiness(
         route: "GET /api/ltl/orders/:order_id/billing-readiness",
     })
     .into_response()
+}
+
+async fn create_ltl_billing_handoff(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlBillingHandoffRequest>,
+) -> Response {
+    ltl_mutation(
+        state,
+        headers,
+        order_id,
+        "POST /api/ltl/orders/:order_id/billing-handoff",
+        request,
+        can_manage_ltl_billing,
+        |db, user, headers, order_id, company_name, request| async move {
+            create_ltl_billing_handoff_transaction(
+                db,
+                user,
+                headers,
+                order_id,
+                &company_name,
+                &request,
+            )
+            .await
+        },
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn cancel_ltl_order(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlCancellationApiRequest>,
+) -> Response {
+    ltl_mutation(
+        state,
+        headers,
+        order_id,
+        "POST /api/ltl/orders/:order_id/cancel",
+        request,
+        can_cancel_ltl_orders,
+        |db, user, headers, order_id, company_name, request| async move {
+            cancel_ltl_order_transaction(db, user, headers, order_id, &company_name, &request)
+                .await
+        },
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn list_ltl_claims(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match require_ltl_user(&state, &headers, can_manage_ltl_claims).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Some(company_name) = normalized_company_name(&user) else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if let Err(response) = ensure_ltl_order_exists(db, &company_name, order_id).await {
+        return response;
+    }
+    let rows = match fetch_ltl_claims(db, &company_name, order_id).await {
+        Ok(rows) => rows,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_claim_query_failed"),
+    };
+    Json(LtlClaimsResponse {
+        rows: rows.into_iter().map(LtlClaimResponseItem::from).collect(),
+        route: "GET /api/ltl/orders/:order_id/claims",
+    })
+    .into_response()
+}
+
+async fn create_ltl_claim(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlClaimRequest>,
+) -> Response {
+    ltl_mutation(
+        state,
+        headers,
+        order_id,
+        "POST /api/ltl/orders/:order_id/claims",
+        request,
+        can_manage_ltl_claims,
+        |db, user, headers, order_id, company_name, request| async move {
+            create_ltl_claim_transaction(db, user, headers, order_id, &company_name, &request)
+                .await
+        },
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn update_ltl_claim(
+    State(state): State<AppState>,
+    Path((order_id, claim_id)): Path<(Uuid, String)>,
+    headers: HeaderMap,
+    Json(request): Json<LtlClaimRequest>,
+) -> Response {
+    let payload = json!({"claim_id": claim_id, "request": request});
+    ltl_mutation(
+        state,
+        headers,
+        order_id,
+        "PATCH /api/ltl/orders/:order_id/claims/:claim_id",
+        payload,
+        can_manage_ltl_claims,
+        |db, user, headers, order_id, company_name, payload| async move {
+            let claim_id = payload
+                .get("claim_id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "ltl_claim_required"))?;
+            let request: LtlClaimRequest =
+                serde_json::from_value(payload.get("request").cloned().unwrap_or(Value::Null))
+                    .map_err(|_| api_error(StatusCode::BAD_REQUEST, "ltl_claim_invalid"))?;
+            update_ltl_claim_transaction(
+                db,
+                user,
+                headers,
+                order_id,
+                &company_name,
+                &claim_id,
+                &request,
+            )
+            .await
+        },
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn attach_ltl_claim_document(
+    State(state): State<AppState>,
+    Path((order_id, claim_id)): Path<(Uuid, String)>,
+    headers: HeaderMap,
+    Json(request): Json<LtlClaimDocumentRequest>,
+) -> Response {
+    let payload = json!({"claim_id": claim_id, "request": request});
+    ltl_mutation(
+        state,
+        headers,
+        order_id,
+        "POST /api/ltl/orders/:order_id/claims/:claim_id/documents",
+        payload,
+        can_manage_ltl_claims,
+        |db, user, headers, order_id, company_name, payload| async move {
+            let claim_id = payload
+                .get("claim_id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "ltl_claim_required"))?;
+            let request: LtlClaimDocumentRequest =
+                serde_json::from_value(payload.get("request").cloned().unwrap_or(Value::Null))
+                    .map_err(|_| api_error(StatusCode::BAD_REQUEST, "ltl_claim_document_invalid"))?;
+            attach_ltl_claim_document_transaction(
+                db,
+                user,
+                headers,
+                order_id,
+                &company_name,
+                &claim_id,
+                &request,
+            )
+            .await
+        },
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn list_ltl_exceptions(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match require_ltl_user(&state, &headers, can_manage_ltl_exceptions).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Some(company_name) = normalized_company_name(&user) else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if let Err(response) = ensure_ltl_order_exists(db, &company_name, order_id).await {
+        return response;
+    }
+    let rows = match fetch_ltl_exceptions(db, &company_name, order_id).await {
+        Ok(rows) => rows,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "ltl_exception_query_failed",
+            )
+        }
+    };
+    Json(LtlExceptionsResponse {
+        rows,
+        route: "GET /api/ltl/orders/:order_id/exceptions",
+    })
+    .into_response()
+}
+
+async fn create_ltl_exception(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlExceptionRequest>,
+) -> Response {
+    ltl_mutation(
+        state,
+        headers,
+        order_id,
+        "POST /api/ltl/orders/:order_id/exceptions",
+        request,
+        can_manage_ltl_exceptions,
+        |db, user, headers, order_id, company_name, request| async move {
+            create_ltl_exception_transaction(
+                db,
+                user,
+                headers,
+                order_id,
+                &company_name,
+                &request,
+            )
+            .await
+        },
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn escalate_ltl_exception(
+    State(state): State<AppState>,
+    Path((order_id, exception_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(request): Json<LtlExceptionEscalationRequest>,
+) -> Response {
+    let payload = json!({"exception_id": exception_id, "request": request});
+    ltl_mutation(
+        state,
+        headers,
+        order_id,
+        "POST /api/ltl/orders/:order_id/exceptions/:exception_id/escalations",
+        payload,
+        can_manage_ltl_exceptions,
+        |db, user, headers, order_id, company_name, payload| async move {
+            let exception_id = value_uuid(&payload, "exception_id", "ltl_exception_required")?;
+            let request: LtlExceptionEscalationRequest =
+                serde_json::from_value(payload.get("request").cloned().unwrap_or(Value::Null))
+                    .map_err(|_| api_error(StatusCode::BAD_REQUEST, "ltl_exception_invalid"))?;
+            update_ltl_exception_state_transaction(
+                db,
+                user,
+                headers,
+                order_id,
+                &company_name,
+                exception_id,
+                "escalated",
+                json!({"owner": request.owner, "reason": request.reason, "severity": request.severity, "due_at": request.due_at, "actor": request.actor}),
+            )
+            .await
+        },
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn resolve_ltl_exception(
+    State(state): State<AppState>,
+    Path((order_id, exception_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(request): Json<LtlExceptionResolutionRequest>,
+) -> Response {
+    let payload = json!({"exception_id": exception_id, "request": request});
+    ltl_mutation(
+        state,
+        headers,
+        order_id,
+        "POST /api/ltl/orders/:order_id/exceptions/:exception_id/resolution",
+        payload,
+        can_manage_ltl_exceptions,
+        |db, user, headers, order_id, company_name, payload| async move {
+            let exception_id = value_uuid(&payload, "exception_id", "ltl_exception_required")?;
+            let request: LtlExceptionResolutionRequest =
+                serde_json::from_value(payload.get("request").cloned().unwrap_or(Value::Null))
+                    .map_err(|_| api_error(StatusCode::BAD_REQUEST, "ltl_exception_invalid"))?;
+            if request.resolution.trim().is_empty() {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "ltl_exception_reason_required",
+                ));
+            }
+            update_ltl_exception_state_transaction(
+                db,
+                user,
+                headers,
+                order_id,
+                &company_name,
+                exception_id,
+                "resolved",
+                json!({"resolution": request.resolution, "actor": request.actor}),
+            )
+            .await
+        },
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn request_ltl_pickup(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlPickupExecutionRequest>,
+) -> Response {
+    ltl_pickup_event_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "request",
+        "POST /api/ltl/orders/:order_id/pickup/request",
+        can_manage_ltl_appointments,
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn confirm_ltl_pickup(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlPickupExecutionRequest>,
+) -> Response {
+    ltl_pickup_event_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "confirm",
+        "POST /api/ltl/orders/:order_id/pickup/confirm",
+        can_manage_ltl_appointments,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn record_ltl_pickup_dock_ready(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlPickupExecutionRequest>,
+) -> Response {
+    ltl_pickup_event_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "dock_ready",
+        "POST /api/ltl/orders/:order_id/pickup/dock-ready",
+        can_manage_ltl_appointments,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn record_ltl_pickup_missed(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlPickupExecutionRequest>,
+) -> Response {
+    ltl_pickup_event_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "missed",
+        "POST /api/ltl/orders/:order_id/pickup/missed",
+        can_manage_ltl_appointments,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn reschedule_ltl_pickup(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlPickupExecutionRequest>,
+) -> Response {
+    ltl_pickup_event_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "reschedule",
+        "POST /api/ltl/orders/:order_id/pickup/reschedule",
+        can_manage_ltl_appointments,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn list_ltl_pickup_documents(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_pickup_event_list(
+        state,
+        headers,
+        order_id,
+        "documents",
+        "GET /api/ltl/orders/:order_id/pickup/documents",
+        can_manage_ltl_documents,
+    )
+    .await
+}
+
+async fn link_ltl_pickup_document(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlPickupExecutionRequest>,
+) -> Response {
+    ltl_pickup_event_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "documents",
+        "POST /api/ltl/orders/:order_id/pickup/documents",
+        can_manage_ltl_documents,
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn create_ltl_pickup_exception(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlPickupExecutionRequest>,
+) -> Response {
+    ltl_pickup_event_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "exceptions",
+        "POST /api/ltl/orders/:order_id/pickup/exceptions",
+        can_manage_ltl_tracking,
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn list_ltl_pickup_manifests(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_pickup_event_list(
+        state,
+        headers,
+        order_id,
+        "manifest",
+        "GET /api/ltl/orders/:order_id/pickup/manifests",
+        can_manage_ltl_appointments,
+    )
+    .await
+}
+
+async fn create_ltl_pickup_manifest(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlPickupExecutionRequest>,
+) -> Response {
+    ltl_pickup_event_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "manifest",
+        "POST /api/ltl/orders/:order_id/pickup/manifests",
+        can_manage_ltl_appointments,
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn list_ltl_pickup_signoffs(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_pickup_event_list(
+        state,
+        headers,
+        order_id,
+        "signoff",
+        "GET /api/ltl/orders/:order_id/pickup/signoffs",
+        can_manage_ltl_appointments,
+    )
+    .await
+}
+
+async fn signoff_ltl_pickup(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlPickupExecutionRequest>,
+) -> Response {
+    ltl_pickup_event_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "signoff",
+        "POST /api/ltl/orders/:order_id/pickup/signoffs",
+        can_manage_ltl_appointments,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn list_ltl_pickup_dock_events(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_pickup_event_list(
+        state,
+        headers,
+        order_id,
+        "dock_event",
+        "GET /api/ltl/orders/:order_id/pickup/dock-events",
+        can_manage_ltl_tracking,
+    )
+    .await
+}
+
+async fn record_ltl_pickup_dock_event(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlPickupExecutionRequest>,
+) -> Response {
+    ltl_pickup_event_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "dock_event",
+        "POST /api/ltl/orders/:order_id/pickup/dock-events",
+        can_manage_ltl_tracking,
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn link_ltl_pickup_appointment(
+    State(state): State<AppState>,
+    Path((order_id, appointment_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(request): Json<LtlPickupExecutionRequest>,
+) -> Response {
+    let payload = json!({"appointment_id": appointment_id, "request": request});
+    ltl_mutation(
+        state,
+        headers,
+        order_id,
+        "POST /api/ltl/orders/:order_id/pickup/appointments/:appointment_id/link",
+        payload,
+        can_manage_ltl_appointments,
+        |db, user, headers, order_id, company_name, payload| async move {
+            let appointment_id =
+                value_uuid(&payload, "appointment_id", "ltl_appointment_required")?;
+            let request: LtlPickupExecutionRequest =
+                serde_json::from_value(payload.get("request").cloned().unwrap_or(Value::Null))
+                    .map_err(|_| api_error(StatusCode::BAD_REQUEST, "ltl_pickup_request_invalid"))?;
+            record_ltl_pickup_execution_transaction(
+                db,
+                user,
+                headers,
+                order_id,
+                &company_name,
+                "appointment_link",
+                "POST /api/ltl/orders/:order_id/pickup/appointments/:appointment_id/link",
+                Some(appointment_id),
+                &request,
+            )
+            .await
+        },
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn ltl_pickup_event_action(
+    state: AppState,
+    headers: HeaderMap,
+    order_id: Uuid,
+    request: LtlPickupExecutionRequest,
+    event_type: &'static str,
+    route: &'static str,
+    permission: fn(&AuthUser) -> bool,
+    status: StatusCode,
+) -> Response {
+    ltl_mutation(
+        state,
+        headers,
+        order_id,
+        route,
+        request,
+        permission,
+        move |db, user, headers, order_id, company_name, request| async move {
+            record_ltl_pickup_execution_transaction(
+                db,
+                user,
+                headers,
+                order_id,
+                &company_name,
+                event_type,
+                route,
+                None,
+                &request,
+            )
+            .await
+        },
+        status,
+    )
+    .await
+}
+
+async fn ltl_pickup_event_list(
+    state: AppState,
+    headers: HeaderMap,
+    order_id: Uuid,
+    event_type: &'static str,
+    route: &'static str,
+    permission: fn(&AuthUser) -> bool,
+) -> Response {
+    let user = match require_ltl_user(&state, &headers, permission).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Some(company_name) = normalized_company_name(&user) else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if let Err(response) = ensure_ltl_order_exists(db, &company_name, order_id).await {
+        return response;
+    }
+    let rows = match fetch_ltl_pickup_execution_events(db, &company_name, order_id, event_type).await
+    {
+        Ok(rows) => rows,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_pickup_query_failed"),
+    };
+    Json(LtlPickupExecutionListResponse { route, rows }).into_response()
+}
+
+async fn get_ltl_provider_credentials(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_provider_account_list(
+        state,
+        headers,
+        order_id,
+        "GET /api/ltl/orders/:order_id/providers/credentials",
+    )
+    .await
+}
+
+async fn upsert_ltl_provider_credentials(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlProviderGovernanceRequest>,
+) -> Response {
+    ltl_provider_governance_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "credential",
+        "credentials_upserted",
+        "PUT /api/ltl/orders/:order_id/providers/credentials",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn validate_ltl_provider_credentials(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlProviderGovernanceRequest>,
+) -> Response {
+    ltl_provider_governance_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "credential",
+        "credentials_validated",
+        "POST /api/ltl/orders/:order_id/providers/credentials/validate",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn get_ltl_provider_capabilities(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_provider_account_list(
+        state,
+        headers,
+        order_id,
+        "GET /api/ltl/orders/:order_id/providers/capabilities",
+    )
+    .await
+}
+
+async fn upsert_ltl_provider_capabilities(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlProviderGovernanceRequest>,
+) -> Response {
+    ltl_provider_governance_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "capability",
+        "capabilities_upserted",
+        "PUT /api/ltl/orders/:order_id/providers/capabilities",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn get_ltl_provider_health(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_provider_account_list(
+        state,
+        headers,
+        order_id,
+        "GET /api/ltl/orders/:order_id/providers/health",
+    )
+    .await
+}
+
+async fn record_ltl_provider_outage(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlProviderGovernanceRequest>,
+) -> Response {
+    ltl_provider_governance_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "health",
+        "outage_recorded",
+        "POST /api/ltl/orders/:order_id/providers/outages",
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn record_ltl_provider_maintenance_window(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlProviderGovernanceRequest>,
+) -> Response {
+    ltl_provider_governance_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "health",
+        "maintenance_recorded",
+        "POST /api/ltl/orders/:order_id/providers/maintenance-windows",
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn upsert_ltl_provider_account_mapping(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlProviderGovernanceRequest>,
+) -> Response {
+    ltl_provider_governance_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "capability",
+        "account_mapping_upserted",
+        "PUT /api/ltl/orders/:order_id/providers/account-mapping",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn dispatch_ltl_provider_edi(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlProviderOperationRequest>,
+) -> Response {
+    ltl_provider_operation_action(state, headers, order_id, request, "tender_dispatch", "edi_dispatch", "POST /api/ltl/orders/:order_id/providers/edi/dispatch", StatusCode::CREATED).await
+}
+
+async fn send_ltl_provider_edi_204(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlProviderOperationRequest>,
+) -> Response {
+    ltl_provider_operation_action(state, headers, order_id, request, "tender_dispatch", "edi_204_sent", "POST /api/ltl/orders/:order_id/providers/edi/204", StatusCode::CREATED).await
+}
+
+async fn acknowledge_ltl_provider_tender(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlProviderOperationRequest>,
+) -> Response {
+    ltl_provider_operation_action(state, headers, order_id, request, "tender_dispatch", "tender_acknowledged", "POST /api/ltl/orders/:order_id/providers/edi/990/acknowledge", StatusCode::OK).await
+}
+
+async fn reject_ltl_provider_tender(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlProviderOperationRequest>,
+) -> Response {
+    ltl_provider_operation_action(state, headers, order_id, request, "tender_dispatch", "tender_rejected", "POST /api/ltl/orders/:order_id/providers/edi/990/reject", StatusCode::OK).await
+}
+
+async fn send_ltl_provider_api_tender(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlProviderOperationRequest>,
+) -> Response {
+    ltl_provider_operation_action(state, headers, order_id, request, "tender_dispatch", "api_tender_sent", "POST /api/ltl/orders/:order_id/providers/api/tender/send", StatusCode::CREATED).await
+}
+
+async fn retry_ltl_provider_api_tender(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlProviderOperationRequest>,
+) -> Response {
+    ltl_provider_operation_action(state, headers, order_id, request, "tender_dispatch", "api_tender_retried", "POST /api/ltl/orders/:order_id/providers/api/tender/retry", StatusCode::CREATED).await
+}
+
+async fn cancel_ltl_provider_tender(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlProviderOperationRequest>,
+) -> Response {
+    ltl_provider_operation_action(state, headers, order_id, request, "tender_dispatch", "tender_canceled", "POST /api/ltl/orders/:order_id/providers/api/tender/cancel", StatusCode::OK).await
+}
+
+async fn timeout_ltl_provider_tender(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlProviderOperationRequest>,
+) -> Response {
+    ltl_provider_operation_action(state, headers, order_id, request, "tender_dispatch", "tender_timeout", "POST /api/ltl/orders/:order_id/providers/api/tender/timeout", StatusCode::OK).await
+}
+
+async fn reconcile_ltl_provider_tender_status(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlProviderOperationRequest>,
+) -> Response {
+    ltl_provider_operation_action(state, headers, order_id, request, "tender_dispatch", "tender_status_reconciled", "POST /api/ltl/orders/:order_id/providers/tender/status-reconciliation", StatusCode::OK).await
+}
+
+async fn list_ltl_provider_retry_queue(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_provider_operation_list(
+        state,
+        headers,
+        order_id,
+        "retry",
+        "GET /api/ltl/orders/:order_id/providers/retry-queue",
+    )
+    .await
+}
+
+async fn preview_ltl_provider_retry(State(state): State<AppState>, Path(order_id): Path<Uuid>, headers: HeaderMap, Json(request): Json<LtlProviderOperationRequest>) -> Response {
+    ltl_provider_operation_action(state, headers, order_id, request, "retry", "retry_previewed", "POST /api/ltl/orders/:order_id/providers/retry-queue/preview", StatusCode::OK).await
+}
+
+async fn execute_ltl_provider_retry(State(state): State<AppState>, Path(order_id): Path<Uuid>, headers: HeaderMap, Json(request): Json<LtlProviderOperationRequest>) -> Response {
+    ltl_provider_operation_action(state, headers, order_id, request, "retry", "retry_executed", "POST /api/ltl/orders/:order_id/providers/retry-queue/execute", StatusCode::CREATED).await
+}
+
+async fn dead_letter_ltl_provider_retry(State(state): State<AppState>, Path(order_id): Path<Uuid>, headers: HeaderMap, Json(request): Json<LtlProviderOperationRequest>) -> Response {
+    ltl_provider_operation_action(state, headers, order_id, request, "retry", "dead_lettered", "POST /api/ltl/orders/:order_id/providers/retry-queue/dead-letter", StatusCode::OK).await
+}
+
+async fn record_ltl_provider_manual_recovery(State(state): State<AppState>, Path(order_id): Path<Uuid>, headers: HeaderMap, Json(request): Json<LtlProviderOperationRequest>) -> Response {
+    ltl_provider_operation_action(state, headers, order_id, request, "retry", "manual_recovery_recorded", "POST /api/ltl/orders/:order_id/providers/retry-queue/manual-recovery", StatusCode::OK).await
+}
+
+async fn replay_ltl_provider_operation(State(state): State<AppState>, Path(order_id): Path<Uuid>, headers: HeaderMap, Json(request): Json<LtlProviderOperationRequest>) -> Response {
+    ltl_provider_operation_action(state, headers, order_id, request, "retry", "provider_operation_replayed", "POST /api/ltl/orders/:order_id/providers/retry-queue/replay", StatusCode::CREATED).await
+}
+
+async fn record_ltl_provider_incident(State(state): State<AppState>, Path(order_id): Path<Uuid>, headers: HeaderMap, Json(request): Json<LtlProviderOperationRequest>) -> Response {
+    ltl_provider_operation_action(state, headers, order_id, request, "incident", "provider_incident_recorded", "POST /api/ltl/orders/:order_id/providers/incidents", StatusCode::CREATED).await
+}
+
+async fn ingest_ltl_provider_inbound_event(State(state): State<AppState>, Path(order_id): Path<Uuid>, headers: HeaderMap, Json(request): Json<LtlProviderOperationRequest>) -> Response {
+    ltl_provider_operation_action(state, headers, order_id, request, "webhook", "provider_event_ingested", "POST /api/ltl/orders/:order_id/providers/events/inbound", StatusCode::CREATED).await
+}
+
+async fn poll_ltl_provider_events(State(state): State<AppState>, Path(order_id): Path<Uuid>, headers: HeaderMap, Json(request): Json<LtlProviderOperationRequest>) -> Response {
+    ltl_provider_operation_action(state, headers, order_id, request, "tracking", "provider_polling_recorded", "POST /api/ltl/orders/:order_id/providers/polling", StatusCode::CREATED).await
+}
+
+async fn sync_ltl_provider_tracking(State(state): State<AppState>, Path(order_id): Path<Uuid>, headers: HeaderMap, Json(request): Json<LtlProviderOperationRequest>) -> Response {
+    ltl_provider_operation_action(state, headers, order_id, request, "tracking", "tracking_sync_recorded", "POST /api/ltl/orders/:order_id/providers/tracking-sync", StatusCode::CREATED).await
+}
+
+async fn reconcile_ltl_provider_status(State(state): State<AppState>, Path(order_id): Path<Uuid>, headers: HeaderMap, Json(request): Json<LtlProviderOperationRequest>) -> Response {
+    ltl_provider_operation_action(state, headers, order_id, request, "status", "status_reconciled", "POST /api/ltl/orders/:order_id/providers/status-reconciliation", StatusCode::OK).await
+}
+
+async fn ingest_ltl_provider_document(State(state): State<AppState>, Path(order_id): Path<Uuid>, headers: HeaderMap, Json(request): Json<LtlProviderOperationRequest>) -> Response {
+    ltl_provider_operation_action(state, headers, order_id, request, "document", "document_ingested", "POST /api/ltl/orders/:order_id/providers/documents/ingest", StatusCode::CREATED).await
+}
+
+async fn ingest_ltl_provider_label(State(state): State<AppState>, Path(order_id): Path<Uuid>, headers: HeaderMap, Json(request): Json<LtlProviderOperationRequest>) -> Response {
+    ltl_provider_operation_action(state, headers, order_id, request, "document", "label_ingested", "POST /api/ltl/orders/:order_id/providers/labels/ingest", StatusCode::CREATED).await
+}
+
+async fn ingest_ltl_provider_pod(State(state): State<AppState>, Path(order_id): Path<Uuid>, headers: HeaderMap, Json(request): Json<LtlProviderOperationRequest>) -> Response {
+    ltl_provider_operation_action(state, headers, order_id, request, "document", "pod_ingested", "POST /api/ltl/orders/:order_id/providers/pod/ingest", StatusCode::CREATED).await
+}
+
+async fn ingest_ltl_provider_webhook(
+    State(state): State<AppState>,
+    Path((order_id, provider_key)): Path<(Uuid, String)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlProviderOperationRequest>,
+) -> Response {
+    request.provider_key = Some(provider_key);
+    ltl_provider_operation_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "webhook",
+        "provider_webhook_ingested",
+        "POST /api/ltl/orders/:order_id/providers/webhooks/:provider_key",
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn ltl_provider_account_list(
+    state: AppState,
+    headers: HeaderMap,
+    order_id: Uuid,
+    route: &'static str,
+) -> Response {
+    let user = match require_ltl_user(&state, &headers, can_manage_ltl_provider_operations).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Some(company_name) = normalized_company_name(&user) else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if let Err(response) = ensure_ltl_order_exists(db, &company_name, order_id).await {
+        return response;
+    }
+    let rows = match fetch_ltl_provider_accounts(db, &company_name, order_id).await {
+        Ok(rows) => rows,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_provider_accounts_query_failed"),
+    };
+    Json(LtlProviderAccountResponse {
+        route,
+        order_id,
+        rows,
+        redacted_fields: ltl_provider_redacted_fields(),
+    })
+    .into_response()
+}
+
+async fn ltl_provider_operation_list(
+    state: AppState,
+    headers: HeaderMap,
+    order_id: Uuid,
+    family: &'static str,
+    route: &'static str,
+) -> Response {
+    let user = match require_ltl_user(&state, &headers, can_manage_ltl_provider_operations).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Some(company_name) = normalized_company_name(&user) else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if let Err(response) = ensure_ltl_order_exists(db, &company_name, order_id).await {
+        return response;
+    }
+    let rows = match fetch_ltl_provider_operations(db, &company_name, order_id, family).await {
+        Ok(rows) => rows,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_provider_retry_query_failed"),
+    };
+    Json(LtlProviderOperationListResponse {
+        route,
+        order_id,
+        rows,
+        redacted_fields: ltl_provider_redacted_fields(),
+    })
+    .into_response()
+}
+
+async fn ltl_provider_governance_action(
+    state: AppState,
+    headers: HeaderMap,
+    order_id: Uuid,
+    request: LtlProviderGovernanceRequest,
+    family: &'static str,
+    operation_type: &'static str,
+    route: &'static str,
+    status: StatusCode,
+) -> Response {
+    ltl_mutation(
+        state,
+        headers,
+        order_id,
+        route,
+        request,
+        can_manage_ltl_provider_operations,
+        move |db, user, headers, order_id, company_name, request| async move {
+            upsert_ltl_provider_governance_transaction(
+                db,
+                user,
+                headers,
+                order_id,
+                &company_name,
+                family,
+                operation_type,
+                route,
+                &request,
+            )
+            .await
+        },
+        status,
+    )
+    .await
+}
+
+async fn ltl_provider_operation_action(
+    state: AppState,
+    headers: HeaderMap,
+    order_id: Uuid,
+    request: LtlProviderOperationRequest,
+    family: &'static str,
+    operation_type: &'static str,
+    route: &'static str,
+    status: StatusCode,
+) -> Response {
+    ltl_mutation(
+        state,
+        headers,
+        order_id,
+        route,
+        request,
+        can_manage_ltl_provider_operations,
+        move |db, user, headers, order_id, company_name, request| async move {
+            record_ltl_provider_operation_transaction(
+                db,
+                user,
+                headers,
+                order_id,
+                &company_name,
+                family,
+                operation_type,
+                route,
+                &request,
+            )
+            .await
+        },
+        status,
+    )
+    .await
+}
+
+async fn list_ltl_accessorial_controls(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_accessorial_control_list(
+        state,
+        headers,
+        order_id,
+        None,
+        false,
+        "GET /api/ltl/orders/:order_id/accessorials",
+        can_view_ltl_billing,
+    )
+    .await
+}
+
+async fn get_ltl_accessorial_customer_visible(
+    State(state): State<AppState>,
+    Path((order_id, accessorial_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_accessorial_control_list(
+        state,
+        headers,
+        order_id,
+        Some(accessorial_id),
+        true,
+        "GET /api/ltl/orders/:order_id/accessorials/:accessorial_id/customer-visible",
+        can_view_ltl_customer_accessorials,
+    )
+    .await
+}
+
+async fn create_ltl_accessorial_control(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlAccessorialControlRequest>,
+) -> Response {
+    ltl_accessorial_control_action(
+        state,
+        headers,
+        order_id,
+        None,
+        request,
+        "accessorial_created",
+        "POST /api/ltl/orders/:order_id/accessorials",
+        can_manage_ltl_accessorial_controls,
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn approve_ltl_accessorial_control(
+    State(state): State<AppState>,
+    Path((order_id, accessorial_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlAccessorialControlRequest>,
+) -> Response {
+    request.accessorial_id = Some(accessorial_id);
+    request.approval_state = Some("approved".to_string());
+    ltl_accessorial_control_action(
+        state,
+        headers,
+        order_id,
+        Some(accessorial_id),
+        request,
+        "accessorial_approved",
+        "POST /api/ltl/orders/:order_id/accessorials/:accessorial_id/approve",
+        can_manage_ltl_billing,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn reject_ltl_accessorial_control(
+    State(state): State<AppState>,
+    Path((order_id, accessorial_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlAccessorialControlRequest>,
+) -> Response {
+    request.accessorial_id = Some(accessorial_id);
+    request.approval_state = Some("rejected".to_string());
+    ltl_accessorial_control_action(
+        state,
+        headers,
+        order_id,
+        Some(accessorial_id),
+        request,
+        "accessorial_rejected",
+        "POST /api/ltl/orders/:order_id/accessorials/:accessorial_id/reject",
+        can_manage_ltl_billing,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn dispute_ltl_accessorial_control(
+    State(state): State<AppState>,
+    Path((order_id, accessorial_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlAccessorialControlRequest>,
+) -> Response {
+    request.accessorial_id = Some(accessorial_id);
+    ltl_accessorial_control_action(
+        state,
+        headers,
+        order_id,
+        Some(accessorial_id),
+        request,
+        "accessorial_disputed",
+        "POST /api/ltl/orders/:order_id/accessorials/:accessorial_id/dispute",
+        can_manage_ltl_billing,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn upload_ltl_accessorial_evidence(
+    State(state): State<AppState>,
+    Path((order_id, accessorial_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlAccessorialControlRequest>,
+) -> Response {
+    request.accessorial_id = Some(accessorial_id);
+    ltl_accessorial_control_action(
+        state,
+        headers,
+        order_id,
+        Some(accessorial_id),
+        request,
+        "accessorial_evidence_uploaded",
+        "POST /api/ltl/orders/:order_id/accessorials/:accessorial_id/evidence",
+        can_manage_ltl_accessorial_controls,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn record_ltl_accessorial_provider_evidence(
+    State(state): State<AppState>,
+    Path((order_id, accessorial_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlAccessorialControlRequest>,
+) -> Response {
+    request.accessorial_id = Some(accessorial_id);
+    ltl_accessorial_control_action(
+        state,
+        headers,
+        order_id,
+        Some(accessorial_id),
+        request,
+        "accessorial_provider_evidence_recorded",
+        "POST /api/ltl/orders/:order_id/accessorials/:accessorial_id/provider-evidence",
+        can_manage_ltl_accessorial_controls,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn handoff_ltl_accessorial_billing(
+    State(state): State<AppState>,
+    Path((order_id, accessorial_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlAccessorialControlRequest>,
+) -> Response {
+    request.accessorial_id = Some(accessorial_id);
+    request.billing_handoff_state = Some(
+        request
+            .billing_handoff_state
+            .clone()
+            .unwrap_or_else(|| "handed_off".to_string()),
+    );
+    ltl_accessorial_control_action(
+        state,
+        headers,
+        order_id,
+        Some(accessorial_id),
+        request,
+        "accessorial_billing_handoff_recorded",
+        "POST /api/ltl/orders/:order_id/accessorials/:accessorial_id/billing-handoff",
+        can_manage_ltl_billing,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn ltl_accessorial_control_action(
+    state: AppState,
+    headers: HeaderMap,
+    order_id: Uuid,
+    accessorial_id: Option<Uuid>,
+    request: LtlAccessorialControlRequest,
+    operation_type: &'static str,
+    route: &'static str,
+    permission: fn(&AuthUser) -> bool,
+    status: StatusCode,
+) -> Response {
+    ltl_mutation(
+        state,
+        headers,
+        order_id,
+        route,
+        request,
+        permission,
+        move |db, user, headers, order_id, company_name, request| async move {
+            record_ltl_accessorial_control_transaction(
+                db,
+                user,
+                headers,
+                order_id,
+                &company_name,
+                accessorial_id,
+                operation_type,
+                route,
+                &request,
+            )
+            .await
+        },
+        status,
+    )
+    .await
+}
+
+async fn get_ltl_third_party_billing(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_billing_control_list(
+        state,
+        headers,
+        order_id,
+        Some("third_party_billing"),
+        "GET /api/ltl/orders/:order_id/third-party-billing",
+    )
+    .await
+}
+
+async fn upsert_ltl_third_party_billing(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlBillingControlRequest>,
+) -> Response {
+    ltl_billing_control_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "third_party_billing",
+        "PUT /api/ltl/orders/:order_id/third-party-billing",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn validate_ltl_third_party_billing(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlBillingControlRequest>,
+) -> Response {
+    ltl_billing_control_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "billing_validation",
+        "POST /api/ltl/orders/:order_id/third-party-billing/validate",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn approve_ltl_billing_account(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlBillingControlRequest>,
+) -> Response {
+    request.approval_state = Some("approved".to_string());
+    ltl_billing_control_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "billing_account_approval",
+        "POST /api/ltl/orders/:order_id/third-party-billing/account-approval",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn override_ltl_billing_terms(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlBillingControlRequest>,
+) -> Response {
+    ltl_billing_control_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "terms_override",
+        "POST /api/ltl/orders/:order_id/third-party-billing/terms-override",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn upsert_ltl_customer_billing_rule(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlBillingControlRequest>,
+) -> Response {
+    ltl_billing_control_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "customer_billing_rule",
+        "PUT /api/ltl/orders/:order_id/customer-billing-rules",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn upsert_ltl_tax_surcharge_rule(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlBillingControlRequest>,
+) -> Response {
+    ltl_billing_control_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "tax_surcharge",
+        "PUT /api/ltl/orders/:order_id/customer-billing-rules/tax-surcharge",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn upsert_ltl_currency_rule(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlBillingControlRequest>,
+) -> Response {
+    ltl_billing_control_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "currency",
+        "PUT /api/ltl/orders/:order_id/customer-billing-rules/currency",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn upsert_ltl_billing_contact(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlBillingControlRequest>,
+) -> Response {
+    ltl_billing_control_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "billing_contact",
+        "PUT /api/ltl/orders/:order_id/customer-billing-rules/contact",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn ltl_billing_control_action(
+    state: AppState,
+    headers: HeaderMap,
+    order_id: Uuid,
+    request: LtlBillingControlRequest,
+    control_type: &'static str,
+    route: &'static str,
+    status: StatusCode,
+) -> Response {
+    ltl_mutation(
+        state,
+        headers,
+        order_id,
+        route,
+        request,
+        can_manage_ltl_billing,
+        move |db, user, headers, order_id, company_name, request| async move {
+            record_ltl_billing_control_transaction(
+                db,
+                user,
+                headers,
+                order_id,
+                &company_name,
+                control_type,
+                route,
+                &request,
+            )
+            .await
+        },
+        status,
+    )
+    .await
+}
+
+async fn list_ltl_carrier_invoice_audits(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_carrier_invoice_audit_list(
+        state,
+        headers,
+        order_id,
+        None,
+        "GET /api/ltl/orders/:order_id/carrier-invoice-audit",
+    )
+    .await
+}
+
+async fn export_ltl_carrier_invoice_audit(
+    State(state): State<AppState>,
+    Path((order_id, invoice_audit_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_carrier_invoice_audit_list(
+        state,
+        headers,
+        order_id,
+        Some(invoice_audit_id),
+        "GET /api/ltl/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/export",
+    )
+    .await
+}
+
+async fn create_ltl_carrier_invoice_audit(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlCarrierInvoiceAuditRequest>,
+) -> Response {
+    ltl_carrier_invoice_audit_action(
+        state,
+        headers,
+        order_id,
+        None,
+        request,
+        "carrier_invoice_intake_recorded",
+        "POST /api/ltl/orders/:order_id/carrier-invoice-audit",
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn match_ltl_carrier_invoice_audit(
+    State(state): State<AppState>,
+    Path((order_id, invoice_audit_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlCarrierInvoiceAuditRequest>,
+) -> Response {
+    request.invoice_audit_id = Some(invoice_audit_id);
+    ltl_carrier_invoice_audit_action(
+        state,
+        headers,
+        order_id,
+        Some(invoice_audit_id),
+        request,
+        "carrier_invoice_matched",
+        "POST /api/ltl/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/match",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn review_ltl_carrier_invoice_variance(
+    State(state): State<AppState>,
+    Path((order_id, invoice_audit_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlCarrierInvoiceAuditRequest>,
+) -> Response {
+    request.invoice_audit_id = Some(invoice_audit_id);
+    ltl_carrier_invoice_audit_action(
+        state,
+        headers,
+        order_id,
+        Some(invoice_audit_id),
+        request,
+        "carrier_invoice_variance_reviewed",
+        "POST /api/ltl/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/variance-review",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn approve_ltl_carrier_invoice_audit(
+    State(state): State<AppState>,
+    Path((order_id, invoice_audit_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlCarrierInvoiceAuditRequest>,
+) -> Response {
+    request.invoice_audit_id = Some(invoice_audit_id);
+    request.manager_approval_state = Some("approved".to_string());
+    ltl_carrier_invoice_audit_action(
+        state,
+        headers,
+        order_id,
+        Some(invoice_audit_id),
+        request,
+        "carrier_invoice_approved",
+        "POST /api/ltl/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/approve",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn reject_ltl_carrier_invoice_audit(
+    State(state): State<AppState>,
+    Path((order_id, invoice_audit_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlCarrierInvoiceAuditRequest>,
+) -> Response {
+    request.invoice_audit_id = Some(invoice_audit_id);
+    request.manager_approval_state = Some("rejected".to_string());
+    ltl_carrier_invoice_audit_action(
+        state,
+        headers,
+        order_id,
+        Some(invoice_audit_id),
+        request,
+        "carrier_invoice_rejected",
+        "POST /api/ltl/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/reject",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn dispute_ltl_carrier_invoice_audit(
+    State(state): State<AppState>,
+    Path((order_id, invoice_audit_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlCarrierInvoiceAuditRequest>,
+) -> Response {
+    request.invoice_audit_id = Some(invoice_audit_id);
+    ltl_carrier_invoice_audit_action(
+        state,
+        headers,
+        order_id,
+        Some(invoice_audit_id),
+        request,
+        "carrier_invoice_disputed",
+        "POST /api/ltl/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/dispute",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn link_ltl_carrier_invoice_document(
+    State(state): State<AppState>,
+    Path((order_id, invoice_audit_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlCarrierInvoiceAuditRequest>,
+) -> Response {
+    request.invoice_audit_id = Some(invoice_audit_id);
+    ltl_carrier_invoice_audit_action(
+        state,
+        headers,
+        order_id,
+        Some(invoice_audit_id),
+        request,
+        "carrier_invoice_document_linked",
+        "POST /api/ltl/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/documents",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn ltl_carrier_invoice_audit_action(
+    state: AppState,
+    headers: HeaderMap,
+    order_id: Uuid,
+    invoice_audit_id: Option<Uuid>,
+    request: LtlCarrierInvoiceAuditRequest,
+    operation_type: &'static str,
+    route: &'static str,
+    status: StatusCode,
+) -> Response {
+    ltl_mutation(
+        state,
+        headers,
+        order_id,
+        route,
+        request,
+        can_manage_ltl_accounting_audit,
+        move |db, user, headers, order_id, company_name, request| async move {
+            record_ltl_carrier_invoice_audit_transaction(
+                db,
+                user,
+                headers,
+                order_id,
+                &company_name,
+                invoice_audit_id,
+                operation_type,
+                route,
+                &request,
+            )
+            .await
+        },
+        status,
+    )
+    .await
+}
+
+async fn list_ltl_overcharge_disputes(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_overcharge_dispute_list(
+        state,
+        headers,
+        order_id,
+        None,
+        "GET /api/ltl/orders/:order_id/overcharge-disputes",
+    )
+    .await
+}
+
+async fn create_ltl_overcharge_dispute(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlOverchargeDisputeRequest>,
+) -> Response {
+    ltl_overcharge_dispute_action(
+        state,
+        headers,
+        order_id,
+        None,
+        request,
+        "overcharge_dispute_created",
+        "POST /api/ltl/orders/:order_id/overcharge-disputes",
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn update_ltl_overcharge_dispute(
+    State(state): State<AppState>,
+    Path((order_id, dispute_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlOverchargeDisputeRequest>,
+) -> Response {
+    request.dispute_id = Some(dispute_id);
+    ltl_overcharge_dispute_action(
+        state,
+        headers,
+        order_id,
+        Some(dispute_id),
+        request,
+        "overcharge_dispute_updated",
+        "PATCH /api/ltl/orders/:order_id/overcharge-disputes/:dispute_id",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn submit_ltl_overcharge_dispute(
+    State(state): State<AppState>,
+    Path((order_id, dispute_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlOverchargeDisputeRequest>,
+) -> Response {
+    request.dispute_id = Some(dispute_id);
+    ltl_overcharge_dispute_action(
+        state,
+        headers,
+        order_id,
+        Some(dispute_id),
+        request,
+        "overcharge_dispute_submitted",
+        "POST /api/ltl/orders/:order_id/overcharge-disputes/:dispute_id/submit",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn record_ltl_overcharge_carrier_response(
+    State(state): State<AppState>,
+    Path((order_id, dispute_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlOverchargeDisputeRequest>,
+) -> Response {
+    request.dispute_id = Some(dispute_id);
+    ltl_overcharge_dispute_action(
+        state,
+        headers,
+        order_id,
+        Some(dispute_id),
+        request,
+        "overcharge_dispute_carrier_response_recorded",
+        "POST /api/ltl/orders/:order_id/overcharge-disputes/:dispute_id/carrier-response",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn accept_ltl_overcharge_dispute(
+    State(state): State<AppState>,
+    Path((order_id, dispute_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlOverchargeDisputeRequest>,
+) -> Response {
+    request.dispute_id = Some(dispute_id);
+    request.dispute_state = Some("accepted".to_string());
+    ltl_overcharge_dispute_action(
+        state,
+        headers,
+        order_id,
+        Some(dispute_id),
+        request,
+        "overcharge_dispute_accepted",
+        "POST /api/ltl/orders/:order_id/overcharge-disputes/:dispute_id/accept",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn deny_ltl_overcharge_dispute(
+    State(state): State<AppState>,
+    Path((order_id, dispute_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlOverchargeDisputeRequest>,
+) -> Response {
+    request.dispute_id = Some(dispute_id);
+    request.dispute_state = Some("denied".to_string());
+    ltl_overcharge_dispute_action(
+        state,
+        headers,
+        order_id,
+        Some(dispute_id),
+        request,
+        "overcharge_dispute_denied",
+        "POST /api/ltl/orders/:order_id/overcharge-disputes/:dispute_id/deny",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn escalate_ltl_overcharge_dispute(
+    State(state): State<AppState>,
+    Path((order_id, dispute_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlOverchargeDisputeRequest>,
+) -> Response {
+    request.dispute_id = Some(dispute_id);
+    request.escalation_state = Some("escalated".to_string());
+    ltl_overcharge_dispute_action(
+        state,
+        headers,
+        order_id,
+        Some(dispute_id),
+        request,
+        "overcharge_dispute_escalated",
+        "POST /api/ltl/orders/:order_id/overcharge-disputes/:dispute_id/escalate",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn close_ltl_overcharge_dispute(
+    State(state): State<AppState>,
+    Path((order_id, dispute_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlOverchargeDisputeRequest>,
+) -> Response {
+    request.dispute_id = Some(dispute_id);
+    request.dispute_state = Some("closed".to_string());
+    ltl_overcharge_dispute_action(
+        state,
+        headers,
+        order_id,
+        Some(dispute_id),
+        request,
+        "overcharge_dispute_closed",
+        "POST /api/ltl/orders/:order_id/overcharge-disputes/:dispute_id/close",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn link_ltl_overcharge_dispute_document(
+    State(state): State<AppState>,
+    Path((order_id, dispute_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlOverchargeDisputeRequest>,
+) -> Response {
+    request.dispute_id = Some(dispute_id);
+    ltl_overcharge_dispute_action(
+        state,
+        headers,
+        order_id,
+        Some(dispute_id),
+        request,
+        "overcharge_dispute_document_linked",
+        "POST /api/ltl/orders/:order_id/overcharge-disputes/:dispute_id/documents",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn ltl_overcharge_dispute_action(
+    state: AppState,
+    headers: HeaderMap,
+    order_id: Uuid,
+    dispute_id: Option<Uuid>,
+    request: LtlOverchargeDisputeRequest,
+    operation_type: &'static str,
+    route: &'static str,
+    status: StatusCode,
+) -> Response {
+    ltl_mutation(
+        state,
+        headers,
+        order_id,
+        route,
+        request,
+        can_manage_ltl_reweigh_reclass,
+        move |db, user, headers, order_id, company_name, request| async move {
+            record_ltl_overcharge_dispute_transaction(
+                db,
+                user,
+                headers,
+                order_id,
+                &company_name,
+                dispute_id,
+                operation_type,
+                route,
+                &request,
+            )
+            .await
+        },
+        status,
+    )
+    .await
+}
+
+async fn list_ltl_customer_rebills(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_customer_rebill_list(
+        state,
+        headers,
+        order_id,
+        None,
+        "GET /api/ltl/orders/:order_id/customer-rebills",
+    )
+    .await
+}
+
+async fn export_ltl_customer_rebill(
+    State(state): State<AppState>,
+    Path((order_id, rebill_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_customer_rebill_list(
+        state,
+        headers,
+        order_id,
+        Some(rebill_id),
+        "GET /api/ltl/orders/:order_id/customer-rebills/:rebill_id/export",
+    )
+    .await
+}
+
+async fn create_ltl_customer_rebill(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlCustomerRebillRequest>,
+) -> Response {
+    ltl_customer_rebill_action(
+        state,
+        headers,
+        order_id,
+        None,
+        request,
+        "customer_rebill_created",
+        "POST /api/ltl/orders/:order_id/customer-rebills",
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn decide_ltl_customer_rebill_approval(
+    State(state): State<AppState>,
+    Path((order_id, rebill_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlCustomerRebillRequest>,
+) -> Response {
+    request.rebill_id = Some(rebill_id);
+    ltl_customer_rebill_action(
+        state,
+        headers,
+        order_id,
+        Some(rebill_id),
+        request,
+        "customer_rebill_approval_decided",
+        "POST /api/ltl/orders/:order_id/customer-rebills/:rebill_id/approval",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn approve_ltl_customer_rebill(
+    State(state): State<AppState>,
+    Path((order_id, rebill_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlCustomerRebillRequest>,
+) -> Response {
+    request.rebill_id = Some(rebill_id);
+    request.approval_state = Some("approved".to_string());
+    ltl_customer_rebill_action(
+        state,
+        headers,
+        order_id,
+        Some(rebill_id),
+        request,
+        "customer_rebill_approved",
+        "POST /api/ltl/orders/:order_id/customer-rebills/:rebill_id/approve",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn reject_ltl_customer_rebill(
+    State(state): State<AppState>,
+    Path((order_id, rebill_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlCustomerRebillRequest>,
+) -> Response {
+    request.rebill_id = Some(rebill_id);
+    request.approval_state = Some("rejected".to_string());
+    ltl_customer_rebill_action(
+        state,
+        headers,
+        order_id,
+        Some(rebill_id),
+        request,
+        "customer_rebill_rejected",
+        "POST /api/ltl/orders/:order_id/customer-rebills/:rebill_id/reject",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn record_ltl_customer_credit(
+    State(state): State<AppState>,
+    Path((order_id, rebill_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlCustomerRebillRequest>,
+) -> Response {
+    request.rebill_id = Some(rebill_id);
+    request.source_type = Some("credit".to_string());
+    ltl_customer_rebill_action(
+        state,
+        headers,
+        order_id,
+        Some(rebill_id),
+        request,
+        "customer_credit_recorded",
+        "POST /api/ltl/orders/:order_id/customer-rebills/:rebill_id/credit",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn record_ltl_customer_rebill_dispute(
+    State(state): State<AppState>,
+    Path((order_id, rebill_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlCustomerRebillRequest>,
+) -> Response {
+    request.rebill_id = Some(rebill_id);
+    request.customer_dispute_state = Some("opened".to_string());
+    ltl_customer_rebill_action(
+        state,
+        headers,
+        order_id,
+        Some(rebill_id),
+        request,
+        "customer_rebill_dispute_recorded",
+        "POST /api/ltl/orders/:order_id/customer-rebills/:rebill_id/customer-dispute",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn record_ltl_customer_invoice_adjustment(
+    State(state): State<AppState>,
+    Path((order_id, rebill_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlCustomerRebillRequest>,
+) -> Response {
+    request.rebill_id = Some(rebill_id);
+    ltl_customer_rebill_action(
+        state,
+        headers,
+        order_id,
+        Some(rebill_id),
+        request,
+        "customer_invoice_adjustment_recorded",
+        "POST /api/ltl/orders/:order_id/customer-rebills/:rebill_id/invoice-adjustment",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn ltl_customer_rebill_action(
+    state: AppState,
+    headers: HeaderMap,
+    order_id: Uuid,
+    rebill_id: Option<Uuid>,
+    request: LtlCustomerRebillRequest,
+    operation_type: &'static str,
+    route: &'static str,
+    status: StatusCode,
+) -> Response {
+    ltl_mutation(
+        state,
+        headers,
+        order_id,
+        route,
+        request,
+        can_manage_ltl_billing,
+        move |db, user, headers, order_id, company_name, request| async move {
+            record_ltl_customer_rebill_transaction(
+                db,
+                user,
+                headers,
+                order_id,
+                &company_name,
+                rebill_id,
+                operation_type,
+                route,
+                &request,
+            )
+            .await
+        },
+        status,
+    )
+    .await
+}
+
+async fn list_ltl_delivery_receipts(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_pod_osd_control_list(
+        state,
+        headers,
+        order_id,
+        "delivery_receipt",
+        "GET /api/ltl/orders/:order_id/delivery-receipts",
+    )
+    .await
+}
+
+async fn create_ltl_delivery_receipt(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlPodOsdControlRequest>,
+) -> Response {
+    ltl_pod_osd_control_action(
+        state,
+        headers,
+        order_id,
+        None,
+        request,
+        "delivery_receipt_created",
+        "POST /api/ltl/orders/:order_id/delivery-receipts",
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn upload_ltl_pod_document(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlPodOsdControlRequest>,
+) -> Response {
+    ltl_pod_osd_control_action(
+        state,
+        headers,
+        order_id,
+        None,
+        request,
+        "pod_uploaded",
+        "POST /api/ltl/orders/:order_id/pod/upload",
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn ingest_ltl_pod_provider_document(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlPodOsdControlRequest>,
+) -> Response {
+    ltl_pod_osd_control_action(
+        state,
+        headers,
+        order_id,
+        None,
+        request,
+        "pod_provider_ingested",
+        "POST /api/ltl/orders/:order_id/pod/provider-ingestion",
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn review_ltl_delivery_receipt(
+    State(state): State<AppState>,
+    Path((order_id, receipt_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlPodOsdControlRequest>,
+) -> Response {
+    request.receipt_id = Some(receipt_id);
+    ltl_pod_osd_control_action(
+        state,
+        headers,
+        order_id,
+        Some(receipt_id),
+        request,
+        "delivery_receipt_reviewed",
+        "POST /api/ltl/orders/:order_id/delivery-receipts/:receipt_id/review",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn list_ltl_osd_details(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_pod_osd_control_list(
+        state,
+        headers,
+        order_id,
+        "osd",
+        "GET /api/ltl/orders/:order_id/osd-details",
+    )
+    .await
+}
+
+async fn create_ltl_osd_detail(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlPodOsdControlRequest>,
+) -> Response {
+    ltl_pod_osd_control_action(
+        state,
+        headers,
+        order_id,
+        None,
+        request,
+        "osd_detail_created",
+        "POST /api/ltl/orders/:order_id/osd-details",
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn link_ltl_osd_claim(
+    State(state): State<AppState>,
+    Path((order_id, osd_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlPodOsdControlRequest>,
+) -> Response {
+    request.osd_id = Some(osd_id);
+    ltl_pod_osd_control_action(
+        state,
+        headers,
+        order_id,
+        Some(osd_id),
+        request,
+        "osd_claim_linked",
+        "POST /api/ltl/orders/:order_id/osd-details/:osd_id/claim-link",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn record_ltl_osd_shortage(
+    State(state): State<AppState>,
+    Path((order_id, osd_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlPodOsdControlRequest>,
+) -> Response {
+    request.osd_id = Some(osd_id);
+    request.osd_type = Some("shortage".to_string());
+    ltl_pod_osd_control_action(
+        state,
+        headers,
+        order_id,
+        Some(osd_id),
+        request,
+        "osd_shortage_recorded",
+        "POST /api/ltl/orders/:order_id/osd-details/:osd_id/shortage",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn record_ltl_osd_overage(
+    State(state): State<AppState>,
+    Path((order_id, osd_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlPodOsdControlRequest>,
+) -> Response {
+    request.osd_id = Some(osd_id);
+    request.osd_type = Some("overage".to_string());
+    ltl_pod_osd_control_action(
+        state,
+        headers,
+        order_id,
+        Some(osd_id),
+        request,
+        "osd_overage_recorded",
+        "POST /api/ltl/orders/:order_id/osd-details/:osd_id/overage",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn record_ltl_osd_damage(
+    State(state): State<AppState>,
+    Path((order_id, osd_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlPodOsdControlRequest>,
+) -> Response {
+    request.osd_id = Some(osd_id);
+    request.osd_type = Some("damage".to_string());
+    ltl_pod_osd_control_action(
+        state,
+        headers,
+        order_id,
+        Some(osd_id),
+        request,
+        "osd_damage_recorded",
+        "POST /api/ltl/orders/:order_id/osd-details/:osd_id/damage",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn record_ltl_osd_refusal(
+    State(state): State<AppState>,
+    Path((order_id, osd_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlPodOsdControlRequest>,
+) -> Response {
+    request.osd_id = Some(osd_id);
+    request.osd_type = Some("refused".to_string());
+    ltl_pod_osd_control_action(
+        state,
+        headers,
+        order_id,
+        Some(osd_id),
+        request,
+        "osd_refusal_recorded",
+        "POST /api/ltl/orders/:order_id/osd-details/:osd_id/refusal",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn record_ltl_osd_concealed_damage(
+    State(state): State<AppState>,
+    Path((order_id, osd_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlPodOsdControlRequest>,
+) -> Response {
+    request.osd_id = Some(osd_id);
+    request.osd_type = Some("concealed_damage".to_string());
+    ltl_pod_osd_control_action(
+        state,
+        headers,
+        order_id,
+        Some(osd_id),
+        request,
+        "osd_concealed_damage_recorded",
+        "POST /api/ltl/orders/:order_id/osd-details/:osd_id/concealed-damage",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn ltl_pod_osd_control_action(
+    state: AppState,
+    headers: HeaderMap,
+    order_id: Uuid,
+    control_id: Option<Uuid>,
+    request: LtlPodOsdControlRequest,
+    operation_type: &'static str,
+    route: &'static str,
+    status: StatusCode,
+) -> Response {
+    ltl_mutation(
+        state,
+        headers,
+        order_id,
+        route,
+        request,
+        can_manage_ltl_claims,
+        move |db, user, headers, order_id, company_name, request| async move {
+            record_ltl_pod_osd_control_transaction(
+                db,
+                user,
+                headers,
+                order_id,
+                &company_name,
+                control_id,
+                operation_type,
+                route,
+                &request,
+            )
+            .await
+        },
+        status,
+    )
+    .await
+}
+
+async fn list_ltl_reweigh_reclass(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_reweigh_reclass_control_list(
+        state,
+        headers,
+        order_id,
+        None,
+        "GET /api/ltl/orders/:order_id/reweigh-reclass",
+    )
+    .await
+}
+
+async fn create_ltl_reweigh_reclass(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlReweighReclassControlRequest>,
+) -> Response {
+    ltl_reweigh_reclass_control_action(
+        state,
+        headers,
+        order_id,
+        None,
+        request,
+        "reweigh_reclass_created",
+        "POST /api/ltl/orders/:order_id/reweigh-reclass",
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn create_ltl_reweigh_reclass_packet(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlReweighReclassControlRequest>,
+) -> Response {
+    request.packet_id = request.packet_id.or_else(|| request.change_id);
+    ltl_reweigh_reclass_control_action(
+        state,
+        headers,
+        order_id,
+        request.packet_id,
+        request,
+        "reweigh_reclass_packet_created",
+        "POST /api/ltl/orders/:order_id/reweigh-reclass/packets",
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn export_ltl_reweigh_reclass_packet(
+    State(state): State<AppState>,
+    Path((order_id, packet_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_reweigh_reclass_control_export(
+        state,
+        headers,
+        order_id,
+        packet_id,
+        "GET /api/ltl/orders/:order_id/reweigh-reclass/packets/:packet_id/export",
+    )
+    .await
+}
+
+async fn decide_ltl_reweigh_reclass(
+    State(state): State<AppState>,
+    Path((order_id, change_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlReweighReclassControlRequest>,
+) -> Response {
+    request.change_id = Some(change_id);
+    ltl_reweigh_reclass_control_action(
+        state,
+        headers,
+        order_id,
+        Some(change_id),
+        request,
+        "reweigh_reclass_decided",
+        "POST /api/ltl/orders/:order_id/reweigh-reclass/:change_id/decision",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn dispute_ltl_reweigh_reclass(
+    State(state): State<AppState>,
+    Path((order_id, change_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlReweighReclassControlRequest>,
+) -> Response {
+    request.change_id = Some(change_id);
+    ltl_reweigh_reclass_control_action(
+        state,
+        headers,
+        order_id,
+        Some(change_id),
+        request,
+        "reweigh_reclass_disputed",
+        "POST /api/ltl/orders/:order_id/reweigh-reclass/:change_id/dispute",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn record_ltl_reweigh_reclass_carrier_evidence(
+    State(state): State<AppState>,
+    Path((order_id, change_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlReweighReclassControlRequest>,
+) -> Response {
+    request.change_id = Some(change_id);
+    ltl_reweigh_reclass_control_action(
+        state,
+        headers,
+        order_id,
+        Some(change_id),
+        request,
+        "reweigh_reclass_carrier_evidence_recorded",
+        "POST /api/ltl/orders/:order_id/reweigh-reclass/:change_id/carrier-evidence",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn record_ltl_reweigh_reclass_customer_approval(
+    State(state): State<AppState>,
+    Path((order_id, change_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlReweighReclassControlRequest>,
+) -> Response {
+    request.change_id = Some(change_id);
+    ltl_reweigh_reclass_control_action(
+        state,
+        headers,
+        order_id,
+        Some(change_id),
+        request,
+        "reweigh_reclass_customer_approval_recorded",
+        "POST /api/ltl/orders/:order_id/reweigh-reclass/:change_id/customer-approval",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn record_ltl_reweigh_reclass_billing_impact(
+    State(state): State<AppState>,
+    Path((order_id, change_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlReweighReclassControlRequest>,
+) -> Response {
+    request.change_id = Some(change_id);
+    ltl_reweigh_reclass_control_action(
+        state,
+        headers,
+        order_id,
+        Some(change_id),
+        request,
+        "reweigh_reclass_billing_impact_recorded",
+        "POST /api/ltl/orders/:order_id/reweigh-reclass/:change_id/billing-impact",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn record_ltl_reweigh_reclass_document_packet(
+    State(state): State<AppState>,
+    Path((order_id, change_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlReweighReclassControlRequest>,
+) -> Response {
+    request.change_id = Some(change_id);
+    ltl_reweigh_reclass_control_action(
+        state,
+        headers,
+        order_id,
+        Some(change_id),
+        request,
+        "reweigh_reclass_document_packet_recorded",
+        "POST /api/ltl/orders/:order_id/reweigh-reclass/:change_id/document-packet",
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn export_ltl_reweigh_reclass_change(
+    State(state): State<AppState>,
+    Path((order_id, change_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_reweigh_reclass_control_export(
+        state,
+        headers,
+        order_id,
+        change_id,
+        "GET /api/ltl/orders/:order_id/reweigh-reclass/:change_id/export",
+    )
+    .await
+}
+
+async fn ltl_reweigh_reclass_control_action(
+    state: AppState,
+    headers: HeaderMap,
+    order_id: Uuid,
+    control_id: Option<Uuid>,
+    request: LtlReweighReclassControlRequest,
+    operation_type: &'static str,
+    route: &'static str,
+    status: StatusCode,
+) -> Response {
+    ltl_mutation(
+        state,
+        headers,
+        order_id,
+        route,
+        request,
+        can_manage_ltl_reweigh_reclass,
+        move |db, user, headers, order_id, company_name, request| async move {
+            record_ltl_reweigh_reclass_control_transaction(
+                db,
+                user,
+                headers,
+                order_id,
+                &company_name,
+                control_id,
+                operation_type,
+                route,
+                &request,
+            )
+            .await
+        },
+        status,
+    )
+    .await
+}
+
+async fn get_ltl_data_quality_dashboard(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_enterprise_control_list(
+        state,
+        headers,
+        None,
+        "data_quality",
+        "GET /api/ltl/orders/data-quality",
+        can_manage_ltl_accounting_audit,
+    )
+    .await
+}
+
+async fn review_ltl_data_quality_bulk(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<LtlEnterpriseControlRequest>,
+) -> Response {
+    ltl_enterprise_global_action(
+        state,
+        headers,
+        request,
+        "data_quality",
+        "bulk_reviewed",
+        "POST /api/ltl/orders/data-quality/bulk-review",
+        can_manage_ltl_accounting_audit,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn get_ltl_global_freeze_readiness(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_enterprise_control_list(
+        state,
+        headers,
+        None,
+        "freeze",
+        "GET /api/ltl/orders/freeze-readiness",
+        can_manage_ltl_closeout,
+    )
+    .await
+}
+
+async fn get_ltl_insurance_liability(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_enterprise_control_list(
+        state,
+        headers,
+        Some(order_id),
+        "liability",
+        "GET /api/ltl/orders/:order_id/insurance-liability",
+        can_manage_ltl_claims,
+    )
+    .await
+}
+
+async fn record_ltl_insurance_liability(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlEnterpriseControlRequest>,
+) -> Response {
+    ltl_enterprise_order_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "liability",
+        "liability_recorded",
+        "POST /api/ltl/orders/:order_id/insurance-liability",
+        can_manage_ltl_claims,
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn approve_ltl_insurance_liability(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlEnterpriseControlRequest>,
+) -> Response {
+    ltl_enterprise_order_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "liability",
+        "liability_approved",
+        "POST /api/ltl/orders/:order_id/insurance-liability/approval",
+        can_manage_ltl_claims,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn update_ltl_declared_value(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlEnterpriseControlRequest>,
+) -> Response {
+    ltl_enterprise_order_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "liability",
+        "declared_value_updated",
+        "PUT /api/ltl/orders/:order_id/insurance-liability/declared-value",
+        can_manage_ltl_claims,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn update_ltl_carrier_liability(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlEnterpriseControlRequest>,
+) -> Response {
+    ltl_enterprise_order_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "liability",
+        "carrier_liability_updated",
+        "PUT /api/ltl/orders/:order_id/insurance-liability/carrier-liability",
+        can_manage_ltl_claims,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn get_ltl_claim_exposure(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_enterprise_control_list(
+        state,
+        headers,
+        Some(order_id),
+        "liability",
+        "GET /api/ltl/orders/:order_id/insurance-liability/claim-exposure",
+        can_view_ltl_financials,
+    )
+    .await
+}
+
+async fn approve_ltl_settlement(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlEnterpriseControlRequest>,
+) -> Response {
+    ltl_enterprise_order_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "liability",
+        "settlement_approved",
+        "POST /api/ltl/orders/:order_id/insurance-liability/settlement-approval",
+        can_manage_ltl_claims,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn update_ltl_restricted_commodities(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlEnterpriseControlRequest>,
+) -> Response {
+    ltl_enterprise_order_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "liability",
+        "restricted_commodity_updated",
+        "PUT /api/ltl/orders/:order_id/restricted-commodities",
+        can_manage_ltl_claims,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn get_ltl_high_value_controls(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_enterprise_control_list(
+        state,
+        headers,
+        Some(order_id),
+        "liability",
+        "GET /api/ltl/orders/:order_id/high-value-controls",
+        can_manage_ltl_claims,
+    )
+    .await
+}
+
+async fn upsert_ltl_high_value_controls(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlEnterpriseControlRequest>,
+) -> Response {
+    ltl_enterprise_order_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "liability",
+        "high_value_controls_updated",
+        "PUT /api/ltl/orders/:order_id/high-value-controls",
+        can_manage_ltl_claims,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn approve_ltl_high_value_controls(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlEnterpriseControlRequest>,
+) -> Response {
+    ltl_enterprise_order_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "liability",
+        "high_value_approved",
+        "POST /api/ltl/orders/:order_id/high-value-controls/approval",
+        can_manage_ltl_claims,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn create_ltl_carrier_communication(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlEnterpriseControlRequest>,
+) -> Response {
+    ltl_enterprise_order_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "notification",
+        "carrier_communication_created",
+        "POST /api/ltl/orders/:order_id/carrier-communications",
+        can_manage_ltl_notifications,
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn record_ltl_carrier_communication_response(
+    State(state): State<AppState>,
+    Path((order_id, communication_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlEnterpriseControlRequest>,
+) -> Response {
+    request.communication_id = Some(communication_id);
+    ltl_enterprise_order_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "notification",
+        "carrier_response_recorded",
+        "POST /api/ltl/orders/:order_id/carrier-communications/:communication_id/response",
+        can_manage_ltl_notifications,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn create_ltl_customer_notification(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlEnterpriseControlRequest>,
+) -> Response {
+    ltl_enterprise_order_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "notification",
+        "customer_notification_sent",
+        "POST /api/ltl/orders/:order_id/customer-notifications",
+        can_manage_ltl_notifications,
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn preview_ltl_customer_notification(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlEnterpriseControlRequest>,
+) -> Response {
+    ltl_enterprise_order_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "notification",
+        "customer_notification_previewed",
+        "POST /api/ltl/orders/:order_id/customer-notifications/preview",
+        can_manage_ltl_notifications,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn create_ltl_provider_notification(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlEnterpriseControlRequest>,
+) -> Response {
+    ltl_enterprise_order_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "notification",
+        "provider_notification_sent",
+        "POST /api/ltl/orders/:order_id/provider-notifications",
+        can_manage_ltl_notifications,
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn retry_ltl_notification(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlEnterpriseControlRequest>,
+) -> Response {
+    ltl_enterprise_order_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "notification",
+        "notification_retried",
+        "POST /api/ltl/orders/:order_id/notifications/retry",
+        can_manage_ltl_notifications,
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn list_ltl_notification_audit(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_enterprise_control_list(
+        state,
+        headers,
+        Some(order_id),
+        "notification",
+        "GET /api/ltl/orders/:order_id/notifications/audit",
+        can_view_ltl_audit,
+    )
+    .await
+}
+
+async fn get_ltl_margin_controls(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_enterprise_control_list(
+        state,
+        headers,
+        Some(order_id),
+        "margin",
+        "GET /api/ltl/orders/:order_id/margin-controls",
+        can_view_ltl_financials,
+    )
+    .await
+}
+
+async fn update_ltl_margin_controls(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlEnterpriseControlRequest>,
+) -> Response {
+    ltl_enterprise_order_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "margin",
+        "margin_controls_updated",
+        "PATCH /api/ltl/orders/:order_id/margin-controls",
+        can_manage_ltl_billing,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn approve_ltl_margin_controls(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlEnterpriseControlRequest>,
+) -> Response {
+    ltl_enterprise_order_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "margin",
+        "margin_approved",
+        "POST /api/ltl/orders/:order_id/margin-controls/approval",
+        can_manage_ltl_billing,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn record_ltl_margin_exception(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlEnterpriseControlRequest>,
+) -> Response {
+    ltl_enterprise_order_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "margin",
+        "margin_exception_recorded",
+        "POST /api/ltl/orders/:order_id/margin-controls/exception",
+        can_manage_ltl_billing,
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+async fn get_ltl_restricted_rates_visibility(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_enterprise_control_list(
+        state,
+        headers,
+        Some(order_id),
+        "margin",
+        "GET /api/ltl/orders/:order_id/margin-controls/restricted-rates",
+        can_view_ltl_financials,
+    )
+    .await
+}
+
+async fn get_ltl_cost_visibility(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_enterprise_control_list(
+        state,
+        headers,
+        Some(order_id),
+        "margin",
+        "GET /api/ltl/orders/:order_id/margin-controls/cost-visibility",
+        can_view_ltl_financials,
+    )
+    .await
+}
+
+async fn get_ltl_sell_visibility(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_enterprise_control_list(
+        state,
+        headers,
+        Some(order_id),
+        "margin",
+        "GET /api/ltl/orders/:order_id/margin-controls/sell-visibility",
+        can_view_ltl_financials,
+    )
+    .await
+}
+
+async fn record_ltl_margin_export_redaction(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlEnterpriseControlRequest>,
+) -> Response {
+    ltl_enterprise_order_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "margin",
+        "margin_export_redacted",
+        "POST /api/ltl/orders/:order_id/margin-controls/export-redaction",
+        can_manage_ltl_billing,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn remediate_ltl_data_quality_issue(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlEnterpriseControlRequest>,
+) -> Response {
+    ltl_enterprise_order_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "data_quality",
+        "data_quality_remediated",
+        "POST /api/ltl/orders/:order_id/data-quality/remediate",
+        can_manage_ltl_accounting_audit,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn get_ltl_provider_readiness(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_enterprise_control_list(
+        state,
+        headers,
+        Some(order_id),
+        "data_quality",
+        "GET /api/ltl/orders/:order_id/provider-readiness",
+        can_manage_ltl_accounting_audit,
+    )
+    .await
+}
+
+async fn get_ltl_accounting_readiness(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_enterprise_control_list(
+        state,
+        headers,
+        Some(order_id),
+        "data_quality",
+        "GET /api/ltl/orders/:order_id/accounting-readiness",
+        can_manage_ltl_accounting_audit,
+    )
+    .await
+}
+
+async fn get_ltl_route_mismatches(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_enterprise_control_list(
+        state,
+        headers,
+        Some(order_id),
+        "data_quality",
+        "GET /api/ltl/orders/:order_id/route-mismatches",
+        can_manage_ltl_accounting_audit,
+    )
+    .await
+}
+
+async fn get_ltl_stale_events(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_enterprise_control_list(
+        state,
+        headers,
+        Some(order_id),
+        "data_quality",
+        "GET /api/ltl/orders/:order_id/stale-events",
+        can_manage_ltl_accounting_audit,
+    )
+    .await
+}
+
+async fn get_ltl_missing_evidence(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_enterprise_control_list(
+        state,
+        headers,
+        Some(order_id),
+        "data_quality",
+        "GET /api/ltl/orders/:order_id/missing-evidence",
+        can_manage_ltl_accounting_audit,
+    )
+    .await
+}
+
+async fn get_ltl_release_blockers(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_enterprise_control_list(
+        state,
+        headers,
+        Some(order_id),
+        "data_quality",
+        "GET /api/ltl/orders/:order_id/release-blockers",
+        can_manage_ltl_accounting_audit,
+    )
+    .await
+}
+
+async fn get_ltl_closeout_checklist(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_enterprise_control_list(
+        state,
+        headers,
+        Some(order_id),
+        "closeout",
+        "GET /api/ltl/orders/:order_id/closeout-checklist",
+        can_manage_ltl_closeout,
+    )
+    .await
+}
+
+async fn execute_ltl_closeout(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlEnterpriseControlRequest>,
+) -> Response {
+    ltl_enterprise_order_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "closeout",
+        "closeout_recorded",
+        "POST /api/ltl/orders/:order_id/closeout",
+        can_manage_ltl_closeout,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn override_ltl_closeout(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(mut request): Json<LtlEnterpriseControlRequest>,
+) -> Response {
+    request.manager_override = Some(true);
+    ltl_enterprise_order_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "closeout",
+        "closeout_override_recorded",
+        "POST /api/ltl/orders/:order_id/closeout/manager-override",
+        can_manage_ltl_closeout,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn reopen_ltl_closeout(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<LtlEnterpriseControlRequest>,
+) -> Response {
+    ltl_enterprise_order_action(
+        state,
+        headers,
+        order_id,
+        request,
+        "closeout",
+        "closeout_reopened",
+        "POST /api/ltl/orders/:order_id/closeout/reopen",
+        can_manage_ltl_closeout,
+        StatusCode::OK,
+    )
+    .await
+}
+
+async fn get_ltl_order_freeze_readiness(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    ltl_enterprise_control_list(
+        state,
+        headers,
+        Some(order_id),
+        "freeze",
+        "GET /api/ltl/orders/:order_id/freeze-readiness",
+        can_manage_ltl_closeout,
+    )
+    .await
 }
 
 async fn list_ltl_audit_events(
@@ -2045,6 +8248,185 @@ where
         );
     }
     (success_status, Json(response_body)).into_response()
+}
+
+async fn ltl_global_mutation<T, R, F, Fut>(
+    state: AppState,
+    headers: HeaderMap,
+    route: &'static str,
+    request: T,
+    permission: fn(&AuthUser) -> bool,
+    operation: F,
+    success_status: StatusCode,
+) -> Response
+where
+    T: Serialize + Clone + Send + 'static,
+    R: Serialize,
+    F: FnOnce(sqlx::PgPool, AuthUser, HeaderMap, String, T) -> Fut,
+    Fut: std::future::Future<Output = Result<R, Response>>,
+{
+    let user = match require_ltl_user(&state, &headers, permission).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = ltl_require_csrf(&headers) {
+        return response;
+    }
+    let Some(company_name) = normalized_company_name(&user) else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let payload = json!({"request": request.clone()});
+    let idempotency = match ltl_idempotency_claim(db, &user, &headers, route, &payload).await {
+        Ok(LtlIdempotencyClaim::Reserved(reservation)) => reservation,
+        Ok(LtlIdempotencyClaim::Replay(response)) => return response,
+        Err(response) => return response,
+    };
+    let response_body = match operation(
+        db.clone(),
+        user.clone(),
+        headers.clone(),
+        company_name,
+        request,
+    )
+    .await
+    {
+        Ok(response) => response,
+        Err(response) => return response,
+    };
+    if ltl_store_idempotency_json(db, &idempotency, success_status, &response_body)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ltl_idempotency_store_failed",
+        );
+    }
+    (success_status, Json(response_body)).into_response()
+}
+
+async fn ltl_enterprise_control_list(
+    state: AppState,
+    headers: HeaderMap,
+    order_id: Option<Uuid>,
+    control_domain: &'static str,
+    route: &'static str,
+    permission: fn(&AuthUser) -> bool,
+) -> Response {
+    let user = match require_ltl_user(&state, &headers, permission).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Some(company_name) = normalized_company_name(&user) else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if let Some(order_id) = order_id {
+        if let Err(response) = ensure_ltl_order_exists(db, &company_name, order_id).await {
+            return response;
+        }
+    }
+    let rows = match fetch_ltl_enterprise_controls(db, &company_name, order_id, control_domain).await {
+        Ok(rows) => rows,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "ltl_enterprise_controls_query_failed",
+            )
+        }
+    };
+    let summary = match ltl_enterprise_control_summary(db, &company_name, order_id, control_domain)
+        .await
+    {
+        Ok(summary) => summary,
+        Err(_) => json!({"summary_state": "unavailable", "control_domain": control_domain}),
+    };
+    Json(LtlEnterpriseControlListResponse {
+        route,
+        order_id,
+        control_domain,
+        rows,
+        summary,
+        redacted_fields: ltl_enterprise_redacted_fields(),
+    })
+    .into_response()
+}
+
+async fn ltl_enterprise_order_action(
+    state: AppState,
+    headers: HeaderMap,
+    order_id: Uuid,
+    request: LtlEnterpriseControlRequest,
+    control_domain: &'static str,
+    control_type: &'static str,
+    route: &'static str,
+    permission: fn(&AuthUser) -> bool,
+    status: StatusCode,
+) -> Response {
+    ltl_mutation(
+        state,
+        headers,
+        order_id,
+        route,
+        request,
+        permission,
+        move |db, user, headers, order_id, company_name, request| async move {
+            record_ltl_enterprise_control_transaction(
+                db,
+                user,
+                headers,
+                &company_name,
+                Some(order_id),
+                control_domain,
+                control_type,
+                route,
+                &request,
+            )
+            .await
+        },
+        status,
+    )
+    .await
+}
+
+async fn ltl_enterprise_global_action(
+    state: AppState,
+    headers: HeaderMap,
+    request: LtlEnterpriseControlRequest,
+    control_domain: &'static str,
+    control_type: &'static str,
+    route: &'static str,
+    permission: fn(&AuthUser) -> bool,
+    status: StatusCode,
+) -> Response {
+    ltl_global_mutation(
+        state,
+        headers,
+        route,
+        request,
+        permission,
+        move |db, user, headers, company_name, request| async move {
+            record_ltl_enterprise_control_transaction(
+                db,
+                user,
+                headers,
+                &company_name,
+                None,
+                control_domain,
+                control_type,
+                route,
+                &request,
+            )
+            .await
+        },
+        status,
+    )
+    .await
 }
 
 async fn ensure_ltl_order_exists(
@@ -2513,6 +8895,698 @@ async fn select_ltl_manual_quote_transaction(
         audit_state: "recorded",
         route: "POST /api/ltl/orders/:order_id/manual-quotes/:manual_quote_id/select",
     })
+}
+
+async fn fetch_ltl_quote_lifecycle_rows(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    order_id: Option<Uuid>,
+) -> Result<Vec<LtlQuoteLifecycleRow>, sqlx::Error> {
+    sqlx::query_as::<_, LtlQuoteLifecycleRow>(
+        r#"
+        select id, order_id, quote_id, quote_state, carrier_name, service_level,
+            customer_total_cents, carrier_cost_cents, fuel_surcharge_cents,
+            accessorial_total_cents, transit_days, expires_at, provider_state,
+            approval_state, guaranteed_service, volume_quote, dimensional_rating,
+            linear_feet::float8 as linear_feet, lane_reliability_score,
+            converted_order_id, metadata, created_at, updated_at
+        from ltl_quote_lifecycle
+        where company_name = $1 and ($2::uuid is null or order_id = $2)
+        order by created_at desc, id
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_ltl_quote_audit_events(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    order_id: Uuid,
+) -> Result<Vec<LtlAuditEventRow>, sqlx::Error> {
+    sqlx::query_as::<_, LtlAuditEventRow>(
+        r#"
+        select id, route, operation, actor_email, correlation_id, idempotency_key,
+            before_snapshot, after_snapshot, changed_fields, redacted_fields, metadata, created_at
+        from ltl_order_audit_events
+        where company_name = $1 and order_id = $2 and route like '%/quotes/%'
+        order by created_at desc, id desc
+        limit 250
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn record_ltl_quote_compare_audit(
+    db: &sqlx::PgPool,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    company_name: &str,
+    order_id: Uuid,
+    quote_count: usize,
+) -> Result<(), Response> {
+    let mut transaction = db
+        .begin()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_audit_failed"))?;
+    insert_ltl_audit_event(
+        &mut transaction,
+        user,
+        headers,
+        company_name,
+        order_id,
+        "GET /api/ltl/orders/:order_id/quotes/compare",
+        ltl_quote_workflow_audit_event("compare"),
+        Value::Null,
+        json!({"quote_count": quote_count, "rate_visibility": "permission_redacted"}),
+        json!(["quote_compare"]),
+        json!(ltl_quote_redacted_field_names()),
+        json!({"customer_tariff_rules": "enforced", "operator_safe": true}),
+    )
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_audit_failed"))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_audit_failed"))?;
+    Ok(())
+}
+
+async fn create_ltl_quote_lifecycle_transaction(
+    db: sqlx::PgPool,
+    user: AuthUser,
+    headers: HeaderMap,
+    order_id: Option<Uuid>,
+    company_name: &str,
+    request: &LtlQuoteLifecycleRequest,
+    quote_state: &'static str,
+    route: &'static str,
+) -> Result<LtlQuoteLifecycleMutationResponse, Response> {
+    let carrier_name = clean_optional(&request.carrier_name)
+        .unwrap_or_else(|| "Saber LTL Rating Desk".to_string());
+    let service_level =
+        clean_optional(&request.service_level).unwrap_or_else(|| "Standard LTL".to_string());
+    let provider_state = ltl_quote_provider_state(request)?;
+    let approval_state = ltl_quote_approval_state(request)?;
+    let customer_total_cents = non_negative_cents(
+        request.customer_total_cents.unwrap_or(25_000),
+        "ltl_quote_amount_invalid",
+    )?;
+    let carrier_cost_cents = non_negative_cents(
+        request.carrier_cost_cents.unwrap_or(18_000),
+        "ltl_quote_amount_invalid",
+    )?;
+    let fuel_surcharge_cents = non_negative_cents(
+        request.fuel_surcharge_cents.unwrap_or(3_500),
+        "ltl_quote_amount_invalid",
+    )?;
+    let accessorial_total_cents = non_negative_cents(
+        request.accessorial_total_cents.unwrap_or(1_500),
+        "ltl_quote_amount_invalid",
+    )?;
+    if request.linear_feet.is_some_and(|value| value < 0.0) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_quote_linear_feet_invalid",
+        ));
+    }
+    if request
+        .lane_reliability_score
+        .is_some_and(|value| !(0..=100).contains(&value))
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_quote_lane_reliability_invalid",
+        ));
+    }
+    let expires_at = request
+        .expires_at
+        .unwrap_or_else(|| Utc::now() + Duration::hours(72));
+    if expires_at <= Utc::now() {
+        return Err(api_error(StatusCode::CONFLICT, "ltl_quote_expired"));
+    }
+
+    let mut transaction = db
+        .begin()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_failed"))?;
+    if let Some(order_id) = order_id {
+        let snapshot =
+            select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
+                .await
+                .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
+                .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
+        if matches!(snapshot.status.as_str(), "closed" | "canceled") {
+            return Err(api_error(StatusCode::CONFLICT, "ltl_quote_terminal_order"));
+        }
+    }
+    let quote_id = format!("ltlq-{}", Uuid::new_v4().simple());
+    let quote_row_id = Uuid::new_v4();
+    let metadata = json!({
+        "guaranteed_service": request.guaranteed_service.unwrap_or(false),
+        "volume_quote": request.volume_quote.unwrap_or(false),
+        "dimensional_rating": request.dimensional_rating.unwrap_or(false),
+        "linear_feet": request.linear_feet,
+        "lane_reliability_score": request.lane_reliability_score,
+        "customer_tariff_rules": "enforced",
+        "rate_visibility": "permission_redacted",
+        "actor": request.actor,
+        "reason": request.reason,
+        "correlation_id": ltl_correlation_id(&headers)
+    });
+    sqlx::query(
+        r#"
+        insert into ltl_quote_lifecycle (
+            id, company_name, order_id, quote_id, quote_state, carrier_name, service_level,
+            customer_total_cents, carrier_cost_cents, fuel_surcharge_cents,
+            accessorial_total_cents, transit_days, expires_at, provider_state,
+            approval_state, guaranteed_service, volume_quote, dimensional_rating,
+            linear_feet, lane_reliability_score, source, metadata, created_by_user_id, created_by
+        )
+        values (
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+            $15, $16, $17, $18, $19, $20, 'operator', $21, $22, $23
+        )
+        "#,
+    )
+    .bind(quote_row_id)
+    .bind(company_name)
+    .bind(order_id)
+    .bind(&quote_id)
+    .bind(quote_state)
+    .bind(&carrier_name)
+    .bind(&service_level)
+    .bind(customer_total_cents)
+    .bind(carrier_cost_cents)
+    .bind(fuel_surcharge_cents)
+    .bind(accessorial_total_cents)
+    .bind(request.transit_days)
+    .bind(expires_at)
+    .bind(&provider_state)
+    .bind(&approval_state)
+    .bind(request.guaranteed_service.unwrap_or(false))
+    .bind(request.volume_quote.unwrap_or(false))
+    .bind(request.dimensional_rating.unwrap_or(false))
+    .bind(request.linear_feet)
+    .bind(request.lane_reliability_score)
+    .bind(&metadata)
+    .bind(user.id)
+    .bind(&user.email)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_failed"))?;
+
+    if let Some(order_id) = order_id {
+        insert_ltl_audit_event(
+            &mut transaction,
+            &user,
+            &headers,
+            company_name,
+            order_id,
+            route,
+            ltl_quote_workflow_audit_event("request"),
+            Value::Null,
+            json!({"quote_id": quote_id, "quote_state": quote_state, "provider_state": provider_state, "approval_state": approval_state}),
+            json!(["quote_lifecycle"]),
+            json!(ltl_quote_redacted_field_names()),
+            metadata,
+        )
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_audit_failed"))?;
+    }
+    transaction
+        .commit()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_failed"))?;
+    Ok(LtlQuoteLifecycleMutationResponse {
+        route,
+        order_id,
+        quote_id,
+        quote_state: quote_state.to_string(),
+        converted_order_id: None,
+        blockers: Vec::new(),
+        audit_state: "recorded",
+        redacted_fields: ltl_quote_redacted_field_names(),
+    })
+}
+
+async fn update_ltl_quote_lifecycle_state_transaction(
+    db: sqlx::PgPool,
+    user: AuthUser,
+    headers: HeaderMap,
+    order_id: Uuid,
+    company_name: &str,
+    quote_id: &str,
+    next_state: &'static str,
+    request: &LtlQuoteLifecycleRequest,
+    route: &'static str,
+) -> Result<LtlQuoteLifecycleMutationResponse, Response> {
+    let mut transaction = db
+        .begin()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_failed"))?;
+    select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
+    let row = select_ltl_quote_lifecycle_for_update(&mut transaction, company_name, order_id, quote_id)
+        .await?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "ltl_quote_not_found"))?;
+    if matches!(row.provider_state.as_str(), "failed" | "unavailable" | "disabled") {
+        return Err(api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "ltl_quote_provider_unavailable",
+        ));
+    }
+    if row.approval_state == "rejected" {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "ltl_quote_customer_unapproved",
+        ));
+    }
+    if row.expires_at.is_some_and(|expires_at| expires_at <= Utc::now())
+        && !matches!(next_state, "expired" | "requote")
+    {
+        return Err(api_error(StatusCode::CONFLICT, "ltl_quote_expired"));
+    }
+    if matches!(row.quote_state.as_str(), "expired" | "rejected" | "converted")
+        && !matches!(next_state, "requote")
+    {
+        return Err(api_error(StatusCode::CONFLICT, "ltl_quote_terminal_state"));
+    }
+
+    let response_quote_id = if next_state == "requote" {
+        sqlx::query(
+            r#"
+            update ltl_quote_lifecycle
+            set quote_state = 'requote', updated_at = now()
+            where company_name = $1 and order_id = $2 and quote_id = $3
+            "#,
+        )
+        .bind(company_name)
+        .bind(order_id)
+        .bind(quote_id)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_failed"))?;
+        let new_quote_id = format!("ltlq-{}", Uuid::new_v4().simple());
+        sqlx::query(
+            r#"
+            insert into ltl_quote_lifecycle (
+                id, company_name, order_id, quote_id, quote_state, carrier_name, service_level,
+                customer_total_cents, carrier_cost_cents, fuel_surcharge_cents,
+                accessorial_total_cents, transit_days, expires_at, provider_state,
+                approval_state, guaranteed_service, volume_quote, dimensional_rating,
+                linear_feet, lane_reliability_score, source, metadata, created_by_user_id, created_by
+            )
+            values ($1, $2, $3, $4, 'requested', $5, $6, $7, $8, $9, $10, $11, $12, 'requested',
+                $13, $14, $15, $16, $17, $18, 'operator', $19, $20, $21)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(order_id)
+        .bind(&new_quote_id)
+        .bind(&row.carrier_name)
+        .bind(&row.service_level)
+        .bind(row.customer_total_cents)
+        .bind(row.carrier_cost_cents)
+        .bind(row.fuel_surcharge_cents)
+        .bind(row.accessorial_total_cents)
+        .bind(row.transit_days)
+        .bind(Utc::now() + Duration::hours(72))
+        .bind(&row.approval_state)
+        .bind(row.guaranteed_service)
+        .bind(row.volume_quote)
+        .bind(row.dimensional_rating)
+        .bind(row.linear_feet)
+        .bind(row.lane_reliability_score)
+        .bind(json!({"parent_quote_id": quote_id, "reason": request.reason, "rerate": true}))
+        .bind(user.id)
+        .bind(&user.email)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_failed"))?;
+        new_quote_id
+    } else {
+        sqlx::query(
+            r#"
+            update ltl_quote_lifecycle
+            set quote_state = $4, updated_at = now()
+            where company_name = $1 and order_id = $2 and quote_id = $3
+            "#,
+        )
+        .bind(company_name)
+        .bind(order_id)
+        .bind(quote_id)
+        .bind(next_state)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_failed"))?;
+        quote_id.to_string()
+    };
+
+    if next_state == "selected" {
+        record_ltl_quote_selection_bridge(
+            &mut transaction,
+            &user,
+            company_name,
+            order_id,
+            &row,
+            quote_id,
+        )
+        .await?;
+    }
+
+    insert_ltl_audit_event(
+        &mut transaction,
+        &user,
+        &headers,
+        company_name,
+        order_id,
+        route,
+        ltl_quote_workflow_audit_event(ltl_quote_audit_action(next_state)),
+        json!({"quote_id": quote_id, "quote_state": row.quote_state}),
+        json!({"quote_id": response_quote_id, "quote_state": if next_state == "requote" { "requested" } else { next_state }}),
+        json!(["quote_lifecycle"]),
+        json!(ltl_quote_redacted_field_names()),
+        json!({"reason": request.reason, "customer_tariff_rules": "enforced", "rate_visibility": "permission_redacted"}),
+    )
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_audit_failed"))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_failed"))?;
+    Ok(LtlQuoteLifecycleMutationResponse {
+        route,
+        order_id: Some(order_id),
+        quote_id: response_quote_id,
+        quote_state: if next_state == "requote" {
+            "requested".to_string()
+        } else {
+            next_state.to_string()
+        },
+        converted_order_id: None,
+        blockers: Vec::new(),
+        audit_state: "recorded",
+        redacted_fields: ltl_quote_redacted_field_names(),
+    })
+}
+
+async fn convert_ltl_quote_transaction(
+    db: sqlx::PgPool,
+    user: AuthUser,
+    headers: HeaderMap,
+    company_name: &str,
+    quote_id: &str,
+    request: &LtlQuoteLifecycleRequest,
+) -> Result<LtlQuoteLifecycleMutationResponse, Response> {
+    let mut transaction = db
+        .begin()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_convert_failed"))?;
+    let row = sqlx::query_as::<_, LtlQuoteLifecycleRow>(
+        r#"
+        select id, order_id, quote_id, quote_state, carrier_name, service_level,
+            customer_total_cents, carrier_cost_cents, fuel_surcharge_cents,
+            accessorial_total_cents, transit_days, expires_at, provider_state,
+            approval_state, guaranteed_service, volume_quote, dimensional_rating,
+            linear_feet::float8 as linear_feet, lane_reliability_score,
+            converted_order_id, metadata, created_at, updated_at
+        from ltl_quote_lifecycle
+        where company_name = $1 and quote_id = $2
+        for update
+        "#,
+    )
+    .bind(company_name)
+    .bind(quote_id)
+    .fetch_optional(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_lookup_failed"))?
+    .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "ltl_quote_not_found"))?;
+    if matches!(row.provider_state.as_str(), "failed" | "unavailable" | "disabled") {
+        return Err(api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "ltl_quote_provider_unavailable",
+        ));
+    }
+    if row.approval_state == "rejected" {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "ltl_quote_customer_unapproved",
+        ));
+    }
+    if row.expires_at.is_some_and(|expires_at| expires_at <= Utc::now()) {
+        return Err(api_error(StatusCode::CONFLICT, "ltl_quote_expired"));
+    }
+    let order_id = if let Some(order_id) = row.order_id {
+        order_id
+    } else {
+        drop(transaction);
+        let shipment = request
+            .shipment
+            .clone()
+            .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "ltl_quote_conversion_payload_required"))?;
+        let normalized = normalize_ltl_create_order_request(shipment, company_name)
+            .map_err(|code| api_error(StatusCode::BAD_REQUEST, code))?;
+        let created = insert_ltl_order_transaction(&db, &user, &headers, &normalized)
+            .await
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_convert_failed"))?;
+        let mut update = db
+            .begin()
+            .await
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_convert_failed"))?;
+        sqlx::query(
+            r#"
+            update ltl_quote_lifecycle
+            set order_id = $3, converted_order_id = $3, quote_state = 'converted', updated_at = now()
+            where company_name = $1 and quote_id = $2
+            "#,
+        )
+        .bind(company_name)
+        .bind(quote_id)
+        .bind(created.id)
+        .execute(&mut *update)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_convert_failed"))?;
+        insert_ltl_audit_event(
+            &mut update,
+            &user,
+            &headers,
+            company_name,
+            created.id,
+            "POST /api/ltl/orders/quotes/:quote_id/convert",
+            ltl_quote_workflow_audit_event("convert"),
+            json!({"quote_id": quote_id, "order_id": Value::Null}),
+            json!({"quote_id": quote_id, "converted_order_id": created.id}),
+            json!(["quote_lifecycle", "order_id"]),
+            json!(ltl_quote_redacted_field_names()),
+            json!({"standalone_quote": true}),
+        )
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_audit_failed"))?;
+        update
+            .commit()
+            .await
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_convert_failed"))?;
+        return Ok(LtlQuoteLifecycleMutationResponse {
+            route: "POST /api/ltl/orders/quotes/:quote_id/convert",
+            order_id: Some(created.id),
+            quote_id: quote_id.to_string(),
+            quote_state: "converted".to_string(),
+            converted_order_id: Some(created.id),
+            blockers: Vec::new(),
+            audit_state: "recorded",
+            redacted_fields: ltl_quote_redacted_field_names(),
+        });
+    };
+    sqlx::query(
+        r#"
+        update ltl_quote_lifecycle
+        set converted_order_id = $3, quote_state = 'converted', updated_at = now()
+        where company_name = $1 and quote_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(quote_id)
+    .bind(order_id)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_convert_failed"))?;
+    insert_ltl_audit_event(
+        &mut transaction,
+        &user,
+        &headers,
+        company_name,
+        order_id,
+        "POST /api/ltl/orders/quotes/:quote_id/convert",
+        ltl_quote_workflow_audit_event("convert"),
+        json!({"quote_id": quote_id, "quote_state": row.quote_state}),
+        json!({"quote_id": quote_id, "quote_state": "converted", "converted_order_id": order_id}),
+        json!(["quote_lifecycle"]),
+        json!(ltl_quote_redacted_field_names()),
+        json!({"standalone_quote": false}),
+    )
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_audit_failed"))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_convert_failed"))?;
+    Ok(LtlQuoteLifecycleMutationResponse {
+        route: "POST /api/ltl/orders/quotes/:quote_id/convert",
+        order_id: Some(order_id),
+        quote_id: quote_id.to_string(),
+        quote_state: "converted".to_string(),
+        converted_order_id: Some(order_id),
+        blockers: Vec::new(),
+        audit_state: "recorded",
+        redacted_fields: ltl_quote_redacted_field_names(),
+    })
+}
+
+async fn select_ltl_quote_lifecycle_for_update(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_name: &str,
+    order_id: Uuid,
+    quote_id: &str,
+) -> Result<Option<LtlQuoteLifecycleRow>, Response> {
+    sqlx::query_as::<_, LtlQuoteLifecycleRow>(
+        r#"
+        select id, order_id, quote_id, quote_state, carrier_name, service_level,
+            customer_total_cents, carrier_cost_cents, fuel_surcharge_cents,
+            accessorial_total_cents, transit_days, expires_at, provider_state,
+            approval_state, guaranteed_service, volume_quote, dimensional_rating,
+            linear_feet::float8 as linear_feet, lane_reliability_score,
+            converted_order_id, metadata, created_at, updated_at
+        from ltl_quote_lifecycle
+        where company_name = $1 and order_id = $2 and quote_id = $3
+        for update
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(quote_id)
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_lookup_failed"))
+}
+
+async fn record_ltl_quote_selection_bridge(
+    transaction: &mut Transaction<'_, Postgres>,
+    user: &AuthUser,
+    company_name: &str,
+    order_id: Uuid,
+    row: &LtlQuoteLifecycleRow,
+    quote_id: &str,
+) -> Result<(), Response> {
+    let manual_quote_id = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        update ltl_order_manual_quotes
+        set quote_state = 'created', selected_at = null, updated_at = now()
+        where company_name = $1 and order_id = $2 and quote_state = 'selected'
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_select_failed"))?;
+    sqlx::query(
+        r#"
+        insert into ltl_order_manual_quotes (
+            id, company_name, order_id, carrier_name, service_level, linehaul_cents,
+            fuel_cents, accessorial_cents, total_cost_cents, customer_revenue_cents,
+            margin_cents, expires_at, transit_days, notes, quote_state, selected_at,
+            created_by_user_id, created_by
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'selected', now(), $15, $16)
+        "#,
+    )
+    .bind(manual_quote_id)
+    .bind(company_name)
+    .bind(order_id)
+    .bind(&row.carrier_name)
+    .bind(&row.service_level)
+    .bind(row.carrier_cost_cents)
+    .bind(row.fuel_surcharge_cents)
+    .bind(row.accessorial_total_cents)
+    .bind(row.carrier_cost_cents + row.fuel_surcharge_cents + row.accessorial_total_cents)
+    .bind(row.customer_total_cents)
+    .bind(row.customer_total_cents - row.carrier_cost_cents - row.fuel_surcharge_cents - row.accessorial_total_cents)
+    .bind(row.expires_at)
+    .bind(row.transit_days)
+    .bind(format!("Selected from quote lifecycle {quote_id}"))
+    .bind(user.id)
+    .bind(&user.email)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_select_failed"))?;
+    sqlx::query(
+        r#"
+        insert into ltl_order_rating_state (
+            id, company_name, order_id, quote_id, rate_state, selected_carrier, selected_service_level,
+            customer_total_cents, carrier_cost_cents, fuel_surcharge_cents, accessorial_total_cents,
+            expires_at, source_responses, blockers, updated_at
+        )
+        values ($1, $2, $3, $4, 'rated', $5, $6, $7, $8, $9, $10, $11, $12, '[]'::jsonb, now())
+        on conflict (company_name, order_id) do update set
+            quote_id = excluded.quote_id,
+            rate_state = 'rated',
+            selected_carrier = excluded.selected_carrier,
+            selected_service_level = excluded.selected_service_level,
+            customer_total_cents = excluded.customer_total_cents,
+            carrier_cost_cents = excluded.carrier_cost_cents,
+            fuel_surcharge_cents = excluded.fuel_surcharge_cents,
+            accessorial_total_cents = excluded.accessorial_total_cents,
+            expires_at = excluded.expires_at,
+            source_responses = excluded.source_responses,
+            blockers = '[]'::jsonb,
+            updated_at = now()
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(order_id)
+    .bind(quote_id)
+    .bind(&row.carrier_name)
+    .bind(&row.service_level)
+    .bind(row.customer_total_cents)
+    .bind(row.carrier_cost_cents)
+    .bind(row.fuel_surcharge_cents)
+    .bind(row.accessorial_total_cents)
+    .bind(row.expires_at)
+    .bind(json!([{"quote_id": quote_id, "source": "ltl_quote_lifecycle"}]))
+    .execute(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_select_failed"))?;
+    sqlx::query(
+        r#"
+        update ltl_orders
+        set status = case when status = 'draft' then 'rated' else status end,
+            carrier_name = $3,
+            updated_at = now(),
+            updated_by_user_id = $4,
+            updated_by = $5
+        where company_name = $1 and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(&row.carrier_name)
+    .bind(user.id)
+    .bind(&user.email)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_quote_select_failed"))?;
+    Ok(())
 }
 
 async fn select_ltl_carrier_transaction(
@@ -3259,6 +10333,5478 @@ async fn fetch_ltl_tracking_events(
     .await
 }
 
+async fn fetch_ltl_pickup_execution_events(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    order_id: Uuid,
+    event_type: &str,
+) -> Result<Vec<LtlPickupExecutionEventRow>, sqlx::Error> {
+    sqlx::query_as::<_, LtlPickupExecutionEventRow>(
+        r#"
+        select id, event_type, event_state, appointment_id, manifest_id, document_id,
+            reason, timezone, occurred_at, actor_email, metadata, created_at
+        from ltl_order_pickup_execution_events
+        where company_name = $1 and order_id = $2 and event_type = $3
+        order by occurred_at desc, created_at desc
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(event_type)
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_ltl_provider_accounts(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    order_id: Uuid,
+) -> Result<Vec<LtlProviderAccountRow>, sqlx::Error> {
+    sqlx::query_as::<_, LtlProviderAccountRow>(
+        r#"
+        select id, provider_key, provider_name, account_reference, credential_state,
+            capability_state, health_state, outage_state, maintenance_window_start,
+            maintenance_window_end, capabilities, account_mapping, credential_fingerprint,
+            updated_at
+        from ltl_provider_accounts
+        where company_name = $1 and (order_id = $2 or order_id is null)
+        order by case when order_id = $2 then 0 else 1 end, provider_key asc
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_ltl_provider_operations(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    order_id: Uuid,
+    family: &str,
+) -> Result<Vec<LtlProviderOperationRow>, sqlx::Error> {
+    sqlx::query_as::<_, LtlProviderOperationRow>(
+        r#"
+        select id, provider_key, operation_family, operation_type, operation_state,
+            provider_correlation_id, provider_request_id, provider_response_state,
+            retry_parent_operation_id, attempt_number, failure_class, payload_hash,
+            response_summary, duplicate_key, timeout_at, next_retry_at, dead_letter_reason,
+            manual_recovery_reason, actor_email, created_at, updated_at
+        from ltl_provider_operations
+        where company_name = $1 and order_id = $2 and operation_family = $3
+        order by created_at desc, updated_at desc
+        limit 250
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(family)
+    .fetch_all(db)
+    .await
+}
+
+async fn select_ltl_provider_account_for_update(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_name: &str,
+    order_id: Uuid,
+    provider_key: &str,
+) -> Result<Option<LtlProviderAccountRow>, sqlx::Error> {
+    sqlx::query_as::<_, LtlProviderAccountRow>(
+        r#"
+        select id, provider_key, provider_name, account_reference, credential_state,
+            capability_state, health_state, outage_state, maintenance_window_start,
+            maintenance_window_end, capabilities, account_mapping, credential_fingerprint,
+            updated_at
+        from ltl_provider_accounts
+        where company_name = $1 and order_id = $2 and provider_key = $3
+        for update
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(provider_key)
+    .fetch_optional(&mut **transaction)
+    .await
+}
+
+async fn upsert_ltl_provider_governance_transaction(
+    db: sqlx::PgPool,
+    user: AuthUser,
+    headers: HeaderMap,
+    order_id: Uuid,
+    company_name: &str,
+    family: &'static str,
+    operation_type: &'static str,
+    route: &'static str,
+    request: &LtlProviderGovernanceRequest,
+) -> Result<LtlProviderMutationResponse, Response> {
+    let provider_key = ltl_provider_key(&request.provider_key)?;
+    let credential_secret_ref = ltl_provider_secret_reference(&request.credential_secret_ref)?;
+    if operation_type == "credentials_validated" && credential_secret_ref.is_none() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_provider_secret_reference_required",
+        ));
+    }
+    if let (Some(start), Some(end)) = (
+        request.maintenance_window_start,
+        request.maintenance_window_end,
+    ) {
+        if end < start {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "ltl_provider_maintenance_window_invalid",
+            ));
+        }
+    }
+
+    let mut transaction = db
+        .begin()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_provider_failed"))?;
+    select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
+
+    let existing =
+        select_ltl_provider_account_for_update(&mut transaction, company_name, order_id, &provider_key)
+            .await
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_provider_lookup_failed"))?;
+
+    let provider_name = clean_optional(&request.provider_name)
+        .or_else(|| existing.as_ref().map(|row| row.provider_name.clone()))
+        .unwrap_or_else(|| provider_key.replace('_', " "));
+    let account_reference = clean_optional(&request.account_reference)
+        .or_else(|| existing.as_ref().map(|row| row.account_reference.clone()))
+        .unwrap_or_else(|| format!("ltl:{company_name}:{provider_key}"));
+    let credential_state = ltl_provider_credential_state(request, existing.as_ref(), operation_type)?;
+    let capability_state = ltl_provider_capability_state(request, existing.as_ref(), operation_type)?;
+    let health_state = ltl_provider_health_state(request, existing.as_ref(), operation_type)?;
+    let outage_state = ltl_provider_outage_state(request, existing.as_ref(), operation_type)?;
+    let capabilities =
+        ltl_provider_capability_payload(request.capabilities.as_ref(), existing.as_ref())?;
+    let account_mapping = request
+        .account_mapping
+        .clone()
+        .or_else(|| existing.as_ref().map(|row| row.account_mapping.clone()))
+        .unwrap_or_else(|| json!({}));
+    if ltl_provider_payload_contains_secret(&account_mapping) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_provider_payload_secret_forbidden",
+        ));
+    }
+
+    sqlx::query(
+        r#"
+        insert into ltl_provider_accounts (
+            id, company_name, order_id, provider_key, provider_name, account_reference,
+            credential_secret_ref, credential_state, capability_state, health_state,
+            outage_state, maintenance_window_start, maintenance_window_end, capabilities,
+            account_mapping, credential_fingerprint, created_by, updated_by
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $17)
+        on conflict (company_name, order_id, provider_key) where order_id is not null do update set
+            provider_name = excluded.provider_name,
+            account_reference = excluded.account_reference,
+            credential_secret_ref = coalesce(excluded.credential_secret_ref, ltl_provider_accounts.credential_secret_ref),
+            credential_state = excluded.credential_state,
+            capability_state = excluded.capability_state,
+            health_state = excluded.health_state,
+            outage_state = excluded.outage_state,
+            maintenance_window_start = excluded.maintenance_window_start,
+            maintenance_window_end = excluded.maintenance_window_end,
+            capabilities = excluded.capabilities,
+            account_mapping = excluded.account_mapping,
+            credential_fingerprint = coalesce(excluded.credential_fingerprint, ltl_provider_accounts.credential_fingerprint),
+            updated_by = excluded.updated_by,
+            updated_at = now()
+        "#,
+    )
+    .bind(existing.as_ref().map(|row| row.id).unwrap_or_else(Uuid::new_v4))
+    .bind(company_name)
+    .bind(order_id)
+    .bind(&provider_key)
+    .bind(&provider_name)
+    .bind(&account_reference)
+    .bind(credential_secret_ref)
+    .bind(&credential_state)
+    .bind(&capability_state)
+    .bind(&health_state)
+    .bind(&outage_state)
+    .bind(request.maintenance_window_start)
+    .bind(request.maintenance_window_end)
+    .bind(&capabilities)
+    .bind(&account_mapping)
+    .bind(clean_optional(&request.credential_fingerprint))
+    .bind(&user.email)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_provider_account_failed"))?;
+
+    let operation_id = Uuid::new_v4();
+    let response_summary = json!({
+        "provider_name": provider_name,
+        "credential_state": credential_state,
+        "capability_state": capability_state,
+        "health_state": health_state,
+        "outage_state": outage_state,
+        "maintenance_window_start": request.maintenance_window_start,
+        "maintenance_window_end": request.maintenance_window_end,
+        "account_mapping": "stored_redacted"
+    });
+    sqlx::query(
+        r#"
+        insert into ltl_provider_operations (
+            id, company_name, order_id, provider_key, operation_family, operation_type,
+            operation_state, response_summary, actor_email
+        )
+        values ($1, $2, $3, $4, $5, $6, 'accepted', $7, $8)
+        "#,
+    )
+    .bind(operation_id)
+    .bind(company_name)
+    .bind(order_id)
+    .bind(&provider_key)
+    .bind(family)
+    .bind(operation_type)
+    .bind(&response_summary)
+    .bind(&user.email)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_provider_operation_failed"))?;
+
+    insert_ltl_audit_event(
+        &mut transaction,
+        &user,
+        &headers,
+        company_name,
+        order_id,
+        route,
+        operation_type,
+        json!({"provider_key": provider_key, "previous_account": existing.is_some()}),
+        json!({"operation_id": operation_id, "credential_state": credential_state, "capability_state": capability_state, "health_state": health_state, "outage_state": outage_state}),
+        json!(["provider_governance", "provider_account"]),
+        json!(ltl_provider_redacted_fields()),
+        json!({
+            "reason": request.reason,
+            "actor": request.actor,
+            "correlation_id": ltl_correlation_id(&headers),
+            "credential_secret_ref": "redacted",
+            "account_mapping": "stored_redacted"
+        }),
+    )
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_provider_audit_failed"))?;
+
+    transaction
+        .commit()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_provider_failed"))?;
+
+    Ok(LtlProviderMutationResponse {
+        route,
+        order_id,
+        provider_key,
+        operation_id: Some(operation_id),
+        operation_family: family.to_string(),
+        operation_type: operation_type.to_string(),
+        operation_state: "accepted".to_string(),
+        failure_class: None,
+        retry_required: false,
+        manual_fallback_available: false,
+        blockers: Vec::new(),
+        audit_state: "recorded",
+        redacted_fields: ltl_provider_redacted_fields(),
+    })
+}
+
+async fn record_ltl_provider_operation_transaction(
+    db: sqlx::PgPool,
+    user: AuthUser,
+    headers: HeaderMap,
+    order_id: Uuid,
+    company_name: &str,
+    family: &'static str,
+    operation_type: &'static str,
+    route: &'static str,
+    request: &LtlProviderOperationRequest,
+) -> Result<LtlProviderMutationResponse, Response> {
+    let provider_key = ltl_provider_key(&request.provider_key)?;
+    let sanitized_payload = request
+        .sanitized_payload
+        .clone()
+        .unwrap_or_else(|| json!({}));
+    if ltl_provider_payload_contains_secret(&sanitized_payload) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_provider_payload_secret_forbidden",
+        ));
+    }
+    if matches!(operation_type, "document_ingested" | "label_ingested" | "pod_ingested")
+        && request.attachment_safe == Some(false)
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_provider_attachment_unsafe",
+        ));
+    }
+    let signature_state = ltl_provider_signature_state(route, request)?;
+    let event_type = ltl_provider_tracking_event_type(operation_type, request)?;
+    let event_at = request.event_at.unwrap_or_else(Utc::now);
+    let failure_class = ltl_provider_failure_class(operation_type, request)?;
+    let operation_state = ltl_provider_operation_state(operation_type, request)?;
+    let provider_correlation_id = clean_optional(&request.provider_correlation_id)
+        .or_else(|| Some(ltl_correlation_id(&headers)));
+    let duplicate_key = ltl_provider_duplicate_key(&provider_key, family, operation_type, request);
+    let payload_hash = Some(ltl_provider_payload_hash(&sanitized_payload));
+    let response_summary = request.response_summary.clone().unwrap_or_else(|| {
+        json!({
+            "operation_type": operation_type,
+            "provider_response_state": request.provider_response_state,
+            "event_type": event_type,
+            "document_type": request.document_type,
+            "raw_payload": "redacted"
+        })
+    });
+    if ltl_provider_payload_contains_secret(&response_summary) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_provider_payload_secret_forbidden",
+        ));
+    }
+
+    let mut transaction = db
+        .begin()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_provider_operation_failed"))?;
+    select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
+
+    let account =
+        select_ltl_provider_account_for_update(&mut transaction, company_name, order_id, &provider_key)
+            .await
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_provider_lookup_failed"))?
+            .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "ltl_provider_account_unknown"))?;
+
+    if ltl_provider_operation_requires_valid_credentials(operation_type)
+        && account.credential_state != "valid"
+    {
+        let code = if account.credential_state == "missing" {
+            "ltl_provider_credentials_missing"
+        } else {
+            "ltl_provider_credentials_invalid"
+        };
+        return Err(api_error(StatusCode::CONFLICT, code));
+    }
+    if !ltl_provider_capability_allowed(&account, family, operation_type) {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "ltl_provider_capability_disabled",
+        ));
+    }
+    if ltl_provider_outage_blocks(&account, operation_type) {
+        return Err(api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "ltl_provider_outage_active",
+        ));
+    }
+    if let Some(duplicate_key) = duplicate_key.as_ref() {
+        if !request.allow_duplicate.unwrap_or(false) {
+            let existing: Option<(Uuid,)> = sqlx::query_as(
+                r#"
+                select id from ltl_provider_operations
+                where company_name = $1 and order_id = $2 and duplicate_key = $3
+                limit 1
+                "#,
+            )
+            .bind(company_name)
+            .bind(order_id)
+            .bind(duplicate_key)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_provider_duplicate_check_failed"))?;
+            if existing.is_some() {
+                return Err(api_error(StatusCode::CONFLICT, "ltl_provider_duplicate_event"));
+            }
+        }
+    }
+    if ltl_provider_is_event_ingestion(family, operation_type)
+        && !request.allow_stale.unwrap_or(false)
+        && ltl_provider_event_is_stale(&mut transaction, company_name, order_id, event_at)
+            .await
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_provider_stale_check_failed"))?
+    {
+        return Err(api_error(StatusCode::CONFLICT, "ltl_provider_event_stale"));
+    }
+
+    let attempt_number =
+        ltl_provider_attempt_number(&mut transaction, company_name, order_id, request).await?;
+    let operation_id = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        insert into ltl_provider_operations (
+            id, company_name, order_id, provider_key, operation_family, operation_type,
+            operation_state, provider_correlation_id, provider_request_id,
+            provider_response_state, retry_parent_operation_id, attempt_number,
+            failure_class, payload_hash, sanitized_payload, response_summary, duplicate_key,
+            timeout_at, next_retry_at, dead_letter_reason, manual_recovery_reason, actor_email
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+            $17, $18, $19, $20, $21, $22)
+        "#,
+    )
+    .bind(operation_id)
+    .bind(company_name)
+    .bind(order_id)
+    .bind(&provider_key)
+    .bind(family)
+    .bind(operation_type)
+    .bind(&operation_state)
+    .bind(&provider_correlation_id)
+    .bind(clean_optional(&request.provider_request_id))
+    .bind(clean_optional(&request.provider_response_state))
+    .bind(request.retry_parent_operation_id)
+    .bind(attempt_number)
+    .bind(&failure_class)
+    .bind(&payload_hash)
+    .bind(&sanitized_payload)
+    .bind(&response_summary)
+    .bind(&duplicate_key)
+    .bind(request.timeout_at)
+    .bind(request.next_retry_at)
+    .bind(clean_optional(&request.reason).filter(|_| operation_state == "dead_letter"))
+    .bind(clean_optional(&request.reason).filter(|_| operation_state == "manual_recovery"))
+    .bind(&user.email)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_provider_operation_failed"))?;
+
+    if matches!(family, "webhook") {
+        insert_ltl_provider_inbound_event(
+            &mut transaction,
+            company_name,
+            order_id,
+            &provider_key,
+            operation_type,
+            event_type.as_deref().unwrap_or("in_transit"),
+            event_at,
+            signature_state,
+            payload_hash.as_deref(),
+            &sanitized_payload,
+            request,
+        )
+        .await?;
+    }
+    if family == "tender_dispatch" {
+        record_ltl_provider_tender_side_effect(
+            &mut transaction,
+            &user,
+            company_name,
+            order_id,
+            &provider_key,
+            operation_id,
+            operation_type,
+            request,
+        )
+        .await?;
+    }
+    if matches!(family, "tracking" | "status" | "webhook")
+        || matches!(operation_type, "pod_ingested")
+    {
+        record_ltl_provider_tracking_side_effect(
+            &mut transaction,
+            &user,
+            &headers,
+            company_name,
+            order_id,
+            &provider_key,
+            operation_type,
+            event_type.as_deref(),
+            event_at,
+            request,
+        )
+        .await?;
+    }
+    if family == "document" {
+        record_ltl_provider_document_side_effect(
+            &mut transaction,
+            &user,
+            company_name,
+            order_id,
+            &provider_key,
+            operation_type,
+            request,
+        )
+        .await?;
+    }
+
+    insert_ltl_audit_event(
+        &mut transaction,
+        &user,
+        &headers,
+        company_name,
+        order_id,
+        route,
+        operation_type,
+        json!({"provider_key": provider_key, "operation_family": family}),
+        json!({"operation_id": operation_id, "operation_state": operation_state, "failure_class": failure_class, "attempt_number": attempt_number}),
+        json!(["provider_operation", family]),
+        json!(ltl_provider_redacted_fields()),
+        json!({
+            "provider_correlation_id": provider_correlation_id,
+            "provider_event_id": request.provider_event_id,
+            "duplicate_key": duplicate_key,
+            "payload_hash": payload_hash,
+            "signature_state": signature_state,
+            "raw_payload": "redacted",
+            "response_summary": "stored_redacted"
+        }),
+    )
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_provider_audit_failed"))?;
+
+    transaction
+        .commit()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_provider_operation_failed"))?;
+
+    Ok(LtlProviderMutationResponse {
+        route,
+        order_id,
+        provider_key,
+        operation_id: Some(operation_id),
+        operation_family: family.to_string(),
+        operation_type: operation_type.to_string(),
+        operation_state: operation_state.clone(),
+        failure_class: failure_class.clone(),
+        retry_required: failure_class
+            .as_deref()
+            .is_some_and(|value| matches!(value, "retryable" | "provider_outage" | "manual_recovery_required")),
+        manual_fallback_available: matches!(
+            failure_class.as_deref(),
+            Some("manual_recovery_required" | "credential_failure" | "provider_outage")
+        ),
+        blockers: ltl_provider_operation_blockers(&operation_state, failure_class.as_deref()),
+        audit_state: "recorded",
+        redacted_fields: ltl_provider_redacted_fields(),
+    })
+}
+
+async fn ltl_accessorial_control_list(
+    state: AppState,
+    headers: HeaderMap,
+    order_id: Uuid,
+    accessorial_id: Option<Uuid>,
+    customer_visible_only: bool,
+    route: &'static str,
+    permission: fn(&AuthUser) -> bool,
+) -> Response {
+    let user = match require_ltl_user(&state, &headers, permission).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Some(company_name) = normalized_company_name(&user) else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if let Err(response) = ensure_ltl_order_exists(db, &company_name, order_id).await {
+        return response;
+    }
+    let rows = match fetch_ltl_accessorial_controls(
+        db,
+        &company_name,
+        order_id,
+        accessorial_id,
+        customer_visible_only,
+    )
+    .await
+    {
+        Ok(rows) => rows,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "ltl_accessorial_controls_query_failed",
+            )
+        }
+    };
+    let summary = match ltl_accessorial_control_summary(db, &company_name, order_id).await {
+        Ok(summary) => summary,
+        Err(_) => json!({"summary_state": "unavailable"}),
+    };
+    Json(LtlAccessorialControlListResponse {
+        route,
+        order_id,
+        rows,
+        summary,
+        redacted_fields: ltl_accessorial_redacted_fields(),
+    })
+    .into_response()
+}
+
+async fn ltl_billing_control_list(
+    state: AppState,
+    headers: HeaderMap,
+    order_id: Uuid,
+    control_group: Option<&'static str>,
+    route: &'static str,
+) -> Response {
+    let user = match require_ltl_user(&state, &headers, can_view_ltl_billing).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Some(company_name) = normalized_company_name(&user) else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if let Err(response) = ensure_ltl_order_exists(db, &company_name, order_id).await {
+        return response;
+    }
+    let rows = match fetch_ltl_billing_controls(db, &company_name, order_id, control_group).await {
+        Ok(rows) => rows,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "ltl_customer_billing_controls_query_failed",
+            )
+        }
+    };
+    let summary = match ltl_billing_control_summary(db, &company_name, order_id).await {
+        Ok(summary) => summary,
+        Err(_) => json!({"summary_state": "unavailable"}),
+    };
+    Json(LtlBillingControlListResponse {
+        route,
+        order_id,
+        rows,
+        summary,
+        redacted_fields: ltl_billing_redacted_fields(),
+    })
+    .into_response()
+}
+
+async fn fetch_ltl_accessorial_controls(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    order_id: Uuid,
+    accessorial_id: Option<Uuid>,
+    customer_visible_only: bool,
+) -> Result<Vec<LtlAccessorialControlRow>, sqlx::Error> {
+    sqlx::query_as::<_, LtlAccessorialControlRow>(
+        r#"
+        select id, order_id, accessorial_code, accessorial_label, accessorial_state,
+            accessorial_cents, billing_handoff_state, customer_visible, blockers, evidence,
+            redacted_fields, actor_email, reason, duplicate_key, created_at, updated_at
+        from ltl_accessorial_controls
+        where company_name = $1
+          and order_id = $2
+          and ($3::uuid is null or id = $3)
+          and ($4::boolean = false or customer_visible = true)
+        order by updated_at desc, created_at desc, id
+        limit 250
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(accessorial_id)
+    .bind(customer_visible_only)
+    .fetch_all(db)
+    .await
+}
+
+async fn ltl_accessorial_control_summary(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    order_id: Uuid,
+) -> Result<Value, sqlx::Error> {
+    let totals: (i64, i64, i64, i64, i64) = sqlx::query_as(
+        r#"
+        select
+            count(*) as total_accessorials,
+            count(*) filter (where accessorial_state = 'approved') as approved_accessorials,
+            count(*) filter (where accessorial_state = 'disputed') as disputed_accessorials,
+            count(*) filter (where billing_handoff_state = 'blocked') as billing_blockers,
+            count(*) filter (where customer_visible) as customer_visible_accessorials
+        from ltl_accessorial_controls
+        where company_name = $1 and order_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .fetch_one(db)
+    .await?;
+
+    Ok(json!({
+        "summary_state": if totals.3 == 0 { "ready" } else { "blocked" },
+        "total_accessorials": totals.0,
+        "approved_accessorials": totals.1,
+        "disputed_accessorials": totals.2,
+        "billing_blockers": totals.3,
+        "customer_visible_accessorials": totals.4,
+    }))
+}
+
+async fn fetch_ltl_billing_controls(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    order_id: Uuid,
+    control_group: Option<&str>,
+) -> Result<Vec<LtlBillingControlRow>, sqlx::Error> {
+    sqlx::query_as::<_, LtlBillingControlRow>(
+        r#"
+        select id, order_id, control_type, billing_terms, payer, billing_account,
+            third_party_payer, invoice_recipient, remittance_profile, tax_jurisdiction,
+            surcharge_visibility, currency, billing_contact_name, billing_contact_email,
+            validation_state, approval_state, blockers, evidence, redacted_fields,
+            actor_email, reason, duplicate_key, created_at, updated_at
+        from ltl_customer_billing_controls
+        where company_name = $1
+          and order_id = $2
+          and (
+            $3::text is null
+            or ($3 = 'third_party_billing' and control_type in (
+                'third_party_billing',
+                'billing_validation',
+                'billing_account_approval',
+                'terms_override'
+            ))
+            or control_type = $3
+          )
+        order by updated_at desc, created_at desc, id
+        limit 250
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(control_group)
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_ltl_billing_controls_for_update(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_name: &str,
+    order_id: Uuid,
+) -> Result<Vec<LtlBillingControlRow>, sqlx::Error> {
+    sqlx::query_as::<_, LtlBillingControlRow>(
+        r#"
+        select id, order_id, control_type, billing_terms, payer, billing_account,
+            third_party_payer, invoice_recipient, remittance_profile, tax_jurisdiction,
+            surcharge_visibility, currency, billing_contact_name, billing_contact_email,
+            validation_state, approval_state, blockers, evidence, redacted_fields,
+            actor_email, reason, duplicate_key, created_at, updated_at
+        from ltl_customer_billing_controls
+        where company_name = $1 and order_id = $2
+        order by updated_at desc, created_at desc, id
+        for update
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .fetch_all(&mut **transaction)
+    .await
+}
+
+async fn ltl_billing_control_summary(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    order_id: Uuid,
+) -> Result<Value, sqlx::Error> {
+    let totals: (i64, i64, i64, i64) = sqlx::query_as(
+        r#"
+        select
+            count(*) as total_controls,
+            count(*) filter (where validation_state in ('valid', 'approved')) as valid_controls,
+            count(*) filter (where validation_state in ('blocked', 'invalid')) as blocked_controls,
+            count(*) filter (where approval_state = 'approved') as approved_controls
+        from ltl_customer_billing_controls
+        where company_name = $1 and order_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .fetch_one(db)
+    .await?;
+
+    Ok(json!({
+        "summary_state": if totals.0 > 0 && totals.2 == 0 { "ready" } else { "blocked" },
+        "total_controls": totals.0,
+        "valid_controls": totals.1,
+        "blocked_controls": totals.2,
+        "approved_controls": totals.3,
+    }))
+}
+
+async fn select_ltl_accessorial_control_for_update(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_name: &str,
+    order_id: Uuid,
+    accessorial_id: Uuid,
+) -> Result<Option<LtlAccessorialControlRow>, sqlx::Error> {
+    sqlx::query_as::<_, LtlAccessorialControlRow>(
+        r#"
+        select id, order_id, accessorial_code, accessorial_label, accessorial_state,
+            accessorial_cents, billing_handoff_state, customer_visible, blockers, evidence,
+            redacted_fields, actor_email, reason, duplicate_key, created_at, updated_at
+        from ltl_accessorial_controls
+        where company_name = $1 and order_id = $2 and id = $3
+        for update
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(accessorial_id)
+    .fetch_optional(&mut **transaction)
+    .await
+}
+
+async fn record_ltl_accessorial_control_transaction(
+    db: sqlx::PgPool,
+    user: AuthUser,
+    headers: HeaderMap,
+    order_id: Uuid,
+    company_name: &str,
+    accessorial_id: Option<Uuid>,
+    operation_type: &'static str,
+    route: &'static str,
+    request: &LtlAccessorialControlRequest,
+) -> Result<LtlAccessorialControlMutationResponse, Response> {
+    let evidence_input = request.evidence.clone().unwrap_or_else(|| json!({}));
+    let provider_evidence = request.provider_evidence.clone().unwrap_or_else(|| json!({}));
+    if ltl_provider_payload_contains_secret(&evidence_input)
+        || ltl_provider_payload_contains_secret(&provider_evidence)
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_accessorial_provider_payload_forbidden",
+        ));
+    }
+    if let Some(cents) = request.accessorial_cents {
+        non_negative_cents(cents, "ltl_accessorial_amount_invalid")?;
+    }
+
+    let mut transaction = db
+        .begin()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_accessorial_control_failed"))?;
+    let snapshot = select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
+
+    let existing = if let Some(accessorial_id) = accessorial_id {
+        Some(
+            select_ltl_accessorial_control_for_update(
+                &mut transaction,
+                company_name,
+                order_id,
+                accessorial_id,
+            )
+            .await
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_accessorial_lookup_failed"))?
+            .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?,
+        )
+    } else {
+        None
+    };
+
+    let accessorial_id = accessorial_id.unwrap_or_else(Uuid::new_v4);
+    let accessorial_code = ltl_accessorial_control_code(request, existing.as_ref())?;
+    let accessorial_label = clean_optional(&request.accessorial_label)
+        .or_else(|| existing.as_ref().map(|row| row.accessorial_label.clone()))
+        .unwrap_or_else(|| ltl_accessorial_label(&accessorial_code).to_string());
+    let accessorial_state =
+        ltl_accessorial_control_state(operation_type, request, existing.as_ref())?;
+    let billing_handoff_state =
+        ltl_accessorial_billing_handoff_state(operation_type, request, existing.as_ref())?;
+    let customer_visible = request
+        .customer_visible
+        .or_else(|| existing.as_ref().map(|row| row.customer_visible))
+        .unwrap_or(false);
+    let accessorial_cents = request
+        .accessorial_cents
+        .or_else(|| existing.as_ref().and_then(|row| row.accessorial_cents));
+    let duplicate_key = clean_optional(&request.duplicate_key);
+    let actor_email = clean_optional(&request.actor).unwrap_or_else(|| user.email.clone());
+    let reason = clean_optional(&request.reason).or_else(|| clean_optional(&request.dispute_reason));
+
+    if let Some(duplicate_key) = duplicate_key.as_ref() {
+        if !request.allow_duplicate.unwrap_or(false)
+            && ltl_accessorial_duplicate_exists(
+                &mut transaction,
+                company_name,
+                order_id,
+                accessorial_id,
+                duplicate_key,
+            )
+            .await?
+        {
+            return Err(api_error(StatusCode::CONFLICT, "ltl_accessorial_duplicate"));
+        }
+    }
+
+    let blockers = ltl_accessorial_control_blockers(
+        operation_type,
+        &accessorial_code,
+        &accessorial_state,
+        &billing_handoff_state,
+        customer_visible,
+        request,
+        existing.as_ref(),
+    )?;
+    if operation_type == "accessorial_approved"
+        && blockers
+            .iter()
+            .any(|blocker| blocker == "ltl_accessorial_evidence_required")
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_accessorial_evidence_required",
+        ));
+    }
+    if operation_type == "accessorial_billing_handoff_recorded" && !blockers.is_empty() {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "ltl_accessorial_billing_handoff_blocked",
+        ));
+    }
+
+    let evidence = ltl_accessorial_control_evidence(
+        operation_type,
+        request,
+        &evidence_input,
+        &provider_evidence,
+    );
+    sqlx::query(
+        r#"
+        insert into ltl_accessorial_controls (
+            id, company_name, order_id, accessorial_code, accessorial_label,
+            accessorial_state, accessorial_cents, billing_handoff_state, customer_visible,
+            blockers, evidence, redacted_fields, actor_email, reason, duplicate_key
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+        on conflict (id) do update set
+            accessorial_code = excluded.accessorial_code,
+            accessorial_label = excluded.accessorial_label,
+            accessorial_state = excluded.accessorial_state,
+            accessorial_cents = excluded.accessorial_cents,
+            billing_handoff_state = excluded.billing_handoff_state,
+            customer_visible = excluded.customer_visible,
+            blockers = excluded.blockers,
+            evidence = ltl_accessorial_controls.evidence || excluded.evidence,
+            redacted_fields = excluded.redacted_fields,
+            actor_email = excluded.actor_email,
+            reason = excluded.reason,
+            duplicate_key = coalesce(excluded.duplicate_key, ltl_accessorial_controls.duplicate_key),
+            updated_at = now()
+        "#,
+    )
+    .bind(accessorial_id)
+    .bind(company_name)
+    .bind(order_id)
+    .bind(&accessorial_code)
+    .bind(&accessorial_label)
+    .bind(&accessorial_state)
+    .bind(accessorial_cents)
+    .bind(&billing_handoff_state)
+    .bind(customer_visible)
+    .bind(json!(blockers))
+    .bind(&evidence)
+    .bind(json!(ltl_accessorial_redacted_fields()))
+    .bind(&actor_email)
+    .bind(&reason)
+    .bind(&duplicate_key)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_accessorial_control_failed"))?;
+
+    upsert_ltl_accessorial_order_row(
+        &mut transaction,
+        company_name,
+        order_id,
+        &accessorial_code,
+        &accessorial_label,
+        accessorial_cents,
+        ltl_accessorial_evidence_required(&accessorial_code),
+        request,
+        &accessorial_state,
+    )
+    .await?;
+    apply_ltl_accessorial_billing_side_effect(
+        &mut transaction,
+        &user,
+        company_name,
+        order_id,
+        &billing_handoff_state,
+        &blockers,
+    )
+    .await?;
+
+    insert_ltl_audit_event(
+        &mut transaction,
+        &user,
+        &headers,
+        company_name,
+        order_id,
+        route,
+        operation_type,
+        json!({
+            "status": snapshot.status,
+            "billing_state": snapshot.billing_state,
+            "existing_accessorial": existing.as_ref().map(|row| row.id),
+        }),
+        json!({
+            "accessorial_id": accessorial_id,
+            "accessorial_code": accessorial_code,
+            "accessorial_state": accessorial_state,
+            "billing_handoff_state": billing_handoff_state,
+            "customer_visible": customer_visible,
+            "blockers": blockers,
+        }),
+        json!(["accessorial", "billing_handoff", "customer_visibility"]),
+        json!(ltl_accessorial_redacted_fields()),
+        json!({
+            "actor": actor_email,
+            "reason": reason,
+            "duplicate_key": duplicate_key,
+            "evidence_hash": ltl_provider_payload_hash(&evidence),
+            "provider_evidence": "stored_redacted",
+        }),
+    )
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_accessorial_audit_failed"))?;
+
+    transaction
+        .commit()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_accessorial_control_failed"))?;
+
+    Ok(LtlAccessorialControlMutationResponse {
+        route,
+        order_id,
+        accessorial_id,
+        accessorial_code,
+        accessorial_state,
+        billing_handoff_state,
+        blockers,
+        audit_state: "recorded",
+        redacted_fields: ltl_accessorial_redacted_fields(),
+    })
+}
+
+async fn ltl_accessorial_duplicate_exists(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_name: &str,
+    order_id: Uuid,
+    accessorial_id: Uuid,
+    duplicate_key: &str,
+) -> Result<bool, Response> {
+    let existing: Option<(Uuid,)> = sqlx::query_as(
+        r#"
+        select id from ltl_accessorial_controls
+        where company_name = $1 and order_id = $2 and duplicate_key = $3 and id <> $4
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(duplicate_key)
+    .bind(accessorial_id)
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_accessorial_duplicate_check_failed"))?;
+    Ok(existing.is_some())
+}
+
+async fn upsert_ltl_accessorial_order_row(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_name: &str,
+    order_id: Uuid,
+    accessorial_code: &str,
+    accessorial_label: &str,
+    accessorial_cents: Option<i64>,
+    evidence_required: bool,
+    request: &LtlAccessorialControlRequest,
+    accessorial_state: &str,
+) -> Result<(), Response> {
+    let evidence_document_ids = request.evidence_document_ids.clone().unwrap_or_default();
+    let approval_state = match accessorial_state {
+        "approved" | "billed" | "billing_ready" | "customer_visible" => "approved",
+        "rejected" => "rejected",
+        "requested" | "disputed" | "provider_evidence" | "blocked" => "pending",
+        _ => "not_required",
+    };
+    let updated = sqlx::query(
+        r#"
+        update ltl_order_accessorials
+        set accessorial_label = $4,
+            charge_cents = $5,
+            evidence_required = $6,
+            evidence_document_ids = $7,
+            approval_state = $8,
+            updated_at = now()
+        where company_name = $1 and order_id = $2 and lower(trim(accessorial_code)) = lower(trim($3))
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(accessorial_code)
+    .bind(accessorial_label)
+    .bind(accessorial_cents)
+    .bind(evidence_required)
+    .bind(&evidence_document_ids)
+    .bind(approval_state)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_accessorial_order_update_failed"))?;
+    if updated.rows_affected() == 0 {
+        sqlx::query(
+            r#"
+            insert into ltl_order_accessorials (
+                id, company_name, order_id, accessorial_code, accessorial_label,
+                charge_cents, evidence_required, evidence_document_ids, approval_state
+            )
+            values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(order_id)
+        .bind(accessorial_code)
+        .bind(accessorial_label)
+        .bind(accessorial_cents)
+        .bind(evidence_required)
+        .bind(&evidence_document_ids)
+        .bind(approval_state)
+        .execute(&mut **transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_accessorial_order_update_failed"))?;
+    }
+    Ok(())
+}
+
+async fn apply_ltl_accessorial_billing_side_effect(
+    transaction: &mut Transaction<'_, Postgres>,
+    user: &AuthUser,
+    company_name: &str,
+    order_id: Uuid,
+    billing_handoff_state: &str,
+    blockers: &[String],
+) -> Result<(), Response> {
+    if billing_handoff_state == "not_ready" {
+        return Ok(());
+    }
+    let billing_state = if blockers.is_empty() { "ready" } else { "blocked" };
+    sqlx::query(
+        r#"
+        insert into ltl_order_billing_state (
+            id, company_name, order_id, billing_state, readiness_blockers,
+            carrier_invoice_state, updated_at
+        )
+        values ($1, $2, $3, $4, $5::jsonb, 'not_received', now())
+        on conflict (company_name, order_id) do update set
+            billing_state = excluded.billing_state,
+            readiness_blockers = excluded.readiness_blockers,
+            updated_at = now()
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(order_id)
+    .bind(billing_state)
+    .bind(json!(blockers))
+    .execute(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_accessorial_billing_state_failed"))?;
+    if blockers.is_empty() {
+        sqlx::query(
+            r#"
+            update ltl_orders
+            set billing_state = case
+                    when billing_state in ('handed_off', 'invoiced', 'closed') then billing_state
+                    else 'ready'
+                end,
+                updated_at = now(),
+                updated_by_user_id = $3,
+                updated_by = $4
+            where company_name = $1 and id = $2
+            "#,
+        )
+        .bind(company_name)
+        .bind(order_id)
+        .bind(user.id)
+        .bind(&user.email)
+        .execute(&mut **transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_accessorial_billing_state_failed"))?;
+    }
+    Ok(())
+}
+
+async fn record_ltl_billing_control_transaction(
+    db: sqlx::PgPool,
+    user: AuthUser,
+    headers: HeaderMap,
+    order_id: Uuid,
+    company_name: &str,
+    control_type: &'static str,
+    route: &'static str,
+    request: &LtlBillingControlRequest,
+) -> Result<LtlBillingControlMutationResponse, Response> {
+    let evidence_input = request.evidence.clone().unwrap_or_else(|| json!({}));
+    if ltl_provider_payload_contains_secret(&evidence_input) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_billing_payload_secret_forbidden",
+        ));
+    }
+    let billing_terms = ltl_billing_terms_for_control(control_type, request)?;
+    let mut validation_state = ltl_billing_validation_state(control_type, request);
+    let approval_state = ltl_billing_approval_state(control_type, request)?;
+    let blockers = ltl_billing_control_blockers(control_type, request, billing_terms.as_deref())?;
+    if !blockers.is_empty() {
+        validation_state = "blocked".to_string();
+    }
+    let duplicate_key = clean_optional(&request.duplicate_key);
+    let actor_email = clean_optional(&request.actor).unwrap_or_else(|| user.email.clone());
+
+    let mut transaction = db
+        .begin()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_customer_billing_control_failed"))?;
+    let snapshot = select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
+    let control_id = Uuid::new_v4();
+
+    if let Some(duplicate_key) = duplicate_key.as_ref() {
+        if !request.allow_duplicate.unwrap_or(false)
+            && ltl_customer_billing_duplicate_exists(
+                &mut transaction,
+                company_name,
+                order_id,
+                duplicate_key,
+            )
+            .await?
+        {
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                "ltl_customer_billing_duplicate",
+            ));
+        }
+    }
+
+    let evidence = ltl_billing_control_evidence(control_type, request, &evidence_input);
+    sqlx::query(
+        r#"
+        insert into ltl_customer_billing_controls (
+            id, company_name, order_id, control_type, billing_terms, payer, billing_account,
+            third_party_payer, invoice_recipient, remittance_profile, tax_jurisdiction,
+            surcharge_visibility, currency, billing_contact_name, billing_contact_email,
+            validation_state, approval_state, blockers, evidence, redacted_fields,
+            actor_email, reason, duplicate_key
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+            $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
+        "#,
+    )
+    .bind(control_id)
+    .bind(company_name)
+    .bind(order_id)
+    .bind(control_type)
+    .bind(&billing_terms)
+    .bind(clean_optional(&request.payer))
+    .bind(clean_optional(&request.billing_account))
+    .bind(clean_optional(&request.third_party_payer))
+    .bind(clean_optional(&request.invoice_recipient))
+    .bind(clean_optional(&request.remittance_profile))
+    .bind(clean_optional(&request.tax_jurisdiction))
+    .bind(clean_optional(&request.surcharge_visibility))
+    .bind(ltl_currency_code(&request.currency)?)
+    .bind(clean_optional(&request.billing_contact_name))
+    .bind(clean_optional(&request.billing_contact_email))
+    .bind(&validation_state)
+    .bind(&approval_state)
+    .bind(json!(blockers))
+    .bind(&evidence)
+    .bind(json!(ltl_billing_redacted_fields()))
+    .bind(&actor_email)
+    .bind(clean_optional(&request.reason).or_else(|| clean_optional(&request.override_reason)))
+    .bind(&duplicate_key)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_customer_billing_control_failed"))?;
+
+    apply_ltl_billing_control_side_effect(
+        &mut transaction,
+        company_name,
+        order_id,
+        control_type,
+        &blockers,
+    )
+    .await?;
+
+    insert_ltl_audit_event(
+        &mut transaction,
+        &user,
+        &headers,
+        company_name,
+        order_id,
+        route,
+        control_type,
+        json!({"status": snapshot.status, "billing_state": snapshot.billing_state}),
+        json!({
+            "control_id": control_id,
+            "control_type": control_type,
+            "billing_terms": billing_terms,
+            "validation_state": validation_state,
+            "approval_state": approval_state,
+            "blockers": blockers,
+        }),
+        json!(["customer_billing", control_type]),
+        json!(ltl_billing_redacted_fields()),
+        json!({
+            "actor": actor_email,
+            "duplicate_key": duplicate_key,
+            "evidence_hash": ltl_provider_payload_hash(&evidence),
+            "billing_account": "redacted",
+            "restricted_note": "redacted",
+        }),
+    )
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_customer_billing_audit_failed"))?;
+
+    transaction
+        .commit()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_customer_billing_control_failed"))?;
+
+    Ok(LtlBillingControlMutationResponse {
+        route,
+        order_id,
+        control_id,
+        control_type: control_type.to_string(),
+        billing_terms,
+        validation_state,
+        approval_state,
+        blockers,
+        audit_state: "recorded",
+        redacted_fields: ltl_billing_redacted_fields(),
+    })
+}
+
+async fn ltl_customer_billing_duplicate_exists(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_name: &str,
+    order_id: Uuid,
+    duplicate_key: &str,
+) -> Result<bool, Response> {
+    let existing: Option<(Uuid,)> = sqlx::query_as(
+        r#"
+        select id from ltl_customer_billing_controls
+        where company_name = $1 and order_id = $2 and duplicate_key = $3
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(duplicate_key)
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_customer_billing_duplicate_check_failed"))?;
+    Ok(existing.is_some())
+}
+
+async fn apply_ltl_billing_control_side_effect(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_name: &str,
+    order_id: Uuid,
+    control_type: &str,
+    blockers: &[String],
+) -> Result<(), Response> {
+    if !matches!(
+        control_type,
+        "billing_validation"
+            | "billing_account_approval"
+            | "terms_override"
+            | "customer_billing_rule"
+            | "tax_surcharge"
+            | "currency"
+            | "billing_contact"
+    ) {
+        return Ok(());
+    }
+    let billing_state = if blockers.is_empty() { "ready" } else { "blocked" };
+    sqlx::query(
+        r#"
+        insert into ltl_order_billing_state (
+            id, company_name, order_id, billing_state, readiness_blockers,
+            carrier_invoice_state, updated_at
+        )
+        values ($1, $2, $3, $4, $5::jsonb, 'not_received', now())
+        on conflict (company_name, order_id) do update set
+            billing_state = excluded.billing_state,
+            readiness_blockers = excluded.readiness_blockers,
+            updated_at = now()
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(order_id)
+    .bind(billing_state)
+    .bind(json!(blockers))
+    .execute(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_customer_billing_state_failed"))?;
+    Ok(())
+}
+
+async fn ltl_carrier_invoice_audit_list(
+    state: AppState,
+    headers: HeaderMap,
+    order_id: Uuid,
+    invoice_audit_id: Option<Uuid>,
+    route: &'static str,
+) -> Response {
+    let user = match require_ltl_user(&state, &headers, can_view_ltl_billing).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Some(company_name) = normalized_company_name(&user) else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if let Err(response) = ensure_ltl_order_exists(db, &company_name, order_id).await {
+        return response;
+    }
+    let rows =
+        match fetch_ltl_carrier_invoice_audit_controls(db, &company_name, order_id, invoice_audit_id)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "ltl_carrier_invoice_audit_query_failed",
+                )
+            }
+        };
+    Json(LtlCarrierInvoiceAuditListResponse {
+        route,
+        order_id,
+        summary: ltl_carrier_invoice_audit_summary_from_rows(&rows),
+        rows,
+        redacted_fields: ltl_carrier_invoice_audit_redacted_fields(),
+    })
+    .into_response()
+}
+
+async fn fetch_ltl_carrier_invoice_audit_controls(
+    db: &PgPool,
+    company_name: &str,
+    order_id: Uuid,
+    invoice_audit_id: Option<Uuid>,
+) -> Result<Vec<LtlCarrierInvoiceAuditControlRow>, sqlx::Error> {
+    sqlx::query_as::<_, LtlCarrierInvoiceAuditControlRow>(
+        r#"
+        select id, order_id, invoice_id, carrier, control_type, invoice_state,
+            carrier_invoice_cents, selected_quote_cents, tender_cents,
+            accessorial_cents, fuel_cents, reweigh_reclass_cents,
+            detention_cents, storage_cents, guaranteed_service_cents,
+            approved_override_cents, expected_total_cents, variance_cents,
+            overcharge_cents, undercharge_cents, variance_state,
+            manager_approval_state, lock_state, document_ids, blockers,
+            evidence, redacted_fields, actor_email, reason, duplicate_key,
+            created_at, updated_at
+        from ltl_carrier_invoice_audit_controls
+        where company_name = $1 and order_id = $2
+          and ($3::uuid is null or id = $3)
+        order by updated_at desc, created_at desc, id
+        limit 250
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(invoice_audit_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_ltl_carrier_invoice_audit_controls_for_update(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_name: &str,
+    order_id: Uuid,
+) -> Result<Vec<LtlCarrierInvoiceAuditControlRow>, sqlx::Error> {
+    sqlx::query_as::<_, LtlCarrierInvoiceAuditControlRow>(
+        r#"
+        select id, order_id, invoice_id, carrier, control_type, invoice_state,
+            carrier_invoice_cents, selected_quote_cents, tender_cents,
+            accessorial_cents, fuel_cents, reweigh_reclass_cents,
+            detention_cents, storage_cents, guaranteed_service_cents,
+            approved_override_cents, expected_total_cents, variance_cents,
+            overcharge_cents, undercharge_cents, variance_state,
+            manager_approval_state, lock_state, document_ids, blockers,
+            evidence, redacted_fields, actor_email, reason, duplicate_key,
+            created_at, updated_at
+        from ltl_carrier_invoice_audit_controls
+        where company_name = $1 and order_id = $2
+        order by updated_at desc, created_at desc, id
+        for update
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .fetch_all(&mut **transaction)
+    .await
+}
+
+async fn select_ltl_carrier_invoice_audit_for_update(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_name: &str,
+    order_id: Uuid,
+    invoice_audit_id: Uuid,
+) -> Result<Option<LtlCarrierInvoiceAuditControlRow>, sqlx::Error> {
+    sqlx::query_as::<_, LtlCarrierInvoiceAuditControlRow>(
+        r#"
+        select id, order_id, invoice_id, carrier, control_type, invoice_state,
+            carrier_invoice_cents, selected_quote_cents, tender_cents,
+            accessorial_cents, fuel_cents, reweigh_reclass_cents,
+            detention_cents, storage_cents, guaranteed_service_cents,
+            approved_override_cents, expected_total_cents, variance_cents,
+            overcharge_cents, undercharge_cents, variance_state,
+            manager_approval_state, lock_state, document_ids, blockers,
+            evidence, redacted_fields, actor_email, reason, duplicate_key,
+            created_at, updated_at
+        from ltl_carrier_invoice_audit_controls
+        where company_name = $1 and order_id = $2 and id = $3
+        for update
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(invoice_audit_id)
+    .fetch_optional(&mut **transaction)
+    .await
+}
+
+async fn ltl_overcharge_dispute_list(
+    state: AppState,
+    headers: HeaderMap,
+    order_id: Uuid,
+    dispute_id: Option<Uuid>,
+    route: &'static str,
+) -> Response {
+    let user = match require_ltl_user(&state, &headers, can_view_ltl_billing).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Some(company_name) = normalized_company_name(&user) else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if let Err(response) = ensure_ltl_order_exists(db, &company_name, order_id).await {
+        return response;
+    }
+    let rows = match fetch_ltl_overcharge_dispute_controls(db, &company_name, order_id, dispute_id).await {
+        Ok(rows) => rows,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "ltl_overcharge_dispute_query_failed",
+            )
+        }
+    };
+    Json(LtlOverchargeDisputeListResponse {
+        route,
+        order_id,
+        summary: ltl_overcharge_dispute_summary_from_rows(&rows),
+        rows,
+        redacted_fields: ltl_overcharge_dispute_redacted_fields(),
+    })
+    .into_response()
+}
+
+async fn fetch_ltl_overcharge_dispute_controls(
+    db: &PgPool,
+    company_name: &str,
+    order_id: Uuid,
+    dispute_id: Option<Uuid>,
+) -> Result<Vec<LtlOverchargeDisputeControlRow>, sqlx::Error> {
+    sqlx::query_as::<_, LtlOverchargeDisputeControlRow>(
+        r#"
+        select id, order_id, carrier_invoice_audit_id, invoice_id, carrier,
+            dispute_state, dispute_amount_cents, deadline, submitted_at,
+            carrier_response_state, carrier_response_cents, escalation_state,
+            accounting_hold_state, document_ids, provider_evidence, blockers,
+            evidence, redacted_fields, actor_email, reason, duplicate_key,
+            created_at, updated_at
+        from ltl_overcharge_dispute_controls
+        where company_name = $1 and order_id = $2
+          and ($3::uuid is null or id = $3)
+        order by updated_at desc, created_at desc, id
+        limit 250
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(dispute_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_ltl_overcharge_dispute_controls_for_update(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_name: &str,
+    order_id: Uuid,
+) -> Result<Vec<LtlOverchargeDisputeControlRow>, sqlx::Error> {
+    sqlx::query_as::<_, LtlOverchargeDisputeControlRow>(
+        r#"
+        select id, order_id, carrier_invoice_audit_id, invoice_id, carrier,
+            dispute_state, dispute_amount_cents, deadline, submitted_at,
+            carrier_response_state, carrier_response_cents, escalation_state,
+            accounting_hold_state, document_ids, provider_evidence, blockers,
+            evidence, redacted_fields, actor_email, reason, duplicate_key,
+            created_at, updated_at
+        from ltl_overcharge_dispute_controls
+        where company_name = $1 and order_id = $2
+        order by updated_at desc, created_at desc, id
+        for update
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .fetch_all(&mut **transaction)
+    .await
+}
+
+async fn select_ltl_overcharge_dispute_for_update(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_name: &str,
+    order_id: Uuid,
+    dispute_id: Uuid,
+) -> Result<Option<LtlOverchargeDisputeControlRow>, sqlx::Error> {
+    sqlx::query_as::<_, LtlOverchargeDisputeControlRow>(
+        r#"
+        select id, order_id, carrier_invoice_audit_id, invoice_id, carrier,
+            dispute_state, dispute_amount_cents, deadline, submitted_at,
+            carrier_response_state, carrier_response_cents, escalation_state,
+            accounting_hold_state, document_ids, provider_evidence, blockers,
+            evidence, redacted_fields, actor_email, reason, duplicate_key,
+            created_at, updated_at
+        from ltl_overcharge_dispute_controls
+        where company_name = $1 and order_id = $2 and id = $3
+        for update
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(dispute_id)
+    .fetch_optional(&mut **transaction)
+    .await
+}
+
+async fn ltl_customer_rebill_list(
+    state: AppState,
+    headers: HeaderMap,
+    order_id: Uuid,
+    rebill_id: Option<Uuid>,
+    route: &'static str,
+) -> Response {
+    let user = match require_ltl_user(&state, &headers, can_view_ltl_billing).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Some(company_name) = normalized_company_name(&user) else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if let Err(response) = ensure_ltl_order_exists(db, &company_name, order_id).await {
+        return response;
+    }
+    let rows = match fetch_ltl_customer_rebill_controls(db, &company_name, order_id, rebill_id).await {
+        Ok(rows) => rows,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "ltl_customer_rebill_query_failed",
+            )
+        }
+    };
+    Json(LtlCustomerRebillListResponse {
+        route,
+        order_id,
+        summary: ltl_customer_rebill_summary_from_rows(&rows),
+        rows,
+        redacted_fields: ltl_customer_rebill_redacted_fields(),
+    })
+    .into_response()
+}
+
+async fn fetch_ltl_customer_rebill_controls(
+    db: &PgPool,
+    company_name: &str,
+    order_id: Uuid,
+    rebill_id: Option<Uuid>,
+) -> Result<Vec<LtlCustomerRebillControlRow>, sqlx::Error> {
+    sqlx::query_as::<_, LtlCustomerRebillControlRow>(
+        r#"
+        select id, order_id, invoice_id, source_type, control_type,
+            carrier_cost_delta_cents, customer_rebill_cents, credit_cents,
+            adjustment_cents, approval_state, customer_dispute_state,
+            customer_visibility_state, notification_state, release_state,
+            document_ids, linked_overcharge_dispute_id, linked_claim_id,
+            blockers, evidence, redacted_fields, actor_email, reason,
+            duplicate_key, created_at, updated_at
+        from ltl_customer_rebill_controls
+        where company_name = $1 and order_id = $2
+          and ($3::uuid is null or id = $3)
+        order by updated_at desc, created_at desc, id
+        limit 250
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(rebill_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_ltl_customer_rebill_controls_for_update(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_name: &str,
+    order_id: Uuid,
+) -> Result<Vec<LtlCustomerRebillControlRow>, sqlx::Error> {
+    sqlx::query_as::<_, LtlCustomerRebillControlRow>(
+        r#"
+        select id, order_id, invoice_id, source_type, control_type,
+            carrier_cost_delta_cents, customer_rebill_cents, credit_cents,
+            adjustment_cents, approval_state, customer_dispute_state,
+            customer_visibility_state, notification_state, release_state,
+            document_ids, linked_overcharge_dispute_id, linked_claim_id,
+            blockers, evidence, redacted_fields, actor_email, reason,
+            duplicate_key, created_at, updated_at
+        from ltl_customer_rebill_controls
+        where company_name = $1 and order_id = $2
+        order by updated_at desc, created_at desc, id
+        for update
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .fetch_all(&mut **transaction)
+    .await
+}
+
+async fn select_ltl_customer_rebill_for_update(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_name: &str,
+    order_id: Uuid,
+    rebill_id: Uuid,
+) -> Result<Option<LtlCustomerRebillControlRow>, sqlx::Error> {
+    sqlx::query_as::<_, LtlCustomerRebillControlRow>(
+        r#"
+        select id, order_id, invoice_id, source_type, control_type,
+            carrier_cost_delta_cents, customer_rebill_cents, credit_cents,
+            adjustment_cents, approval_state, customer_dispute_state,
+            customer_visibility_state, notification_state, release_state,
+            document_ids, linked_overcharge_dispute_id, linked_claim_id,
+            blockers, evidence, redacted_fields, actor_email, reason,
+            duplicate_key, created_at, updated_at
+        from ltl_customer_rebill_controls
+        where company_name = $1 and order_id = $2 and id = $3
+        for update
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(rebill_id)
+    .fetch_optional(&mut **transaction)
+    .await
+}
+
+async fn record_ltl_carrier_invoice_audit_transaction(
+    db: PgPool,
+    user: AuthUser,
+    headers: HeaderMap,
+    order_id: Uuid,
+    company_name: &str,
+    invoice_audit_id: Option<Uuid>,
+    operation_type: &'static str,
+    route: &'static str,
+    request: &LtlCarrierInvoiceAuditRequest,
+) -> Result<LtlCarrierInvoiceAuditMutationResponse, Response> {
+    let evidence_input = request.evidence.clone().unwrap_or_else(|| json!({}));
+    if ltl_provider_payload_contains_secret(&evidence_input) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_carrier_invoice_payload_forbidden",
+        ));
+    }
+
+    let control_id = request
+        .invoice_audit_id
+        .or(invoice_audit_id)
+        .unwrap_or_else(Uuid::new_v4);
+    let mut transaction = db
+        .begin()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_carrier_invoice_audit_failed"))?;
+    let snapshot = select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
+    let existing = select_ltl_carrier_invoice_audit_for_update(
+        &mut transaction,
+        company_name,
+        order_id,
+        control_id,
+    )
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_carrier_invoice_lookup_failed"))?;
+
+    if existing
+        .as_ref()
+        .is_some_and(|row| row.lock_state == "locked" && operation_type != "carrier_invoice_document_linked")
+    {
+        return Err(api_error(StatusCode::CONFLICT, "ltl_carrier_invoice_locked"));
+    }
+
+    let invoice_id = request
+        .invoice_id
+        .or_else(|| existing.as_ref().map(|row| row.invoice_id))
+        .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "ltl_carrier_invoice_id_required"))?;
+    let carrier = clean_optional(&request.carrier)
+        .or_else(|| existing.as_ref().map(|row| row.carrier.clone()))
+        .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "ltl_carrier_invoice_carrier_required"))?;
+    let carrier_invoice_cents = non_negative_cents(
+        request
+            .carrier_invoice_cents
+            .or_else(|| existing.as_ref().map(|row| row.carrier_invoice_cents))
+            .unwrap_or(0),
+        "ltl_carrier_invoice_amount_invalid",
+    )?;
+    let selected_quote_cents = non_negative_cents(
+        request
+            .selected_quote_cents
+            .or(request.quoted_total_cents)
+            .or_else(|| existing.as_ref().map(|row| row.selected_quote_cents))
+            .unwrap_or(0),
+        "ltl_carrier_invoice_amount_invalid",
+    )?;
+    let tender_cents = request
+        .tender_cents
+        .or_else(|| existing.as_ref().and_then(|row| row.tender_cents));
+    if let Some(cents) = tender_cents {
+        non_negative_cents(cents, "ltl_carrier_invoice_amount_invalid")?;
+    }
+    let accessorial_cents = non_negative_cents(
+        request
+            .accessorial_cents
+            .or_else(|| existing.as_ref().map(|row| row.accessorial_cents))
+            .unwrap_or(0),
+        "ltl_carrier_invoice_amount_invalid",
+    )?;
+    let fuel_cents = non_negative_cents(
+        request
+            .fuel_cents
+            .or_else(|| existing.as_ref().map(|row| row.fuel_cents))
+            .unwrap_or(0),
+        "ltl_carrier_invoice_amount_invalid",
+    )?;
+    let reweigh_reclass_cents = non_negative_cents(
+        request
+            .reweigh_reclass_cents
+            .or_else(|| existing.as_ref().map(|row| row.reweigh_reclass_cents))
+            .unwrap_or(0),
+        "ltl_carrier_invoice_amount_invalid",
+    )?;
+    let detention_cents = non_negative_cents(
+        request
+            .detention_cents
+            .or_else(|| existing.as_ref().map(|row| row.detention_cents))
+            .unwrap_or(0),
+        "ltl_carrier_invoice_amount_invalid",
+    )?;
+    let storage_cents = non_negative_cents(
+        request
+            .storage_cents
+            .or_else(|| existing.as_ref().map(|row| row.storage_cents))
+            .unwrap_or(0),
+        "ltl_carrier_invoice_amount_invalid",
+    )?;
+    let guaranteed_service_cents = non_negative_cents(
+        request
+            .guaranteed_service_cents
+            .or_else(|| existing.as_ref().map(|row| row.guaranteed_service_cents))
+            .unwrap_or(0),
+        "ltl_carrier_invoice_amount_invalid",
+    )?;
+    let approved_override_cents = non_negative_cents(
+        request
+            .approved_override_cents
+            .or_else(|| existing.as_ref().map(|row| row.approved_override_cents))
+            .unwrap_or(0),
+        "ltl_carrier_invoice_amount_invalid",
+    )?;
+    let expected_total_cents = selected_quote_cents
+        + accessorial_cents
+        + fuel_cents
+        + reweigh_reclass_cents
+        + detention_cents
+        + storage_cents
+        + guaranteed_service_cents
+        + approved_override_cents;
+    let variance_cents = carrier_invoice_cents - expected_total_cents;
+    let overcharge_cents = variance_cents.max(0);
+    let undercharge_cents = (-variance_cents).max(0);
+    let variance_threshold_cents =
+        non_negative_cents(request.variance_threshold_cents.unwrap_or(500), "ltl_carrier_invoice_variance_threshold_invalid")?;
+    let document_ids = ltl_carrier_invoice_document_ids(request, existing.as_ref());
+    let invoice_state = ltl_carrier_invoice_state(
+        operation_type,
+        request,
+        existing.as_ref(),
+        variance_cents,
+        variance_threshold_cents,
+        &document_ids,
+    )?;
+    let variance_state =
+        ltl_carrier_invoice_variance_state(operation_type, variance_cents, variance_threshold_cents, &invoice_state);
+    let manager_approval_state =
+        ltl_carrier_invoice_manager_state(operation_type, request, variance_cents, variance_threshold_cents)?;
+    let lock_state = ltl_carrier_invoice_lock_state(operation_type, request, existing.as_ref())?;
+    let duplicate_key = clean_optional(&request.duplicate_key);
+    let actor_email = clean_optional(&request.actor).unwrap_or_else(|| user.email.clone());
+    let reason = clean_optional(&request.reason);
+
+    if !request.allow_duplicate.unwrap_or(false)
+        && ltl_carrier_invoice_duplicate_invoice_exists(
+            &mut transaction,
+            company_name,
+            order_id,
+            control_id,
+            invoice_id,
+        )
+        .await?
+    {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "ltl_carrier_invoice_duplicate",
+        ));
+    }
+    if let Some(duplicate_key) = duplicate_key.as_ref() {
+        if !request.allow_duplicate.unwrap_or(false)
+            && ltl_carrier_invoice_duplicate_key_exists(
+                &mut transaction,
+                company_name,
+                order_id,
+                control_id,
+                duplicate_key,
+            )
+            .await?
+        {
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                "ltl_carrier_invoice_duplicate",
+            ));
+        }
+    }
+
+    let blockers = ltl_carrier_invoice_blockers(
+        operation_type,
+        request,
+        variance_cents,
+        variance_threshold_cents,
+        &invoice_state,
+        &manager_approval_state,
+        &document_ids,
+        tender_cents,
+        expected_total_cents,
+    )?;
+    let evidence = ltl_carrier_invoice_audit_evidence(
+        operation_type,
+        request,
+        &evidence_input,
+        expected_total_cents,
+        variance_cents,
+        overcharge_cents,
+        undercharge_cents,
+        &document_ids,
+    );
+
+    sqlx::query(
+        r#"
+        insert into ltl_carrier_invoice_audit_controls (
+            id, company_name, order_id, invoice_id, carrier, control_type,
+            invoice_state, carrier_invoice_cents, selected_quote_cents, tender_cents,
+            accessorial_cents, fuel_cents, reweigh_reclass_cents, detention_cents,
+            storage_cents, guaranteed_service_cents, approved_override_cents,
+            expected_total_cents, variance_cents, overcharge_cents,
+            undercharge_cents, variance_state, manager_approval_state,
+            lock_state, document_ids, blockers, evidence, redacted_fields,
+            actor_email, reason, duplicate_key
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+            $11, $12, $13, $14, $15, $16, $17, $18, $19,
+            $20, $21, $22, $23, $24, $25, $26, $27, $28,
+            $29, $30, $31)
+        on conflict (id) do update set
+            carrier = excluded.carrier,
+            control_type = excluded.control_type,
+            invoice_state = excluded.invoice_state,
+            carrier_invoice_cents = excluded.carrier_invoice_cents,
+            selected_quote_cents = excluded.selected_quote_cents,
+            tender_cents = excluded.tender_cents,
+            accessorial_cents = excluded.accessorial_cents,
+            fuel_cents = excluded.fuel_cents,
+            reweigh_reclass_cents = excluded.reweigh_reclass_cents,
+            detention_cents = excluded.detention_cents,
+            storage_cents = excluded.storage_cents,
+            guaranteed_service_cents = excluded.guaranteed_service_cents,
+            approved_override_cents = excluded.approved_override_cents,
+            expected_total_cents = excluded.expected_total_cents,
+            variance_cents = excluded.variance_cents,
+            overcharge_cents = excluded.overcharge_cents,
+            undercharge_cents = excluded.undercharge_cents,
+            variance_state = excluded.variance_state,
+            manager_approval_state = excluded.manager_approval_state,
+            lock_state = excluded.lock_state,
+            document_ids = excluded.document_ids,
+            blockers = excluded.blockers,
+            evidence = ltl_carrier_invoice_audit_controls.evidence || excluded.evidence,
+            redacted_fields = excluded.redacted_fields,
+            actor_email = excluded.actor_email,
+            reason = excluded.reason,
+            duplicate_key = coalesce(excluded.duplicate_key, ltl_carrier_invoice_audit_controls.duplicate_key),
+            updated_at = now()
+        where ltl_carrier_invoice_audit_controls.company_name = excluded.company_name
+          and ltl_carrier_invoice_audit_controls.order_id = excluded.order_id
+        "#,
+    )
+    .bind(control_id)
+    .bind(company_name)
+    .bind(order_id)
+    .bind(invoice_id)
+    .bind(&carrier)
+    .bind(ltl_carrier_invoice_control_type(operation_type))
+    .bind(&invoice_state)
+    .bind(carrier_invoice_cents)
+    .bind(selected_quote_cents)
+    .bind(tender_cents)
+    .bind(accessorial_cents)
+    .bind(fuel_cents)
+    .bind(reweigh_reclass_cents)
+    .bind(detention_cents)
+    .bind(storage_cents)
+    .bind(guaranteed_service_cents)
+    .bind(approved_override_cents)
+    .bind(expected_total_cents)
+    .bind(variance_cents)
+    .bind(overcharge_cents)
+    .bind(undercharge_cents)
+    .bind(&variance_state)
+    .bind(&manager_approval_state)
+    .bind(&lock_state)
+    .bind(&document_ids)
+    .bind(json!(blockers))
+    .bind(&evidence)
+    .bind(json!(ltl_carrier_invoice_audit_redacted_fields()))
+    .bind(&actor_email)
+    .bind(&reason)
+    .bind(&duplicate_key)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_carrier_invoice_audit_failed"))?;
+
+    apply_ltl_carrier_invoice_side_effect(
+        &mut transaction,
+        &user,
+        company_name,
+        order_id,
+        invoice_id,
+        &invoice_state,
+        &document_ids,
+        &blockers,
+    )
+    .await?;
+
+    insert_ltl_audit_event(
+        &mut transaction,
+        &user,
+        &headers,
+        company_name,
+        order_id,
+        route,
+        operation_type,
+        json!({"status": snapshot.status, "billing_state": snapshot.billing_state}),
+        json!({
+            "invoice_audit_id": control_id,
+            "invoice_id": invoice_id,
+            "invoice_state": invoice_state,
+            "variance_state": variance_state,
+            "expected_total_cents": expected_total_cents,
+            "variance_cents": variance_cents,
+            "overcharge_cents": overcharge_cents,
+            "undercharge_cents": undercharge_cents,
+            "document_count": document_ids.len(),
+            "blockers": blockers,
+        }),
+        json!(["carrier_invoice", "invoice_variance", "billing_readiness", "documents"]),
+        json!(ltl_carrier_invoice_audit_redacted_fields()),
+        json!({
+            "actor": actor_email,
+            "duplicate_key": duplicate_key,
+            "evidence_hash": ltl_provider_payload_hash(&evidence),
+            "carrier_invoice_private_fields": "redacted",
+        }),
+    )
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_carrier_invoice_audit_log_failed"))?;
+
+    transaction
+        .commit()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_carrier_invoice_audit_failed"))?;
+
+    Ok(LtlCarrierInvoiceAuditMutationResponse {
+        route,
+        order_id,
+        invoice_audit_id: control_id,
+        invoice_id,
+        invoice_state,
+        variance_state,
+        expected_total_cents,
+        variance_cents,
+        overcharge_cents,
+        undercharge_cents,
+        billing_state: if blockers.is_empty() { "ready" } else { "blocked" },
+        blockers,
+        audit_state: "recorded",
+        redacted_fields: ltl_carrier_invoice_audit_redacted_fields(),
+    })
+}
+
+async fn record_ltl_overcharge_dispute_transaction(
+    db: PgPool,
+    user: AuthUser,
+    headers: HeaderMap,
+    order_id: Uuid,
+    company_name: &str,
+    dispute_id: Option<Uuid>,
+    operation_type: &'static str,
+    route: &'static str,
+    request: &LtlOverchargeDisputeRequest,
+) -> Result<LtlOverchargeDisputeMutationResponse, Response> {
+    let evidence_input = request.evidence.clone().unwrap_or_else(|| json!({}));
+    let provider_evidence = request.provider_evidence.clone().unwrap_or_else(|| json!({}));
+    if ltl_provider_payload_contains_secret(&evidence_input)
+        || ltl_provider_payload_contains_secret(&provider_evidence)
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_overcharge_dispute_payload_forbidden",
+        ));
+    }
+
+    let control_id = request
+        .dispute_id
+        .or(dispute_id)
+        .unwrap_or_else(Uuid::new_v4);
+    let mut transaction = db
+        .begin()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_overcharge_dispute_failed"))?;
+    let snapshot = select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
+    let existing =
+        select_ltl_overcharge_dispute_for_update(&mut transaction, company_name, order_id, control_id)
+            .await
+            .map_err(|_| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "ltl_overcharge_dispute_lookup_failed",
+                )
+            })?;
+    let carrier_invoice_audit_id = request
+        .carrier_invoice_audit_id
+        .or_else(|| existing.as_ref().and_then(|row| row.carrier_invoice_audit_id));
+    let invoice_id = request
+        .invoice_id
+        .or_else(|| existing.as_ref().and_then(|row| row.invoice_id));
+    let carrier = clean_optional(&request.carrier)
+        .or_else(|| existing.as_ref().and_then(|row| row.carrier.clone()));
+    let dispute_amount_cents = non_negative_cents(
+        request
+            .dispute_amount_cents
+            .or_else(|| existing.as_ref().map(|row| row.dispute_amount_cents))
+            .unwrap_or(0),
+        "ltl_overcharge_dispute_amount_required",
+    )?;
+    let deadline = clean_optional(&request.deadline)
+        .or_else(|| existing.as_ref().and_then(|row| row.deadline.clone()));
+    let submitted_at = request
+        .submitted_at
+        .or_else(|| existing.as_ref().and_then(|row| row.submitted_at))
+        .or_else(|| (operation_type == "overcharge_dispute_submitted").then(Utc::now));
+    let dispute_state = ltl_overcharge_dispute_state(operation_type, request, existing.as_ref())?;
+    let carrier_response_state =
+        ltl_overcharge_carrier_response_state(operation_type, request, existing.as_ref())?;
+    let carrier_response_cents = request
+        .carrier_response_cents
+        .or_else(|| existing.as_ref().and_then(|row| row.carrier_response_cents));
+    if let Some(cents) = carrier_response_cents {
+        non_negative_cents(cents, "ltl_overcharge_dispute_response_amount_invalid")?;
+    }
+    let escalation_state =
+        ltl_overcharge_escalation_state(operation_type, request, existing.as_ref())?;
+    let accounting_hold_state = ltl_overcharge_accounting_hold_state(
+        operation_type,
+        request,
+        &dispute_state,
+        existing.as_ref(),
+    )?;
+    let document_ids = ltl_overcharge_document_ids(request, existing.as_ref());
+    let duplicate_key = clean_optional(&request.duplicate_key);
+    let actor_email = clean_optional(&request.actor).unwrap_or_else(|| user.email.clone());
+    let reason = clean_optional(&request.reason).or_else(|| clean_optional(&request.status_note));
+
+    if let Some(duplicate_key) = duplicate_key.as_ref() {
+        if !request.allow_duplicate.unwrap_or(false)
+            && ltl_overcharge_duplicate_exists(
+                &mut transaction,
+                company_name,
+                order_id,
+                control_id,
+                duplicate_key,
+            )
+            .await?
+        {
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                "ltl_overcharge_dispute_duplicate",
+            ));
+        }
+    }
+
+    let blockers = ltl_overcharge_dispute_blockers(
+        operation_type,
+        request,
+        carrier_invoice_audit_id,
+        invoice_id,
+        carrier.as_deref(),
+        dispute_amount_cents,
+        deadline.as_deref(),
+        &dispute_state,
+        &document_ids,
+        &provider_evidence,
+    )?;
+    let evidence = ltl_overcharge_dispute_evidence(
+        operation_type,
+        request,
+        &evidence_input,
+        &provider_evidence,
+        &document_ids,
+        &dispute_state,
+        &carrier_response_state,
+    );
+
+    sqlx::query(
+        r#"
+        insert into ltl_overcharge_dispute_controls (
+            id, company_name, order_id, carrier_invoice_audit_id, invoice_id,
+            carrier, dispute_state, dispute_amount_cents, deadline, submitted_at,
+            carrier_response_state, carrier_response_cents, escalation_state,
+            accounting_hold_state, document_ids, provider_evidence, blockers,
+            evidence, redacted_fields, actor_email, reason, duplicate_key
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+            $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
+        on conflict (id) do update set
+            carrier_invoice_audit_id = coalesce(excluded.carrier_invoice_audit_id, ltl_overcharge_dispute_controls.carrier_invoice_audit_id),
+            invoice_id = coalesce(excluded.invoice_id, ltl_overcharge_dispute_controls.invoice_id),
+            carrier = coalesce(excluded.carrier, ltl_overcharge_dispute_controls.carrier),
+            dispute_state = excluded.dispute_state,
+            dispute_amount_cents = excluded.dispute_amount_cents,
+            deadline = coalesce(excluded.deadline, ltl_overcharge_dispute_controls.deadline),
+            submitted_at = coalesce(excluded.submitted_at, ltl_overcharge_dispute_controls.submitted_at),
+            carrier_response_state = excluded.carrier_response_state,
+            carrier_response_cents = coalesce(excluded.carrier_response_cents, ltl_overcharge_dispute_controls.carrier_response_cents),
+            escalation_state = excluded.escalation_state,
+            accounting_hold_state = excluded.accounting_hold_state,
+            document_ids = excluded.document_ids,
+            provider_evidence = ltl_overcharge_dispute_controls.provider_evidence || excluded.provider_evidence,
+            blockers = excluded.blockers,
+            evidence = ltl_overcharge_dispute_controls.evidence || excluded.evidence,
+            redacted_fields = excluded.redacted_fields,
+            actor_email = excluded.actor_email,
+            reason = excluded.reason,
+            duplicate_key = coalesce(excluded.duplicate_key, ltl_overcharge_dispute_controls.duplicate_key),
+            updated_at = now()
+        where ltl_overcharge_dispute_controls.company_name = excluded.company_name
+          and ltl_overcharge_dispute_controls.order_id = excluded.order_id
+        "#,
+    )
+    .bind(control_id)
+    .bind(company_name)
+    .bind(order_id)
+    .bind(carrier_invoice_audit_id)
+    .bind(invoice_id)
+    .bind(&carrier)
+    .bind(&dispute_state)
+    .bind(dispute_amount_cents)
+    .bind(&deadline)
+    .bind(submitted_at)
+    .bind(&carrier_response_state)
+    .bind(carrier_response_cents)
+    .bind(&escalation_state)
+    .bind(&accounting_hold_state)
+    .bind(&document_ids)
+    .bind(&provider_evidence)
+    .bind(json!(blockers))
+    .bind(&evidence)
+    .bind(json!(ltl_overcharge_dispute_redacted_fields()))
+    .bind(&actor_email)
+    .bind(&reason)
+    .bind(&duplicate_key)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_overcharge_dispute_failed"))?;
+
+    apply_ltl_overcharge_dispute_side_effect(
+        &mut transaction,
+        &user,
+        company_name,
+        order_id,
+        carrier_invoice_audit_id,
+        invoice_id,
+        &dispute_state,
+        &accounting_hold_state,
+        &document_ids,
+        &blockers,
+    )
+    .await?;
+
+    insert_ltl_audit_event(
+        &mut transaction,
+        &user,
+        &headers,
+        company_name,
+        order_id,
+        route,
+        operation_type,
+        json!({"status": snapshot.status, "billing_state": snapshot.billing_state}),
+        json!({
+            "dispute_id": control_id,
+            "invoice_id": invoice_id,
+            "carrier_invoice_audit_id": carrier_invoice_audit_id,
+            "dispute_state": dispute_state,
+            "dispute_amount_cents": dispute_amount_cents,
+            "carrier_response_state": carrier_response_state,
+            "accounting_hold_state": accounting_hold_state,
+            "document_count": document_ids.len(),
+            "blockers": blockers,
+        }),
+        json!(["overcharge_dispute", "carrier_invoice", "accounting_hold", "documents"]),
+        json!(ltl_overcharge_dispute_redacted_fields()),
+        json!({
+            "actor": actor_email,
+            "duplicate_key": duplicate_key,
+            "evidence_hash": ltl_provider_payload_hash(&evidence),
+            "carrier_communication": "stored_redacted",
+        }),
+    )
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_overcharge_dispute_audit_failed"))?;
+
+    transaction
+        .commit()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_overcharge_dispute_failed"))?;
+
+    Ok(LtlOverchargeDisputeMutationResponse {
+        route,
+        order_id,
+        dispute_id: control_id,
+        invoice_id,
+        dispute_state,
+        dispute_amount_cents,
+        accounting_hold_state,
+        blockers,
+        audit_state: "recorded",
+        redacted_fields: ltl_overcharge_dispute_redacted_fields(),
+    })
+}
+
+async fn record_ltl_customer_rebill_transaction(
+    db: PgPool,
+    user: AuthUser,
+    headers: HeaderMap,
+    order_id: Uuid,
+    company_name: &str,
+    rebill_id: Option<Uuid>,
+    operation_type: &'static str,
+    route: &'static str,
+    request: &LtlCustomerRebillRequest,
+) -> Result<LtlCustomerRebillMutationResponse, Response> {
+    let evidence_input = request.evidence.clone().unwrap_or_else(|| json!({}));
+    if ltl_provider_payload_contains_secret(&evidence_input) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_customer_rebill_payload_forbidden",
+        ));
+    }
+
+    let control_id = request
+        .rebill_id
+        .or(rebill_id)
+        .unwrap_or_else(Uuid::new_v4);
+    let mut transaction = db
+        .begin()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_customer_rebill_failed"))?;
+    let snapshot = select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
+    let existing =
+        select_ltl_customer_rebill_for_update(&mut transaction, company_name, order_id, control_id)
+            .await
+            .map_err(|_| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "ltl_customer_rebill_lookup_failed",
+                )
+            })?;
+
+    let invoice_id = request
+        .invoice_id
+        .or_else(|| existing.as_ref().and_then(|row| row.invoice_id));
+    let source_type = ltl_customer_rebill_source_type(request, existing.as_ref())?;
+    let control_type = ltl_customer_rebill_control_type(operation_type);
+    let carrier_cost_delta_cents = non_negative_cents(
+        request
+            .carrier_cost_delta_cents
+            .or_else(|| existing.as_ref().map(|row| row.carrier_cost_delta_cents))
+            .unwrap_or(0),
+        "ltl_customer_rebill_amount_required",
+    )?;
+    let customer_rebill_cents = non_negative_cents(
+        request
+            .customer_rebill_cents
+            .or_else(|| existing.as_ref().map(|row| row.customer_rebill_cents))
+            .unwrap_or(0),
+        "ltl_customer_rebill_amount_required",
+    )?;
+    let credit_cents = non_negative_cents(
+        request
+            .credit_cents
+            .or_else(|| existing.as_ref().map(|row| row.credit_cents))
+            .unwrap_or(0),
+        "ltl_customer_credit_amount_required",
+    )?;
+    let adjustment_cents = non_negative_cents(
+        request
+            .adjustment_cents
+            .or_else(|| existing.as_ref().map(|row| row.adjustment_cents))
+            .unwrap_or(0),
+        "ltl_customer_rebill_adjustment_amount_required",
+    )?;
+    let approval_state = ltl_customer_rebill_approval_state(request, existing.as_ref())?;
+    let customer_dispute_state =
+        ltl_customer_rebill_dispute_state(operation_type, request, existing.as_ref())?;
+    let customer_visibility_state =
+        ltl_customer_rebill_visibility_state(request, existing.as_ref())?;
+    let notification_state = ltl_customer_rebill_notification_state(request, existing.as_ref())?;
+    let document_ids = ltl_customer_rebill_document_ids(request, existing.as_ref());
+    let linked_overcharge_dispute_id = request
+        .linked_overcharge_dispute_id
+        .or_else(|| existing.as_ref().and_then(|row| row.linked_overcharge_dispute_id));
+    let linked_claim_id = clean_optional(&request.linked_claim_id)
+        .or_else(|| existing.as_ref().and_then(|row| row.linked_claim_id.clone()));
+    let duplicate_key = clean_optional(&request.duplicate_key);
+    let actor_email = clean_optional(&request.actor).unwrap_or_else(|| user.email.clone());
+    let reason = clean_optional(&request.reason).or_else(|| clean_optional(&request.approval_note));
+
+    if let Some(duplicate_key) = duplicate_key.as_ref() {
+        if !request.allow_duplicate.unwrap_or(false)
+            && ltl_customer_rebill_duplicate_exists(
+                &mut transaction,
+                company_name,
+                order_id,
+                control_id,
+                duplicate_key,
+            )
+            .await?
+        {
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                "ltl_customer_rebill_duplicate",
+            ));
+        }
+    }
+
+    let blockers = ltl_customer_rebill_blockers(
+        operation_type,
+        request,
+        invoice_id,
+        &source_type,
+        carrier_cost_delta_cents,
+        customer_rebill_cents,
+        credit_cents,
+        adjustment_cents,
+        &approval_state,
+        &customer_dispute_state,
+        &customer_visibility_state,
+        &notification_state,
+        &document_ids,
+    )?;
+    let release_state = ltl_customer_rebill_release_state(
+        control_type,
+        &approval_state,
+        &customer_dispute_state,
+        credit_cents,
+        &blockers,
+    );
+    let evidence = ltl_customer_rebill_evidence(
+        operation_type,
+        request,
+        &evidence_input,
+        &source_type,
+        &approval_state,
+        &customer_dispute_state,
+        &document_ids,
+    );
+
+    sqlx::query(
+        r#"
+        insert into ltl_customer_rebill_controls (
+            id, company_name, order_id, invoice_id, source_type, control_type,
+            carrier_cost_delta_cents, customer_rebill_cents, credit_cents,
+            adjustment_cents, approval_state, customer_dispute_state,
+            customer_visibility_state, notification_state, release_state,
+            document_ids, linked_overcharge_dispute_id, linked_claim_id,
+            blockers, evidence, redacted_fields, actor_email, reason, duplicate_key
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+            $11, $12, $13, $14, $15, $16, $17, $18, $19,
+            $20, $21, $22, $23, $24)
+        on conflict (id) do update set
+            invoice_id = coalesce(excluded.invoice_id, ltl_customer_rebill_controls.invoice_id),
+            source_type = excluded.source_type,
+            control_type = excluded.control_type,
+            carrier_cost_delta_cents = excluded.carrier_cost_delta_cents,
+            customer_rebill_cents = excluded.customer_rebill_cents,
+            credit_cents = excluded.credit_cents,
+            adjustment_cents = excluded.adjustment_cents,
+            approval_state = excluded.approval_state,
+            customer_dispute_state = excluded.customer_dispute_state,
+            customer_visibility_state = excluded.customer_visibility_state,
+            notification_state = excluded.notification_state,
+            release_state = excluded.release_state,
+            document_ids = excluded.document_ids,
+            linked_overcharge_dispute_id = coalesce(excluded.linked_overcharge_dispute_id, ltl_customer_rebill_controls.linked_overcharge_dispute_id),
+            linked_claim_id = coalesce(excluded.linked_claim_id, ltl_customer_rebill_controls.linked_claim_id),
+            blockers = excluded.blockers,
+            evidence = ltl_customer_rebill_controls.evidence || excluded.evidence,
+            redacted_fields = excluded.redacted_fields,
+            actor_email = excluded.actor_email,
+            reason = excluded.reason,
+            duplicate_key = coalesce(excluded.duplicate_key, ltl_customer_rebill_controls.duplicate_key),
+            updated_at = now()
+        where ltl_customer_rebill_controls.company_name = excluded.company_name
+          and ltl_customer_rebill_controls.order_id = excluded.order_id
+        "#,
+    )
+    .bind(control_id)
+    .bind(company_name)
+    .bind(order_id)
+    .bind(invoice_id)
+    .bind(&source_type)
+    .bind(control_type)
+    .bind(carrier_cost_delta_cents)
+    .bind(customer_rebill_cents)
+    .bind(credit_cents)
+    .bind(adjustment_cents)
+    .bind(&approval_state)
+    .bind(&customer_dispute_state)
+    .bind(&customer_visibility_state)
+    .bind(&notification_state)
+    .bind(&release_state)
+    .bind(&document_ids)
+    .bind(linked_overcharge_dispute_id)
+    .bind(&linked_claim_id)
+    .bind(json!(blockers))
+    .bind(&evidence)
+    .bind(json!(ltl_customer_rebill_redacted_fields()))
+    .bind(&actor_email)
+    .bind(&reason)
+    .bind(&duplicate_key)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_customer_rebill_failed"))?;
+
+    apply_ltl_customer_rebill_side_effect(
+        &mut transaction,
+        &user,
+        company_name,
+        order_id,
+        invoice_id,
+        &release_state,
+        &customer_dispute_state,
+        &document_ids,
+        &blockers,
+    )
+    .await?;
+
+    insert_ltl_audit_event(
+        &mut transaction,
+        &user,
+        &headers,
+        company_name,
+        order_id,
+        route,
+        operation_type,
+        json!({"status": snapshot.status, "billing_state": snapshot.billing_state}),
+        json!({
+            "rebill_id": control_id,
+            "invoice_id": invoice_id,
+            "source_type": source_type,
+            "approval_state": approval_state,
+            "customer_dispute_state": customer_dispute_state,
+            "customer_rebill_cents": customer_rebill_cents,
+            "credit_cents": credit_cents,
+            "adjustment_cents": adjustment_cents,
+            "release_state": release_state,
+            "document_count": document_ids.len(),
+            "blockers": blockers,
+        }),
+        json!(["customer_rebill", "customer_credit", "invoice_adjustment", "billing_readiness"]),
+        json!(ltl_customer_rebill_redacted_fields()),
+        json!({
+            "actor": actor_email,
+            "duplicate_key": duplicate_key,
+            "evidence_hash": ltl_provider_payload_hash(&evidence),
+            "customer_contract_rules": "redacted",
+        }),
+    )
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_customer_rebill_audit_failed"))?;
+
+    transaction
+        .commit()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_customer_rebill_failed"))?;
+
+    Ok(LtlCustomerRebillMutationResponse {
+        route,
+        order_id,
+        rebill_id: control_id,
+        invoice_id,
+        source_type,
+        approval_state,
+        customer_rebill_cents,
+        credit_cents,
+        adjustment_cents,
+        release_state,
+        blockers,
+        audit_state: "recorded",
+        redacted_fields: ltl_customer_rebill_redacted_fields(),
+    })
+}
+
+async fn ltl_pod_osd_control_list(
+    state: AppState,
+    headers: HeaderMap,
+    order_id: Uuid,
+    control_group: &'static str,
+    route: &'static str,
+) -> Response {
+    let user = match require_ltl_user(&state, &headers, can_view_ltl_billing).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Some(company_name) = normalized_company_name(&user) else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if let Err(response) = ensure_ltl_order_exists(db, &company_name, order_id).await {
+        return response;
+    }
+    let rows = match fetch_ltl_pod_osd_controls(db, &company_name, order_id, Some(control_group)).await {
+        Ok(rows) => rows,
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_pod_osd_query_failed"),
+    };
+    let summary = ltl_pod_osd_control_summary_from_rows(&rows);
+    Json(LtlPodOsdControlListResponse {
+        route,
+        order_id,
+        rows,
+        summary,
+        redacted_fields: ltl_pod_osd_redacted_fields(),
+    })
+    .into_response()
+}
+
+async fn fetch_ltl_pod_osd_controls(
+    db: &PgPool,
+    company_name: &str,
+    order_id: Uuid,
+    control_group: Option<&str>,
+) -> Result<Vec<LtlPodOsdControlRow>, sqlx::Error> {
+    sqlx::query_as::<_, LtlPodOsdControlRow>(
+        r#"
+        select id, order_id, control_type, receipt_state, review_state, osd_type,
+            claim_id, document_ids, photo_ids, provider_key, customer_visible,
+            blockers, evidence, redacted_fields, actor_email, reason, duplicate_key,
+            created_at, updated_at
+        from ltl_pod_osd_controls
+        where company_name = $1
+          and order_id = $2
+          and (
+            $3::text is null
+            or ($3 = 'delivery_receipt' and control_type in (
+                'delivery_receipt',
+                'pod_upload',
+                'pod_provider_ingestion',
+                'delivery_receipt_review'
+            ))
+            or ($3 = 'osd' and control_type in (
+                'osd_detail',
+                'osd_claim_link',
+                'osd_shortage',
+                'osd_overage',
+                'osd_damage',
+                'osd_refusal',
+                'osd_concealed_damage'
+            ))
+            or control_type = $3
+          )
+        order by updated_at desc, created_at desc, id
+        limit 250
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(control_group)
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_ltl_pod_osd_controls_for_update(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_name: &str,
+    order_id: Uuid,
+) -> Result<Vec<LtlPodOsdControlRow>, sqlx::Error> {
+    sqlx::query_as::<_, LtlPodOsdControlRow>(
+        r#"
+        select id, order_id, control_type, receipt_state, review_state, osd_type,
+            claim_id, document_ids, photo_ids, provider_key, customer_visible,
+            blockers, evidence, redacted_fields, actor_email, reason, duplicate_key,
+            created_at, updated_at
+        from ltl_pod_osd_controls
+        where company_name = $1 and order_id = $2
+        order by updated_at desc, created_at desc, id
+        for update
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .fetch_all(&mut **transaction)
+    .await
+}
+
+async fn select_ltl_pod_osd_control_for_update(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_name: &str,
+    order_id: Uuid,
+    control_id: Uuid,
+) -> Result<Option<LtlPodOsdControlRow>, sqlx::Error> {
+    sqlx::query_as::<_, LtlPodOsdControlRow>(
+        r#"
+        select id, order_id, control_type, receipt_state, review_state, osd_type,
+            claim_id, document_ids, photo_ids, provider_key, customer_visible,
+            blockers, evidence, redacted_fields, actor_email, reason, duplicate_key,
+            created_at, updated_at
+        from ltl_pod_osd_controls
+        where company_name = $1 and order_id = $2 and id = $3
+        for update
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(control_id)
+    .fetch_optional(&mut **transaction)
+    .await
+}
+
+async fn record_ltl_pod_osd_control_transaction(
+    db: PgPool,
+    user: AuthUser,
+    headers: HeaderMap,
+    order_id: Uuid,
+    company_name: &str,
+    control_id: Option<Uuid>,
+    operation_type: &'static str,
+    route: &'static str,
+    request: &LtlPodOsdControlRequest,
+) -> Result<LtlPodOsdControlMutationResponse, Response> {
+    let evidence_input = request.evidence.clone().unwrap_or_else(|| json!({}));
+    let provider_evidence = request.provider_evidence.clone().unwrap_or_else(|| json!({}));
+    if ltl_provider_payload_contains_secret(&evidence_input)
+        || ltl_provider_payload_contains_secret(&provider_evidence)
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_pod_osd_provider_payload_forbidden",
+        ));
+    }
+
+    let mut transaction = db
+        .begin()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_pod_osd_control_failed"))?;
+    let snapshot = select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
+
+    let control_id = request
+        .receipt_id
+        .or(request.osd_id)
+        .or(control_id)
+        .unwrap_or_else(Uuid::new_v4);
+    let existing = select_ltl_pod_osd_control_for_update(
+        &mut transaction,
+        company_name,
+        order_id,
+        control_id,
+    )
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_pod_osd_lookup_failed"))?;
+    let duplicate_key = clean_optional(&request.duplicate_key);
+    if let Some(duplicate_key) = duplicate_key.as_ref() {
+        if !request.allow_duplicate.unwrap_or(false)
+            && ltl_pod_osd_duplicate_exists(
+                &mut transaction,
+                company_name,
+                order_id,
+                control_id,
+                duplicate_key,
+            )
+            .await?
+        {
+            return Err(api_error(StatusCode::CONFLICT, "ltl_pod_osd_duplicate"));
+        }
+    }
+
+    let control_type = ltl_pod_osd_control_type(operation_type);
+    let receipt_state = ltl_pod_receipt_state(operation_type, request, existing.as_ref())?;
+    let review_state =
+        ltl_pod_review_state(operation_type, request, receipt_state.as_deref(), existing.as_ref())?;
+    let osd_type = ltl_pod_osd_type(operation_type, request, existing.as_ref())?;
+    let document_ids = ltl_pod_osd_document_ids(request, existing.as_ref());
+    let photo_ids = ltl_pod_osd_photo_ids(request, existing.as_ref());
+    let claim_id = clean_optional(&request.claim_id).or_else(|| {
+        existing
+            .as_ref()
+            .and_then(|row| row.claim_id.as_ref().and_then(|value| clean_opt(value)))
+    });
+    let provider_key = clean_optional(&request.provider_key).or_else(|| {
+        existing
+            .as_ref()
+            .and_then(|row| row.provider_key.as_ref().and_then(|value| clean_opt(value)))
+    });
+    let customer_visible = request
+        .customer_visible
+        .or_else(|| existing.as_ref().map(|row| row.customer_visible))
+        .unwrap_or(false);
+    let actor_email = clean_optional(&request.actor).unwrap_or_else(|| user.email.clone());
+    let reason = clean_optional(&request.reason).or_else(|| clean_optional(&request.review_reason));
+    let blockers = ltl_pod_osd_control_blockers(
+        operation_type,
+        request,
+        receipt_state.as_deref(),
+        review_state.as_deref(),
+        osd_type.as_deref(),
+        &document_ids,
+        &photo_ids,
+        claim_id.as_deref(),
+        customer_visible,
+    )?;
+    let evidence = ltl_pod_osd_control_evidence(
+        operation_type,
+        request,
+        &evidence_input,
+        &provider_evidence,
+        receipt_state.as_deref(),
+        review_state.as_deref(),
+        osd_type.as_deref(),
+        &document_ids,
+        &photo_ids,
+    );
+
+    sqlx::query(
+        r#"
+        insert into ltl_pod_osd_controls (
+            id, company_name, order_id, control_type, receipt_state, review_state,
+            osd_type, claim_id, document_ids, photo_ids, provider_key,
+            customer_visible, blockers, evidence, redacted_fields, actor_email,
+            reason, duplicate_key
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+            $13, $14, $15, $16, $17, $18)
+        on conflict (id) do update set
+            control_type = excluded.control_type,
+            receipt_state = coalesce(excluded.receipt_state, ltl_pod_osd_controls.receipt_state),
+            review_state = coalesce(excluded.review_state, ltl_pod_osd_controls.review_state),
+            osd_type = coalesce(excluded.osd_type, ltl_pod_osd_controls.osd_type),
+            claim_id = coalesce(excluded.claim_id, ltl_pod_osd_controls.claim_id),
+            document_ids = excluded.document_ids,
+            photo_ids = excluded.photo_ids,
+            provider_key = coalesce(excluded.provider_key, ltl_pod_osd_controls.provider_key),
+            customer_visible = excluded.customer_visible,
+            blockers = excluded.blockers,
+            evidence = ltl_pod_osd_controls.evidence || excluded.evidence,
+            redacted_fields = excluded.redacted_fields,
+            actor_email = excluded.actor_email,
+            reason = excluded.reason,
+            duplicate_key = coalesce(excluded.duplicate_key, ltl_pod_osd_controls.duplicate_key),
+            updated_at = now()
+        where ltl_pod_osd_controls.company_name = excluded.company_name
+          and ltl_pod_osd_controls.order_id = excluded.order_id
+        "#,
+    )
+    .bind(control_id)
+    .bind(company_name)
+    .bind(order_id)
+    .bind(control_type)
+    .bind(&receipt_state)
+    .bind(&review_state)
+    .bind(&osd_type)
+    .bind(&claim_id)
+    .bind(&document_ids)
+    .bind(&photo_ids)
+    .bind(&provider_key)
+    .bind(customer_visible)
+    .bind(json!(blockers))
+    .bind(&evidence)
+    .bind(json!(ltl_pod_osd_redacted_fields()))
+    .bind(&actor_email)
+    .bind(&reason)
+    .bind(&duplicate_key)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_pod_osd_control_failed"))?;
+
+    apply_ltl_pod_osd_side_effect(
+        &mut transaction,
+        &user,
+        company_name,
+        order_id,
+        control_type,
+        receipt_state.as_deref(),
+        review_state.as_deref(),
+        osd_type.as_deref(),
+        claim_id.as_deref(),
+        &document_ids,
+        &blockers,
+    )
+    .await?;
+
+    insert_ltl_audit_event(
+        &mut transaction,
+        &user,
+        &headers,
+        company_name,
+        order_id,
+        route,
+        operation_type,
+        json!({"status": snapshot.status, "billing_state": snapshot.billing_state}),
+        json!({
+            "control_id": control_id,
+            "control_type": control_type,
+            "receipt_state": receipt_state,
+            "review_state": review_state,
+            "osd_type": osd_type,
+            "claim_id": claim_id,
+            "document_count": document_ids.len(),
+            "photo_count": photo_ids.len(),
+            "customer_visible": customer_visible,
+            "blockers": blockers,
+        }),
+        json!(["pod", "delivery_receipt", "osd", "billing_readiness", "claims"]),
+        json!(ltl_pod_osd_redacted_fields()),
+        json!({
+            "actor": actor_email,
+            "duplicate_key": duplicate_key,
+            "evidence_hash": ltl_provider_payload_hash(&evidence),
+            "provider_evidence": "stored_redacted",
+        }),
+    )
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_pod_osd_audit_failed"))?;
+
+    transaction
+        .commit()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_pod_osd_control_failed"))?;
+
+    Ok(LtlPodOsdControlMutationResponse {
+        route,
+        order_id,
+        control_id,
+        control_type: control_type.to_string(),
+        receipt_state,
+        osd_type,
+        claim_id,
+        billing_state: if blockers.is_empty() { "unchanged" } else { "blocked" },
+        blockers,
+        audit_state: "recorded",
+        redacted_fields: ltl_pod_osd_redacted_fields(),
+    })
+}
+
+async fn ltl_pod_osd_duplicate_exists(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_name: &str,
+    order_id: Uuid,
+    control_id: Uuid,
+    duplicate_key: &str,
+) -> Result<bool, Response> {
+    let existing: Option<(Uuid,)> = sqlx::query_as(
+        r#"
+        select id from ltl_pod_osd_controls
+        where company_name = $1 and order_id = $2 and duplicate_key = $3 and id <> $4
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(duplicate_key)
+    .bind(control_id)
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_pod_osd_duplicate_check_failed"))?;
+    Ok(existing.is_some())
+}
+
+async fn apply_ltl_pod_osd_side_effect(
+    transaction: &mut Transaction<'_, Postgres>,
+    user: &AuthUser,
+    company_name: &str,
+    order_id: Uuid,
+    control_type: &str,
+    receipt_state: Option<&str>,
+    review_state: Option<&str>,
+    osd_type: Option<&str>,
+    claim_id: Option<&str>,
+    document_ids: &[Uuid],
+    blockers: &[String],
+) -> Result<(), Response> {
+    let document_state = if blockers.is_empty() {
+        "approved"
+    } else {
+        "review_required"
+    };
+    let document_type = if control_type.starts_with("osd") {
+        "claim_packet"
+    } else {
+        "pod"
+    };
+    for document_id in document_ids {
+        sqlx::query(
+            r#"
+            insert into ltl_order_document_links (
+                id, company_name, order_id, document_id, document_type, document_state,
+                generated, export_state, updated_at
+            )
+            values ($1, $2, $3, $4, $5, $6, false, 'not_exported', now())
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(order_id)
+        .bind(document_id)
+        .bind(document_type)
+        .bind(document_state)
+        .execute(&mut **transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_pod_osd_document_link_failed"))?;
+    }
+
+    if osd_type.is_some() || claim_id.is_some() || receipt_state.is_some() {
+        sqlx::query(
+            r#"
+            insert into ltl_order_claims_state (
+                id, company_name, order_id, claim_id, claim_state, osd_state,
+                reweigh_reclass_state, delivery_receipt_state, evidence_document_ids,
+                updated_at
+            )
+            values ($1, $2, $3, $4, $5, $6, 'none', $7, $8, now())
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(order_id)
+        .bind(claim_id)
+        .bind(if claim_id.is_some() {
+            "in_review"
+        } else if osd_type.is_some() {
+            "draft"
+        } else {
+            "none"
+        })
+        .bind(osd_type.unwrap_or("none"))
+        .bind(review_state.or(receipt_state).unwrap_or("not_received"))
+        .bind(document_ids)
+        .execute(&mut **transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_pod_osd_claim_state_failed"))?;
+    }
+
+    if !blockers.is_empty() {
+        sqlx::query(
+            r#"
+            insert into ltl_order_billing_state (
+                id, company_name, order_id, billing_state, readiness_blockers,
+                carrier_invoice_state, updated_at
+            )
+            values ($1, $2, $3, 'blocked', $4::jsonb, 'not_received', now())
+            on conflict (company_name, order_id) do update set
+                billing_state = 'blocked',
+                readiness_blockers = excluded.readiness_blockers,
+                updated_at = now()
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(order_id)
+        .bind(json!(blockers))
+        .execute(&mut **transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_pod_osd_billing_state_failed"))?;
+        sqlx::query(
+            r#"
+            update ltl_orders
+            set billing_state = 'blocked',
+                exception_state = 'blocked',
+                updated_at = now(),
+                updated_by_user_id = $3,
+                updated_by = $4
+            where company_name = $1 and id = $2
+            "#,
+        )
+        .bind(company_name)
+        .bind(order_id)
+        .bind(user.id)
+        .bind(&user.email)
+        .execute(&mut **transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_pod_osd_order_state_failed"))?;
+    }
+    Ok(())
+}
+
+fn ltl_pod_osd_control_type(operation_type: &str) -> &'static str {
+    match operation_type {
+        "delivery_receipt_created" => "delivery_receipt",
+        "pod_uploaded" => "pod_upload",
+        "pod_provider_ingested" => "pod_provider_ingestion",
+        "delivery_receipt_reviewed" => "delivery_receipt_review",
+        "osd_claim_linked" => "osd_claim_link",
+        "osd_shortage_recorded" => "osd_shortage",
+        "osd_overage_recorded" => "osd_overage",
+        "osd_damage_recorded" => "osd_damage",
+        "osd_refusal_recorded" => "osd_refusal",
+        "osd_concealed_damage_recorded" => "osd_concealed_damage",
+        _ => "osd_detail",
+    }
+}
+
+fn ltl_pod_receipt_state(
+    operation_type: &str,
+    request: &LtlPodOsdControlRequest,
+    existing: Option<&LtlPodOsdControlRow>,
+) -> Result<Option<String>, Response> {
+    if !operation_type.contains("pod") && !operation_type.contains("delivery_receipt") {
+        return Ok(existing.and_then(|row| row.receipt_state.clone()));
+    }
+    let state = clean_optional(&request.receipt_state)
+        .or_else(|| existing.and_then(|row| row.receipt_state.clone()))
+        .unwrap_or_else(|| "clear".to_string())
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    if matches!(
+        state.as_str(),
+        "signed" | "short" | "damaged" | "clear" | "refused" | "exception"
+    ) {
+        Ok(Some(state))
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_delivery_receipt_state_invalid",
+        ))
+    }
+}
+
+fn ltl_pod_review_state(
+    operation_type: &str,
+    request: &LtlPodOsdControlRequest,
+    receipt_state: Option<&str>,
+    existing: Option<&LtlPodOsdControlRow>,
+) -> Result<Option<String>, Response> {
+    if !operation_type.contains("pod") && !operation_type.contains("delivery_receipt") {
+        return Ok(existing.and_then(|row| row.review_state.clone()));
+    }
+    let requested = clean_optional(&request.review_state)
+        .or_else(|| existing.and_then(|row| row.review_state.clone()));
+    let state = if request.quarantined.unwrap_or(false) {
+        "quarantined".to_string()
+    } else if request.contradictory.unwrap_or(false) {
+        "contradictory".to_string()
+    } else if let Some(requested) = requested {
+        requested.to_ascii_lowercase().replace([' ', '-'], "_")
+    } else if matches!(receipt_state, Some("clear" | "signed")) {
+        "not_required".to_string()
+    } else {
+        "pending_review".to_string()
+    };
+    if matches!(
+        state.as_str(),
+        "not_required" | "pending_review" | "approved" | "rejected" | "quarantined" | "contradictory"
+    ) {
+        Ok(Some(state))
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_delivery_receipt_review_required",
+        ))
+    }
+}
+
+fn ltl_pod_osd_type(
+    operation_type: &str,
+    request: &LtlPodOsdControlRequest,
+    existing: Option<&LtlPodOsdControlRow>,
+) -> Result<Option<String>, Response> {
+    if !operation_type.contains("osd") {
+        return Ok(existing.and_then(|row| row.osd_type.clone()));
+    }
+    let osd_type = clean_optional(&request.osd_type)
+        .or_else(|| existing.and_then(|row| row.osd_type.clone()))
+        .unwrap_or_else(|| match operation_type {
+            "osd_shortage_recorded" => "shortage".to_string(),
+            "osd_overage_recorded" => "overage".to_string(),
+            "osd_damage_recorded" => "damage".to_string(),
+            "osd_refusal_recorded" => "refused".to_string(),
+            "osd_concealed_damage_recorded" => "concealed_damage".to_string(),
+            _ => String::new(),
+        })
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    if operation_type == "osd_claim_linked" && osd_type.is_empty() {
+        return Ok(None);
+    }
+    if matches!(
+        osd_type.as_str(),
+        "overage" | "shortage" | "damage" | "concealed_damage" | "refused" | "lost"
+    ) {
+        Ok(Some(osd_type))
+    } else {
+        Err(api_error(StatusCode::BAD_REQUEST, "ltl_osd_type_invalid"))
+    }
+}
+
+fn ltl_pod_osd_document_ids(
+    request: &LtlPodOsdControlRequest,
+    existing: Option<&LtlPodOsdControlRow>,
+) -> Vec<Uuid> {
+    let mut ids = existing
+        .map(|row| row.document_ids.clone())
+        .unwrap_or_default();
+    for id in request
+        .document_ids
+        .clone()
+        .unwrap_or_default()
+        .into_iter()
+        .chain(request.document_id)
+        .chain(request.pod_document_id)
+    {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+fn ltl_pod_osd_photo_ids(
+    request: &LtlPodOsdControlRequest,
+    existing: Option<&LtlPodOsdControlRow>,
+) -> Vec<Uuid> {
+    let mut ids = existing.map(|row| row.photo_ids.clone()).unwrap_or_default();
+    for id in request.photo_ids.clone().unwrap_or_default() {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+fn ltl_pod_osd_control_blockers(
+    operation_type: &str,
+    request: &LtlPodOsdControlRequest,
+    receipt_state: Option<&str>,
+    review_state: Option<&str>,
+    osd_type: Option<&str>,
+    document_ids: &[Uuid],
+    photo_ids: &[Uuid],
+    claim_id: Option<&str>,
+    customer_visible: bool,
+) -> Result<Vec<String>, Response> {
+    if customer_visible && request.redaction_applied != Some(true) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_pod_osd_redaction_required",
+        ));
+    }
+    let mut blockers = Vec::new();
+    if operation_type.contains("pod") || operation_type.contains("delivery_receipt") {
+        if document_ids.is_empty() {
+            blockers.push("ltl_pod_document_required".to_string());
+        }
+        if operation_type == "delivery_receipt_created" {
+            clean_required(
+                request.signer.as_deref().unwrap_or(""),
+                "ltl_delivery_receipt_signer_required",
+            )?;
+            if request.signature_time.is_none() {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "ltl_delivery_receipt_signature_time_required",
+                ));
+            }
+            clean_required(
+                request.delivery_condition.as_deref().unwrap_or(""),
+                "ltl_delivery_receipt_condition_required",
+            )?;
+        }
+        if matches!(review_state, Some("pending_review" | "rejected" | "quarantined" | "contradictory")) {
+            blockers.push("ltl_pod_review_required".to_string());
+        }
+        if request.quarantined.unwrap_or(false) {
+            blockers.push("ltl_pod_document_quarantined".to_string());
+        }
+        if request.contradictory.unwrap_or(false) {
+            blockers.push("ltl_pod_contradictory".to_string());
+        }
+        if matches!(receipt_state, Some("short" | "damaged" | "refused" | "exception"))
+            && clean_optional(&request.notation).is_none()
+            && !matches!(review_state, Some("approved"))
+        {
+            blockers.push("ltl_delivery_receipt_review_required".to_string());
+        }
+    }
+    if operation_type.contains("osd") && operation_type != "osd_claim_linked" {
+        osd_type.ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "ltl_osd_type_invalid"))?;
+        clean_required(
+            request.carrier.as_deref().unwrap_or(""),
+            "ltl_osd_carrier_required",
+        )?;
+        if request.pieces_affected.unwrap_or(0) <= 0 {
+            return Err(api_error(StatusCode::BAD_REQUEST, "ltl_osd_pieces_required"));
+        }
+        clean_required(
+            request.description.as_deref().unwrap_or(""),
+            "ltl_osd_description_required",
+        )?;
+        if document_ids.is_empty() && photo_ids.is_empty() {
+            return Err(api_error(StatusCode::BAD_REQUEST, "ltl_osd_evidence_required"));
+        }
+        clean_required(
+            request.liability_notes.as_deref().unwrap_or(""),
+            "ltl_osd_liability_notes_required",
+        )?;
+        if claim_id.is_none() {
+            blockers.push("ltl_osd_claim_link_required".to_string());
+        }
+    }
+    if operation_type == "osd_claim_linked" && claim_id.is_none() {
+        return Err(api_error(StatusCode::BAD_REQUEST, "ltl_osd_claim_required"));
+    }
+    blockers.sort();
+    blockers.dedup();
+    Ok(blockers)
+}
+
+fn ltl_pod_osd_control_evidence(
+    operation_type: &str,
+    request: &LtlPodOsdControlRequest,
+    evidence_input: &Value,
+    provider_evidence: &Value,
+    receipt_state: Option<&str>,
+    review_state: Option<&str>,
+    osd_type: Option<&str>,
+    document_ids: &[Uuid],
+    photo_ids: &[Uuid],
+) -> Value {
+    redact_ltl_value(json!({
+        "operation_type": operation_type,
+        "receipt_state": receipt_state,
+        "review_state": review_state,
+        "signer_present": request.signer.as_ref().is_some_and(|value| !value.trim().is_empty()),
+        "signature_time": request.signature_time,
+        "delivery_condition": request.delivery_condition,
+        "notation_present": request.notation.as_ref().is_some_and(|value| !value.trim().is_empty()),
+        "quarantined": request.quarantined.unwrap_or(false),
+        "contradictory": request.contradictory.unwrap_or(false),
+        "osd_type": osd_type,
+        "carrier": request.carrier,
+        "pieces_affected": request.pieces_affected,
+        "description_present": request.description.as_ref().is_some_and(|value| !value.trim().is_empty()),
+        "liability_notes_present": request.liability_notes.as_ref().is_some_and(|value| !value.trim().is_empty()),
+        "claim_id": request.claim_id,
+        "document_ids": document_ids,
+        "photo_ids": photo_ids,
+        "operator_evidence": evidence_input,
+        "provider_evidence": provider_evidence,
+        "raw_provider_payload": "redacted",
+        "document_contents": "redacted",
+        "private_notes": "redacted",
+    }))
+}
+
+fn ltl_pod_osd_redacted_fields() -> Vec<&'static str> {
+    vec![
+        "document_contents",
+        "photo_contents",
+        "signature_image",
+        "raw_provider_payload",
+        "private_notes",
+        "claim_strategy",
+        "restricted_customer_details",
+        "carrier_liability_notes",
+    ]
+}
+
+fn ltl_pod_osd_control_summary_from_rows(rows: &[LtlPodOsdControlRow]) -> Value {
+    let blockers = ltl_pod_osd_handoff_blockers_from_rows(rows);
+    json!({
+        "summary_state": if blockers.is_empty() { "ready" } else { "blocked" },
+        "delivery_receipts": rows.iter().filter(|row| row.control_type.contains("delivery_receipt") || row.control_type.contains("pod")).count(),
+        "osd_records": rows.iter().filter(|row| row.control_type.starts_with("osd")).count(),
+        "customer_visible": rows.iter().filter(|row| row.customer_visible).count(),
+        "blockers": blockers,
+    })
+}
+
+fn ltl_pod_osd_handoff_blockers_from_rows(rows: &[LtlPodOsdControlRow]) -> Vec<String> {
+    let mut blockers = Vec::new();
+    for row in rows {
+        blockers.extend(ltl_blockers_from_json(&row.blockers));
+        if row.control_type.starts_with("osd") && row.claim_id.as_ref().map_or(true, |value| value.trim().is_empty()) {
+            blockers.push("ltl_osd_claim_link_required".to_string());
+        }
+        if matches!(
+            row.review_state.as_deref(),
+            Some("pending_review" | "rejected" | "quarantined" | "contradictory")
+        ) {
+            blockers.push("ltl_pod_review_required".to_string());
+        }
+    }
+    blockers.sort();
+    blockers.dedup();
+    blockers
+}
+
+fn ltl_blockers_from_json(value: &Value) -> Vec<String> {
+    match value {
+        Value::Array(values) => values
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+async fn ltl_reweigh_reclass_control_list(
+    state: AppState,
+    headers: HeaderMap,
+    order_id: Uuid,
+    control_id: Option<Uuid>,
+    route: &'static str,
+) -> Response {
+    let user = match require_ltl_user(&state, &headers, can_view_ltl_billing).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Some(company_name) = normalized_company_name(&user) else {
+        return api_error(StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if let Err(response) = ensure_ltl_order_exists(db, &company_name, order_id).await {
+        return response;
+    }
+    let mut rows = match fetch_ltl_reweigh_reclass_controls(db, &company_name, order_id).await {
+        Ok(rows) => rows,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "ltl_reweigh_reclass_query_failed",
+            )
+        }
+    };
+    if let Some(control_id) = control_id {
+        rows.retain(|row| row.id == control_id);
+    }
+    let summary = ltl_reweigh_reclass_control_summary_from_rows(&rows);
+    Json(LtlReweighReclassControlListResponse {
+        route,
+        order_id,
+        rows,
+        summary,
+        redacted_fields: ltl_reweigh_reclass_redacted_fields(),
+    })
+    .into_response()
+}
+
+async fn ltl_reweigh_reclass_control_export(
+    state: AppState,
+    headers: HeaderMap,
+    order_id: Uuid,
+    control_id: Uuid,
+    route: &'static str,
+) -> Response {
+    ltl_reweigh_reclass_control_list(state, headers, order_id, Some(control_id), route).await
+}
+
+async fn fetch_ltl_reweigh_reclass_controls(
+    db: &PgPool,
+    company_name: &str,
+    order_id: Uuid,
+) -> Result<Vec<LtlReweighReclassControlRow>, sqlx::Error> {
+    sqlx::query_as::<_, LtlReweighReclassControlRow>(
+        r#"
+        select id, order_id, control_type, change_type, carrier,
+            original_weight_lbs, revised_weight_lbs, original_class, revised_class,
+            carrier_invoice_delta_cents, quote_delta_cents, customer_rebill_cents,
+            claim_impact_cents, margin_impact_cents, approval_state, dispute_state,
+            customer_approval_state, accounting_sync_state, document_ids,
+            customer_visible, blockers, evidence, redacted_fields, actor_email,
+            reason, duplicate_key, created_at, updated_at
+        from ltl_reweigh_reclass_controls
+        where company_name = $1 and order_id = $2
+        order by updated_at desc, created_at desc, id
+        limit 250
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_ltl_reweigh_reclass_controls_for_update(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_name: &str,
+    order_id: Uuid,
+) -> Result<Vec<LtlReweighReclassControlRow>, sqlx::Error> {
+    sqlx::query_as::<_, LtlReweighReclassControlRow>(
+        r#"
+        select id, order_id, control_type, change_type, carrier,
+            original_weight_lbs, revised_weight_lbs, original_class, revised_class,
+            carrier_invoice_delta_cents, quote_delta_cents, customer_rebill_cents,
+            claim_impact_cents, margin_impact_cents, approval_state, dispute_state,
+            customer_approval_state, accounting_sync_state, document_ids,
+            customer_visible, blockers, evidence, redacted_fields, actor_email,
+            reason, duplicate_key, created_at, updated_at
+        from ltl_reweigh_reclass_controls
+        where company_name = $1 and order_id = $2
+        order by updated_at desc, created_at desc, id
+        for update
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .fetch_all(&mut **transaction)
+    .await
+}
+
+async fn select_ltl_reweigh_reclass_control_for_update(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_name: &str,
+    order_id: Uuid,
+    control_id: Uuid,
+) -> Result<Option<LtlReweighReclassControlRow>, sqlx::Error> {
+    sqlx::query_as::<_, LtlReweighReclassControlRow>(
+        r#"
+        select id, order_id, control_type, change_type, carrier,
+            original_weight_lbs, revised_weight_lbs, original_class, revised_class,
+            carrier_invoice_delta_cents, quote_delta_cents, customer_rebill_cents,
+            claim_impact_cents, margin_impact_cents, approval_state, dispute_state,
+            customer_approval_state, accounting_sync_state, document_ids,
+            customer_visible, blockers, evidence, redacted_fields, actor_email,
+            reason, duplicate_key, created_at, updated_at
+        from ltl_reweigh_reclass_controls
+        where company_name = $1 and order_id = $2 and id = $3
+        for update
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(control_id)
+    .fetch_optional(&mut **transaction)
+    .await
+}
+
+async fn record_ltl_reweigh_reclass_control_transaction(
+    db: PgPool,
+    user: AuthUser,
+    headers: HeaderMap,
+    order_id: Uuid,
+    company_name: &str,
+    control_id: Option<Uuid>,
+    operation_type: &'static str,
+    route: &'static str,
+    request: &LtlReweighReclassControlRequest,
+) -> Result<LtlReweighReclassControlMutationResponse, Response> {
+    let evidence_input = request.evidence.clone().unwrap_or_else(|| json!({}));
+    let carrier_evidence = request.carrier_evidence.clone().unwrap_or_else(|| json!({}));
+    if ltl_provider_payload_contains_secret(&evidence_input)
+        || ltl_provider_payload_contains_secret(&carrier_evidence)
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_reweigh_reclass_payload_forbidden",
+        ));
+    }
+
+    let mut transaction = db
+        .begin()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_reweigh_reclass_failed"))?;
+    let snapshot = select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
+
+    let change_id = request
+        .change_id
+        .or(request.packet_id)
+        .or(control_id)
+        .unwrap_or_else(Uuid::new_v4);
+    let existing = select_ltl_reweigh_reclass_control_for_update(
+        &mut transaction,
+        company_name,
+        order_id,
+        change_id,
+    )
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_reweigh_reclass_lookup_failed"))?;
+    let duplicate_key = clean_optional(&request.duplicate_key);
+    if let Some(duplicate_key) = duplicate_key.as_ref() {
+        if !request.allow_duplicate.unwrap_or(false)
+            && ltl_reweigh_reclass_duplicate_exists(
+                &mut transaction,
+                company_name,
+                order_id,
+                change_id,
+                duplicate_key,
+            )
+            .await?
+        {
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                "ltl_reweigh_reclass_duplicate",
+            ));
+        }
+    }
+
+    let control_type = ltl_reweigh_reclass_control_type(operation_type);
+    let change_type = ltl_reweigh_reclass_type(request, existing.as_ref())?;
+    let carrier = clean_optional(&request.carrier)
+        .or_else(|| existing.as_ref().and_then(|row| row.carrier.clone()));
+    let original_weight_lbs = request
+        .original_weight_lbs
+        .or_else(|| existing.as_ref().and_then(|row| row.original_weight_lbs));
+    let revised_weight_lbs = request
+        .revised_weight_lbs
+        .or_else(|| existing.as_ref().and_then(|row| row.revised_weight_lbs));
+    let original_class = clean_optional(&request.original_class)
+        .or_else(|| existing.as_ref().and_then(|row| row.original_class.clone()));
+    let revised_class = clean_optional(&request.revised_class)
+        .or_else(|| existing.as_ref().and_then(|row| row.revised_class.clone()));
+    let carrier_invoice_delta_cents = request
+        .carrier_invoice_delta_cents
+        .or_else(|| existing.as_ref().and_then(|row| row.carrier_invoice_delta_cents));
+    let quote_delta_cents = request
+        .quote_delta_cents
+        .or_else(|| existing.as_ref().and_then(|row| row.quote_delta_cents));
+    let customer_rebill_cents = request
+        .customer_rebill_cents
+        .or_else(|| existing.as_ref().and_then(|row| row.customer_rebill_cents))
+        .or_else(|| {
+            if operation_type == "reweigh_reclass_billing_impact_recorded" {
+                Some(carrier_invoice_delta_cents.unwrap_or(0) + quote_delta_cents.unwrap_or(0))
+            } else {
+                None
+            }
+        });
+    let claim_impact_cents = request
+        .claim_impact_cents
+        .or_else(|| existing.as_ref().and_then(|row| row.claim_impact_cents));
+    let margin_impact_cents = request
+        .margin_impact_cents
+        .or_else(|| existing.as_ref().and_then(|row| row.margin_impact_cents))
+        .or_else(|| {
+            customer_rebill_cents
+                .map(|rebill| rebill - carrier_invoice_delta_cents.unwrap_or(0))
+        });
+    let approval_state = ltl_reweigh_reclass_approval_state(request, existing.as_ref())?;
+    let dispute_state = ltl_reweigh_reclass_dispute_state(operation_type, request, existing.as_ref())?;
+    let customer_approval_state =
+        ltl_reweigh_reclass_customer_approval_state(request, existing.as_ref())?;
+    let accounting_sync_state =
+        ltl_reweigh_reclass_accounting_sync_state(request, existing.as_ref())?;
+    let document_ids = ltl_reweigh_reclass_document_ids(request, existing.as_ref());
+    let customer_visible = request
+        .customer_visible
+        .or_else(|| existing.as_ref().map(|row| row.customer_visible))
+        .unwrap_or(false);
+    let actor_email = clean_optional(&request.actor).unwrap_or_else(|| user.email.clone());
+    let reason = clean_optional(&request.reason);
+    let blockers = ltl_reweigh_reclass_control_blockers(
+        operation_type,
+        request,
+        carrier.as_deref(),
+        original_weight_lbs,
+        revised_weight_lbs,
+        original_class.as_deref(),
+        revised_class.as_deref(),
+        &approval_state,
+        &dispute_state,
+        &customer_approval_state,
+        &accounting_sync_state,
+        &document_ids,
+        customer_visible,
+    )?;
+    let evidence = ltl_reweigh_reclass_control_evidence(
+        operation_type,
+        request,
+        &evidence_input,
+        &carrier_evidence,
+        &change_type,
+        carrier.as_deref(),
+        original_weight_lbs,
+        revised_weight_lbs,
+        original_class.as_deref(),
+        revised_class.as_deref(),
+        carrier_invoice_delta_cents,
+        quote_delta_cents,
+        customer_rebill_cents,
+        claim_impact_cents,
+        margin_impact_cents,
+        &document_ids,
+    );
+
+    sqlx::query(
+        r#"
+        insert into ltl_reweigh_reclass_controls (
+            id, company_name, order_id, control_type, change_type, carrier,
+            original_weight_lbs, revised_weight_lbs, original_class, revised_class,
+            carrier_invoice_delta_cents, quote_delta_cents, customer_rebill_cents,
+            claim_impact_cents, margin_impact_cents, approval_state, dispute_state,
+            customer_approval_state, accounting_sync_state, document_ids,
+            customer_visible, blockers, evidence, redacted_fields, actor_email,
+            reason, duplicate_key
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+            $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)
+        on conflict (id) do update set
+            control_type = excluded.control_type,
+            change_type = excluded.change_type,
+            carrier = coalesce(excluded.carrier, ltl_reweigh_reclass_controls.carrier),
+            original_weight_lbs = coalesce(excluded.original_weight_lbs, ltl_reweigh_reclass_controls.original_weight_lbs),
+            revised_weight_lbs = coalesce(excluded.revised_weight_lbs, ltl_reweigh_reclass_controls.revised_weight_lbs),
+            original_class = coalesce(excluded.original_class, ltl_reweigh_reclass_controls.original_class),
+            revised_class = coalesce(excluded.revised_class, ltl_reweigh_reclass_controls.revised_class),
+            carrier_invoice_delta_cents = coalesce(excluded.carrier_invoice_delta_cents, ltl_reweigh_reclass_controls.carrier_invoice_delta_cents),
+            quote_delta_cents = coalesce(excluded.quote_delta_cents, ltl_reweigh_reclass_controls.quote_delta_cents),
+            customer_rebill_cents = coalesce(excluded.customer_rebill_cents, ltl_reweigh_reclass_controls.customer_rebill_cents),
+            claim_impact_cents = coalesce(excluded.claim_impact_cents, ltl_reweigh_reclass_controls.claim_impact_cents),
+            margin_impact_cents = coalesce(excluded.margin_impact_cents, ltl_reweigh_reclass_controls.margin_impact_cents),
+            approval_state = excluded.approval_state,
+            dispute_state = excluded.dispute_state,
+            customer_approval_state = excluded.customer_approval_state,
+            accounting_sync_state = excluded.accounting_sync_state,
+            document_ids = excluded.document_ids,
+            customer_visible = excluded.customer_visible,
+            blockers = excluded.blockers,
+            evidence = ltl_reweigh_reclass_controls.evidence || excluded.evidence,
+            redacted_fields = excluded.redacted_fields,
+            actor_email = excluded.actor_email,
+            reason = excluded.reason,
+            duplicate_key = coalesce(excluded.duplicate_key, ltl_reweigh_reclass_controls.duplicate_key),
+            updated_at = now()
+        where ltl_reweigh_reclass_controls.company_name = excluded.company_name
+          and ltl_reweigh_reclass_controls.order_id = excluded.order_id
+        "#,
+    )
+    .bind(change_id)
+    .bind(company_name)
+    .bind(order_id)
+    .bind(control_type)
+    .bind(&change_type)
+    .bind(&carrier)
+    .bind(original_weight_lbs)
+    .bind(revised_weight_lbs)
+    .bind(&original_class)
+    .bind(&revised_class)
+    .bind(carrier_invoice_delta_cents)
+    .bind(quote_delta_cents)
+    .bind(customer_rebill_cents)
+    .bind(claim_impact_cents)
+    .bind(margin_impact_cents)
+    .bind(&approval_state)
+    .bind(&dispute_state)
+    .bind(&customer_approval_state)
+    .bind(&accounting_sync_state)
+    .bind(&document_ids)
+    .bind(customer_visible)
+    .bind(json!(blockers))
+    .bind(&evidence)
+    .bind(json!(ltl_reweigh_reclass_redacted_fields()))
+    .bind(&actor_email)
+    .bind(&reason)
+    .bind(&duplicate_key)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_reweigh_reclass_failed"))?;
+
+    apply_ltl_reweigh_reclass_side_effect(
+        &mut transaction,
+        &user,
+        company_name,
+        order_id,
+        &change_type,
+        carrier_invoice_delta_cents,
+        customer_rebill_cents,
+        claim_impact_cents,
+        &approval_state,
+        &dispute_state,
+        &document_ids,
+        &blockers,
+    )
+    .await?;
+
+    insert_ltl_audit_event(
+        &mut transaction,
+        &user,
+        &headers,
+        company_name,
+        order_id,
+        route,
+        operation_type,
+        json!({"status": snapshot.status, "billing_state": snapshot.billing_state}),
+        json!({
+            "change_id": change_id,
+            "control_type": control_type,
+            "change_type": change_type,
+            "carrier": carrier,
+            "approval_state": approval_state,
+            "dispute_state": dispute_state,
+            "customer_approval_state": customer_approval_state,
+            "accounting_sync_state": accounting_sync_state,
+            "carrier_invoice_delta_cents": carrier_invoice_delta_cents,
+            "customer_rebill_cents": customer_rebill_cents,
+            "claim_impact_cents": claim_impact_cents,
+            "margin_impact_cents": margin_impact_cents,
+            "document_count": document_ids.len(),
+            "blockers": blockers,
+        }),
+        json!(["reweigh_reclass", "billing_impact", "customer_rebill", "claim", "margin"]),
+        json!(ltl_reweigh_reclass_redacted_fields()),
+        json!({
+            "actor": actor_email,
+            "duplicate_key": duplicate_key,
+            "evidence_hash": ltl_provider_payload_hash(&evidence),
+            "carrier_evidence": "stored_redacted",
+        }),
+    )
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_reweigh_reclass_audit_failed"))?;
+
+    transaction
+        .commit()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_reweigh_reclass_failed"))?;
+
+    Ok(LtlReweighReclassControlMutationResponse {
+        route,
+        order_id,
+        change_id,
+        control_type: control_type.to_string(),
+        change_type,
+        approval_state,
+        dispute_state,
+        customer_approval_state,
+        billing_state: if blockers.is_empty() { "unchanged" } else { "blocked" },
+        carrier_invoice_delta_cents,
+        customer_rebill_cents,
+        claim_impact_cents,
+        margin_impact_cents,
+        blockers,
+        audit_state: "recorded",
+        redacted_fields: ltl_reweigh_reclass_redacted_fields(),
+    })
+}
+
+async fn ltl_reweigh_reclass_duplicate_exists(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_name: &str,
+    order_id: Uuid,
+    control_id: Uuid,
+    duplicate_key: &str,
+) -> Result<bool, Response> {
+    let existing: Option<(Uuid,)> = sqlx::query_as(
+        r#"
+        select id from ltl_reweigh_reclass_controls
+        where company_name = $1 and order_id = $2 and duplicate_key = $3 and id <> $4
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(duplicate_key)
+    .bind(control_id)
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_reweigh_reclass_duplicate_check_failed"))?;
+    Ok(existing.is_some())
+}
+
+async fn apply_ltl_reweigh_reclass_side_effect(
+    transaction: &mut Transaction<'_, Postgres>,
+    user: &AuthUser,
+    company_name: &str,
+    order_id: Uuid,
+    change_type: &str,
+    carrier_invoice_delta_cents: Option<i64>,
+    customer_rebill_cents: Option<i64>,
+    claim_impact_cents: Option<i64>,
+    approval_state: &str,
+    dispute_state: &str,
+    document_ids: &[Uuid],
+    blockers: &[String],
+) -> Result<(), Response> {
+    let accessorial_state = if !blockers.is_empty() {
+        "blocked"
+    } else if approval_state == "approved" {
+        "approved"
+    } else if dispute_state != "not_disputed" && dispute_state != "resolved" {
+        "disputed"
+    } else {
+        "requested"
+    };
+    sqlx::query(
+        r#"
+        insert into ltl_accessorial_controls (
+            id, company_name, order_id, accessorial_code, accessorial_label,
+            accessorial_state, accessorial_cents, billing_handoff_state,
+            customer_visible, blockers, evidence, redacted_fields, actor_email, reason
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, false, $9, $10, $11, $12, $13)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(order_id)
+    .bind(change_type)
+    .bind(if change_type == "reclass" {
+        "Reclass"
+    } else {
+        "Reweigh"
+    })
+    .bind(accessorial_state)
+    .bind(carrier_invoice_delta_cents.map(i64::abs))
+    .bind(if blockers.is_empty() { "ready" } else { "blocked" })
+    .bind(json!(blockers))
+    .bind(json!({
+        "carrier_invoice_delta_cents": carrier_invoice_delta_cents,
+        "customer_rebill_cents": customer_rebill_cents,
+        "claim_impact_cents": claim_impact_cents,
+        "document_ids": document_ids,
+    }))
+    .bind(json!(ltl_reweigh_reclass_redacted_fields()))
+    .bind(&user.email)
+    .bind("reweigh_reclass_financial_workflow")
+    .execute(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_reweigh_reclass_accessorial_failed"))?;
+
+    if claim_impact_cents.unwrap_or(0) != 0
+        || (dispute_state != "not_disputed" && dispute_state != "resolved")
+    {
+        sqlx::query(
+            r#"
+            insert into ltl_order_claims_state (
+                id, company_name, order_id, claim_id, claim_state, osd_state,
+                reweigh_reclass_state, delivery_receipt_state, evidence_document_ids,
+                updated_at
+            )
+            values ($1, $2, $3, $4, 'in_review', 'none', $5, 'not_received', $6, now())
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(order_id)
+        .bind(format!("rr-claim-{}", Uuid::new_v4().simple()))
+        .bind(dispute_state)
+        .bind(document_ids)
+        .execute(&mut **transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_reweigh_reclass_claim_state_failed"))?;
+    }
+
+    if !blockers.is_empty() {
+        sqlx::query(
+            r#"
+            insert into ltl_order_billing_state (
+                id, company_name, order_id, billing_state, readiness_blockers,
+                carrier_invoice_state, rebill_state, updated_at
+            )
+            values ($1, $2, $3, 'blocked', $4::jsonb, 'variance', $5, now())
+            on conflict (company_name, order_id) do update set
+                billing_state = 'blocked',
+                readiness_blockers = excluded.readiness_blockers,
+                carrier_invoice_state = 'variance',
+                rebill_state = excluded.rebill_state,
+                updated_at = now()
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(order_id)
+        .bind(json!(blockers))
+        .bind(if customer_rebill_cents.unwrap_or(0) != 0 {
+            "pending"
+        } else {
+            "none"
+        })
+        .execute(&mut **transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_reweigh_reclass_billing_state_failed"))?;
+        sqlx::query(
+            r#"
+            update ltl_orders
+            set billing_state = 'blocked',
+                exception_state = 'blocked',
+                updated_at = now(),
+                updated_by_user_id = $3,
+                updated_by = $4
+            where company_name = $1 and id = $2
+            "#,
+        )
+        .bind(company_name)
+        .bind(order_id)
+        .bind(user.id)
+        .bind(&user.email)
+        .execute(&mut **transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_reweigh_reclass_order_state_failed"))?;
+    }
+    Ok(())
+}
+
+fn ltl_reweigh_reclass_control_type(operation_type: &str) -> &'static str {
+    match operation_type {
+        "reweigh_reclass_packet_created" => "packet",
+        "reweigh_reclass_decided" => "decision",
+        "reweigh_reclass_disputed" => "dispute",
+        "reweigh_reclass_carrier_evidence_recorded" => "carrier_evidence",
+        "reweigh_reclass_customer_approval_recorded" => "customer_approval",
+        "reweigh_reclass_billing_impact_recorded" => "billing_impact",
+        "reweigh_reclass_document_packet_recorded" => "document_packet",
+        _ => "change",
+    }
+}
+
+fn ltl_reweigh_reclass_type(
+    request: &LtlReweighReclassControlRequest,
+    existing: Option<&LtlReweighReclassControlRow>,
+) -> Result<String, Response> {
+    let change_type = clean_optional(&request.change_type)
+        .or_else(|| existing.map(|row| row.change_type.clone()))
+        .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "ltl_reweigh_reclass_type_invalid"))?
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    if matches!(change_type.as_str(), "reweigh" | "reclass") {
+        Ok(change_type)
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_reweigh_reclass_type_invalid",
+        ))
+    }
+}
+
+fn ltl_reweigh_reclass_approval_state(
+    request: &LtlReweighReclassControlRequest,
+    existing: Option<&LtlReweighReclassControlRow>,
+) -> Result<String, Response> {
+    let state = clean_optional(&request.approval_state)
+        .or_else(|| existing.map(|row| row.approval_state.clone()))
+        .unwrap_or_else(|| "pending".to_string())
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    if matches!(state.as_str(), "pending" | "approved" | "rejected") {
+        Ok(state)
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_reweigh_reclass_approval_state_invalid",
+        ))
+    }
+}
+
+fn ltl_reweigh_reclass_dispute_state(
+    operation_type: &str,
+    request: &LtlReweighReclassControlRequest,
+    existing: Option<&LtlReweighReclassControlRow>,
+) -> Result<String, Response> {
+    let state = clean_optional(&request.dispute_state)
+        .or_else(|| existing.map(|row| row.dispute_state.clone()))
+        .unwrap_or_else(|| {
+            if operation_type == "reweigh_reclass_disputed" {
+                "customer_disputed".to_string()
+            } else {
+                "not_disputed".to_string()
+            }
+        })
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    if matches!(
+        state.as_str(),
+        "not_disputed" | "customer_disputed" | "carrier_disputed" | "resolved"
+    ) {
+        Ok(state)
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_reweigh_reclass_dispute_state_invalid",
+        ))
+    }
+}
+
+fn ltl_reweigh_reclass_customer_approval_state(
+    request: &LtlReweighReclassControlRequest,
+    existing: Option<&LtlReweighReclassControlRow>,
+) -> Result<String, Response> {
+    let state = clean_optional(&request.customer_approval_state)
+        .or_else(|| existing.map(|row| row.customer_approval_state.clone()))
+        .unwrap_or_else(|| "pending".to_string())
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    if matches!(state.as_str(), "not_required" | "pending" | "approved" | "rejected") {
+        Ok(state)
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_reweigh_reclass_customer_approval_invalid",
+        ))
+    }
+}
+
+fn ltl_reweigh_reclass_accounting_sync_state(
+    request: &LtlReweighReclassControlRequest,
+    existing: Option<&LtlReweighReclassControlRow>,
+) -> Result<String, Response> {
+    let state = clean_optional(&request.accounting_sync_state)
+        .or_else(|| existing.map(|row| row.accounting_sync_state.clone()))
+        .unwrap_or_else(|| "not_synced".to_string())
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    if matches!(state.as_str(), "not_synced" | "pending" | "synced" | "failed" | "blocked") {
+        Ok(state)
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_reweigh_reclass_accounting_sync_invalid",
+        ))
+    }
+}
+
+fn ltl_reweigh_reclass_document_ids(
+    request: &LtlReweighReclassControlRequest,
+    existing: Option<&LtlReweighReclassControlRow>,
+) -> Vec<Uuid> {
+    let mut ids = existing.map(|row| row.document_ids.clone()).unwrap_or_default();
+    for id in request.document_ids.clone().unwrap_or_default() {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+fn ltl_reweigh_reclass_control_blockers(
+    operation_type: &str,
+    request: &LtlReweighReclassControlRequest,
+    carrier: Option<&str>,
+    original_weight_lbs: Option<i64>,
+    revised_weight_lbs: Option<i64>,
+    original_class: Option<&str>,
+    revised_class: Option<&str>,
+    approval_state: &str,
+    dispute_state: &str,
+    customer_approval_state: &str,
+    accounting_sync_state: &str,
+    document_ids: &[Uuid],
+    customer_visible: bool,
+) -> Result<Vec<String>, Response> {
+    if customer_visible && request.redaction_applied != Some(true) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_reweigh_reclass_redaction_required",
+        ));
+    }
+    if carrier.map_or(true, |value| value.trim().is_empty()) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_reweigh_reclass_carrier_required",
+        ));
+    }
+    if document_ids.is_empty() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_reweigh_reclass_evidence_required",
+        ));
+    }
+    if original_weight_lbs.unwrap_or(0) <= 0 || revised_weight_lbs.unwrap_or(0) <= 0 {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_reweigh_reclass_weight_required",
+        ));
+    }
+    if original_class.map_or(true, |value| value.trim().is_empty())
+        || revised_class.map_or(true, |value| value.trim().is_empty())
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_reweigh_reclass_class_required",
+        ));
+    }
+    if operation_type == "reweigh_reclass_decided"
+        && matches!(approval_state, "approved" | "rejected")
+        && clean_optional(&request.approved_by)
+            .or_else(|| clean_optional(&request.actor))
+            .is_none()
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_reweigh_reclass_decision_actor_required",
+        ));
+    }
+    let mut blockers = Vec::new();
+    if approval_state != "approved" {
+        blockers.push("ltl_reweigh_reclass_approval_required".to_string());
+    }
+    if dispute_state != "not_disputed" && dispute_state != "resolved" {
+        blockers.push("ltl_reweigh_reclass_dispute_open".to_string());
+    }
+    if customer_approval_state == "pending" {
+        blockers.push("ltl_reweigh_reclass_customer_approval_required".to_string());
+    }
+    if matches!(accounting_sync_state, "pending" | "failed" | "blocked") {
+        blockers.push("ltl_reweigh_reclass_accounting_sync_pending".to_string());
+    }
+    blockers.sort();
+    blockers.dedup();
+    Ok(blockers)
+}
+
+fn ltl_reweigh_reclass_control_evidence(
+    operation_type: &str,
+    request: &LtlReweighReclassControlRequest,
+    evidence_input: &Value,
+    carrier_evidence: &Value,
+    change_type: &str,
+    carrier: Option<&str>,
+    original_weight_lbs: Option<i64>,
+    revised_weight_lbs: Option<i64>,
+    original_class: Option<&str>,
+    revised_class: Option<&str>,
+    carrier_invoice_delta_cents: Option<i64>,
+    quote_delta_cents: Option<i64>,
+    customer_rebill_cents: Option<i64>,
+    claim_impact_cents: Option<i64>,
+    margin_impact_cents: Option<i64>,
+    document_ids: &[Uuid],
+) -> Value {
+    redact_ltl_value(json!({
+        "operation_type": operation_type,
+        "change_type": change_type,
+        "carrier": carrier,
+        "original_weight_lbs": original_weight_lbs,
+        "revised_weight_lbs": revised_weight_lbs,
+        "original_class": original_class,
+        "revised_class": revised_class,
+        "carrier_invoice_delta_cents": carrier_invoice_delta_cents,
+        "quote_delta_cents": quote_delta_cents,
+        "customer_rebill_cents": customer_rebill_cents,
+        "claim_impact_cents": claim_impact_cents,
+        "margin_impact_cents": margin_impact_cents,
+        "approval_state": request.approval_state,
+        "approved_by": request.approved_by,
+        "dispute_state": request.dispute_state,
+        "customer_approval_state": request.customer_approval_state,
+        "accounting_sync_state": request.accounting_sync_state,
+        "document_ids": document_ids,
+        "operator_evidence": evidence_input,
+        "carrier_evidence": carrier_evidence,
+        "raw_provider_payload": "redacted",
+        "restricted_rates": "redacted",
+        "private_notes": "redacted",
+    }))
+}
+
+fn ltl_reweigh_reclass_redacted_fields() -> Vec<&'static str> {
+    vec![
+        "restricted_rates",
+        "carrier_cost",
+        "customer_sell",
+        "margin",
+        "private_tariffs",
+        "raw_provider_payload",
+        "document_contents",
+        "private_notes",
+        "claim_strategy",
+    ]
+}
+
+fn ltl_reweigh_reclass_control_summary_from_rows(rows: &[LtlReweighReclassControlRow]) -> Value {
+    let blockers = ltl_reweigh_reclass_handoff_blockers_from_rows(rows);
+    let carrier_delta: i64 = rows
+        .iter()
+        .filter_map(|row| row.carrier_invoice_delta_cents)
+        .sum();
+    let customer_rebill: i64 = rows
+        .iter()
+        .filter_map(|row| row.customer_rebill_cents)
+        .sum();
+    let margin_impact: i64 = rows
+        .iter()
+        .filter_map(|row| row.margin_impact_cents)
+        .sum();
+    json!({
+        "summary_state": if blockers.is_empty() { "ready" } else { "blocked" },
+        "changes": rows.len(),
+        "carrier_invoice_delta_cents": carrier_delta,
+        "customer_rebill_cents": customer_rebill,
+        "margin_impact_cents": margin_impact,
+        "blockers": blockers,
+    })
+}
+
+fn ltl_reweigh_reclass_handoff_blockers_from_rows(
+    rows: &[LtlReweighReclassControlRow],
+) -> Vec<String> {
+    let mut blockers = Vec::new();
+    for row in rows {
+        blockers.extend(ltl_blockers_from_json(&row.blockers));
+        if row.approval_state != "approved" {
+            blockers.push("ltl_reweigh_reclass_approval_required".to_string());
+        }
+        if row.dispute_state != "not_disputed" && row.dispute_state != "resolved" {
+            blockers.push("ltl_reweigh_reclass_dispute_open".to_string());
+        }
+        if row.document_ids.is_empty() {
+            blockers.push("ltl_reweigh_reclass_evidence_required".to_string());
+        }
+    }
+    blockers.sort();
+    blockers.dedup();
+    blockers
+}
+
+async fn fetch_ltl_enterprise_controls(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    order_id: Option<Uuid>,
+    control_domain: &str,
+) -> Result<Vec<LtlEnterpriseControlRow>, sqlx::Error> {
+    sqlx::query_as::<_, LtlEnterpriseControlRow>(
+        r#"
+        select id, order_id, control_domain, control_type, control_state, route,
+            actor_email, reason, blockers, evidence, redacted_fields, duplicate_key,
+            created_at, updated_at
+        from ltl_enterprise_controls
+        where company_name = $1
+          and control_domain = $2
+          and (($3::uuid is null and order_id is null) or order_id = $3)
+        order by created_at desc, updated_at desc
+        limit 250
+        "#,
+    )
+    .bind(company_name)
+    .bind(control_domain)
+    .bind(order_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn ltl_enterprise_control_summary(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    order_id: Option<Uuid>,
+    control_domain: &str,
+) -> Result<Value, sqlx::Error> {
+    if let Some(order_id) = order_id {
+        let snapshot = select_ltl_execution_snapshot(db, company_name, order_id).await?;
+        let Some(snapshot) = snapshot else {
+            return Ok(json!({"summary_state": "missing_order"}));
+        };
+        let blockers = ltl_enterprise_snapshot_blockers(control_domain, &snapshot);
+        return Ok(json!({
+            "summary_state": if blockers.is_empty() { "ready" } else { "blocked" },
+            "order_number": snapshot.order_number,
+            "order_status": snapshot.status,
+            "billing_state": snapshot.billing_state,
+            "rate_state": snapshot.rate_state,
+            "tender_state": snapshot.tender_state,
+            "pod_document_count": snapshot.pod_document_count,
+            "carrier_invoice_count": snapshot.carrier_invoice_count,
+            "required_document_missing_count": snapshot.required_document_missing_count,
+            "unresolved_exception_count": snapshot.unresolved_exception_count,
+            "open_claim_blocker_count": snapshot.open_claim_blocker_count,
+            "unapproved_accessorial_count": snapshot.unapproved_accessorial_count,
+            "blockers": blockers,
+        }));
+    }
+
+    let totals: (i64, i64, i64, i64) = sqlx::query_as(
+        r#"
+        select
+            count(*) as total_orders,
+            count(*) filter (where status not in ('closed', 'canceled')) as open_orders,
+            count(*) filter (where billing_state in ('blocked', 'hold', 'billing_hold')) as billing_blockers,
+            count(*) filter (where exception_state in ('blocked', 'exception')) as exception_blockers
+        from ltl_orders
+        where company_name = $1
+        "#,
+    )
+    .bind(company_name)
+    .fetch_one(db)
+    .await?;
+
+    Ok(json!({
+        "summary_state": if totals.1 == 0 && totals.2 == 0 && totals.3 == 0 { "ready" } else { "blocked" },
+        "control_domain": control_domain,
+        "total_orders": totals.0,
+        "open_orders": totals.1,
+        "billing_blockers": totals.2,
+        "exception_blockers": totals.3,
+    }))
+}
+
+async fn record_ltl_enterprise_control_transaction(
+    db: sqlx::PgPool,
+    user: AuthUser,
+    headers: HeaderMap,
+    company_name: &str,
+    order_id: Option<Uuid>,
+    control_domain: &'static str,
+    control_type: &'static str,
+    route: &'static str,
+    request: &LtlEnterpriseControlRequest,
+) -> Result<LtlEnterpriseControlMutationResponse, Response> {
+    let evidence_input = request.evidence.clone().unwrap_or_else(|| json!({}));
+    if ltl_provider_payload_contains_secret(&evidence_input) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_enterprise_payload_secret_forbidden",
+        ));
+    }
+    let duplicate_key = ltl_enterprise_duplicate_key(control_domain, control_type, request);
+    let actor_email = clean_optional(&request.actor).unwrap_or_else(|| user.email.clone());
+
+    let mut transaction = db
+        .begin()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_enterprise_control_failed"))?;
+
+    let snapshot = if let Some(order_id) = order_id {
+        Some(
+            select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
+                .await
+                .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
+                .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?,
+        )
+    } else {
+        None
+    };
+
+    if let Some(duplicate_key) = duplicate_key.as_ref() {
+        if !request.allow_duplicate.unwrap_or(false)
+            && ltl_enterprise_duplicate_exists(
+                &mut transaction,
+                company_name,
+                order_id,
+                control_domain,
+                duplicate_key,
+            )
+            .await?
+        {
+            let code = if control_domain == "notification" {
+                "ltl_notification_duplicate"
+            } else {
+                "ltl_enterprise_duplicate_control"
+            };
+            return Err(api_error(StatusCode::CONFLICT, code));
+        }
+    }
+
+    let blockers =
+        ltl_enterprise_control_blockers(control_domain, control_type, request, snapshot.as_ref())?;
+    if control_type == "closeout_recorded"
+        && !blockers.is_empty()
+        && !request.manager_override.unwrap_or(false)
+    {
+        return Err(api_error(StatusCode::CONFLICT, "ltl_closeout_not_ready"));
+    }
+    if control_domain == "freeze" && !blockers.is_empty() {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "ltl_freeze_readiness_blocked",
+        ));
+    }
+    if control_type == "liability_approved"
+        && blockers
+            .iter()
+            .any(|blocker| blocker == "ltl_liability_approval_required")
+    {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "ltl_liability_approval_required",
+        ));
+    }
+    if control_type == "margin_approved"
+        && blockers
+            .iter()
+            .any(|blocker| blocker == "ltl_margin_redaction_required")
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_margin_redaction_required",
+        ));
+    }
+
+    let control_state = ltl_enterprise_control_state(control_domain, control_type, request, &blockers)?;
+    let evidence = ltl_enterprise_evidence(control_domain, control_type, request, &evidence_input);
+    let control_id = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        insert into ltl_enterprise_controls (
+            id, company_name, order_id, control_domain, control_type, control_state,
+            route, actor_email, reason, blockers, evidence, redacted_fields, duplicate_key
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        "#,
+    )
+    .bind(control_id)
+    .bind(company_name)
+    .bind(order_id)
+    .bind(control_domain)
+    .bind(control_type)
+    .bind(&control_state)
+    .bind(route)
+    .bind(&actor_email)
+    .bind(clean_optional(&request.reason))
+    .bind(json!(blockers))
+    .bind(&evidence)
+    .bind(json!(ltl_enterprise_redacted_fields()))
+    .bind(&duplicate_key)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_enterprise_control_failed"))?;
+
+    if let Some(order_id) = order_id {
+        apply_ltl_enterprise_control_side_effects(
+            &mut transaction,
+            company_name,
+            order_id,
+            control_type,
+            request,
+            &blockers,
+        )
+        .await?;
+        insert_ltl_audit_event(
+            &mut transaction,
+            &user,
+            &headers,
+            company_name,
+            order_id,
+            route,
+            control_type,
+            snapshot
+                .as_ref()
+                .map(|snapshot| {
+                    json!({
+                        "status": snapshot.status,
+                        "billing_state": snapshot.billing_state,
+                        "pod_document_count": snapshot.pod_document_count,
+                        "open_claim_blocker_count": snapshot.open_claim_blocker_count,
+                    })
+                })
+                .unwrap_or(Value::Null),
+            json!({
+                "control_id": control_id,
+                "control_domain": control_domain,
+                "control_type": control_type,
+                "control_state": control_state,
+                "blockers": blockers,
+            }),
+            json!(["enterprise_control", control_domain, control_type]),
+            json!(ltl_enterprise_redacted_fields()),
+            json!({
+                "actor": actor_email,
+                "reason": request.reason,
+                "duplicate_key": duplicate_key,
+                "evidence_hash": ltl_provider_payload_hash(&evidence),
+                "restricted_payload": "redacted",
+            }),
+        )
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_enterprise_audit_failed"))?;
+    }
+
+    transaction
+        .commit()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_enterprise_control_failed"))?;
+
+    Ok(LtlEnterpriseControlMutationResponse {
+        route,
+        order_id,
+        control_id,
+        control_domain: control_domain.to_string(),
+        control_type: control_type.to_string(),
+        control_state,
+        blockers,
+        audit_state: "recorded",
+        redacted_fields: ltl_enterprise_redacted_fields(),
+    })
+}
+
+async fn ltl_enterprise_duplicate_exists(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_name: &str,
+    order_id: Option<Uuid>,
+    control_domain: &str,
+    duplicate_key: &str,
+) -> Result<bool, Response> {
+    let existing: Option<(Uuid,)> = sqlx::query_as(
+        r#"
+        select id from ltl_enterprise_controls
+        where company_name = $1
+          and control_domain = $2
+          and duplicate_key = $3
+          and (($4::uuid is null and order_id is null) or order_id = $4)
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(control_domain)
+    .bind(duplicate_key)
+    .bind(order_id)
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_enterprise_duplicate_check_failed"))?;
+    Ok(existing.is_some())
+}
+
+async fn apply_ltl_enterprise_control_side_effects(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_name: &str,
+    order_id: Uuid,
+    control_type: &str,
+    request: &LtlEnterpriseControlRequest,
+    blockers: &[String],
+) -> Result<(), Response> {
+    if control_type == "closeout_recorded"
+        && (blockers.is_empty() || request.manager_override.unwrap_or(false))
+    {
+        sqlx::query(
+            r#"
+            update ltl_orders
+            set status = 'closed',
+                billing_state = 'closed',
+                updated_at = now()
+            where company_name = $1 and id = $2
+            "#,
+        )
+        .bind(company_name)
+        .bind(order_id)
+        .execute(&mut **transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_closeout_update_failed"))?;
+    } else if control_type == "closeout_reopened" {
+        sqlx::query(
+            r#"
+            update ltl_orders
+            set status = 'billing_ready',
+                billing_state = 'ready',
+                updated_at = now()
+            where company_name = $1 and id = $2
+            "#,
+        )
+        .bind(company_name)
+        .bind(order_id)
+        .execute(&mut **transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_closeout_reopen_failed"))?;
+    }
+    Ok(())
+}
+
+async fn ltl_provider_attempt_number(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_name: &str,
+    order_id: Uuid,
+    request: &LtlProviderOperationRequest,
+) -> Result<i32, Response> {
+    if let Some(parent_id) = request.retry_parent_operation_id {
+        let attempt: Option<(i32,)> = sqlx::query_as(
+            r#"
+            select attempt_number from ltl_provider_operations
+            where id = $1 and company_name = $2 and order_id = $3
+            for update
+            "#,
+        )
+        .bind(parent_id)
+        .bind(company_name)
+        .bind(order_id)
+        .fetch_optional(&mut **transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_provider_retry_lookup_failed"))?;
+        let Some(attempt) = attempt else {
+            return Err(api_error(
+                StatusCode::NOT_FOUND,
+                "ltl_provider_retry_parent_not_found",
+            ));
+        };
+        Ok(attempt.0 + 1)
+    } else {
+        Ok(1)
+    }
+}
+
+async fn ltl_provider_event_is_stale(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_name: &str,
+    order_id: Uuid,
+    event_at: DateTime<Utc>,
+) -> Result<bool, sqlx::Error> {
+    let latest: Option<(Option<DateTime<Utc>>,)> = sqlx::query_as(
+        "select max(event_at) from ltl_order_tracking_events where company_name = $1 and order_id = $2",
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .fetch_optional(&mut **transaction)
+    .await?;
+    Ok(latest.and_then(|row| row.0).is_some_and(|latest| event_at < latest))
+}
+
+async fn insert_ltl_provider_inbound_event(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_name: &str,
+    order_id: Uuid,
+    provider_key: &str,
+    operation_type: &str,
+    event_type: &str,
+    event_at: DateTime<Utc>,
+    signature_state: &'static str,
+    payload_hash: Option<&str>,
+    sanitized_payload: &Value,
+    request: &LtlProviderOperationRequest,
+) -> Result<(), Response> {
+    let provider_event_id = clean_optional(&request.provider_event_id)
+        .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "ltl_provider_event_id_required"))?;
+    let normalized_state = match operation_type {
+        "provider_event_ingested" | "provider_webhook_ingested" => "normalized",
+        _ => "received",
+    };
+    sqlx::query(
+        r#"
+        insert into ltl_provider_inbound_events (
+            id, company_name, order_id, provider_key, provider_event_id, event_type,
+            event_at, signature_state, normalized_state, payload_hash, sanitized_payload
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(order_id)
+    .bind(provider_key)
+    .bind(provider_event_id)
+    .bind(event_type)
+    .bind(event_at)
+    .bind(signature_state)
+    .bind(normalized_state)
+    .bind(payload_hash)
+    .bind(sanitized_payload)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::CONFLICT, "ltl_provider_duplicate_event"))?;
+    Ok(())
+}
+
+async fn record_ltl_provider_tender_side_effect(
+    transaction: &mut Transaction<'_, Postgres>,
+    user: &AuthUser,
+    company_name: &str,
+    order_id: Uuid,
+    provider_key: &str,
+    operation_id: Uuid,
+    operation_type: &str,
+    request: &LtlProviderOperationRequest,
+) -> Result<(), Response> {
+    let tender_state = ltl_provider_tender_state(operation_type, request);
+    let updated = sqlx::query(
+        r#"
+        update ltl_order_tender_state
+        set tender_id = $3, tender_state = $4, provider = $5,
+            provider_request_id = coalesce($6, provider_request_id),
+            provider_response_state = coalesce($7, provider_response_state),
+            sent_at = case when $4 in ('queued', 'sent', 'accepted') then coalesce(sent_at, now()) else sent_at end,
+            accepted_at = case when $4 = 'accepted' then now() else accepted_at end,
+            rejected_at = case when $4 = 'rejected' then now() else rejected_at end,
+            retry_parent_tender_id = coalesce($8, retry_parent_tender_id),
+            blockers = case when $4 in ('rejected', 'failed') then $9::jsonb else '[]'::jsonb end,
+            updated_at = now()
+        where company_name = $1 and order_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(operation_id.to_string())
+    .bind(&tender_state)
+    .bind(provider_key)
+    .bind(clean_optional(&request.provider_request_id))
+    .bind(clean_optional(&request.provider_response_state))
+    .bind(request.retry_parent_operation_id.map(|id| id.to_string()))
+    .bind(json!(ltl_provider_operation_blockers(
+        &tender_state,
+        request.failure_class.as_deref()
+    )))
+    .execute(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_provider_tender_state_failed"))?;
+
+    if updated.rows_affected() == 0 {
+        sqlx::query(
+            r#"
+            insert into ltl_order_tender_state (
+                id, company_name, order_id, tender_id, tender_state, provider,
+                provider_request_id, provider_response_state, sent_at, accepted_at,
+                rejected_at, retry_parent_tender_id, blockers
+            )
+            values (
+                $1, $2, $3, $4, $5, $6, $7, $8,
+                case when $5 in ('queued', 'sent', 'accepted') then now() else null end,
+                case when $5 = 'accepted' then now() else null end,
+                case when $5 = 'rejected' then now() else null end,
+                $9, $10
+            )
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(order_id)
+        .bind(operation_id.to_string())
+        .bind(&tender_state)
+        .bind(provider_key)
+        .bind(clean_optional(&request.provider_request_id))
+        .bind(clean_optional(&request.provider_response_state))
+        .bind(request.retry_parent_operation_id.map(|id| id.to_string()))
+        .bind(json!(ltl_provider_operation_blockers(
+            &tender_state,
+            request.failure_class.as_deref()
+        )))
+        .execute(&mut **transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_provider_tender_state_failed"))?;
+    }
+
+    let order_status = match tender_state.as_str() {
+        "accepted" => Some("booked"),
+        "queued" | "sent" | "retried" => Some("tendered"),
+        "rejected" | "failed" => Some("exception"),
+        "canceled" => Some("canceled"),
+        _ => None,
+    };
+    if let Some(order_status) = order_status {
+        sqlx::query(
+            r#"
+            update ltl_orders
+            set status = case when status in ('closed', 'delivered') then status else $3 end,
+                exception_state = case when $3 = 'exception' then 'blocked' when exception_state = 'blocked' and $3 <> 'exception' then 'resolved' else exception_state end,
+                updated_at = now(), updated_by_user_id = $4, updated_by = $5
+            where company_name = $1 and id = $2
+            "#,
+        )
+        .bind(company_name)
+        .bind(order_id)
+        .bind(order_status)
+        .bind(user.id)
+        .bind(&user.email)
+        .execute(&mut **transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_provider_tender_order_failed"))?;
+    }
+    Ok(())
+}
+
+async fn record_ltl_provider_tracking_side_effect(
+    transaction: &mut Transaction<'_, Postgres>,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    company_name: &str,
+    order_id: Uuid,
+    provider_key: &str,
+    operation_type: &str,
+    event_type: Option<&str>,
+    event_at: DateTime<Utc>,
+    request: &LtlProviderOperationRequest,
+) -> Result<(), Response> {
+    let event_type = event_type.unwrap_or("in_transit");
+    let tracking_status = ltl_tracking_status_for_event(event_type);
+    let location = request
+        .sanitized_payload
+        .as_ref()
+        .and_then(|payload| payload.get("location_name"))
+        .and_then(Value::as_str)
+        .and_then(clean_opt);
+    sqlx::query(
+        r#"
+        insert into ltl_order_tracking_events (
+            id, company_name, order_id, event_type, source, event_at, notes,
+            location_name, city, state, correlation_id, actor_user_id, actor_email
+        )
+        values ($1, $2, $3, $4, 'provider', $5, $6, $7, null, null, $8, $9, $10)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(order_id)
+    .bind(event_type)
+    .bind(event_at)
+    .bind(clean_optional(&request.reason).or_else(|| Some(format!("{provider_key}:{operation_type}"))))
+    .bind(location.clone())
+    .bind(ltl_correlation_id(headers))
+    .bind(user.id)
+    .bind(&user.email)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_provider_tracking_failed"))?;
+
+    sqlx::query(
+        r#"
+        update ltl_order_tracking_state
+        set tracking_status = $3, last_event_status = $4, last_event_at = $5,
+            last_location = coalesce($6, last_location), event_count = event_count + 1,
+            provider_state = 'connected', stale = false, updated_at = now()
+        where company_name = $1 and order_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(tracking_status)
+    .bind(event_type)
+    .bind(event_at)
+    .bind(location)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_provider_tracking_failed"))?;
+
+    let order_status = match event_type {
+        "pickup_scheduled" => Some("pickup_scheduled"),
+        "picked_up" => Some("picked_up"),
+        "terminal_arrival" | "terminal_departure" | "in_transit" => Some("in_transit"),
+        "out_for_delivery" => Some("out_for_delivery"),
+        "delivered" | "pod_received" => Some("delivered"),
+        "exception" | "delivery_attempted" => Some("exception"),
+        _ => None,
+    };
+    if let Some(order_status) = order_status {
+    sqlx::query(
+        r#"
+        update ltl_orders
+        set status = case when status in ('closed', 'canceled') then status else $3 end,
+                exception_state = case when $3 = 'exception' then 'blocked' when exception_state = 'blocked' and $3 <> 'exception' then 'resolved' else exception_state end,
+                billing_state = case
+                    when $6 in ('delivered', 'pod_received') and billing_state not in ('handed_off', 'invoiced', 'closed') then 'ready'
+                    when $3 = 'exception' then 'blocked'
+                    else billing_state
+                end,
+                updated_at = now(), updated_by_user_id = $4, updated_by = $5
+            where company_name = $1 and id = $2
+            "#,
+        )
+        .bind(company_name)
+        .bind(order_id)
+        .bind(order_status)
+        .bind(user.id)
+        .bind(&user.email)
+        .bind(event_type)
+        .execute(&mut **transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_provider_tracking_order_failed"))?;
+    }
+    if event_type == "pickup_scheduled" {
+        sqlx::query(
+            r#"
+            insert into ltl_order_appointments (
+                id, company_name, order_id, appointment_type, appointment_at,
+                appointment_window_start, appointment_window_end, contact_name,
+                contact_phone, confirmation_number, status, created_by
+            )
+            values ($1, $2, $3, 'pickup', $4, null, null, null, null, null, 'scheduled', $5)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(order_id)
+        .bind(event_at)
+        .bind(&user.email)
+        .execute(&mut **transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_provider_appointment_failed"))?;
+    }
+    Ok(())
+}
+
+async fn record_ltl_provider_document_side_effect(
+    transaction: &mut Transaction<'_, Postgres>,
+    user: &AuthUser,
+    company_name: &str,
+    order_id: Uuid,
+    provider_key: &str,
+    operation_type: &str,
+    request: &LtlProviderOperationRequest,
+) -> Result<(), Response> {
+    let document_type = ltl_provider_document_type(operation_type, request)?;
+    let document_id = request.document_id.unwrap_or_else(Uuid::new_v4);
+    let file_name = clean_optional(&request.file_name)
+        .unwrap_or_else(|| format!("{provider_key}-{document_type}.json"));
+    sqlx::query(
+        r#"
+        insert into ltl_order_document_links (
+            id, company_name, order_id, document_id, document_type, document_state,
+            file_name, generated, generated_by, generated_at, export_state
+        )
+        values ($1, $2, $3, $4, $5, 'uploaded', $6, false, $7, now(), 'not_exported')
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(order_id)
+    .bind(document_id)
+    .bind(document_type)
+    .bind(file_name)
+    .bind(&user.email)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_provider_document_failed"))?;
+    Ok(())
+}
+
+async fn record_ltl_pickup_execution_transaction(
+    db: sqlx::PgPool,
+    user: AuthUser,
+    headers: HeaderMap,
+    order_id: Uuid,
+    company_name: &str,
+    event_type: &'static str,
+    route: &'static str,
+    linked_appointment_id: Option<Uuid>,
+    request: &LtlPickupExecutionRequest,
+) -> Result<LtlPickupExecutionMutationResponse, Response> {
+    let timezone = ltl_pickup_timezone(request)?;
+    if let Some(code) = ltl_pickup_request_blocker(event_type, request) {
+        return Err(api_error(StatusCode::BAD_REQUEST, code));
+    }
+    let mut transaction = db
+        .begin()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_pickup_failed"))?;
+    let snapshot =
+        select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
+            .await
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
+            .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
+    if matches!(snapshot.status.as_str(), "closed" | "canceled") {
+        return Err(api_error(StatusCode::CONFLICT, "ltl_pickup_terminal_order"));
+    }
+    let event_id = Uuid::new_v4();
+    let event_state = ltl_pickup_event_state(event_type);
+    let appointment_id = upsert_ltl_pickup_appointment(
+        &mut transaction,
+        &user,
+        company_name,
+        order_id,
+        event_type,
+        linked_appointment_id,
+        request,
+    )
+    .await?;
+    let document_id = record_ltl_pickup_document_link(
+        &mut transaction,
+        &user,
+        company_name,
+        order_id,
+        event_type,
+        request,
+    )
+    .await?;
+    let tracking_status = record_ltl_pickup_tracking(
+        &mut transaction,
+        &user,
+        company_name,
+        order_id,
+        event_type,
+        request,
+        &headers,
+    )
+    .await?;
+    let billing_state = update_ltl_pickup_order_state(
+        &mut transaction,
+        &user,
+        company_name,
+        order_id,
+        event_type,
+    )
+    .await?;
+    let metadata = json!({
+        "facility_rules": "enforced",
+        "carrier_rules": "enforced",
+        "shipper_availability": "checked",
+        "appointment_window_start": request.appointment_window_start,
+        "appointment_window_end": request.appointment_window_end,
+        "confirmation_number": request.confirmation_number,
+        "carrier_name": request.carrier_name,
+        "dock_event_type": request.dock_event_type,
+        "signoff_state": request.signoff_state,
+        "notes": request.notes,
+        "correlation_id": ltl_correlation_id(&headers)
+    });
+    sqlx::query(
+        r#"
+        insert into ltl_order_pickup_execution_events (
+            id, company_name, order_id, event_type, event_state, appointment_id,
+            manifest_id, document_id, reason, timezone, occurred_at, actor_email, metadata
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now(), $11, $12)
+        "#,
+    )
+    .bind(event_id)
+    .bind(company_name)
+    .bind(order_id)
+    .bind(event_type)
+    .bind(event_state)
+    .bind(appointment_id)
+    .bind(request.manifest_id)
+    .bind(document_id)
+    .bind(clean_optional(&request.reason))
+    .bind(&timezone)
+    .bind(&user.email)
+    .bind(&metadata)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_pickup_failed"))?;
+    insert_ltl_audit_event(
+        &mut transaction,
+        &user,
+        &headers,
+        company_name,
+        order_id,
+        route,
+        ltl_pickup_workflow_audit_event(event_type),
+        json!({"status": snapshot.status, "billing_state": snapshot.billing_state}),
+        json!({"event_id": event_id, "event_type": event_type, "event_state": event_state, "appointment_id": appointment_id, "tracking_status": tracking_status, "billing_state": billing_state}),
+        json!(["pickup_execution", "appointment", "tracking", "documents", "billing_blockers"]),
+        json!(["private_notes", "provider_payloads", "customer_billing_data"]),
+        metadata,
+    )
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_pickup_audit_failed"))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_pickup_failed"))?;
+    Ok(LtlPickupExecutionMutationResponse {
+        route,
+        order_id,
+        event_id,
+        event_type: event_type.to_string(),
+        event_state: event_state.to_string(),
+        appointment_id,
+        tracking_status,
+        billing_state,
+        blockers: Vec::new(),
+        audit_state: "recorded",
+    })
+}
+
+async fn upsert_ltl_pickup_appointment(
+    transaction: &mut Transaction<'_, Postgres>,
+    user: &AuthUser,
+    company_name: &str,
+    order_id: Uuid,
+    event_type: &str,
+    linked_appointment_id: Option<Uuid>,
+    request: &LtlPickupExecutionRequest,
+) -> Result<Option<Uuid>, Response> {
+    if !matches!(
+        event_type,
+        "request" | "confirm" | "reschedule" | "missed" | "appointment_link"
+    ) {
+        return Ok(linked_appointment_id);
+    }
+    let status = match event_type {
+        "confirm" => "confirmed",
+        "missed" => "missed",
+        _ => "scheduled",
+    };
+    if let Some(appointment_id) = linked_appointment_id {
+        let affected = sqlx::query(
+            r#"
+            update ltl_order_appointments
+            set status = $4, confirmation_number = coalesce($5, confirmation_number),
+                appointment_at = coalesce($6, appointment_at),
+                appointment_window_start = coalesce($7, appointment_window_start),
+                appointment_window_end = coalesce($8, appointment_window_end),
+                contact_name = coalesce($9, contact_name),
+                contact_phone = coalesce($10, contact_phone),
+                updated_at = now()
+            where company_name = $1 and order_id = $2 and id = $3
+            "#,
+        )
+        .bind(company_name)
+        .bind(order_id)
+        .bind(appointment_id)
+        .bind(status)
+        .bind(clean_optional(&request.confirmation_number))
+        .bind(request.appointment_at)
+        .bind(request.appointment_window_start)
+        .bind(request.appointment_window_end)
+        .bind(clean_optional(&request.contact_name))
+        .bind(clean_optional(&request.contact_phone))
+        .execute(&mut **transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_pickup_appointment_failed"))?;
+        if affected.rows_affected() == 0 {
+            return Err(api_error(StatusCode::NOT_FOUND, "ltl_appointment_not_found"));
+        }
+        return Ok(Some(appointment_id));
+    }
+    let appointment_id = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        insert into ltl_order_appointments (
+            id, company_name, order_id, appointment_type, appointment_at,
+            appointment_window_start, appointment_window_end, contact_name,
+            contact_phone, confirmation_number, status, created_by
+        )
+        values ($1, $2, $3, 'pickup', $4, $5, $6, $7, $8, $9, $10, $11)
+        "#,
+    )
+    .bind(appointment_id)
+    .bind(company_name)
+    .bind(order_id)
+    .bind(request.appointment_at)
+    .bind(request.appointment_window_start)
+    .bind(request.appointment_window_end)
+    .bind(clean_optional(&request.contact_name))
+    .bind(clean_optional(&request.contact_phone))
+    .bind(clean_optional(&request.confirmation_number))
+    .bind(status)
+    .bind(&user.email)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_pickup_appointment_failed"))?;
+    Ok(Some(appointment_id))
+}
+
+async fn record_ltl_pickup_document_link(
+    transaction: &mut Transaction<'_, Postgres>,
+    user: &AuthUser,
+    company_name: &str,
+    order_id: Uuid,
+    event_type: &str,
+    request: &LtlPickupExecutionRequest,
+) -> Result<Option<Uuid>, Response> {
+    if !matches!(event_type, "documents" | "manifest" | "signoff") {
+        return Ok(request.document_id);
+    }
+    let document_type = clean_optional(&request.document_type).unwrap_or_else(|| {
+        if event_type == "manifest" {
+            "pickup_manifest".to_string()
+        } else if event_type == "signoff" {
+            "pickup_signoff".to_string()
+        } else {
+            "pickup_document".to_string()
+        }
+    });
+    let document_id = request.document_id.unwrap_or_else(Uuid::new_v4);
+    sqlx::query(
+        r#"
+        insert into ltl_order_document_links (
+            id, company_name, order_id, document_id, document_type, document_state,
+            file_name, generated, generated_by, generated_at, export_state
+        )
+        values ($1, $2, $3, $4, $5, 'linked', $6, false, $7, null, 'not_exported')
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(order_id)
+    .bind(document_id)
+    .bind(&document_type)
+    .bind(request.notes.as_ref().map(|_| format!("{document_type}.json")))
+    .bind(&user.email)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_pickup_document_failed"))?;
+    Ok(Some(document_id))
+}
+
+async fn record_ltl_pickup_tracking(
+    transaction: &mut Transaction<'_, Postgres>,
+    user: &AuthUser,
+    company_name: &str,
+    order_id: Uuid,
+    event_type: &str,
+    request: &LtlPickupExecutionRequest,
+    headers: &HeaderMap,
+) -> Result<Option<String>, Response> {
+    let tracking_event = match event_type {
+        "confirm" | "dock_ready" | "reschedule" | "request" | "appointment_link" => {
+            Some("pickup_scheduled")
+        }
+        "signoff" => Some("picked_up"),
+        "missed" | "exceptions" | "dock_event" => Some("exception"),
+        _ => None,
+    };
+    let Some(tracking_event) = tracking_event else {
+        return Ok(None);
+    };
+    let tracking_event_id = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        insert into ltl_order_tracking_events (
+            id, company_name, order_id, event_type, source, event_at, notes,
+            location_name, city, state, correlation_id, actor_user_id, actor_email
+        )
+        values ($1, $2, $3, $4, 'pickup_execution', now(), $5, null, null, null, $6, $7, $8)
+        "#,
+    )
+    .bind(tracking_event_id)
+    .bind(company_name)
+    .bind(order_id)
+    .bind(tracking_event)
+    .bind(clean_optional(&request.notes).or_else(|| clean_optional(&request.reason)))
+    .bind(ltl_correlation_id(headers))
+    .bind(user.id)
+    .bind(&user.email)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_pickup_tracking_failed"))?;
+    let tracking_status = ltl_tracking_status_for_event(tracking_event);
+    sqlx::query(
+        r#"
+        update ltl_order_tracking_state
+        set tracking_status = $3, last_event_status = $4, last_event_at = now(),
+            event_count = event_count + 1, updated_at = now()
+        where company_name = $1 and order_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(tracking_status)
+    .bind(tracking_event)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_pickup_tracking_failed"))?;
+    Ok(Some(tracking_status.to_string()))
+}
+
+async fn update_ltl_pickup_order_state(
+    transaction: &mut Transaction<'_, Postgres>,
+    user: &AuthUser,
+    company_name: &str,
+    order_id: Uuid,
+    event_type: &str,
+) -> Result<Option<String>, Response> {
+    let (status, exception_state, billing_state) = match event_type {
+        "missed" | "exceptions" | "dock_event" => {
+            ("exception", "blocked", Some("blocked"))
+        }
+        "signoff" => ("picked_up", "clear", None),
+        _ => ("pickup_scheduled", "clear", None),
+    };
+    sqlx::query(
+        r#"
+        update ltl_orders
+        set status = case
+                when status in ('closed', 'canceled', 'delivered') then status
+                else $3
+            end,
+            exception_state = case
+                when $4 = 'clear' and exception_state = 'clear' then exception_state
+                else $4
+            end,
+            billing_state = coalesce($5, billing_state),
+            updated_at = now(),
+            updated_by_user_id = $6,
+            updated_by = $7
+        where company_name = $1 and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(status)
+    .bind(exception_state)
+    .bind(billing_state)
+    .bind(user.id)
+    .bind(&user.email)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_pickup_order_update_failed"))?;
+    Ok(billing_state.map(str::to_string))
+}
+
 async fn create_ltl_tracking_event_transaction(
     db: sqlx::PgPool,
     user: AuthUser,
@@ -3415,6 +15961,1679 @@ async fn insert_ltl_audit_event(
     .execute(&mut **transaction)
     .await?;
     Ok(())
+}
+
+async fn ltl_write_global_audit_event(
+    db: &PgPool,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    company_name: &str,
+    route: &'static str,
+    operation: &'static str,
+    metadata: Value,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into ltl_order_audit_events (
+            id, company_name, order_id, route, operation, actor_user_id, actor_email,
+            correlation_id, idempotency_key, before_snapshot, after_snapshot,
+            changed_fields, redacted_fields, metadata
+        )
+        values ($1, $2, null, $3, $4, $5, $6, $7, $8, null, $9, $10, $11, $12)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(route)
+    .bind(operation)
+    .bind(user.id)
+    .bind(&user.email)
+    .bind(ltl_correlation_id(headers))
+    .bind(ltl_idempotency_key(headers).ok())
+    .bind(json!({"route": route, "operation": operation}))
+    .bind(json!(["route", "company_scope"]))
+    .bind(json!(["provider_payloads", "restricted_rates", "private_notes", "credentials"]))
+    .bind(metadata)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+async fn create_ltl_rate_response(
+    db: &PgPool,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    company_name: &str,
+    request: LtlRateRequest,
+) -> Result<LtlRateResponse, Response> {
+    let request_id = Uuid::new_v4();
+    let expires_at = Utc::now() + Duration::hours(72);
+    let (weight_lbs, pallet_count, customer, origin, destination) =
+        if let Some(order_id) = request.order_id {
+            let row = sqlx::query_as::<_, (String, i32, String, String, String)>(
+                r#"
+                select total_weight_lbs::text, total_pallets, customer_name, origin_name, destination_name
+                from ltl_orders
+                where company_name = $1 and id = $2
+                "#,
+            )
+            .bind(company_name)
+            .bind(order_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
+            .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
+            (
+                row.0.parse::<f64>().unwrap_or_default(),
+                row.1,
+                row.2,
+                row.3,
+                row.4,
+            )
+        } else if let Some(shipment) = request.shipment.clone() {
+            let normalized =
+                normalize_ltl_create_order_request(shipment, company_name).map_err(|code| {
+                    api_error(StatusCode::BAD_REQUEST, code)
+                })?;
+            (
+                normalized.total_weight_lbs,
+                normalized.total_pallets,
+                normalized.customer.name,
+                normalized.origin.name,
+                normalized.destination.name,
+            )
+        } else {
+            return Err(api_error(StatusCode::BAD_REQUEST, "ltl_rating_input_required"));
+        };
+
+    let weight_units = (weight_lbs.ceil() as i64).max(1);
+    let pallet_units = i64::from(pallet_count.max(1));
+    let base_linehaul = (weight_units * 42).max(12_500);
+    let fuel = (base_linehaul / 5).max(2_500);
+    let accessorial = (pallet_units * 1_500).max(1_500);
+    let option = |carrier: &str, service: &str, transit_days: i32, multiplier: i64| {
+        let linehaul = base_linehaul + multiplier;
+        let rate_id = format!(
+            "rate-{}-{}",
+            request_id.simple(),
+            carrier.to_ascii_lowercase().replace(' ', "-")
+        );
+        LtlRateOption {
+            carrier: carrier.to_string(),
+            service_level: service.to_string(),
+            quote_id: format!("quote-{}-{transit_days}", request_id.simple()),
+            rate_id,
+            customer_total_cents: linehaul + fuel + accessorial + 18_000,
+            carrier_cost_cents: linehaul,
+            fuel_surcharge_cents: fuel,
+            accessorial_total_cents: accessorial,
+            transit_days,
+            expires_at: expires_at.clone(),
+            accessorial_evidence: json!({
+                "customer": customer.clone(),
+                "origin": origin.clone(),
+                "destination": destination.clone(),
+                "pallets": pallet_count,
+                "weight_lbs": weight_lbs,
+                "source": "saber_ltl_tariff"
+            }),
+        }
+    };
+    let rates = vec![
+        option("Saber LTL Tariff", "Standard LTL", 3, 0),
+        option("Saber LTL Priority", "Priority LTL", 2, 9_500),
+    ];
+    let selected_rate_id = request
+        .selected_rate_id
+        .clone()
+        .filter(|rate| rates.iter().any(|option| option.rate_id == *rate))
+        .or_else(|| rates.first().map(|rate| rate.rate_id.clone()));
+    let source_responses = json!([
+        {
+            "source": request.provider.as_deref().unwrap_or("saber_ltl_tariff"),
+            "state": "rated",
+            "request_id": request_id,
+            "redacted": true
+        }
+    ]);
+
+    if let Some(order_id) = request.order_id {
+        let selected = rates
+            .iter()
+            .find(|rate| Some(&rate.rate_id) == selected_rate_id.as_ref())
+            .unwrap_or(&rates[0]);
+        let mut transaction = db
+            .begin()
+            .await
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_rating_failed"))?;
+        select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
+            .await
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
+            .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
+        sqlx::query(
+            r#"
+            insert into ltl_order_rating_state (
+                id, company_name, order_id, quote_id, rate_id, rate_state, selected_carrier,
+                selected_service_level, customer_total_cents, carrier_cost_cents,
+                fuel_surcharge_cents, accessorial_total_cents, expires_at, source_responses,
+                blockers, updated_at
+            )
+            values ($1, $2, $3, $4, $5, 'rated', $6, $7, $8, $9, $10, $11, $12, $13::jsonb, '[]'::jsonb, now())
+            on conflict (company_name, order_id)
+            do update set
+                quote_id = excluded.quote_id,
+                rate_id = excluded.rate_id,
+                rate_state = excluded.rate_state,
+                selected_carrier = excluded.selected_carrier,
+                selected_service_level = excluded.selected_service_level,
+                customer_total_cents = excluded.customer_total_cents,
+                carrier_cost_cents = excluded.carrier_cost_cents,
+                fuel_surcharge_cents = excluded.fuel_surcharge_cents,
+                accessorial_total_cents = excluded.accessorial_total_cents,
+                expires_at = excluded.expires_at,
+                source_responses = excluded.source_responses,
+                blockers = excluded.blockers,
+                updated_at = now()
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(order_id)
+        .bind(&selected.quote_id)
+        .bind(&selected.rate_id)
+        .bind(&selected.carrier)
+        .bind(&selected.service_level)
+        .bind(selected.customer_total_cents)
+        .bind(selected.carrier_cost_cents)
+        .bind(selected.fuel_surcharge_cents)
+        .bind(selected.accessorial_total_cents)
+        .bind(selected.expires_at)
+        .bind(&source_responses)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_rating_failed"))?;
+        sqlx::query(
+            "update ltl_orders set status = case when status = 'draft' then 'rated' else status end, updated_at = now(), updated_by_user_id = $3, updated_by = $4 where company_name = $1 and id = $2",
+        )
+        .bind(company_name)
+        .bind(order_id)
+        .bind(user.id)
+        .bind(&user.email)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_rating_failed"))?;
+        sqlx::query(
+            r#"
+            insert into ltl_order_manual_quotes (
+                id, company_name, order_id, carrier_name, service_level, linehaul_cents,
+                fuel_cents, accessorial_cents, total_cost_cents, customer_revenue_cents,
+                margin_cents, expires_at, transit_days, notes, quote_state, created_by_user_id,
+                created_by
+            )
+            values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10 - $9, $11, $12, $13, 'created', $14, $15)
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(order_id)
+        .bind(&selected.carrier)
+        .bind(&selected.service_level)
+        .bind(selected.carrier_cost_cents)
+        .bind(selected.fuel_surcharge_cents)
+        .bind(selected.accessorial_total_cents)
+        .bind(selected.carrier_cost_cents + selected.fuel_surcharge_cents + selected.accessorial_total_cents)
+        .bind(selected.customer_total_cents)
+        .bind(selected.expires_at)
+        .bind(selected.transit_days)
+        .bind(Some("Created from mounted LTL rating API"))
+        .bind(user.id)
+        .bind(&user.email)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_rating_failed"))?;
+        insert_ltl_audit_event(
+            &mut transaction,
+            user,
+            headers,
+            company_name,
+            order_id,
+            "POST /api/ltl/orders/rates",
+            "ltl_order_rated",
+            Value::Null,
+            json!({"request_id": request_id, "selected_rate_id": selected.rate_id, "rate_count": rates.len()}),
+            json!(["rating_state", "manual_quote"]),
+            json!(["provider_payloads", "margin", "private_tariff"]),
+            json!({"source": "saber_ltl_tariff", "actor": request.actor.clone()}),
+        )
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_rating_audit_failed"))?;
+        transaction
+            .commit()
+            .await
+            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_rating_failed"))?;
+    } else {
+        ltl_write_global_audit_event(
+            db,
+            user,
+            headers,
+            company_name,
+            "POST /api/ltl/orders/rates",
+            "ltl_shipment_rated",
+            json!({"request_id": request_id, "rate_count": rates.len(), "actor": request.actor.clone()}),
+        )
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_rating_audit_failed"))?;
+    }
+
+    Ok(LtlRateResponse {
+        request_id,
+        order_id: request.order_id,
+        state: "rated",
+        rates,
+        selected_rate_id,
+        expires_at,
+        source_responses,
+        audit_state: "recorded",
+        route: "POST /api/ltl/orders/rates",
+    })
+}
+
+fn ltl_orders_csv(rows: &[LtlOrderListRow]) -> String {
+    let mut csv = String::from(
+        "order_id,order_number,customer,shipper,consignee,carrier,status,billing_state,pieces,weight_lbs,updated_at\n",
+    );
+    for row in rows {
+        let values = [
+            row.id.to_string(),
+            row.order_number.clone(),
+            row.customer_name.clone(),
+            row.shipper_name.clone(),
+            row.consignee_name.clone(),
+            row.carrier_name.clone().unwrap_or_default(),
+            row.status.clone(),
+            row.billing_state.clone(),
+            row.total_pieces.to_string(),
+            row.total_weight_lbs.clone(),
+            row.updated_at.to_rfc3339(),
+        ];
+        csv.push_str(
+            &values
+                .into_iter()
+                .map(|value| ltl_csv_cell(&value))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        csv.push('\n');
+    }
+    csv
+}
+
+fn ltl_csv_cell(value: &str) -> String {
+    if value.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
+}
+
+fn default_ltl_saved_view_scope() -> String {
+    "user".to_string()
+}
+
+fn default_ltl_saved_view_items() -> Vec<LtlSavedViewResponseItem> {
+    [
+        ("open", "Open", json!({"status": "rated"}), "pickup_asc", "open"),
+        (
+            "needs_pickup",
+            "Needs Pickup",
+            json!({"status": "tendered"}),
+            "pickup_asc",
+            "pickup",
+        ),
+        (
+            "in_transit",
+            "In Transit",
+            json!({"status": "in_transit"}),
+            "delivery_eta_asc",
+            "tracking",
+        ),
+        (
+            "exceptions",
+            "Exceptions",
+            json!({"exception": "exception"}),
+            "updated_desc",
+            "exceptions",
+        ),
+        (
+            "billing_hold",
+            "Billing Hold",
+            json!({"billing_state": "blocked"}),
+            "updated_desc",
+            "billing",
+        ),
+        (
+            "claims",
+            "Claims",
+            json!({"q": "claim"}),
+            "updated_desc",
+            "claims",
+        ),
+    ]
+    .into_iter()
+    .map(|(view_id, label, filters, sort, tab)| LtlSavedViewResponseItem {
+        view_id: view_id.to_string(),
+        label: label.to_string(),
+        scope: "system".to_string(),
+        filters,
+        sort: sort.to_string(),
+        columns: vec![
+            "order_number".to_string(),
+            "customer".to_string(),
+            "carrier".to_string(),
+            "status".to_string(),
+            "billing_state".to_string(),
+        ],
+        tab: tab.to_string(),
+        system: true,
+    })
+    .collect()
+}
+
+async fn fetch_ltl_saved_views(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    query: &LtlSavedViewsQuery,
+) -> Result<Vec<LtlSavedViewRecord>, sqlx::Error> {
+    let role = clean_optional(&query.role);
+    let include_shared = query.include_shared.unwrap_or(true);
+    sqlx::query_as::<_, LtlSavedViewRecord>(
+        r#"
+        select view_id, label, scope, filters, sort, columns, tab
+        from ltl_order_saved_views
+        where company_name = $1
+          and ($2::text is null or role = $2)
+          and (user_id = $3 or ($4::boolean and user_id is null))
+        order by scope asc, label asc, updated_at desc, view_id asc
+        "#,
+    )
+    .bind(company_name)
+    .bind(role.as_deref())
+    .bind(user.id)
+    .bind(include_shared)
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_ltl_saved_view_by_id(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    view_id: &str,
+) -> Result<Option<LtlSavedViewResponseItem>, sqlx::Error> {
+    if let Some(system) = default_ltl_saved_view_items()
+        .into_iter()
+        .find(|view| view.view_id == view_id.trim())
+    {
+        return Ok(Some(system));
+    }
+    let row = sqlx::query_as::<_, LtlSavedViewRecord>(
+        r#"
+        select view_id, label, scope, filters, sort, columns, tab
+        from ltl_order_saved_views
+        where company_name = $1 and view_id = $2 and (user_id = $3 or user_id is null)
+        order by user_id nulls last
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(view_id.trim())
+    .bind(user.id)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(LtlSavedViewResponseItem::from))
+}
+
+async fn upsert_ltl_saved_view_record(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    payload: LtlSavedViewMutationRequest,
+) -> Result<LtlSavedViewResponseItem, &'static str> {
+    let view_id = clean_ltl_filter(Some(payload.view_id)).ok_or("ltl_saved_view_required")?;
+    let label = clean_ltl_filter(Some(payload.label)).ok_or("ltl_saved_view_required")?;
+    let scope = payload.scope.trim().to_ascii_lowercase();
+    if !matches!(scope.as_str(), "user" | "company") {
+        return Err("ltl_saved_view_scope_invalid");
+    }
+    if !ltl_saved_view_filters_valid(&payload.filters) {
+        return Err("ltl_saved_view_filter_invalid");
+    }
+    let sort = payload
+        .sort
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("updated_desc")
+        .to_string();
+    let columns = serde_json::to_value(
+        payload
+            .columns
+            .iter()
+            .map(|column| column.trim())
+            .filter(|column| !column.is_empty())
+            .take(24)
+            .map(ToOwned::to_owned)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap_or_else(|_| json!([]));
+    let tab = payload
+        .tab
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("orders")
+        .to_string();
+    let user_id = (scope == "user").then_some(user.id);
+    let owner_key = user_id
+        .map(|id| id.to_string())
+        .unwrap_or_else(|| "company".to_string());
+    let row = sqlx::query_as::<_, LtlSavedViewRecord>(
+        r#"
+        insert into ltl_order_saved_views (
+            id, company_name, user_id, owner_key, view_id, role, label, scope, filters, sort,
+            columns, tab, created_by, updated_by, created_at, updated_at
+        )
+        values ($1, $2, $3, $4, $5, 'operator', $6, $7, $8::jsonb, $9, $10::jsonb, $11, $12, $12, now(), now())
+        on conflict (company_name, owner_key, view_id)
+        do update set label = excluded.label, scope = excluded.scope, filters = excluded.filters,
+            sort = excluded.sort, columns = excluded.columns, tab = excluded.tab,
+            updated_by = excluded.updated_by, updated_at = now()
+        returning view_id, label, scope, filters, sort, columns, tab
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(user_id)
+    .bind(owner_key)
+    .bind(&view_id)
+    .bind(label)
+    .bind(scope)
+    .bind(payload.filters)
+    .bind(sort)
+    .bind(columns)
+    .bind(tab)
+    .bind(user.id)
+    .fetch_one(db)
+    .await
+    .map_err(|_| "ltl_saved_view_write_failed")?;
+    let view = LtlSavedViewResponseItem::from(row);
+    ltl_write_global_audit_event(
+        db,
+        user,
+        headers,
+        company_name,
+        "PUT /api/ltl/orders/saved-views",
+        "ltl_saved_view_upserted",
+        json!({"view_id": view.view_id, "scope": view.scope, "tab": view.tab}),
+    )
+    .await
+    .map_err(|_| "ltl_saved_view_audit_failed")?;
+    Ok(view)
+}
+
+async fn delete_ltl_saved_view_record(
+    db: &PgPool,
+    company_name: &str,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    view_id: &str,
+) -> Result<Option<LtlSavedViewDeleteResponse>, sqlx::Error> {
+    let before = fetch_ltl_saved_view_by_id(db, company_name, user, view_id).await?;
+    let Some(before) = before else {
+        return Ok(None);
+    };
+    if before.system || (before.scope == "company" && !can_admin_ltl_orders(user)) {
+        return Ok(None);
+    }
+    let user_id = (before.scope == "user").then_some(user.id);
+    let deleted = sqlx::query(
+        r#"
+        delete from ltl_order_saved_views
+        where company_name = $1 and view_id = $2
+          and (($3::uuid is not null and user_id = $3) or ($3::uuid is null and user_id is null))
+        "#,
+    )
+    .bind(company_name)
+    .bind(view_id.trim())
+    .bind(user_id)
+    .execute(db)
+    .await?
+    .rows_affected()
+        > 0;
+    ltl_write_global_audit_event(
+        db,
+        user,
+        headers,
+        company_name,
+        "DELETE /api/ltl/orders/saved-views/:view_id",
+        "ltl_saved_view_deleted",
+        json!({"view_id": view_id.trim(), "deleted": deleted}),
+    )
+    .await?;
+    Ok(Some(LtlSavedViewDeleteResponse {
+        route: "DELETE /api/ltl/orders/saved-views/:view_id",
+        view_id: view_id.trim().to_string(),
+        deleted,
+    }))
+}
+
+fn ltl_saved_view_filters_valid(filters: &Value) -> bool {
+    filters.as_object().is_some_and(|object| {
+        object.keys().all(|key| {
+            matches!(
+                key.as_str(),
+                "q" | "order" | "load" | "customer" | "shipper" | "consignee" | "carrier"
+                    | "pro" | "bol" | "po" | "date" | "status" | "exception"
+                    | "billing_state" | "sort"
+            )
+        })
+    })
+}
+
+impl From<LtlSavedViewRecord> for LtlSavedViewResponseItem {
+    fn from(record: LtlSavedViewRecord) -> Self {
+        let columns = record
+            .columns
+            .as_array()
+            .map(|values| {
+                values
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        Self {
+            view_id: record.view_id,
+            label: record.label,
+            scope: record.scope,
+            filters: record.filters,
+            sort: record.sort,
+            columns,
+            tab: record.tab,
+            system: false,
+        }
+    }
+}
+
+async fn cancel_ltl_order_transaction(
+    db: PgPool,
+    user: AuthUser,
+    headers: HeaderMap,
+    order_id: Uuid,
+    company_name: &str,
+    request: &LtlCancellationApiRequest,
+) -> Result<LtlCancellationApiResponse, Response> {
+    let reason_code =
+        clean_ltl_filter(Some(request.reason_code.clone())).ok_or_else(|| {
+            api_error(StatusCode::BAD_REQUEST, "ltl_cancellation_reason_required")
+        })?;
+    let reason_note = clean_optional(&request.reason_note).ok_or_else(|| {
+        api_error(StatusCode::BAD_REQUEST, "ltl_cancellation_reason_required")
+    })?;
+    let mut transaction = db
+        .begin()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_cancellation_failed"))?;
+    let before = select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
+    if matches!(before.status.as_str(), "closed" | "canceled") {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "ltl_cancellation_terminal_state",
+        ));
+    }
+    let stage = ltl_cancellation_stage_for_status(&before.status)
+        .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "ltl_cancellation_status_invalid"))?;
+    let carrier = clean_optional(&request.carrier);
+    let tender_id = clean_optional(&request.tender_id);
+    let pickup_confirmation = clean_optional(&request.pickup_confirmation);
+    let disposition = clean_optional(&request.disposition_evidence);
+    if ltl_cancellation_stage_requires_carrier(stage) && carrier.is_none() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_cancellation_carrier_required",
+        ));
+    }
+    if ltl_cancellation_stage_requires_tender(stage) && tender_id.is_none() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_cancellation_tender_required",
+        ));
+    }
+    if ltl_cancellation_stage_requires_pickup_confirmation(stage) && pickup_confirmation.is_none()
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_cancellation_pickup_confirmation_required",
+        ));
+    }
+    if stage == "after_pickup" && !request.return_required && disposition.is_none() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_cancellation_return_required",
+        ));
+    }
+    sqlx::query(
+        r#"
+        update ltl_orders
+        set status = 'canceled', billing_state = 'blocked', exception_state = 'resolved',
+            updated_at = now(), updated_by_user_id = $3, updated_by = $4
+        where company_name = $1 and id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(user.id)
+    .bind(&user.email)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_cancellation_failed"))?;
+    sqlx::query(
+        "update ltl_order_tender_state set tender_state = 'canceled', blockers = $3::jsonb, updated_at = now() where company_name = $1 and order_id = $2",
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(json!([{"reason_code": reason_code, "tender_id": tender_id}]))
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_cancellation_failed"))?;
+    sqlx::query(
+        "update ltl_order_appointments set status = 'canceled', updated_at = now() where company_name = $1 and order_id = $2 and status in ('requested','scheduled','confirmed')",
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_cancellation_failed"))?;
+    sqlx::query(
+        r#"
+        insert into ltl_order_lifecycle_state (
+            id, company_name, order_id, current_status, previous_status, reason_code,
+            reason_note, actor_user_id, actor_email, correlation_id, idempotency_key
+        )
+        values ($1, $2, $3, 'canceled', $4, $5, $6, $7, $8, $9, $10)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(order_id)
+    .bind(&before.status)
+    .bind(&reason_code)
+    .bind(&reason_note)
+    .bind(user.id)
+    .bind(&user.email)
+    .bind(ltl_correlation_id(&headers))
+    .bind(ltl_idempotency_key(&headers).ok())
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_cancellation_failed"))?;
+    insert_ltl_audit_event(
+        &mut transaction,
+        &user,
+        &headers,
+        company_name,
+        order_id,
+        "POST /api/ltl/orders/:order_id/cancel",
+        "ltl_order_canceled",
+        json!({"status": before.status, "billing_state": before.billing_state}),
+        json!({"status": "canceled", "stage": stage, "reason_code": reason_code, "carrier": carrier, "tender_id": tender_id, "pickup_confirmation": pickup_confirmation, "return_required": request.return_required, "disposition_evidence": disposition}),
+        json!(["order_status", "tender_state", "appointment_state", "billing_state"]),
+        json!(["provider_payloads", "private_notes", "restricted_disposition"]),
+        json!({"actor": request.actor, "carrier_notification_state": ltl_cancellation_notification_state_for_stage(stage)}),
+    )
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_cancellation_audit_failed"))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_cancellation_failed"))?;
+    Ok(LtlCancellationApiResponse {
+        order_id,
+        previous_status: before.status,
+        status: "canceled",
+        stage,
+        carrier_notification_state: ltl_cancellation_notification_state_for_stage(stage),
+        tender_id,
+        pickup_confirmation,
+        return_required: request.return_required,
+        billing_state: "blocked",
+        audit_state: "recorded",
+        route: "POST /api/ltl/orders/:order_id/cancel",
+    })
+}
+
+async fn create_ltl_billing_handoff_transaction(
+    db: PgPool,
+    user: AuthUser,
+    headers: HeaderMap,
+    order_id: Uuid,
+    company_name: &str,
+    request: &LtlBillingHandoffRequest,
+) -> Result<LtlBillingHandoffResponse, Response> {
+    let mut transaction = db
+        .begin()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_billing_handoff_failed"))?;
+    let snapshot = select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
+    if !matches!(
+        snapshot.status.as_str(),
+        "delivered" | "billing_ready" | "billed" | "closed"
+    ) {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "ltl_billing_handoff_status_not_billable",
+        ));
+    }
+    let mut blockers = ltl_billing_readiness_blockers(&snapshot);
+    let customer_billing_rows =
+        fetch_ltl_billing_controls_for_update(&mut transaction, company_name, order_id)
+            .await
+            .map_err(|_| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "ltl_customer_billing_controls_query_failed",
+                )
+            })?;
+    blockers.extend(ltl_customer_billing_handoff_blockers_from_rows(
+        &customer_billing_rows,
+    ));
+    let pod_osd_rows = fetch_ltl_pod_osd_controls_for_update(&mut transaction, company_name, order_id)
+        .await
+        .map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "ltl_pod_osd_query_failed",
+            )
+        })?;
+    blockers.extend(ltl_pod_osd_handoff_blockers_from_rows(&pod_osd_rows));
+    let reweigh_reclass_rows =
+        fetch_ltl_reweigh_reclass_controls_for_update(&mut transaction, company_name, order_id)
+            .await
+            .map_err(|_| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "ltl_reweigh_reclass_query_failed",
+                )
+            })?;
+    blockers.extend(ltl_reweigh_reclass_handoff_blockers_from_rows(
+        &reweigh_reclass_rows,
+    ));
+    let carrier_invoice_rows =
+        fetch_ltl_carrier_invoice_audit_controls_for_update(&mut transaction, company_name, order_id)
+            .await
+            .map_err(|_| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "ltl_carrier_invoice_audit_query_failed",
+                )
+            })?;
+    blockers.extend(ltl_carrier_invoice_handoff_blockers_from_rows(
+        &carrier_invoice_rows,
+    ));
+    let overcharge_rows =
+        fetch_ltl_overcharge_dispute_controls_for_update(&mut transaction, company_name, order_id)
+            .await
+            .map_err(|_| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "ltl_overcharge_dispute_query_failed",
+                )
+            })?;
+    blockers.extend(ltl_overcharge_handoff_blockers_from_rows(
+        &overcharge_rows,
+    ));
+    let customer_rebill_rows =
+        fetch_ltl_customer_rebill_controls_for_update(&mut transaction, company_name, order_id)
+            .await
+            .map_err(|_| {
+                api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "ltl_customer_rebill_query_failed",
+                )
+            })?;
+    blockers.extend(ltl_customer_rebill_handoff_blockers_from_rows(
+        &customer_rebill_rows,
+    ));
+    blockers.sort();
+    blockers.dedup();
+    let override_reason = clean_optional(&request.override_reason);
+    let override_applied = !blockers.is_empty() && override_reason.is_some();
+    if !blockers.is_empty() && !override_applied {
+        return Err(api_error(StatusCode::CONFLICT, "ltl_billing_handoff_blocked"));
+    }
+    let handoff_id = format!("ltl-bill-{}", Uuid::new_v4().simple());
+    let accounting_correlation_id = clean_optional(&request.accounting_correlation_id)
+        .unwrap_or_else(|| format!("acct-{}", Uuid::new_v4().simple()));
+    sqlx::query(
+        r#"
+        insert into ltl_order_billing_state (
+            id, company_name, order_id, billing_state, readiness_blockers, handoff_id,
+            carrier_invoice_state, updated_at
+        )
+        values ($1, $2, $3, 'handed_off', $4::jsonb, $5, 'not_received', now())
+        on conflict (company_name, order_id)
+        do update set billing_state = 'handed_off', readiness_blockers = excluded.readiness_blockers,
+            handoff_id = excluded.handoff_id, updated_at = now()
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(order_id)
+    .bind(json!(blockers))
+    .bind(&handoff_id)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_billing_handoff_failed"))?;
+    sqlx::query(
+        "update ltl_orders set billing_state = 'handed_off', updated_at = now(), updated_by_user_id = $3, updated_by = $4 where company_name = $1 and id = $2",
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(user.id)
+    .bind(&user.email)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_billing_handoff_failed"))?;
+    insert_ltl_audit_event(
+        &mut transaction,
+        &user,
+        &headers,
+        company_name,
+        order_id,
+        "POST /api/ltl/orders/:order_id/billing-handoff",
+        "ltl_billing_handoff_recorded",
+        json!({"billing_state": snapshot.billing_state}),
+        json!({"billing_state": "handed_off", "handoff_id": handoff_id, "blockers": blockers, "override_reason": override_reason, "accounting_correlation_id": accounting_correlation_id}),
+        json!(["billing_state", "handoff_id", "blockers"]),
+        json!(["margin", "cost", "private_notes", "provider_payloads"]),
+        json!({"actor": request.actor, "override_applied": override_applied}),
+    )
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_billing_handoff_audit_failed"))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_billing_handoff_failed"))?;
+    Ok(LtlBillingHandoffResponse {
+        order_id,
+        handoff_id,
+        billing_state: "handed_off",
+        blockers,
+        override_applied,
+        accounting_correlation_id: Some(accounting_correlation_id),
+        audit_state: "recorded",
+        route: "POST /api/ltl/orders/:order_id/billing-handoff",
+    })
+}
+
+async fn fetch_ltl_claims(
+    db: &PgPool,
+    company_name: &str,
+    order_id: Uuid,
+) -> Result<Vec<LtlClaimStateRecord>, sqlx::Error> {
+    sqlx::query_as::<_, LtlClaimStateRecord>(
+        r#"
+        select id, claim_id, claim_state, osd_state, reweigh_reclass_state,
+            delivery_receipt_state, evidence_document_ids, deadline_at, updated_at
+        from ltl_order_claims_state
+        where company_name = $1 and order_id = $2
+        order by updated_at desc, id desc
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn create_ltl_claim_transaction(
+    db: PgPool,
+    user: AuthUser,
+    headers: HeaderMap,
+    order_id: Uuid,
+    company_name: &str,
+    request: &LtlClaimRequest,
+) -> Result<LtlClaimMutationResponse, Response> {
+    let claim_type = ltl_normalize_claim_type(&request.claim_type)?;
+    let status = ltl_normalize_claim_status(request.status.as_deref().unwrap_or("submitted"))?;
+    if request.deadline_at.is_none() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_claim_deadline_required",
+        ));
+    }
+    if request.document_ids.is_empty()
+        && matches!(claim_type.as_str(), "damage" | "shortage" | "loss" | "refusal")
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_claim_document_required",
+        ));
+    }
+    let claim_id = format!("claim-{}", Uuid::new_v4().simple());
+    let mut transaction = db
+        .begin()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_claim_failed"))?;
+    select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
+    sqlx::query(
+        r#"
+        insert into ltl_order_claims_state (
+            id, company_name, order_id, claim_id, claim_state, osd_state, reweigh_reclass_state,
+            delivery_receipt_state, evidence_document_ids, deadline_at, updated_at
+        )
+        values ($1, $2, $3, $4, $5, $6, 'none', $7, $8, $9, now())
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(order_id)
+    .bind(&claim_id)
+    .bind(&status)
+    .bind(&claim_type)
+    .bind(clean_optional(&request.delivery_receipt_id).unwrap_or_else(|| "pending_review".to_string()))
+    .bind(&request.document_ids)
+    .bind(request.deadline_at)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_claim_failed"))?;
+    sqlx::query(
+        "update ltl_orders set billing_state = 'blocked', exception_state = case when exception_state = 'clear' then 'watch' else exception_state end, updated_at = now() where company_name = $1 and id = $2",
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_claim_failed"))?;
+    insert_ltl_audit_event(
+        &mut transaction,
+        &user,
+        &headers,
+        company_name,
+        order_id,
+        "POST /api/ltl/orders/:order_id/claims",
+        "ltl_claim_created",
+        Value::Null,
+        json!({"claim_id": claim_id, "claim_type": claim_type, "status": status, "document_count": request.document_ids.len(), "deadline_at": request.deadline_at, "settlement_cents": request.settlement_cents}),
+        json!(["claim", "billing_blocker"]),
+        json!(["claim_internals", "photos", "settlement_strategy", "private_notes"]),
+        json!({"actor": request.actor, "notes_present": request.notes.as_ref().is_some_and(|value| !value.trim().is_empty())}),
+    )
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_claim_audit_failed"))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_claim_failed"))?;
+    Ok(LtlClaimMutationResponse {
+        order_id,
+        claim_id,
+        status,
+        billing_state: "blocked",
+        audit_state: "recorded",
+        route: "POST /api/ltl/orders/:order_id/claims",
+    })
+}
+
+async fn update_ltl_claim_transaction(
+    db: PgPool,
+    user: AuthUser,
+    headers: HeaderMap,
+    order_id: Uuid,
+    company_name: &str,
+    claim_id: &str,
+    request: &LtlClaimRequest,
+) -> Result<LtlClaimMutationResponse, Response> {
+    let status = ltl_normalize_claim_status(request.status.as_deref().unwrap_or("in_review"))?;
+    let mut transaction = db
+        .begin()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_claim_failed"))?;
+    select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
+    let updated = sqlx::query(
+        "update ltl_order_claims_state set claim_state = $4, deadline_at = coalesce($5, deadline_at), updated_at = now() where company_name = $1 and order_id = $2 and claim_id = $3",
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(claim_id)
+    .bind(&status)
+    .bind(request.deadline_at)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_claim_failed"))?;
+    if updated.rows_affected() == 0 {
+        return Err(api_error(StatusCode::NOT_FOUND, "ltl_claim_not_found"));
+    }
+    let billing_state = if matches!(status.as_str(), "closed" | "denied" | "approved") {
+        "not_ready"
+    } else {
+        "blocked"
+    };
+    sqlx::query("update ltl_orders set billing_state = $3, updated_at = now() where company_name = $1 and id = $2")
+        .bind(company_name)
+        .bind(order_id)
+        .bind(billing_state)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_claim_failed"))?;
+    insert_ltl_audit_event(
+        &mut transaction,
+        &user,
+        &headers,
+        company_name,
+        order_id,
+        "PATCH /api/ltl/orders/:order_id/claims/:claim_id",
+        "ltl_claim_updated",
+        Value::Null,
+        json!({"claim_id": claim_id, "status": status, "billing_state": billing_state}),
+        json!(["claim_state", "billing_state"]),
+        json!(["claim_internals", "settlement_strategy", "private_notes"]),
+        json!({"actor": request.actor}),
+    )
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_claim_audit_failed"))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_claim_failed"))?;
+    Ok(LtlClaimMutationResponse {
+        order_id,
+        claim_id: claim_id.to_string(),
+        status,
+        billing_state,
+        audit_state: "recorded",
+        route: "PATCH /api/ltl/orders/:order_id/claims/:claim_id",
+    })
+}
+
+async fn attach_ltl_claim_document_transaction(
+    db: PgPool,
+    user: AuthUser,
+    headers: HeaderMap,
+    order_id: Uuid,
+    company_name: &str,
+    claim_id: &str,
+    request: &LtlClaimDocumentRequest,
+) -> Result<LtlClaimMutationResponse, Response> {
+    let mut transaction = db
+        .begin()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_claim_document_failed"))?;
+    select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
+    let updated = sqlx::query(
+        "update ltl_order_claims_state set evidence_document_ids = array_append(evidence_document_ids, $4), updated_at = now() where company_name = $1 and order_id = $2 and claim_id = $3",
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(claim_id)
+    .bind(request.document_id)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_claim_document_failed"))?;
+    if updated.rows_affected() == 0 {
+        return Err(api_error(StatusCode::NOT_FOUND, "ltl_claim_not_found"));
+    }
+    insert_ltl_audit_event(
+        &mut transaction,
+        &user,
+        &headers,
+        company_name,
+        order_id,
+        "POST /api/ltl/orders/:order_id/claims/:claim_id/documents",
+        "ltl_claim_document_attached",
+        Value::Null,
+        json!({"claim_id": claim_id, "document_id": request.document_id, "document_type": request.document_type, "file_name_present": request.file_name.as_ref().is_some_and(|value| !value.trim().is_empty()), "evidence_type": request.evidence_type}),
+        json!(["claim_document"]),
+        json!(["unsafe_attachment_payload", "photos", "private_notes"]),
+        json!({}),
+    )
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_claim_audit_failed"))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_claim_document_failed"))?;
+    Ok(LtlClaimMutationResponse {
+        order_id,
+        claim_id: claim_id.to_string(),
+        status: "evidence_attached".to_string(),
+        billing_state: "blocked",
+        audit_state: "recorded",
+        route: "POST /api/ltl/orders/:order_id/claims/:claim_id/documents",
+    })
+}
+
+async fn fetch_ltl_exceptions(
+    db: &PgPool,
+    company_name: &str,
+    order_id: Uuid,
+) -> Result<Vec<LtlExceptionResponseItem>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, LtlExceptionEventRecord>(
+        r#"
+        select id, notes, event_at, actor_email, created_at
+        from ltl_order_tracking_events
+        where company_name = $1 and order_id = $2 and event_type = 'exception'
+        order by event_at desc, created_at desc
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let payload = row
+                .notes
+                .as_deref()
+                .and_then(|notes| serde_json::from_str::<Value>(notes).ok())
+                .unwrap_or_else(|| json!({}));
+            LtlExceptionResponseItem {
+                exception_id: row.id,
+                exception_type: payload
+                    .get("exception_type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("general")
+                    .to_string(),
+                owner: payload
+                    .get("owner")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unassigned")
+                    .to_string(),
+                reason: payload
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("No reason recorded")
+                    .to_string(),
+                severity: payload
+                    .get("severity")
+                    .and_then(Value::as_str)
+                    .unwrap_or("normal")
+                    .to_string(),
+                due_at: payload
+                    .get("due_at")
+                    .and_then(Value::as_str)
+                    .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+                    .map(|value| value.with_timezone(&Utc)),
+                state: payload
+                    .get("state")
+                    .and_then(Value::as_str)
+                    .unwrap_or("open")
+                    .to_string(),
+                customer_visible: payload
+                    .get("customer_visible")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                event_at: row.event_at,
+                actor_email: row.actor_email,
+            }
+        })
+        .collect())
+}
+
+async fn create_ltl_exception_transaction(
+    db: PgPool,
+    user: AuthUser,
+    headers: HeaderMap,
+    order_id: Uuid,
+    company_name: &str,
+    request: &LtlExceptionRequest,
+) -> Result<LtlExceptionMutationResponse, Response> {
+    let exception_type = ltl_normalize_exception_type(&request.exception_type)?;
+    let owner = clean_ltl_filter(Some(request.owner.clone()))
+        .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "ltl_exception_owner_required"))?;
+    let reason = clean_ltl_filter(Some(request.reason.clone()))
+        .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "ltl_exception_reason_required"))?;
+    let severity = request
+        .severity
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("normal")
+        .to_ascii_lowercase();
+    if !matches!(severity.as_str(), "low" | "normal" | "high" | "critical") {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_exception_severity_invalid",
+        ));
+    }
+    let mut transaction = db
+        .begin()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_exception_failed"))?;
+    select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
+    let exception_id = Uuid::new_v4();
+    let payload = json!({
+        "exception_type": exception_type.clone(),
+        "owner": owner.clone(),
+        "reason": reason.clone(),
+        "severity": severity.clone(),
+        "due_at": request.due_at,
+        "state": "open",
+        "customer_visible": request.customer_visible,
+        "actor": request.actor,
+    });
+    sqlx::query(
+        r#"
+        insert into ltl_order_tracking_events (
+            id, company_name, order_id, event_type, source, event_at, notes,
+            correlation_id, actor_user_id, actor_email
+        )
+        values ($1, $2, $3, 'exception', 'operator', now(), $4, $5, $6, $7)
+        "#,
+    )
+    .bind(exception_id)
+    .bind(company_name)
+    .bind(order_id)
+    .bind(payload.to_string())
+    .bind(ltl_correlation_id(&headers))
+    .bind(user.id)
+    .bind(&user.email)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_exception_failed"))?;
+    let billing_state = if exception_type == "billing" { "blocked" } else { "not_ready" };
+    sqlx::query(
+        "update ltl_orders set exception_state = 'exception', billing_state = case when $3 = 'blocked' then 'blocked' else billing_state end, updated_at = now() where company_name = $1 and id = $2",
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(billing_state)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_exception_failed"))?;
+    insert_ltl_audit_event(
+        &mut transaction,
+        &user,
+        &headers,
+        company_name,
+        order_id,
+        "POST /api/ltl/orders/:order_id/exceptions",
+        "ltl_exception_created",
+        Value::Null,
+        json!({"exception_id": exception_id, "exception": payload}),
+        json!(["exception", "tracking_event", "billing_state"]),
+        json!(["provider_payloads", "private_notes", "customer_restricted_reason"]),
+        json!({}),
+    )
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_exception_audit_failed"))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_exception_failed"))?;
+    Ok(LtlExceptionMutationResponse {
+        order_id,
+        exception_id,
+        state: "open".to_string(),
+        billing_state,
+        audit_state: "recorded",
+        route: "POST /api/ltl/orders/:order_id/exceptions",
+    })
+}
+
+async fn update_ltl_exception_state_transaction(
+    db: PgPool,
+    user: AuthUser,
+    headers: HeaderMap,
+    order_id: Uuid,
+    company_name: &str,
+    exception_id: Uuid,
+    state: &'static str,
+    patch: Value,
+) -> Result<LtlExceptionMutationResponse, Response> {
+    let mut transaction = db
+        .begin()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_exception_failed"))?;
+    select_ltl_execution_snapshot_for_update(&mut transaction, company_name, order_id)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_order_lookup_failed"))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "not_found"))?;
+    let before = sqlx::query_as::<_, (Option<String>,)>(
+        "select notes from ltl_order_tracking_events where company_name = $1 and order_id = $2 and id = $3 and event_type = 'exception'",
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(exception_id)
+    .fetch_optional(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_exception_failed"))?
+    .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "ltl_exception_not_found"))?;
+    let mut payload = before
+        .0
+        .as_deref()
+        .and_then(|notes| serde_json::from_str::<Value>(notes).ok())
+        .unwrap_or_else(|| json!({}));
+    payload["state"] = json!(state);
+    if let Some(object) = patch.as_object() {
+        for (key, value) in object {
+            if !value.is_null() {
+                payload[key] = value.clone();
+            }
+        }
+    }
+    sqlx::query(
+        "update ltl_order_tracking_events set notes = $4 where company_name = $1 and order_id = $2 and id = $3",
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(exception_id)
+    .bind(payload.to_string())
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_exception_failed"))?;
+    let exception_state = if state == "resolved" { "resolved" } else { "blocked" };
+    let billing_state = if state == "resolved" { "not_ready" } else { "blocked" };
+    sqlx::query(
+        "update ltl_orders set exception_state = $3, billing_state = case when $4 = 'blocked' then 'blocked' else billing_state end, updated_at = now() where company_name = $1 and id = $2",
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(exception_state)
+    .bind(billing_state)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_exception_failed"))?;
+    insert_ltl_audit_event(
+        &mut transaction,
+        &user,
+        &headers,
+        company_name,
+        order_id,
+        if state == "resolved" {
+            "POST /api/ltl/orders/:order_id/exceptions/:exception_id/resolution"
+        } else {
+            "POST /api/ltl/orders/:order_id/exceptions/:exception_id/escalations"
+        },
+        if state == "resolved" {
+            "ltl_exception_resolved"
+        } else {
+            "ltl_exception_escalated"
+        },
+        Value::Null,
+        json!({"exception_id": exception_id, "state": state, "payload": payload}),
+        json!(["exception_state", "billing_state"]),
+        json!(["provider_payloads", "private_notes", "customer_restricted_reason"]),
+        json!({}),
+    )
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_exception_audit_failed"))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_exception_failed"))?;
+    Ok(LtlExceptionMutationResponse {
+        order_id,
+        exception_id,
+        state: state.to_string(),
+        billing_state,
+        audit_state: "recorded",
+        route: if state == "resolved" {
+            "POST /api/ltl/orders/:order_id/exceptions/:exception_id/resolution"
+        } else {
+            "POST /api/ltl/orders/:order_id/exceptions/:exception_id/escalations"
+        },
+    })
+}
+
+async fn apply_ltl_bulk_action_transaction(
+    db: &PgPool,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    company_name: &str,
+    route: &'static str,
+    request: LtlBulkActionApiRequest,
+    output_only: bool,
+) -> Result<LtlBulkActionApiResponse, Response> {
+    let action = ltl_normalize_bulk_action(&request.action)?;
+    if request.order_ids.is_empty() {
+        return Err(api_error(StatusCode::BAD_REQUEST, "ltl_bulk_order_required"));
+    }
+    if action == "assign_owner" && clean_optional(&request.owner).is_none() {
+        return Err(api_error(StatusCode::BAD_REQUEST, "ltl_bulk_owner_required"));
+    }
+    if action == "update_status" {
+        let status = clean_optional(&request.status)
+            .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "ltl_bulk_status_required"))?;
+        if !matches!(
+            status.as_str(),
+            "rated" | "carrier_selected" | "tendered" | "pickup_scheduled" | "picked_up"
+                | "in_transit" | "delivered" | "billing_ready" | "closed" | "canceled"
+        ) {
+            return Err(api_error(StatusCode::BAD_REQUEST, "ltl_bulk_status_invalid"));
+        }
+    }
+    let preview = request.preview || (!request.confirmed && !output_only);
+    let mut transaction = db
+        .begin()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_bulk_failed"))?;
+    let mut results = Vec::new();
+    for order_id in &request.order_ids {
+        let exists = sqlx::query_as::<_, (String,)>(
+            "select status from ltl_orders where company_name = $1 and id = $2 for update",
+        )
+        .bind(company_name)
+        .bind(order_id)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_bulk_failed"))?;
+        if exists.is_none() {
+            results.push(LtlBulkActionApiResult {
+                order_id: *order_id,
+                state: "failed",
+                reason: Some("not_found".to_string()),
+            });
+            continue;
+        }
+        if !preview && !output_only {
+            if action == "update_status" {
+                sqlx::query("update ltl_orders set status = $3, updated_at = now(), updated_by_user_id = $4, updated_by = $5 where company_name = $1 and id = $2")
+                    .bind(company_name)
+                    .bind(order_id)
+                    .bind(request.status.as_deref().unwrap_or("in_transit"))
+                    .bind(user.id)
+                    .bind(&user.email)
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_bulk_failed"))?;
+            } else if action == "archive" {
+                sqlx::query("update ltl_orders set status = 'closed', updated_at = now(), updated_by_user_id = $3, updated_by = $4 where company_name = $1 and id = $2 and status not in ('closed','canceled')")
+                    .bind(company_name)
+                    .bind(order_id)
+                    .bind(user.id)
+                    .bind(&user.email)
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_bulk_failed"))?;
+            }
+        }
+        results.push(LtlBulkActionApiResult {
+            order_id: *order_id,
+            state: if preview { "affected" } else { "succeeded" },
+            reason: None,
+        });
+    }
+    let succeeded = results
+        .iter()
+        .filter(|result| matches!(result.state, "affected" | "succeeded"))
+        .count();
+    let failed = results.len().saturating_sub(succeeded);
+    insert_ltl_bulk_audit_event(
+        &mut transaction,
+        user,
+        headers,
+        company_name,
+        route,
+        &action,
+        preview,
+        request.confirmed,
+        succeeded,
+        failed,
+    )
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_bulk_audit_failed"))?;
+    transaction
+        .commit()
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_bulk_failed"))?;
+    Ok(LtlBulkActionApiResponse {
+        route,
+        action,
+        preview,
+        confirmed: request.confirmed,
+        total: results.len(),
+        succeeded,
+        failed,
+        state: if failed == 0 {
+            if preview { "preview_ready" } else { "success" }
+        } else if succeeded == 0 {
+            "failed"
+        } else {
+            "partial_failure"
+        },
+        results,
+        audit_state: "recorded",
+    })
+}
+
+async fn insert_ltl_bulk_audit_event(
+    transaction: &mut Transaction<'_, Postgres>,
+    user: &AuthUser,
+    headers: &HeaderMap,
+    company_name: &str,
+    route: &'static str,
+    action: &str,
+    preview: bool,
+    confirmed: bool,
+    succeeded: usize,
+    failed: usize,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        insert into ltl_order_audit_events (
+            id, company_name, order_id, route, operation, actor_user_id, actor_email,
+            correlation_id, idempotency_key, before_snapshot, after_snapshot, changed_fields,
+            redacted_fields, metadata
+        )
+        values ($1, $2, null, $3, 'ltl_bulk_action_recorded', $4, $5, $6, $7, null, $8, $9, $10, $11)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(route)
+    .bind(user.id)
+    .bind(&user.email)
+    .bind(ltl_correlation_id(headers))
+    .bind(ltl_idempotency_key(headers).ok())
+    .bind(json!({"action": action, "preview": preview, "confirmed": confirmed, "succeeded": succeeded, "failed": failed}))
+    .bind(json!(["bulk_action", "selected_orders"]))
+    .bind(json!(["provider_payloads", "private_notes", "restricted_rates"]))
+    .bind(json!({"partial_failure": failed > 0}))
+    .execute(&mut **transaction)
+    .await?;
+    Ok(())
+}
+
+async fn ltl_production_acceptance_response(
+    db: &PgPool,
+    company_name: &str,
+) -> Result<LtlProductionAcceptanceResponse, sqlx::Error> {
+    let counts = sqlx::query_as::<_, (i64, i64, i64, i64, i64)>(
+        r#"
+        select
+            (select count(*) from ltl_orders where company_name = $1) as orders,
+            (select count(*) from ltl_order_rating_state where company_name = $1 and rate_state in ('rated', 'manual_override')) as ratings,
+            (select count(*) from ltl_order_claims_state where company_name = $1 and claim_state <> 'none') as claims,
+            (select count(*) from ltl_order_tracking_events where company_name = $1 and event_type = 'exception') as exceptions,
+            (select count(*) from ltl_order_audit_events where company_name = $1 and route like '%/api/ltl%') as audit_events
+        "#,
+    )
+    .bind(company_name)
+    .fetch_one(db)
+    .await?;
+    let demo_rows = sqlx::query_as::<_, (i64,)>(
+        "select count(*) from ltl_orders where company_name = $1 and (lower(order_number) like '%demo%' or lower(customer_name) like '%demo%')",
+    )
+    .bind(company_name)
+    .fetch_one(db)
+    .await?
+    .0;
+    let mut blockers = Vec::new();
+    if counts.0 == 0 {
+        blockers.push("missing_ltl_orders_evidence".to_string());
+    }
+    if counts.1 == 0 {
+        blockers.push("missing_rating_evidence".to_string());
+    }
+    if counts.2 == 0 {
+        blockers.push("missing_claims_evidence".to_string());
+    }
+    if counts.3 == 0 {
+        blockers.push("missing_exception_evidence".to_string());
+    }
+    if counts.4 == 0 {
+        blockers.push("missing_audit_evidence".to_string());
+    }
+    if demo_rows > 0 {
+        blockers.push("demo_data_leakage".to_string());
+    }
+    Ok(LtlProductionAcceptanceResponse {
+        route: "GET /api/ltl/orders/production-acceptance",
+        state: if blockers.is_empty() { "passed" } else { "blocked" },
+        blockers,
+        evidence: json!({
+            "orders": counts.0,
+            "ratings": counts.1,
+            "claims": counts.2,
+            "exceptions": counts.3,
+            "audit_events": counts.4,
+            "demo_rows": demo_rows,
+            "routes_mounted": [
+                "POST /api/ltl/orders/rates",
+                "POST /api/ltl/orders/:order_id/cancel",
+                "POST /api/ltl/orders/:order_id/billing-handoff",
+                "GET/POST/PATCH /api/ltl/orders/:order_id/claims",
+                "GET/POST /api/ltl/orders/:order_id/exceptions",
+                "GET /api/ltl/orders/export",
+                "GET/PUT/DELETE /api/ltl/orders/saved-views",
+                "POST /api/ltl/orders/bulk",
+                "POST /api/ltl/orders/bulk/export",
+                "POST /api/ltl/orders/bulk/print"
+            ]
+        }),
+    })
 }
 
 async fn create_ltl_replay_run_transaction(
@@ -5561,6 +19780,538 @@ fn ltl_tracking_status_for_event(event_type: &str) -> &'static str {
     }
 }
 
+fn ltl_provider_redacted_fields() -> Vec<&'static str> {
+    vec![
+        "credential_secret_ref",
+        "raw_provider_payload",
+        "raw_edi_payload",
+        "api_token",
+        "authorization",
+        "cookies",
+        "provider_secret",
+        "account_mapping_private_fields",
+        "document_contents",
+        "unsafe_scan_payload",
+        "pricing_internals",
+        "margin",
+    ]
+}
+
+fn ltl_provider_key(value: &Option<String>) -> Result<String, Response> {
+    let value = clean_optional(value).ok_or_else(|| {
+        api_error(StatusCode::BAD_REQUEST, "ltl_provider_required")
+    })?;
+    let normalized = value
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_")
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '.')
+        .collect::<String>();
+    if normalized.is_empty() || normalized.len() > 80 {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_provider_key_invalid",
+        ));
+    }
+    Ok(normalized)
+}
+
+fn ltl_provider_secret_reference(value: &Option<String>) -> Result<Option<String>, Response> {
+    let Some(reference) = clean_optional(value) else {
+        return Ok(None);
+    };
+    let lower = reference.to_ascii_lowercase();
+    if lower.contains("begin private key")
+        || lower.contains("password=")
+        || lower.contains("bearer ")
+        || lower.starts_with("sk_")
+        || lower.starts_with("pk_")
+        || reference.contains('\n')
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_provider_secret_forbidden",
+        ));
+    }
+    let allowed_reference = lower.starts_with("secret:")
+        || lower.starts_with("sm://")
+        || lower.starts_with("vault:")
+        || lower.starts_with("ibm-secrets-manager:")
+        || lower.starts_with("kms:")
+        || lower.starts_with("arn:aws:secretsmanager:");
+    if !allowed_reference || reference.len() > 256 {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_provider_secret_reference_invalid",
+        ));
+    }
+    Ok(Some(reference))
+}
+
+fn ltl_provider_credential_state(
+    request: &LtlProviderGovernanceRequest,
+    existing: Option<&LtlProviderAccountRow>,
+    operation_type: &str,
+) -> Result<String, Response> {
+    let default = if operation_type == "credentials_validated" {
+        "valid"
+    } else if request.credential_secret_ref.as_ref().and_then(|value| clean_opt(value)).is_some() {
+        "valid"
+    } else {
+        existing
+            .map(|row| row.credential_state.as_str())
+            .unwrap_or("missing")
+    };
+    let state = clean_optional(&request.credential_state)
+        .unwrap_or_else(|| default.to_string())
+        .to_ascii_lowercase();
+    if matches!(
+        state.as_str(),
+        "missing" | "valid" | "invalid" | "expired" | "revoked" | "rotation_required"
+    ) {
+        Ok(state)
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_provider_credential_state_invalid",
+        ))
+    }
+}
+
+fn ltl_provider_capability_state(
+    request: &LtlProviderGovernanceRequest,
+    existing: Option<&LtlProviderAccountRow>,
+    operation_type: &str,
+) -> Result<String, Response> {
+    let default = if operation_type == "capabilities_upserted" {
+        "enabled"
+    } else {
+        existing
+            .map(|row| row.capability_state.as_str())
+            .unwrap_or("unknown")
+    };
+    let state = clean_optional(&request.capability_state)
+        .unwrap_or_else(|| default.to_string())
+        .to_ascii_lowercase();
+    if matches!(state.as_str(), "unknown" | "enabled" | "disabled" | "partial") {
+        Ok(state)
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_provider_capability_state_invalid",
+        ))
+    }
+}
+
+fn ltl_provider_health_state(
+    request: &LtlProviderGovernanceRequest,
+    existing: Option<&LtlProviderAccountRow>,
+    operation_type: &str,
+) -> Result<String, Response> {
+    let default = match operation_type {
+        "outage_recorded" => "outage",
+        "maintenance_window_recorded" => "maintenance",
+        "credentials_validated" => "healthy",
+        _ => existing
+            .map(|row| row.health_state.as_str())
+            .unwrap_or("unknown"),
+    };
+    let state = clean_optional(&request.health_state)
+        .unwrap_or_else(|| default.to_string())
+        .to_ascii_lowercase();
+    if matches!(
+        state.as_str(),
+        "unknown" | "healthy" | "degraded" | "outage" | "maintenance" | "disabled"
+    ) {
+        Ok(state)
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_provider_health_state_invalid",
+        ))
+    }
+}
+
+fn ltl_provider_outage_state(
+    request: &LtlProviderGovernanceRequest,
+    existing: Option<&LtlProviderAccountRow>,
+    operation_type: &str,
+) -> Result<String, Response> {
+    let default = if operation_type == "outage_recorded" {
+        "active"
+    } else {
+        existing
+            .map(|row| row.outage_state.as_str())
+            .unwrap_or("clear")
+    };
+    let state = clean_optional(&request.outage_state)
+        .unwrap_or_else(|| default.to_string())
+        .to_ascii_lowercase();
+    if matches!(state.as_str(), "clear" | "active" | "resolved" | "monitoring") {
+        Ok(state)
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_provider_outage_state_invalid",
+        ))
+    }
+}
+
+fn ltl_provider_capability_payload(
+    requested: Option<&Value>,
+    existing: Option<&LtlProviderAccountRow>,
+) -> Result<Value, Response> {
+    let mut map = serde_json::Map::new();
+    for key in [
+        "rating",
+        "tendering",
+        "pickup",
+        "tracking",
+        "documents",
+        "labels",
+        "invoice",
+        "claims",
+        "cancellation",
+    ] {
+        let inherited = existing
+            .and_then(|row| row.capabilities.get(key))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        map.insert(key.to_string(), Value::Bool(inherited));
+    }
+    if let Some(Value::Object(requested)) = requested {
+        if ltl_provider_payload_contains_secret(&Value::Object(requested.clone())) {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "ltl_provider_payload_secret_forbidden",
+            ));
+        }
+        for (key, value) in requested {
+            if !map.contains_key(key) {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "ltl_provider_capability_invalid",
+                ));
+            }
+            let Some(value) = value.as_bool() else {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "ltl_provider_capability_invalid",
+                ));
+            };
+            map.insert(key.clone(), Value::Bool(value));
+        }
+    } else if requested.is_some() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_provider_capabilities_invalid",
+        ));
+    }
+    Ok(Value::Object(map))
+}
+
+fn ltl_provider_payload_contains_secret(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => map.iter().any(|(key, value)| {
+            let key = key.to_ascii_lowercase();
+            key.contains("secret")
+                || key.contains("password")
+                || key.contains("token")
+                || key.contains("authorization")
+                || key.contains("cookie")
+                || key.contains("api_key")
+                || ltl_provider_payload_contains_secret(value)
+        }),
+        Value::Array(values) => values.iter().any(ltl_provider_payload_contains_secret),
+        Value::String(value) => {
+            let lower = value.to_ascii_lowercase();
+            lower.contains("begin private key")
+                || lower.starts_with("bearer ")
+                || lower.starts_with("sk_")
+                || lower.contains("password=")
+        }
+        _ => false,
+    }
+}
+
+fn ltl_provider_payload_hash(value: &Value) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(serde_json::to_vec(value).unwrap_or_default());
+    format!("{:x}", hasher.finalize())
+}
+
+fn ltl_provider_signature_state(
+    route: &str,
+    request: &LtlProviderOperationRequest,
+) -> Result<&'static str, Response> {
+    let signature = clean_optional(&request.signature);
+    let required = route.contains("/providers/webhooks/");
+    let Some(signature) = signature else {
+        return if required {
+            Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "ltl_provider_webhook_signature_required",
+            ))
+        } else {
+            Ok("not_required")
+        };
+    };
+    let valid = signature.starts_with("sha256=")
+        || signature.starts_with("v1=")
+        || (signature.len() >= 32 && signature.chars().all(|ch| ch.is_ascii_hexdigit()));
+    if valid {
+        Ok("verified")
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_provider_webhook_signature_invalid",
+        ))
+    }
+}
+
+fn ltl_provider_tracking_event_type(
+    operation_type: &str,
+    request: &LtlProviderOperationRequest,
+) -> Result<Option<String>, Response> {
+    let requested = clean_optional(&request.event_type).unwrap_or_else(|| {
+        match operation_type {
+            "pod_ingested" => "pod_received".to_string(),
+            "document_ingested" | "label_ingested" => "in_transit".to_string(),
+            "status_reconciled" | "provider_event_ingested" | "provider_webhook_ingested" => {
+                clean_optional(&request.provider_response_state)
+                    .unwrap_or_else(|| "in_transit".to_string())
+            }
+            _ => "in_transit".to_string(),
+        }
+    });
+    let normalized = match requested.to_ascii_lowercase().replace([' ', '-'], "_").as_str() {
+        "pickup" | "pickup_scheduled" | "appointment_scheduled" => "pickup_scheduled",
+        "picked_up" | "pickup_complete" => "picked_up",
+        "terminal_arrival" | "arrived_terminal" => "terminal_arrival",
+        "terminal_departure" | "departed_terminal" => "terminal_departure",
+        "transit" | "in_transit" => "in_transit",
+        "out_for_delivery" => "out_for_delivery",
+        "delivery_attempted" | "attempted" => "delivery_attempted",
+        "delivered" => "delivered",
+        "exception" | "failed" | "refused" => "exception",
+        "pod" | "pod_received" | "proof_of_delivery" => "pod_received",
+        _ => {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "ltl_provider_event_type_invalid",
+            ))
+        }
+    };
+    Ok(Some(normalized.to_string()))
+}
+
+fn ltl_provider_failure_class(
+    operation_type: &str,
+    request: &LtlProviderOperationRequest,
+) -> Result<Option<String>, Response> {
+    let default = if matches!(
+        operation_type,
+        "retry_previewed" | "retry_executed" | "provider_operation_replayed"
+    ) {
+        Some("retryable".to_string())
+    } else {
+        None
+    };
+    let Some(value) = clean_optional(&request.failure_class).or(default) else {
+        return Ok(None);
+    };
+    let value = value.to_ascii_lowercase().replace([' ', '-'], "_");
+    if matches!(
+        value.as_str(),
+        "retryable"
+            | "non_retryable"
+            | "credential_failure"
+            | "validation_failure"
+            | "provider_outage"
+            | "duplicate"
+            | "stale_order"
+            | "tenant_mismatch"
+            | "manual_recovery_required"
+    ) {
+        Ok(Some(value))
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_provider_failure_class_invalid",
+        ))
+    }
+}
+
+fn ltl_provider_operation_state(
+    operation_type: &str,
+    request: &LtlProviderOperationRequest,
+) -> Result<String, Response> {
+    let default = match operation_type {
+        "tender_acknowledged" => "accepted",
+        "tender_rejected" => "rejected",
+        "tender_canceled" => "canceled",
+        "tender_timeout" => "timeout",
+        "tender_status_reconciled" | "status_reconciled" => "reconciled",
+        "dead_lettered" => "dead_letter",
+        "manual_recovery_recorded" => "manual_recovery",
+        "document_ingested" | "label_ingested" | "pod_ingested" | "provider_event_ingested"
+        | "provider_webhook_ingested" | "provider_polling_recorded" | "tracking_sync_recorded" => {
+            "ingested"
+        }
+        "retry_previewed" => "queued",
+        "provider_incident_recorded" => "accepted",
+        _ => "sent",
+    };
+    let state = clean_optional(&request.operation_state)
+        .unwrap_or_else(|| default.to_string())
+        .to_ascii_lowercase();
+    if matches!(
+        state.as_str(),
+        "queued"
+            | "sent"
+            | "accepted"
+            | "rejected"
+            | "failed"
+            | "retryable"
+            | "dead_letter"
+            | "manual_recovery"
+            | "canceled"
+            | "timeout"
+            | "reconciled"
+            | "ingested"
+            | "quarantined"
+            | "duplicate"
+            | "skipped"
+    ) {
+        Ok(state)
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_provider_operation_state_invalid",
+        ))
+    }
+}
+
+fn ltl_provider_duplicate_key(
+    provider_key: &str,
+    family: &str,
+    operation_type: &str,
+    request: &LtlProviderOperationRequest,
+) -> Option<String> {
+    let reference = clean_optional(&request.provider_event_id)
+        .or_else(|| clean_optional(&request.provider_request_id))
+        .or_else(|| clean_optional(&request.provider_correlation_id))?;
+    Some(format!("{provider_key}:{family}:{operation_type}:{reference}"))
+}
+
+fn ltl_provider_operation_requires_valid_credentials(operation_type: &str) -> bool {
+    !matches!(
+        operation_type,
+        "retry_previewed" | "dead_lettered" | "manual_recovery_recorded" | "provider_incident_recorded"
+    )
+}
+
+fn ltl_provider_capability_allowed(
+    account: &LtlProviderAccountRow,
+    family: &str,
+    operation_type: &str,
+) -> bool {
+    if account.capability_state == "disabled" {
+        return false;
+    }
+    let key = match (family, operation_type) {
+        ("tender_dispatch", _) => "tendering",
+        ("tracking", _) | ("status", _) | ("webhook", _) => "tracking",
+        ("document", "label_ingested") => "labels",
+        ("document", _) => "documents",
+        ("retry", _) => "tendering",
+        ("incident", _) => return true,
+        _ => "tendering",
+    };
+    account
+        .capabilities
+        .get(key)
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+fn ltl_provider_outage_blocks(account: &LtlProviderAccountRow, operation_type: &str) -> bool {
+    if matches!(
+        operation_type,
+        "dead_lettered" | "manual_recovery_recorded" | "provider_incident_recorded"
+    ) {
+        return false;
+    }
+    matches!(account.health_state.as_str(), "outage" | "disabled")
+        || account.outage_state == "active"
+}
+
+fn ltl_provider_is_event_ingestion(family: &str, operation_type: &str) -> bool {
+    matches!(family, "tracking" | "status" | "webhook" | "document")
+        || matches!(operation_type, "pod_ingested")
+}
+
+fn ltl_provider_tender_state(
+    operation_type: &str,
+    request: &LtlProviderOperationRequest,
+) -> String {
+    let provider_state = clean_optional(&request.provider_response_state)
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    match operation_type {
+        "tender_acknowledged" => "accepted",
+        "tender_rejected" => "rejected",
+        "tender_canceled" => "canceled",
+        "tender_timeout" => "failed",
+        "api_tender_retried" => "retried",
+        "tender_status_reconciled" if provider_state == "accepted" => "accepted",
+        "tender_status_reconciled" if provider_state == "rejected" => "rejected",
+        "tender_status_reconciled" if provider_state == "canceled" => "canceled",
+        "tender_status_reconciled" if provider_state == "failed" => "failed",
+        "edi_dispatch" | "edi_204_sent" | "api_tender_sent" => "sent",
+        _ => "queued",
+    }
+    .to_string()
+}
+
+fn ltl_provider_document_type(
+    operation_type: &str,
+    request: &LtlProviderOperationRequest,
+) -> Result<String, Response> {
+    if operation_type == "label_ingested" {
+        return Ok("shipping_label".to_string());
+    }
+    if operation_type == "pod_ingested" {
+        return Ok("pod".to_string());
+    }
+    let value = clean_optional(&request.document_type)
+        .unwrap_or_else(|| "bol".to_string());
+    normalize_ltl_document_type(&value)
+}
+
+fn ltl_provider_operation_blockers(
+    state: &str,
+    failure_class: Option<&str>,
+) -> Vec<String> {
+    let mut blockers = Vec::new();
+    if matches!(state, "rejected" | "failed" | "dead_letter" | "timeout") {
+        blockers.push(format!("provider_operation_{state}"));
+    }
+    if let Some(failure_class) = failure_class {
+        if matches!(
+            failure_class,
+            "credential_failure"
+                | "provider_outage"
+                | "validation_failure"
+                | "manual_recovery_required"
+        ) {
+            blockers.push(format!("provider_failure_{failure_class}"));
+        }
+    }
+    blockers
+}
+
 fn ltl_correlation_id(headers: &HeaderMap) -> String {
     headers
         .get("x-correlation-id")
@@ -5590,6 +20341,2454 @@ fn value_uuid(value: &Value, key: &str, code: &'static str) -> Result<Uuid, Resp
         .and_then(Value::as_str)
         .and_then(|value| Uuid::parse_str(value).ok())
         .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, code))
+}
+
+fn non_negative_cents(value: i64, code: &'static str) -> Result<i64, Response> {
+    if value < 0 {
+        Err(api_error(StatusCode::BAD_REQUEST, code))
+    } else {
+        Ok(value)
+    }
+}
+
+fn ltl_quote_provider_state(request: &LtlQuoteLifecycleRequest) -> Result<String, Response> {
+    let provider = clean_optional(&request.provider)
+        .unwrap_or_else(|| "local".to_string())
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    match provider.as_str() {
+        "none" | "disabled" | "unavailable" | "failed" => Err(api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "ltl_quote_provider_unavailable",
+        )),
+        "local" | "saber_ltl_tariff" | "requested" | "available" | "partial" => Ok(if provider == "saber_ltl_tariff" {
+            "available".to_string()
+        } else {
+            provider
+        }),
+        _ => Ok("requested".to_string()),
+    }
+}
+
+fn ltl_quote_approval_state(request: &LtlQuoteLifecycleRequest) -> Result<String, Response> {
+    let approval = clean_optional(&request.customer_approval)
+        .unwrap_or_else(|| "not_required".to_string())
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    match approval.as_str() {
+        "not_required" | "pending" | "approved" => Ok(approval),
+        "rejected" => Err(api_error(
+            StatusCode::CONFLICT,
+            "ltl_quote_customer_unapproved",
+        )),
+        _ => Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_quote_customer_approval_invalid",
+        )),
+    }
+}
+
+fn ltl_quote_redacted_field_names() -> Vec<&'static str> {
+    vec![
+        "private_pricing_strategy",
+        "provider_payloads",
+        "customer_rate_rules",
+        "margin",
+        "credential_material",
+    ]
+}
+
+fn ltl_quote_redacted_fields(user: &AuthUser) -> Vec<&'static str> {
+    if can_view_ltl_financials(user) {
+        vec!["private_pricing_strategy", "provider_payloads", "credential_material"]
+    } else {
+        ltl_quote_redacted_field_names()
+    }
+}
+
+fn ltl_quote_audit_action(next_state: &str) -> &'static str {
+    match next_state {
+        "selected" => "select",
+        "expired" => "expire",
+        "rejected" => "reject",
+        "requote" => "requote",
+        _ => "compare",
+    }
+}
+
+fn ltl_pickup_timezone(request: &LtlPickupExecutionRequest) -> Result<String, Response> {
+    let timezone =
+        clean_optional(&request.timezone).unwrap_or_else(|| "America/New_York".to_string());
+    if timezone.len() > 64
+        || !(timezone == "UTC"
+            || timezone.contains('/')
+            || timezone.starts_with("Etc/")
+            || timezone.starts_with("GMT"))
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_pickup_timezone_invalid",
+        ));
+    }
+    Ok(timezone)
+}
+
+fn ltl_pickup_request_blocker(
+    event_type: &str,
+    request: &LtlPickupExecutionRequest,
+) -> Option<&'static str> {
+    if request
+        .appointment_window_end
+        .zip(request.appointment_window_start)
+        .is_some_and(|(end, start)| end < start)
+    {
+        return Some("ltl_pickup_window_invalid");
+    }
+    match event_type {
+        "request" | "reschedule" => {
+            if request.appointment_at.is_none() && request.appointment_window_start.is_none() {
+                Some("ltl_pickup_window_required")
+            } else {
+                None
+            }
+        }
+        "confirm" => clean_optional(&request.confirmation_number)
+            .is_none()
+            .then_some("ltl_pickup_confirmation_required"),
+        "missed" | "exceptions" => clean_optional(&request.reason)
+            .is_none()
+            .then_some("ltl_pickup_reason_required"),
+        "documents" => {
+            if request.document_id.is_none() && clean_optional(&request.document_type).is_none() {
+                Some("ltl_pickup_document_required")
+            } else {
+                None
+            }
+        }
+        "dock_event" => clean_optional(&request.dock_event_type)
+            .is_none()
+            .then_some("ltl_pickup_dock_event_required"),
+        _ => None,
+    }
+}
+
+fn ltl_pickup_event_state(event_type: &str) -> &'static str {
+    match event_type {
+        "request" => "scheduled",
+        "confirm" => "confirmed",
+        "dock_ready" => "recorded",
+        "missed" => "missed",
+        "reschedule" => "rescheduled",
+        "documents" | "manifest" | "appointment_link" => "linked",
+        "signoff" => "signed",
+        "exceptions" | "dock_event" => "exception",
+        _ => "recorded",
+    }
+}
+
+fn ltl_accessorial_control_code(
+    request: &LtlAccessorialControlRequest,
+    existing: Option<&LtlAccessorialControlRow>,
+) -> Result<String, Response> {
+    let code = clean_optional(&request.accessorial_code)
+        .or_else(|| existing.map(|row| row.accessorial_code.clone()))
+        .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "ltl_accessorial_code_invalid"))?
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    if !ltl_accessorial_code_allowed(&code) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_accessorial_code_invalid",
+        ));
+    }
+    Ok(code)
+}
+
+fn ltl_accessorial_code_allowed(code: &str) -> bool {
+    matches!(
+        code,
+        "liftgate"
+            | "residential"
+            | "inside_pickup"
+            | "inside_delivery"
+            | "limited_access"
+            | "appointment"
+            | "sort_seg"
+            | "detention"
+            | "reweigh"
+            | "reclass"
+            | "redelivery"
+            | "storage"
+            | "notification"
+            | "fuel"
+            | "guaranteed_service_failure"
+            | "manual"
+    )
+}
+
+fn ltl_accessorial_label(code: &str) -> &'static str {
+    match code {
+        "liftgate" => "Liftgate",
+        "residential" => "Residential",
+        "inside_pickup" => "Inside pickup",
+        "inside_delivery" => "Inside delivery",
+        "limited_access" => "Limited access",
+        "appointment" => "Appointment",
+        "sort_seg" => "Sort and segregate",
+        "detention" => "Detention",
+        "reweigh" => "Reweigh",
+        "reclass" => "Reclass",
+        "redelivery" => "Redelivery",
+        "storage" => "Storage",
+        "notification" => "Notification",
+        "fuel" => "Fuel",
+        "guaranteed_service_failure" => "Guaranteed service failure",
+        "manual" => "Manual",
+        _ => "Accessorial",
+    }
+}
+
+fn ltl_accessorial_control_state(
+    operation_type: &str,
+    request: &LtlAccessorialControlRequest,
+    existing: Option<&LtlAccessorialControlRow>,
+) -> Result<String, Response> {
+    let default = match operation_type {
+        "accessorial_approved" => "approved",
+        "accessorial_rejected" => "rejected",
+        "accessorial_disputed" => "disputed",
+        "accessorial_provider_evidence_recorded" => "provider_evidence",
+        "accessorial_billing_handoff_recorded" => "billing_ready",
+        "accessorial_evidence_uploaded" => existing
+            .map(|row| row.accessorial_state.as_str())
+            .unwrap_or("requested"),
+        _ => "requested",
+    };
+    let state = clean_optional(&request.accessorial_state)
+        .unwrap_or_else(|| default.to_string())
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    if matches!(
+        state.as_str(),
+        "requested"
+            | "approved"
+            | "rejected"
+            | "disputed"
+            | "billed"
+            | "customer_visible"
+            | "provider_evidence"
+            | "billing_ready"
+            | "blocked"
+    ) {
+        Ok(state)
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_accessorial_state_invalid",
+        ))
+    }
+}
+
+fn ltl_accessorial_billing_handoff_state(
+    operation_type: &str,
+    request: &LtlAccessorialControlRequest,
+    existing: Option<&LtlAccessorialControlRow>,
+) -> Result<String, Response> {
+    let default = if operation_type == "accessorial_billing_handoff_recorded" {
+        "handed_off"
+    } else {
+        existing
+            .map(|row| row.billing_handoff_state.as_str())
+            .unwrap_or("not_ready")
+    };
+    let state = clean_optional(&request.billing_handoff_state)
+        .unwrap_or_else(|| default.to_string())
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    if matches!(state.as_str(), "not_ready" | "ready" | "handed_off" | "blocked") {
+        Ok(state)
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_accessorial_billing_state_invalid",
+        ))
+    }
+}
+
+fn ltl_accessorial_control_blockers(
+    operation_type: &str,
+    accessorial_code: &str,
+    accessorial_state: &str,
+    billing_handoff_state: &str,
+    customer_visible: bool,
+    request: &LtlAccessorialControlRequest,
+    existing: Option<&LtlAccessorialControlRow>,
+) -> Result<Vec<String>, Response> {
+    let mut blockers = Vec::new();
+    let has_evidence = ltl_accessorial_request_has_evidence(request)
+        || existing
+            .map(|row| ltl_json_has_evidence(&row.evidence))
+            .unwrap_or(false);
+    if ltl_accessorial_evidence_required(accessorial_code)
+        && matches!(
+            accessorial_state,
+            "approved" | "billing_ready" | "billed" | "customer_visible"
+        )
+        && !has_evidence
+    {
+        blockers.push("ltl_accessorial_evidence_required".to_string());
+    }
+    if matches!(operation_type, "accessorial_rejected" | "accessorial_disputed")
+        && clean_optional(&request.reason)
+            .or_else(|| clean_optional(&request.dispute_reason))
+            .is_none()
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_accessorial_reason_required",
+        ));
+    }
+    if customer_visible && request.redaction_applied != Some(true) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_accessorial_redaction_required",
+        ));
+    }
+    if billing_handoff_state == "handed_off" && accessorial_state != "approved" {
+        blockers.push("ltl_accessorial_approval_required".to_string());
+    }
+    if billing_handoff_state == "handed_off" && !has_evidence {
+        blockers.push("ltl_accessorial_evidence_required".to_string());
+    }
+    blockers.sort();
+    blockers.dedup();
+    Ok(blockers)
+}
+
+fn ltl_accessorial_evidence_required(code: &str) -> bool {
+    matches!(
+        code,
+        "detention"
+            | "reweigh"
+            | "reclass"
+            | "redelivery"
+            | "storage"
+            | "sort_seg"
+            | "guaranteed_service_failure"
+            | "manual"
+    )
+}
+
+fn ltl_accessorial_request_has_evidence(request: &LtlAccessorialControlRequest) -> bool {
+    request
+        .evidence_document_ids
+        .as_ref()
+        .is_some_and(|ids| !ids.is_empty())
+        || request.photo_ids.as_ref().is_some_and(|ids| !ids.is_empty())
+        || request
+            .provider_evidence
+            .as_ref()
+            .is_some_and(ltl_json_has_evidence)
+        || request.evidence.as_ref().is_some_and(ltl_json_has_evidence)
+}
+
+fn ltl_json_has_evidence(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => !map.is_empty(),
+        Value::Array(values) => !values.is_empty(),
+        Value::String(value) => !value.trim().is_empty(),
+        Value::Null => false,
+        _ => true,
+    }
+}
+
+fn ltl_accessorial_control_evidence(
+    operation_type: &str,
+    request: &LtlAccessorialControlRequest,
+    evidence_input: &Value,
+    provider_evidence: &Value,
+) -> Value {
+    redact_ltl_value(json!({
+        "operation_type": operation_type,
+        "accessorial_code": request.accessorial_code,
+        "accessorial_cents": request.accessorial_cents,
+        "evidence_document_ids": request.evidence_document_ids,
+        "photo_ids": request.photo_ids,
+        "provider_key": request.provider_key,
+        "provider_evidence": provider_evidence,
+        "customer_visible": request.customer_visible,
+        "redaction_applied": request.redaction_applied,
+        "approval_state": request.approval_state,
+        "approved_by": request.approved_by,
+        "dispute_reason": request.dispute_reason,
+        "operator_evidence": evidence_input,
+        "raw_provider_payload": "redacted",
+        "private_notes": "redacted",
+        "restricted_margin": "redacted",
+    }))
+}
+
+fn ltl_accessorial_redacted_fields() -> Vec<&'static str> {
+    vec![
+        "provider_evidence",
+        "raw_provider_payload",
+        "internal_dispute_notes",
+        "carrier_cost",
+        "customer_sell",
+        "margin",
+        "private_billing_rules",
+        "private_notes",
+        "credentials",
+        "tokens",
+    ]
+}
+
+fn ltl_billing_terms_for_control(
+    control_type: &str,
+    request: &LtlBillingControlRequest,
+) -> Result<Option<String>, Response> {
+    let default = if control_type == "third_party_billing" {
+        Some("third_party".to_string())
+    } else {
+        None
+    };
+    let Some(terms) = clean_optional(&request.billing_terms).or(default) else {
+        return Ok(None);
+    };
+    let normalized = terms.to_ascii_lowercase().replace([' ', '-'], "_");
+    if matches!(normalized.as_str(), "prepaid" | "collect" | "third_party") {
+        Ok(Some(normalized))
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_billing_terms_invalid",
+        ))
+    }
+}
+
+fn ltl_billing_validation_state(
+    control_type: &str,
+    request: &LtlBillingControlRequest,
+) -> String {
+    clean_optional(&request.approval_state)
+        .filter(|_| control_type == "billing_account_approval")
+        .map(|_| "approved".to_string())
+        .unwrap_or_else(|| {
+            if control_type == "terms_override" {
+                "overridden".to_string()
+            } else {
+                "valid".to_string()
+            }
+        })
+}
+
+fn ltl_billing_approval_state(
+    control_type: &str,
+    request: &LtlBillingControlRequest,
+) -> Result<String, Response> {
+    let default = if control_type == "billing_account_approval" {
+        "approved"
+    } else {
+        "not_required"
+    };
+    let state = clean_optional(&request.approval_state)
+        .unwrap_or_else(|| default.to_string())
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    if matches!(state.as_str(), "not_required" | "pending" | "approved" | "rejected") {
+        Ok(state)
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_billing_approval_state_invalid",
+        ))
+    }
+}
+
+fn ltl_billing_control_blockers(
+    control_type: &str,
+    request: &LtlBillingControlRequest,
+    billing_terms: Option<&str>,
+) -> Result<Vec<String>, Response> {
+    let mut blockers = Vec::new();
+    if request.restricted_note_redacted == Some(false) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_billing_restricted_note_redaction_required",
+        ));
+    }
+    if matches!(billing_terms, Some("third_party")) {
+        if clean_optional(&request.billing_account).is_none() {
+            blockers.push("ltl_billing_account_required".to_string());
+        }
+        if clean_optional(&request.third_party_payer).is_none() {
+            blockers.push("ltl_third_party_payer_required".to_string());
+        }
+        if request.customer_authorized != Some(true) {
+            blockers.push("ltl_billing_customer_authorization_required".to_string());
+        }
+    }
+    if request.carrier_billing_required == Some(true)
+        && clean_optional(&request.billing_account).is_none()
+    {
+        blockers.push("ltl_billing_account_required".to_string());
+    }
+    if matches!(control_type, "billing_validation" | "third_party_billing")
+        && clean_optional(&request.invoice_recipient).is_none()
+    {
+        blockers.push("ltl_billing_invoice_recipient_required".to_string());
+    }
+    if matches!(control_type, "billing_validation" | "third_party_billing")
+        && clean_optional(&request.remittance_profile).is_none()
+    {
+        blockers.push("ltl_billing_remittance_profile_required".to_string());
+    }
+    if control_type == "billing_account_approval"
+        && (clean_optional(&request.approved_by).is_none()
+            || request
+                .approval_state
+                .as_ref()
+                .map(|state| state.to_ascii_lowercase())
+                .as_deref()
+                != Some("approved"))
+    {
+        blockers.push("ltl_billing_approval_required".to_string());
+    }
+    if control_type == "terms_override" && clean_optional(&request.override_reason).is_none() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_billing_override_reason_required",
+        ));
+    }
+    if control_type == "tax_surcharge" {
+        if clean_optional(&request.tax_jurisdiction).is_none() {
+            blockers.push("ltl_billing_tax_jurisdiction_required".to_string());
+        }
+        let visibility = clean_optional(&request.surcharge_visibility)
+            .unwrap_or_else(|| "restricted".to_string())
+            .to_ascii_lowercase();
+        if !matches!(visibility.as_str(), "internal" | "customer_visible" | "restricted") {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "ltl_billing_surcharge_visibility_invalid",
+            ));
+        }
+    }
+    if control_type == "currency" && ltl_currency_code(&request.currency)?.is_none() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_billing_currency_invalid",
+        ));
+    }
+    if control_type == "billing_contact"
+        && clean_optional(&request.billing_contact_email).is_none()
+    {
+        blockers.push("ltl_billing_contact_required".to_string());
+    }
+    blockers.sort();
+    blockers.dedup();
+    Ok(blockers)
+}
+
+fn ltl_currency_code(value: &Option<String>) -> Result<Option<String>, Response> {
+    let Some(currency) = clean_optional(value) else {
+        return Ok(None);
+    };
+    let normalized = currency.trim().to_ascii_uppercase();
+    if normalized.len() == 3 && normalized.chars().all(|ch| ch.is_ascii_alphabetic()) {
+        Ok(Some(normalized))
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_billing_currency_invalid",
+        ))
+    }
+}
+
+fn ltl_billing_control_evidence(
+    control_type: &str,
+    request: &LtlBillingControlRequest,
+    evidence_input: &Value,
+) -> Value {
+    redact_ltl_value(json!({
+        "control_type": control_type,
+        "billing_terms": request.billing_terms,
+        "payer": request.payer,
+        "billing_account": "redacted",
+        "third_party_payer": request.third_party_payer,
+        "customer_authorized": request.customer_authorized,
+        "carrier_billing_required": request.carrier_billing_required,
+        "invoice_recipient": request.invoice_recipient,
+        "remittance_profile": request.remittance_profile,
+        "tax_jurisdiction": request.tax_jurisdiction,
+        "surcharge_visibility": request.surcharge_visibility,
+        "currency": request.currency,
+        "billing_contact_name": request.billing_contact_name,
+        "billing_contact_email": request.billing_contact_email,
+        "restricted_note_redacted": request.restricted_note_redacted,
+        "approval_state": request.approval_state,
+        "approved_by": request.approved_by,
+        "override_reason": request.override_reason,
+        "operator_evidence": evidence_input,
+        "private_notes": "redacted",
+        "raw_provider_payload": "redacted",
+    }))
+}
+
+fn ltl_billing_redacted_fields() -> Vec<&'static str> {
+    vec![
+        "billing_account",
+        "remittance_profile",
+        "restricted_billing_notes",
+        "private_customer_contract",
+        "carrier_billing_rules",
+        "tax_profile",
+        "surcharge_internals",
+        "raw_provider_payload",
+        "private_notes",
+    ]
+}
+
+fn ltl_customer_billing_handoff_blockers_from_rows(rows: &[LtlBillingControlRow]) -> Vec<String> {
+    let mut blockers = Vec::new();
+    let third_party = rows.iter().find(|row| row.control_type == "third_party_billing");
+    let validation = rows.iter().find(|row| row.control_type == "billing_validation");
+    let approval = rows
+        .iter()
+        .find(|row| row.control_type == "billing_account_approval");
+    let customer_rule = rows
+        .iter()
+        .find(|row| row.control_type == "customer_billing_rule");
+    let contact = rows.iter().find(|row| row.control_type == "billing_contact");
+
+    if third_party.is_none() && customer_rule.is_none() {
+        blockers.push("ltl_billing_account_required".to_string());
+    }
+    if let Some(row) = third_party {
+        if row.billing_terms.as_deref() == Some("third_party") {
+            if row
+                .billing_account
+                .as_ref()
+                .map_or(true, |value| value.trim().is_empty())
+            {
+                blockers.push("ltl_billing_account_required".to_string());
+            }
+            if row
+                .third_party_payer
+                .as_ref()
+                .map_or(true, |value| value.trim().is_empty())
+            {
+                blockers.push("ltl_third_party_payer_required".to_string());
+            }
+        }
+        if row
+            .invoice_recipient
+            .as_ref()
+            .map_or(true, |value| value.trim().is_empty())
+        {
+            blockers.push("ltl_billing_invoice_recipient_required".to_string());
+        }
+        if row
+            .remittance_profile
+            .as_ref()
+            .map_or(true, |value| value.trim().is_empty())
+        {
+            blockers.push("ltl_billing_remittance_profile_required".to_string());
+        }
+    }
+    if validation
+        .map(|row| matches!(row.validation_state.as_str(), "valid" | "approved" | "overridden"))
+        != Some(true)
+    {
+        blockers.push("ltl_billing_validation_required".to_string());
+    }
+    if approval
+        .map(|row| row.approval_state.as_str() == "approved")
+        == Some(false)
+    {
+        blockers.push("ltl_billing_approval_required".to_string());
+    }
+    if contact
+        .and_then(|row| row.billing_contact_email.as_ref())
+        .map_or(true, |value| value.trim().is_empty())
+    {
+        blockers.push("ltl_billing_contact_required".to_string());
+    }
+    for row in rows {
+        if let Value::Array(values) = &row.blockers {
+            blockers.extend(values.iter().filter_map(Value::as_str).map(str::to_string));
+        }
+    }
+    blockers.sort();
+    blockers.dedup();
+    blockers
+}
+
+async fn ltl_carrier_invoice_duplicate_invoice_exists(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_name: &str,
+    order_id: Uuid,
+    control_id: Uuid,
+    invoice_id: Uuid,
+) -> Result<bool, Response> {
+    let existing: Option<(Uuid,)> = sqlx::query_as(
+        r#"
+        select id from ltl_carrier_invoice_audit_controls
+        where company_name = $1 and order_id = $2 and invoice_id = $3 and id <> $4
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(invoice_id)
+    .bind(control_id)
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_carrier_invoice_duplicate_check_failed"))?;
+    Ok(existing.is_some())
+}
+
+async fn ltl_carrier_invoice_duplicate_key_exists(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_name: &str,
+    order_id: Uuid,
+    control_id: Uuid,
+    duplicate_key: &str,
+) -> Result<bool, Response> {
+    let existing: Option<(Uuid,)> = sqlx::query_as(
+        r#"
+        select id from ltl_carrier_invoice_audit_controls
+        where company_name = $1 and order_id = $2 and duplicate_key = $3 and id <> $4
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(duplicate_key)
+    .bind(control_id)
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_carrier_invoice_duplicate_check_failed"))?;
+    Ok(existing.is_some())
+}
+
+async fn ltl_overcharge_duplicate_exists(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_name: &str,
+    order_id: Uuid,
+    control_id: Uuid,
+    duplicate_key: &str,
+) -> Result<bool, Response> {
+    let existing: Option<(Uuid,)> = sqlx::query_as(
+        r#"
+        select id from ltl_overcharge_dispute_controls
+        where company_name = $1 and order_id = $2 and duplicate_key = $3 and id <> $4
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(duplicate_key)
+    .bind(control_id)
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_overcharge_dispute_duplicate_check_failed"))?;
+    Ok(existing.is_some())
+}
+
+async fn ltl_customer_rebill_duplicate_exists(
+    transaction: &mut Transaction<'_, Postgres>,
+    company_name: &str,
+    order_id: Uuid,
+    control_id: Uuid,
+    duplicate_key: &str,
+) -> Result<bool, Response> {
+    let existing: Option<(Uuid,)> = sqlx::query_as(
+        r#"
+        select id from ltl_customer_rebill_controls
+        where company_name = $1 and order_id = $2 and duplicate_key = $3 and id <> $4
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(order_id)
+    .bind(duplicate_key)
+    .bind(control_id)
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_customer_rebill_duplicate_check_failed"))?;
+    Ok(existing.is_some())
+}
+
+async fn apply_ltl_carrier_invoice_side_effect(
+    transaction: &mut Transaction<'_, Postgres>,
+    user: &AuthUser,
+    company_name: &str,
+    order_id: Uuid,
+    invoice_id: Uuid,
+    invoice_state: &str,
+    document_ids: &[Uuid],
+    blockers: &[String],
+) -> Result<(), Response> {
+    let document_state = if matches!(invoice_state, "matched" | "approved") && blockers.is_empty() {
+        "approved"
+    } else {
+        "review_required"
+    };
+    for document_id in document_ids {
+        sqlx::query(
+            r#"
+            insert into ltl_order_document_links (
+                id, company_name, order_id, document_id, document_type, document_state,
+                generated, export_state, updated_at
+            )
+            values ($1, $2, $3, $4, 'carrier_invoice', $5, false, 'not_exported', now())
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(order_id)
+        .bind(document_id)
+        .bind(document_state)
+        .execute(&mut **transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_carrier_invoice_document_link_failed"))?;
+    }
+
+    let carrier_invoice_state = match invoice_state {
+        "matched" => "matched",
+        "approved" => "approved",
+        "disputed" => "disputed",
+        "received" => "received",
+        _ => "variance",
+    };
+    let billing_state = if blockers.is_empty() && matches!(carrier_invoice_state, "matched" | "approved") {
+        "ready"
+    } else {
+        "blocked"
+    };
+    sqlx::query(
+        r#"
+        insert into ltl_order_billing_state (
+            id, company_name, order_id, billing_state, readiness_blockers,
+            invoice_id, carrier_invoice_state, updated_at
+        )
+        values ($1, $2, $3, $4, $5::jsonb, $6, $7, now())
+        on conflict (company_name, order_id) do update set
+            billing_state = excluded.billing_state,
+            readiness_blockers = excluded.readiness_blockers,
+            invoice_id = excluded.invoice_id,
+            carrier_invoice_state = excluded.carrier_invoice_state,
+            updated_at = now()
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(order_id)
+    .bind(billing_state)
+    .bind(json!(blockers))
+    .bind(invoice_id)
+    .bind(carrier_invoice_state)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_carrier_invoice_billing_state_failed"))?;
+    if billing_state == "blocked" {
+        sqlx::query(
+            r#"
+            update ltl_orders
+            set billing_state = 'blocked',
+                exception_state = case when exception_state = 'clear' then 'blocked' else exception_state end,
+                updated_at = now(),
+                updated_by_user_id = $3,
+                updated_by = $4
+            where company_name = $1 and id = $2
+            "#,
+        )
+        .bind(company_name)
+        .bind(order_id)
+        .bind(user.id)
+        .bind(&user.email)
+        .execute(&mut **transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_carrier_invoice_order_state_failed"))?;
+    }
+    Ok(())
+}
+
+async fn apply_ltl_overcharge_dispute_side_effect(
+    transaction: &mut Transaction<'_, Postgres>,
+    user: &AuthUser,
+    company_name: &str,
+    order_id: Uuid,
+    carrier_invoice_audit_id: Option<Uuid>,
+    invoice_id: Option<Uuid>,
+    dispute_state: &str,
+    accounting_hold_state: &str,
+    document_ids: &[Uuid],
+    blockers: &[String],
+) -> Result<(), Response> {
+    for document_id in document_ids {
+        sqlx::query(
+            r#"
+            insert into ltl_order_document_links (
+                id, company_name, order_id, document_id, document_type, document_state,
+                generated, export_state, updated_at
+            )
+            values ($1, $2, $3, $4, 'invoice_packet', 'linked', false, 'not_exported', now())
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(order_id)
+        .bind(document_id)
+        .execute(&mut **transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_overcharge_dispute_document_link_failed"))?;
+    }
+
+    if let Some(audit_id) = carrier_invoice_audit_id {
+        sqlx::query(
+            r#"
+            update ltl_carrier_invoice_audit_controls
+            set invoice_state = case when $4 then 'approved' else 'disputed' end,
+                variance_state = case when $4 then 'approved' else 'disputed' end,
+                updated_at = now()
+            where company_name = $1 and order_id = $2 and id = $3
+            "#,
+        )
+        .bind(company_name)
+        .bind(order_id)
+        .bind(audit_id)
+        .bind(matches!(dispute_state, "accepted" | "closed"))
+        .execute(&mut **transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_overcharge_invoice_link_failed"))?;
+    }
+
+    let billing_state = if blockers.is_empty()
+        && matches!(accounting_hold_state, "none" | "released")
+        && matches!(dispute_state, "accepted" | "closed")
+    {
+        "ready"
+    } else {
+        "blocked"
+    };
+    sqlx::query(
+        r#"
+        insert into ltl_order_billing_state (
+            id, company_name, order_id, billing_state, readiness_blockers,
+            invoice_id, carrier_invoice_state, updated_at
+        )
+        values ($1, $2, $3, $4, $5::jsonb, $6, 'disputed', now())
+        on conflict (company_name, order_id) do update set
+            billing_state = excluded.billing_state,
+            readiness_blockers = excluded.readiness_blockers,
+            invoice_id = coalesce(excluded.invoice_id, ltl_order_billing_state.invoice_id),
+            carrier_invoice_state = 'disputed',
+            updated_at = now()
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(order_id)
+    .bind(billing_state)
+    .bind(json!(blockers))
+    .bind(invoice_id)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_overcharge_dispute_billing_state_failed"))?;
+    if billing_state == "blocked" {
+        sqlx::query(
+            r#"
+            update ltl_orders
+            set billing_state = 'blocked',
+                exception_state = case when exception_state = 'clear' then 'blocked' else exception_state end,
+                updated_at = now(),
+                updated_by_user_id = $3,
+                updated_by = $4
+            where company_name = $1 and id = $2
+            "#,
+        )
+        .bind(company_name)
+        .bind(order_id)
+        .bind(user.id)
+        .bind(&user.email)
+        .execute(&mut **transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_overcharge_dispute_order_state_failed"))?;
+    }
+    Ok(())
+}
+
+async fn apply_ltl_customer_rebill_side_effect(
+    transaction: &mut Transaction<'_, Postgres>,
+    user: &AuthUser,
+    company_name: &str,
+    order_id: Uuid,
+    invoice_id: Option<Uuid>,
+    release_state: &str,
+    customer_dispute_state: &str,
+    document_ids: &[Uuid],
+    blockers: &[String],
+) -> Result<(), Response> {
+    for document_id in document_ids {
+        sqlx::query(
+            r#"
+            insert into ltl_order_document_links (
+                id, company_name, order_id, document_id, document_type, document_state,
+                generated, export_state, updated_at
+            )
+            values ($1, $2, $3, $4, 'invoice_packet', 'linked', false, 'not_exported', now())
+            "#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(company_name)
+        .bind(order_id)
+        .bind(document_id)
+        .execute(&mut **transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_customer_rebill_document_link_failed"))?;
+    }
+
+    let rebill_state = match release_state {
+        "rebill_ready" | "released" => "approved",
+        "credit_ready" => "credit",
+        "disputed" => "disputed",
+        _ => "pending",
+    };
+    let billing_state = if blockers.is_empty() && !matches!(customer_dispute_state, "opened" | "denied") {
+        "ready"
+    } else {
+        "blocked"
+    };
+    sqlx::query(
+        r#"
+        insert into ltl_order_billing_state (
+            id, company_name, order_id, billing_state, readiness_blockers,
+            invoice_id, rebill_state, updated_at
+        )
+        values ($1, $2, $3, $4, $5::jsonb, $6, $7, now())
+        on conflict (company_name, order_id) do update set
+            billing_state = excluded.billing_state,
+            readiness_blockers = excluded.readiness_blockers,
+            invoice_id = coalesce(excluded.invoice_id, ltl_order_billing_state.invoice_id),
+            rebill_state = excluded.rebill_state,
+            updated_at = now()
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(order_id)
+    .bind(billing_state)
+    .bind(json!(blockers))
+    .bind(invoice_id)
+    .bind(rebill_state)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_customer_rebill_billing_state_failed"))?;
+    if billing_state == "blocked" {
+        sqlx::query(
+            r#"
+            update ltl_orders
+            set billing_state = 'blocked',
+                exception_state = case when exception_state = 'clear' then 'blocked' else exception_state end,
+                updated_at = now(),
+                updated_by_user_id = $3,
+                updated_by = $4
+            where company_name = $1 and id = $2
+            "#,
+        )
+        .bind(company_name)
+        .bind(order_id)
+        .bind(user.id)
+        .bind(&user.email)
+        .execute(&mut **transaction)
+        .await
+        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "ltl_customer_rebill_order_state_failed"))?;
+    }
+    Ok(())
+}
+
+fn ltl_carrier_invoice_control_type(operation_type: &str) -> &'static str {
+    match operation_type {
+        "carrier_invoice_matched" => "match",
+        "carrier_invoice_variance_reviewed" => "variance_review",
+        "carrier_invoice_approved" => "approve",
+        "carrier_invoice_rejected" => "reject",
+        "carrier_invoice_disputed" => "dispute",
+        "carrier_invoice_document_linked" => "document_link",
+        _ => "intake",
+    }
+}
+
+fn ltl_carrier_invoice_document_ids(
+    request: &LtlCarrierInvoiceAuditRequest,
+    existing: Option<&LtlCarrierInvoiceAuditControlRow>,
+) -> Vec<Uuid> {
+    request
+        .document_ids
+        .clone()
+        .filter(|ids| !ids.is_empty())
+        .or_else(|| existing.map(|row| row.document_ids.clone()))
+        .unwrap_or_default()
+}
+
+fn ltl_carrier_invoice_state(
+    operation_type: &str,
+    request: &LtlCarrierInvoiceAuditRequest,
+    existing: Option<&LtlCarrierInvoiceAuditControlRow>,
+    variance_cents: i64,
+    threshold_cents: i64,
+    document_ids: &[Uuid],
+) -> Result<String, Response> {
+    let default = match operation_type {
+        "carrier_invoice_matched" => "matched",
+        "carrier_invoice_variance_reviewed" => {
+            if variance_cents.abs() > threshold_cents {
+                "variance"
+            } else {
+                "matched"
+            }
+        }
+        "carrier_invoice_approved" => "approved",
+        "carrier_invoice_rejected" => "rejected",
+        "carrier_invoice_disputed" => "disputed",
+        "carrier_invoice_document_linked" => existing
+            .map(|row| row.invoice_state.as_str())
+            .unwrap_or("received"),
+        _ => {
+            if document_ids.is_empty() || request.matched_invoice == Some(false) {
+                "received"
+            } else if variance_cents.abs() <= threshold_cents {
+                "matched"
+            } else {
+                "variance"
+            }
+        }
+    };
+    let state = clean_optional(&request.invoice_state)
+        .unwrap_or_else(|| default.to_string())
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    if matches!(
+        state.as_str(),
+        "received" | "matched" | "variance" | "approved" | "rejected" | "disputed"
+    ) {
+        Ok(state)
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_carrier_invoice_state_invalid",
+        ))
+    }
+}
+
+fn ltl_carrier_invoice_variance_state(
+    operation_type: &str,
+    variance_cents: i64,
+    threshold_cents: i64,
+    invoice_state: &str,
+) -> String {
+    match operation_type {
+        "carrier_invoice_approved" => "approved".to_string(),
+        "carrier_invoice_rejected" => "rejected".to_string(),
+        "carrier_invoice_disputed" => "disputed".to_string(),
+        _ if invoice_state == "matched" || variance_cents.abs() <= threshold_cents => {
+            "within_threshold".to_string()
+        }
+        _ => "over_threshold".to_string(),
+    }
+}
+
+fn ltl_carrier_invoice_manager_state(
+    operation_type: &str,
+    request: &LtlCarrierInvoiceAuditRequest,
+    variance_cents: i64,
+    threshold_cents: i64,
+) -> Result<String, Response> {
+    let default = if variance_cents.abs() > threshold_cents {
+        if operation_type == "carrier_invoice_approved" {
+            "approved"
+        } else if operation_type == "carrier_invoice_rejected" {
+            "rejected"
+        } else {
+            "pending"
+        }
+    } else {
+        "not_required"
+    };
+    let state = clean_optional(&request.manager_approval_state)
+        .unwrap_or_else(|| default.to_string())
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    if matches!(state.as_str(), "not_required" | "pending" | "approved" | "rejected") {
+        Ok(state)
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_carrier_invoice_manager_state_invalid",
+        ))
+    }
+}
+
+fn ltl_carrier_invoice_lock_state(
+    operation_type: &str,
+    request: &LtlCarrierInvoiceAuditRequest,
+    existing: Option<&LtlCarrierInvoiceAuditControlRow>,
+) -> Result<String, Response> {
+    let default = if matches!(operation_type, "carrier_invoice_approved" | "carrier_invoice_disputed") {
+        "locked"
+    } else {
+        existing
+            .map(|row| row.lock_state.as_str())
+            .unwrap_or("unlocked")
+    };
+    let state = clean_optional(&request.lock_state)
+        .unwrap_or_else(|| default.to_string())
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    if matches!(state.as_str(), "unlocked" | "locked") {
+        Ok(state)
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_carrier_invoice_lock_state_invalid",
+        ))
+    }
+}
+
+fn ltl_carrier_invoice_blockers(
+    operation_type: &str,
+    request: &LtlCarrierInvoiceAuditRequest,
+    variance_cents: i64,
+    threshold_cents: i64,
+    invoice_state: &str,
+    manager_approval_state: &str,
+    document_ids: &[Uuid],
+    tender_cents: Option<i64>,
+    expected_total_cents: i64,
+) -> Result<Vec<String>, Response> {
+    let mut blockers = Vec::new();
+    if document_ids.is_empty() {
+        blockers.push("ltl_carrier_invoice_document_required".to_string());
+    }
+    if request.matched_invoice == Some(false) {
+        blockers.push("ltl_carrier_invoice_unmatched".to_string());
+    }
+    if let Some(tender_cents) = tender_cents {
+        if tender_cents != expected_total_cents {
+            blockers.push("ltl_carrier_invoice_tender_variance".to_string());
+        }
+    }
+    if variance_cents.abs() > threshold_cents {
+        blockers.push("ltl_carrier_invoice_variance_over_threshold".to_string());
+        if manager_approval_state != "approved" && operation_type == "carrier_invoice_approved" {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "ltl_carrier_invoice_manager_approval_required",
+            ));
+        }
+    }
+    if operation_type == "carrier_invoice_approved"
+        && variance_cents.abs() > threshold_cents
+        && clean_optional(&request.approved_by).is_none()
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_carrier_invoice_manager_approval_required",
+        ));
+    }
+    if matches!(operation_type, "carrier_invoice_rejected" | "carrier_invoice_disputed")
+        && clean_optional(&request.reason).is_none()
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_carrier_invoice_reason_required",
+        ));
+    }
+    if invoice_state == "approved" && !blockers.is_empty() && variance_cents.abs() > threshold_cents {
+        blockers.retain(|blocker| blocker != "ltl_carrier_invoice_variance_over_threshold");
+    }
+    blockers.sort();
+    blockers.dedup();
+    Ok(blockers)
+}
+
+fn ltl_carrier_invoice_audit_evidence(
+    operation_type: &str,
+    request: &LtlCarrierInvoiceAuditRequest,
+    evidence_input: &Value,
+    expected_total_cents: i64,
+    variance_cents: i64,
+    overcharge_cents: i64,
+    undercharge_cents: i64,
+    document_ids: &[Uuid],
+) -> Value {
+    redact_ltl_value(json!({
+        "operation_type": operation_type,
+        "invoice_id": request.invoice_id,
+        "carrier": request.carrier,
+        "carrier_invoice_cents": request.carrier_invoice_cents,
+        "selected_quote_cents": request.selected_quote_cents.or(request.quoted_total_cents),
+        "tender_cents": request.tender_cents,
+        "accessorial_cents": request.accessorial_cents,
+        "fuel_cents": request.fuel_cents,
+        "reweigh_reclass_cents": request.reweigh_reclass_cents,
+        "detention_cents": request.detention_cents,
+        "storage_cents": request.storage_cents,
+        "guaranteed_service_cents": request.guaranteed_service_cents,
+        "approved_override_cents": request.approved_override_cents,
+        "expected_total_cents": expected_total_cents,
+        "variance_cents": variance_cents,
+        "overcharge_cents": overcharge_cents,
+        "undercharge_cents": undercharge_cents,
+        "document_ids": document_ids,
+        "operator_evidence": evidence_input,
+        "raw_provider_payload": "redacted",
+        "private_notes": "redacted",
+        "restricted_margin": "redacted",
+    }))
+}
+
+fn ltl_carrier_invoice_audit_redacted_fields() -> Vec<&'static str> {
+    vec![
+        "carrier_cost",
+        "margin",
+        "private_billing_rules",
+        "provider_payloads",
+        "raw_invoice_payload",
+        "restricted_rates",
+        "customer_contract",
+        "private_notes",
+        "credentials",
+        "tokens",
+    ]
+}
+
+fn ltl_carrier_invoice_audit_summary_from_rows(rows: &[LtlCarrierInvoiceAuditControlRow]) -> Value {
+    let blockers = ltl_carrier_invoice_handoff_blockers_from_rows(rows);
+    json!({
+        "summary_state": if blockers.is_empty() { "ready" } else { "blocked" },
+        "invoice_count": rows.len(),
+        "matched_count": rows.iter().filter(|row| row.invoice_state == "matched").count(),
+        "variance_count": rows.iter().filter(|row| row.invoice_state == "variance").count(),
+        "disputed_count": rows.iter().filter(|row| row.invoice_state == "disputed").count(),
+        "overcharge_cents": rows.iter().map(|row| row.overcharge_cents).sum::<i64>(),
+        "undercharge_cents": rows.iter().map(|row| row.undercharge_cents).sum::<i64>(),
+        "blockers": blockers,
+    })
+}
+
+fn ltl_carrier_invoice_handoff_blockers_from_rows(
+    rows: &[LtlCarrierInvoiceAuditControlRow],
+) -> Vec<String> {
+    let mut blockers = Vec::new();
+    if rows.is_empty() {
+        blockers.push("missing carrier invoice".to_string());
+    }
+    for row in rows {
+        blockers.extend(ltl_blockers_from_json(&row.blockers));
+        if matches!(row.invoice_state.as_str(), "variance" | "rejected" | "disputed") {
+            blockers.push("ltl_carrier_invoice_unresolved".to_string());
+        }
+        if row.document_ids.is_empty() {
+            blockers.push("ltl_carrier_invoice_document_required".to_string());
+        }
+    }
+    blockers.sort();
+    blockers.dedup();
+    blockers
+}
+
+fn ltl_overcharge_dispute_state(
+    operation_type: &str,
+    request: &LtlOverchargeDisputeRequest,
+    existing: Option<&LtlOverchargeDisputeControlRow>,
+) -> Result<String, Response> {
+    let default = match operation_type {
+        "overcharge_dispute_submitted" => "submitted",
+        "overcharge_dispute_carrier_response_recorded" => "carrier_responded",
+        "overcharge_dispute_accepted" => "accepted",
+        "overcharge_dispute_denied" => "denied",
+        "overcharge_dispute_escalated" => "escalated",
+        "overcharge_dispute_closed" => "closed",
+        "overcharge_dispute_updated" => "updated",
+        "overcharge_dispute_document_linked" => existing
+            .map(|row| row.dispute_state.as_str())
+            .unwrap_or("draft"),
+        _ => "draft",
+    };
+    let state = clean_optional(&request.dispute_state)
+        .or_else(|| clean_optional(&request.status))
+        .unwrap_or_else(|| default.to_string())
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    if matches!(
+        state.as_str(),
+        "draft" | "updated" | "submitted" | "carrier_responded" | "accepted" | "denied" | "escalated" | "closed"
+    ) {
+        Ok(state)
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_overcharge_dispute_status_invalid",
+        ))
+    }
+}
+
+fn ltl_overcharge_carrier_response_state(
+    operation_type: &str,
+    request: &LtlOverchargeDisputeRequest,
+    existing: Option<&LtlOverchargeDisputeControlRow>,
+) -> Result<String, Response> {
+    let default = match operation_type {
+        "overcharge_dispute_accepted" => "accepted",
+        "overcharge_dispute_denied" => "denied",
+        "overcharge_dispute_carrier_response_recorded" => "partial",
+        _ => existing
+            .map(|row| row.carrier_response_state.as_str())
+            .unwrap_or("pending"),
+    };
+    let state = clean_optional(&request.carrier_response_state)
+        .unwrap_or_else(|| default.to_string())
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    if matches!(state.as_str(), "pending" | "accepted" | "denied" | "partial" | "no_response") {
+        Ok(state)
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_overcharge_dispute_response_state_invalid",
+        ))
+    }
+}
+
+fn ltl_overcharge_escalation_state(
+    operation_type: &str,
+    request: &LtlOverchargeDisputeRequest,
+    existing: Option<&LtlOverchargeDisputeControlRow>,
+) -> Result<String, Response> {
+    let default = if operation_type == "overcharge_dispute_escalated" {
+        "escalated"
+    } else {
+        existing
+            .map(|row| row.escalation_state.as_str())
+            .unwrap_or("none")
+    };
+    let state = clean_optional(&request.escalation_state)
+        .unwrap_or_else(|| default.to_string())
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    if matches!(state.as_str(), "none" | "escalated" | "manager_review") {
+        Ok(state)
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_overcharge_dispute_escalation_state_invalid",
+        ))
+    }
+}
+
+fn ltl_overcharge_accounting_hold_state(
+    operation_type: &str,
+    request: &LtlOverchargeDisputeRequest,
+    dispute_state: &str,
+    existing: Option<&LtlOverchargeDisputeControlRow>,
+) -> Result<String, Response> {
+    let default = if matches!(dispute_state, "accepted" | "closed") {
+        "released"
+    } else if operation_type == "overcharge_dispute_document_linked" {
+        existing
+            .map(|row| row.accounting_hold_state.as_str())
+            .unwrap_or("hold")
+    } else {
+        "hold"
+    };
+    let state = clean_optional(&request.accounting_hold_state)
+        .unwrap_or_else(|| default.to_string())
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    if matches!(state.as_str(), "none" | "hold" | "released") {
+        Ok(state)
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_overcharge_dispute_hold_state_invalid",
+        ))
+    }
+}
+
+fn ltl_overcharge_document_ids(
+    request: &LtlOverchargeDisputeRequest,
+    existing: Option<&LtlOverchargeDisputeControlRow>,
+) -> Vec<Uuid> {
+    request
+        .document_ids
+        .clone()
+        .filter(|ids| !ids.is_empty())
+        .or_else(|| existing.map(|row| row.document_ids.clone()))
+        .unwrap_or_default()
+}
+
+fn ltl_overcharge_dispute_blockers(
+    operation_type: &str,
+    request: &LtlOverchargeDisputeRequest,
+    carrier_invoice_audit_id: Option<Uuid>,
+    invoice_id: Option<Uuid>,
+    carrier: Option<&str>,
+    dispute_amount_cents: i64,
+    deadline: Option<&str>,
+    dispute_state: &str,
+    document_ids: &[Uuid],
+    provider_evidence: &Value,
+) -> Result<Vec<String>, Response> {
+    let mut blockers = Vec::new();
+    if carrier_invoice_audit_id.is_none() && invoice_id.is_none() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_overcharge_dispute_invoice_required",
+        ));
+    }
+    if carrier.map_or(true, |value| value.trim().is_empty()) {
+        blockers.push("ltl_overcharge_dispute_carrier_required".to_string());
+    }
+    if dispute_amount_cents <= 0 {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_overcharge_dispute_amount_required",
+        ));
+    }
+    if clean_optional(&request.reason)
+        .or_else(|| clean_optional(&request.status_note))
+        .is_none()
+        && !matches!(operation_type, "overcharge_dispute_document_linked")
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_overcharge_dispute_reason_required",
+        ));
+    }
+    let Some(deadline) = deadline else {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_overcharge_dispute_deadline_required",
+        ));
+    };
+    if operation_type == "overcharge_dispute_submitted"
+        && ltl_overcharge_deadline_missed(deadline)
+        && clean_optional(&request.deadline_override_reason).is_none()
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_overcharge_dispute_deadline_missed",
+        ));
+    }
+    if document_ids.is_empty() && !matches!(operation_type, "overcharge_dispute_updated") {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_overcharge_dispute_evidence_required",
+        ));
+    }
+    if matches!(
+        operation_type,
+        "overcharge_dispute_submitted" | "overcharge_dispute_carrier_response_recorded"
+    ) && request.redaction_applied != Some(true)
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_overcharge_dispute_redaction_required",
+        ));
+    }
+    if operation_type == "overcharge_dispute_carrier_response_recorded"
+        && !ltl_json_has_evidence(provider_evidence)
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_overcharge_dispute_carrier_response_required",
+        ));
+    }
+    if !matches!(dispute_state, "accepted" | "closed") {
+        blockers.push("ltl_overcharge_dispute_open".to_string());
+    }
+    blockers.sort();
+    blockers.dedup();
+    Ok(blockers)
+}
+
+fn ltl_overcharge_deadline_missed(deadline: &str) -> bool {
+    NaiveDate::parse_from_str(deadline.trim(), "%Y-%m-%d")
+        .ok()
+        .is_some_and(|deadline| deadline < Utc::now().date_naive())
+}
+
+fn ltl_overcharge_dispute_evidence(
+    operation_type: &str,
+    request: &LtlOverchargeDisputeRequest,
+    evidence_input: &Value,
+    provider_evidence: &Value,
+    document_ids: &[Uuid],
+    dispute_state: &str,
+    carrier_response_state: &str,
+) -> Value {
+    redact_ltl_value(json!({
+        "operation_type": operation_type,
+        "carrier_invoice_audit_id": request.carrier_invoice_audit_id,
+        "invoice_id": request.invoice_id,
+        "carrier": request.carrier,
+        "dispute_amount_cents": request.dispute_amount_cents,
+        "deadline": request.deadline,
+        "dispute_state": dispute_state,
+        "carrier_response_state": carrier_response_state,
+        "document_ids": document_ids,
+        "provider_evidence": provider_evidence,
+        "operator_evidence": evidence_input,
+        "carrier_communication": "redacted",
+        "private_notes": "redacted",
+        "raw_provider_payload": "redacted",
+    }))
+}
+
+fn ltl_overcharge_dispute_redacted_fields() -> Vec<&'static str> {
+    vec![
+        "carrier_communication",
+        "provider_evidence",
+        "raw_provider_payload",
+        "private_dispute_notes",
+        "restricted_rates",
+        "margin",
+        "customer_contract",
+        "credentials",
+        "tokens",
+    ]
+}
+
+fn ltl_overcharge_dispute_summary_from_rows(rows: &[LtlOverchargeDisputeControlRow]) -> Value {
+    let blockers = ltl_overcharge_handoff_blockers_from_rows(rows);
+    json!({
+        "summary_state": if blockers.is_empty() { "ready" } else { "blocked" },
+        "dispute_count": rows.len(),
+        "open_count": rows.iter().filter(|row| !matches!(row.dispute_state.as_str(), "accepted" | "closed")).count(),
+        "accepted_count": rows.iter().filter(|row| row.dispute_state == "accepted").count(),
+        "denied_count": rows.iter().filter(|row| row.dispute_state == "denied").count(),
+        "dispute_amount_cents": rows.iter().map(|row| row.dispute_amount_cents).sum::<i64>(),
+        "blockers": blockers,
+    })
+}
+
+fn ltl_overcharge_handoff_blockers_from_rows(rows: &[LtlOverchargeDisputeControlRow]) -> Vec<String> {
+    let mut blockers = Vec::new();
+    for row in rows {
+        blockers.extend(ltl_blockers_from_json(&row.blockers));
+        if !matches!(row.dispute_state.as_str(), "accepted" | "closed") {
+            blockers.push("ltl_overcharge_dispute_open".to_string());
+        }
+        if row.accounting_hold_state == "hold" {
+            blockers.push("ltl_overcharge_accounting_hold".to_string());
+        }
+    }
+    blockers.sort();
+    blockers.dedup();
+    blockers
+}
+
+fn ltl_customer_rebill_source_type(
+    request: &LtlCustomerRebillRequest,
+    existing: Option<&LtlCustomerRebillControlRow>,
+) -> Result<String, Response> {
+    let source = clean_optional(&request.source_type)
+        .or_else(|| existing.map(|row| row.source_type.clone()))
+        .unwrap_or_else(|| "manual".to_string())
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    if matches!(
+        source.as_str(),
+        "accessorial"
+            | "carrier_invoice_variance"
+            | "reweigh"
+            | "reclass"
+            | "overcharge_dispute"
+            | "delivery_receipt"
+            | "claim"
+            | "customer_contract"
+            | "manual"
+            | "credit"
+    ) {
+        Ok(source)
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_customer_rebill_source_invalid",
+        ))
+    }
+}
+
+fn ltl_customer_rebill_control_type(operation_type: &str) -> &'static str {
+    match operation_type {
+        "customer_rebill_approval_decided" => "approval",
+        "customer_rebill_approved" => "approval_approved",
+        "customer_rebill_rejected" => "approval_rejected",
+        "customer_credit_recorded" => "credit",
+        "customer_rebill_dispute_recorded" => "customer_dispute",
+        "customer_invoice_adjustment_recorded" => "invoice_adjustment",
+        _ => "rebill",
+    }
+}
+
+fn ltl_customer_rebill_approval_state(
+    request: &LtlCustomerRebillRequest,
+    existing: Option<&LtlCustomerRebillControlRow>,
+) -> Result<String, Response> {
+    let state = clean_optional(&request.approval_state)
+        .or_else(|| existing.map(|row| row.approval_state.clone()))
+        .unwrap_or_else(|| "pending".to_string())
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    if matches!(state.as_str(), "pending" | "approved" | "rejected") {
+        Ok(state)
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_customer_rebill_approval_state_invalid",
+        ))
+    }
+}
+
+fn ltl_customer_rebill_dispute_state(
+    operation_type: &str,
+    request: &LtlCustomerRebillRequest,
+    existing: Option<&LtlCustomerRebillControlRow>,
+) -> Result<String, Response> {
+    let default = if operation_type == "customer_rebill_dispute_recorded" {
+        "opened"
+    } else {
+        existing
+            .map(|row| row.customer_dispute_state.as_str())
+            .unwrap_or("none")
+    };
+    let state = clean_optional(&request.customer_dispute_state)
+        .unwrap_or_else(|| default.to_string())
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    if matches!(state.as_str(), "none" | "opened" | "accepted" | "denied" | "closed") {
+        Ok(state)
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_customer_rebill_dispute_state_invalid",
+        ))
+    }
+}
+
+fn ltl_customer_rebill_visibility_state(
+    request: &LtlCustomerRebillRequest,
+    existing: Option<&LtlCustomerRebillControlRow>,
+) -> Result<String, Response> {
+    let default = if request.customer_visible == Some(true) {
+        "customer_visible"
+    } else {
+        existing
+            .map(|row| row.customer_visibility_state.as_str())
+            .unwrap_or("internal")
+    };
+    let state = clean_optional(&request.customer_visibility_state)
+        .unwrap_or_else(|| default.to_string())
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    if matches!(state.as_str(), "internal" | "customer_visible" | "restricted") {
+        Ok(state)
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_customer_rebill_visibility_state_invalid",
+        ))
+    }
+}
+
+fn ltl_customer_rebill_notification_state(
+    request: &LtlCustomerRebillRequest,
+    existing: Option<&LtlCustomerRebillControlRow>,
+) -> Result<String, Response> {
+    let state = clean_optional(&request.notification_state)
+        .or_else(|| existing.map(|row| row.notification_state.clone()))
+        .unwrap_or_else(|| "not_sent".to_string())
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_");
+    if matches!(state.as_str(), "not_sent" | "ready" | "sent" | "suppressed") {
+        Ok(state)
+    } else {
+        Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_customer_rebill_notification_state_invalid",
+        ))
+    }
+}
+
+fn ltl_customer_rebill_document_ids(
+    request: &LtlCustomerRebillRequest,
+    existing: Option<&LtlCustomerRebillControlRow>,
+) -> Vec<Uuid> {
+    request
+        .document_ids
+        .clone()
+        .filter(|ids| !ids.is_empty())
+        .or_else(|| existing.map(|row| row.document_ids.clone()))
+        .unwrap_or_default()
+}
+
+fn ltl_customer_rebill_blockers(
+    operation_type: &str,
+    request: &LtlCustomerRebillRequest,
+    invoice_id: Option<Uuid>,
+    source_type: &str,
+    carrier_cost_delta_cents: i64,
+    customer_rebill_cents: i64,
+    credit_cents: i64,
+    adjustment_cents: i64,
+    approval_state: &str,
+    customer_dispute_state: &str,
+    customer_visibility_state: &str,
+    notification_state: &str,
+    document_ids: &[Uuid],
+) -> Result<Vec<String>, Response> {
+    let mut blockers = Vec::new();
+    if invoice_id.is_none() && !matches!(operation_type, "customer_credit_recorded") {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_customer_rebill_invoice_required",
+        ));
+    }
+    if matches!(operation_type, "customer_credit_recorded") {
+        if credit_cents == 0 {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "ltl_customer_credit_amount_required",
+            ));
+        }
+    } else if matches!(operation_type, "customer_invoice_adjustment_recorded") {
+        if adjustment_cents == 0 {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "ltl_customer_rebill_adjustment_amount_required",
+            ));
+        }
+    } else if carrier_cost_delta_cents == 0 || customer_rebill_cents == 0 {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_customer_rebill_amount_required",
+        ));
+    }
+    if source_type == "manual" && clean_optional(&request.reason).is_none() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_customer_rebill_explanation_required",
+        ));
+    }
+    if document_ids.is_empty() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_customer_rebill_evidence_required",
+        ));
+    }
+    if customer_visibility_state == "customer_visible" && request.redaction_applied != Some(true) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_customer_rebill_redaction_required",
+        ));
+    }
+    if matches!(notification_state, "ready" | "sent") && customer_visibility_state != "customer_visible" {
+        blockers.push("ltl_customer_rebill_notification_visibility_required".to_string());
+    }
+    if approval_state == "approved"
+        && (clean_optional(&request.approved_by).is_none()
+            || clean_optional(&request.approval_note).is_none())
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_customer_rebill_approval_note_required",
+        ));
+    }
+    if customer_rebill_cents >= 10_000 && approval_state != "approved" {
+        blockers.push("ltl_customer_rebill_threshold_approval_required".to_string());
+    }
+    if matches!(customer_dispute_state, "opened" | "denied") {
+        blockers.push("ltl_customer_rebill_customer_dispute_open".to_string());
+    }
+    blockers.sort();
+    blockers.dedup();
+    Ok(blockers)
+}
+
+fn ltl_customer_rebill_release_state(
+    control_type: &str,
+    approval_state: &str,
+    customer_dispute_state: &str,
+    credit_cents: i64,
+    blockers: &[String],
+) -> String {
+    if !blockers.is_empty() {
+        "blocked".to_string()
+    } else if matches!(customer_dispute_state, "opened" | "denied") {
+        "disputed".to_string()
+    } else if control_type == "credit" || credit_cents > 0 {
+        "credit_ready".to_string()
+    } else if approval_state == "approved" {
+        "rebill_ready".to_string()
+    } else {
+        "approval_required".to_string()
+    }
+}
+
+fn ltl_customer_rebill_evidence(
+    operation_type: &str,
+    request: &LtlCustomerRebillRequest,
+    evidence_input: &Value,
+    source_type: &str,
+    approval_state: &str,
+    customer_dispute_state: &str,
+    document_ids: &[Uuid],
+) -> Value {
+    redact_ltl_value(json!({
+        "operation_type": operation_type,
+        "invoice_id": request.invoice_id,
+        "source_type": source_type,
+        "carrier_cost_delta_cents": request.carrier_cost_delta_cents,
+        "customer_rebill_cents": request.customer_rebill_cents,
+        "credit_cents": request.credit_cents,
+        "adjustment_cents": request.adjustment_cents,
+        "approval_state": approval_state,
+        "customer_dispute_state": customer_dispute_state,
+        "customer_visibility_state": request.customer_visibility_state,
+        "notification_state": request.notification_state,
+        "document_ids": document_ids,
+        "linked_overcharge_dispute_id": request.linked_overcharge_dispute_id,
+        "linked_claim_id": request.linked_claim_id,
+        "operator_evidence": evidence_input,
+        "customer_contract_rules": "redacted",
+        "restricted_margin": "redacted",
+        "private_notes": "redacted",
+    }))
+}
+
+fn ltl_customer_rebill_redacted_fields() -> Vec<&'static str> {
+    vec![
+        "margin",
+        "carrier_cost",
+        "customer_contract_rules",
+        "private_billing_notes",
+        "customer_contact_private",
+        "provider_payloads",
+        "restricted_rates",
+        "private_notes",
+    ]
+}
+
+fn ltl_customer_rebill_summary_from_rows(rows: &[LtlCustomerRebillControlRow]) -> Value {
+    let blockers = ltl_customer_rebill_handoff_blockers_from_rows(rows);
+    json!({
+        "summary_state": if blockers.is_empty() { "ready" } else { "blocked" },
+        "rebill_count": rows.len(),
+        "pending_count": rows.iter().filter(|row| row.approval_state == "pending").count(),
+        "approved_count": rows.iter().filter(|row| row.approval_state == "approved").count(),
+        "credit_cents": rows.iter().map(|row| row.credit_cents).sum::<i64>(),
+        "customer_rebill_cents": rows.iter().map(|row| row.customer_rebill_cents).sum::<i64>(),
+        "blockers": blockers,
+    })
+}
+
+fn ltl_customer_rebill_handoff_blockers_from_rows(rows: &[LtlCustomerRebillControlRow]) -> Vec<String> {
+    let mut blockers = Vec::new();
+    for row in rows {
+        blockers.extend(ltl_blockers_from_json(&row.blockers));
+        if row.approval_state == "pending" {
+            blockers.push("ltl_customer_rebill_approval_required".to_string());
+        }
+        if matches!(row.customer_dispute_state.as_str(), "opened" | "denied") {
+            blockers.push("ltl_customer_rebill_customer_dispute_open".to_string());
+        }
+        if row.release_state == "blocked" {
+            blockers.push("ltl_customer_rebill_blocked".to_string());
+        }
+    }
+    blockers.sort();
+    blockers.dedup();
+    blockers
+}
+
+fn ltl_enterprise_control_blockers(
+    control_domain: &str,
+    control_type: &str,
+    request: &LtlEnterpriseControlRequest,
+    snapshot: Option<&LtlOrderExecutionSnapshot>,
+) -> Result<Vec<String>, Response> {
+    let mut blockers = Vec::new();
+    match control_domain {
+        "liability" => {
+            for amount in [
+                request.declared_value_cents,
+                request.carrier_liability_cents,
+                request.excess_insurance_cents,
+                request.high_value_threshold_cents,
+                request.settlement_cents,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                non_negative_cents(amount, "ltl_liability_amount_invalid")?;
+            }
+            let declared = request.declared_value_cents.unwrap_or(0);
+            let carrier_liability = request.carrier_liability_cents.unwrap_or(0);
+            let excess = request.excess_insurance_cents.unwrap_or(0);
+            let threshold = request.high_value_threshold_cents.unwrap_or(1_000_000);
+            let approval_state = clean_optional(&request.approval_state)
+                .unwrap_or_else(|| "pending".to_string())
+                .to_ascii_lowercase();
+            let approved = approval_state == "approved" && clean_optional(&request.approved_by).is_some();
+            if declared > threshold && !approved {
+                blockers.push("ltl_liability_approval_required".to_string());
+            }
+            if declared > carrier_liability + excess && !approved {
+                blockers.push("ltl_liability_approval_required".to_string());
+            }
+            if request.restricted_commodity.unwrap_or(false) && !approved {
+                blockers.push("ltl_restricted_commodity_approval_required".to_string());
+            }
+            if request.carrier_supports_high_value == Some(false) {
+                blockers.push("ltl_high_value_carrier_ineligible".to_string());
+            }
+            if declared > threshold
+                && request
+                    .required_document_ids
+                    .as_ref()
+                    .map_or(true, |documents| documents.is_empty())
+            {
+                blockers.push("ltl_high_value_document_required".to_string());
+            }
+            if control_type.contains("approved") && !approved {
+                blockers.push("ltl_liability_approval_required".to_string());
+            }
+        }
+        "notification" => {
+            if let Some(event) = clean_optional(&request.notification_event) {
+                if !ltl_notification_event_allowed(&event) {
+                    return Err(api_error(
+                        StatusCode::BAD_REQUEST,
+                        "ltl_notification_event_invalid",
+                    ));
+                }
+            } else if !control_type.contains("carrier_response") {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "ltl_notification_event_invalid",
+                ));
+            }
+            if !control_type.contains("carrier_communication")
+                && clean_optional(&request.recipient_scope).is_none()
+            {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "ltl_notification_recipient_scope_required",
+                ));
+            }
+            if !control_type.contains("carrier_response")
+                && !control_type.contains("notification_retried")
+                && clean_optional(&request.template_id).is_none()
+            {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "ltl_notification_template_required",
+                ));
+            }
+            if request.redaction_applied != Some(true) {
+                blockers.push("ltl_notification_redaction_required".to_string());
+            }
+            if clean_optional(&request.provider_state)
+                .as_deref()
+                .is_some_and(|state| matches!(state, "failed" | "rejected" | "timeout"))
+            {
+                blockers.push("ltl_notification_provider_failed".to_string());
+            }
+            if control_type == "notification_retried" && request.retry_of.is_none() {
+                blockers.push("ltl_notification_retry_source_required".to_string());
+            }
+        }
+        "margin" => {
+            if request.redaction_applied != Some(true) {
+                blockers.push("ltl_margin_redaction_required".to_string());
+            }
+            if control_type == "margin_approved" {
+                let approval_state = clean_optional(&request.approval_state)
+                    .unwrap_or_else(|| "pending".to_string())
+                    .to_ascii_lowercase();
+                if approval_state != "approved" || clean_optional(&request.approved_by).is_none() {
+                    blockers.push("ltl_margin_approval_required".to_string());
+                }
+            }
+            if request.manager_override.unwrap_or(false)
+                && clean_optional(&request.override_reason).is_none()
+            {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "ltl_margin_override_reason_required",
+                ));
+            }
+        }
+        "data_quality" => {
+            if let Some(issue) = clean_optional(&request.issue_type) {
+                if !ltl_data_quality_issue_allowed(&issue) {
+                    return Err(api_error(
+                        StatusCode::BAD_REQUEST,
+                        "ltl_data_quality_issue_invalid",
+                    ));
+                }
+            } else if control_type == "data_quality_remediated" {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "ltl_data_quality_issue_invalid",
+                ));
+            }
+            if control_type == "data_quality_remediated" {
+                let Some(action) = clean_optional(&request.remediation_action) else {
+                    return Err(api_error(
+                        StatusCode::BAD_REQUEST,
+                        "ltl_data_quality_remediation_required",
+                    ));
+                };
+                if !ltl_data_quality_remediation_allowed(&action) {
+                    return Err(api_error(
+                        StatusCode::BAD_REQUEST,
+                        "ltl_data_quality_remediation_required",
+                    ));
+                }
+            }
+            if let Some(snapshot) = snapshot {
+                blockers.extend(ltl_enterprise_snapshot_blockers(control_domain, snapshot));
+            }
+            if request.provider_ready == Some(false) {
+                blockers.push("ltl_provider_readiness_blocked".to_string());
+            }
+            if request.accounting_ready == Some(false) {
+                blockers.push("ltl_accounting_readiness_blocked".to_string());
+            }
+        }
+        "closeout" => {
+            if request.manager_override.unwrap_or(false)
+                && clean_optional(&request.override_reason).is_none()
+            {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "ltl_closeout_override_reason_required",
+                ));
+            }
+            if let Some(snapshot) = snapshot {
+                blockers.extend(ltl_enterprise_snapshot_blockers(control_domain, snapshot));
+            }
+            if request.closeout_complete == Some(false) {
+                blockers.push("ltl_closeout_not_ready".to_string());
+            }
+        }
+        "freeze" => {
+            if let Some(snapshot) = snapshot {
+                blockers.extend(ltl_enterprise_snapshot_blockers(control_domain, snapshot));
+            }
+            if request.route_docs_complete == Some(false) {
+                blockers.push("ltl_acceptance_route_docs_missing".to_string());
+            }
+            if request.evidence_current == Some(false) {
+                blockers.push("ltl_acceptance_evidence_stale".to_string());
+            }
+            if request.release_blockers.unwrap_or(0) > 0 {
+                blockers.push("ltl_acceptance_release_blocker".to_string());
+            }
+            if request.visual_checks_passed == Some(false) {
+                blockers.push("ltl_acceptance_visual_check_missing".to_string());
+            }
+            if request.accessibility_passed == Some(false) {
+                blockers.push("ltl_acceptance_accessibility_missing".to_string());
+            }
+            if request.smoke_evidence == Some(false) {
+                blockers.push("ltl_acceptance_smoke_evidence_missing".to_string());
+            }
+            if request.owner_approved == Some(false) {
+                blockers.push("ltl_acceptance_owner_approval_missing".to_string());
+            }
+            if request.accounting_ready == Some(false) {
+                blockers.push("ltl_accounting_readiness_blocked".to_string());
+            }
+            if request.provider_ready == Some(false) {
+                blockers.push("ltl_provider_readiness_blocked".to_string());
+            }
+            if request.closeout_complete == Some(false) {
+                blockers.push("ltl_closeout_not_ready".to_string());
+            }
+        }
+        _ => {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "ltl_enterprise_control_domain_invalid",
+            ))
+        }
+    }
+    blockers.sort();
+    blockers.dedup();
+    Ok(blockers)
+}
+
+fn ltl_enterprise_snapshot_blockers(
+    control_domain: &str,
+    snapshot: &LtlOrderExecutionSnapshot,
+) -> Vec<String> {
+    let mut blockers = Vec::new();
+    if matches!(control_domain, "closeout" | "freeze") {
+        if !matches!(
+            snapshot.status.as_str(),
+            "delivered" | "billing_ready" | "billed" | "closed"
+        ) {
+            blockers.push("ltl_closeout_not_ready".to_string());
+        }
+        if snapshot.pod_document_count == 0 {
+            blockers.push("missing_pod_blocker".to_string());
+        }
+        if snapshot.open_claim_blocker_count > 0 {
+            blockers.push("open_claim_blocker".to_string());
+        }
+        if snapshot.required_document_missing_count > 0 {
+            blockers.push("documents_incomplete_blocker".to_string());
+        }
+        if snapshot.unapproved_accessorial_count > 0 {
+            blockers.push("accessorials_unapproved_blocker".to_string());
+        }
+    }
+    if matches!(control_domain, "data_quality" | "freeze") {
+        if snapshot.selected_carrier.is_none() {
+            blockers.push("missing_carrier".to_string());
+        }
+        if snapshot.tender_state.as_deref().is_some_and(|state| state == "failed") {
+            blockers.push("stale_tender".to_string());
+        }
+        if snapshot.unresolved_exception_count > 0 {
+            blockers.push("unresolved_exception".to_string());
+        }
+        if snapshot.carrier_invoice_count == 0
+            && matches!(snapshot.billing_state.as_str(), "ready" | "closed")
+        {
+            blockers.push("missing_invoice".to_string());
+        }
+    }
+    blockers.sort();
+    blockers.dedup();
+    blockers
+}
+
+fn ltl_enterprise_control_state(
+    _control_domain: &str,
+    control_type: &str,
+    request: &LtlEnterpriseControlRequest,
+    blockers: &[String],
+) -> Result<String, Response> {
+    if let Some(state) = clean_optional(&request.control_state) {
+        let normalized = state.to_ascii_lowercase().replace([' ', '-'], "_");
+        if ltl_enterprise_control_state_allowed(&normalized) {
+            return Ok(normalized);
+        }
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "ltl_enterprise_control_state_invalid",
+        ));
+    }
+    if !blockers.is_empty() {
+        return Ok("blocked".to_string());
+    }
+    let state = match control_type {
+        "customer_notification_previewed" => "previewed",
+        "customer_notification_sent" | "provider_notification_sent" => "sent",
+        "carrier_communication_created" | "notification_retried" => "queued",
+        "liability_approved" | "high_value_approved" | "settlement_approved"
+        | "margin_approved" => "approved",
+        "data_quality_remediated" => "remediated",
+        "bulk_reviewed" => "reviewed",
+        "closeout_recorded" => "closed",
+        "closeout_reopened" => "reopened",
+        "closeout_override_recorded" => "approved",
+        _ => "accepted",
+    };
+    Ok(state.to_string())
+}
+
+fn ltl_enterprise_control_state_allowed(state: &str) -> bool {
+    matches!(
+        state,
+        "draft"
+            | "previewed"
+            | "queued"
+            | "sent"
+            | "approved"
+            | "blocked"
+            | "ready"
+            | "remediated"
+            | "suppressed"
+            | "reviewed"
+            | "closed"
+            | "reopened"
+            | "accepted"
+            | "failed"
+    )
+}
+
+fn ltl_enterprise_evidence(
+    control_domain: &str,
+    control_type: &str,
+    request: &LtlEnterpriseControlRequest,
+    evidence_input: &Value,
+) -> Value {
+    redact_ltl_value(json!({
+        "control_domain": control_domain,
+        "control_type": control_type,
+        "issue_type": request.issue_type,
+        "remediation_action": request.remediation_action,
+        "declared_value_cents": request.declared_value_cents,
+        "carrier_liability_cents": request.carrier_liability_cents,
+        "excess_insurance_cents": request.excess_insurance_cents,
+        "settlement_cents": request.settlement_cents,
+        "high_value_threshold_cents": request.high_value_threshold_cents,
+        "approval_state": request.approval_state,
+        "approved_by": request.approved_by,
+        "carrier": request.carrier,
+        "carrier_supports_high_value": request.carrier_supports_high_value,
+        "required_document_ids": request.required_document_ids,
+        "restricted_commodity": request.restricted_commodity,
+        "notification_event": request.notification_event,
+        "recipient_scope": request.recipient_scope,
+        "template_id": request.template_id,
+        "provider_state": request.provider_state,
+        "notification_id": request.notification_id,
+        "communication_id": request.communication_id,
+        "retry_of": request.retry_of,
+        "margin_impact_cents": request.margin_impact_cents,
+        "redaction_applied": request.redaction_applied,
+        "manager_override": request.manager_override,
+        "route_docs_complete": request.route_docs_complete,
+        "evidence_current": request.evidence_current,
+        "release_blockers": request.release_blockers,
+        "visual_checks_passed": request.visual_checks_passed,
+        "accessibility_passed": request.accessibility_passed,
+        "smoke_evidence": request.smoke_evidence,
+        "accounting_ready": request.accounting_ready,
+        "provider_ready": request.provider_ready,
+        "closeout_complete": request.closeout_complete,
+        "operator_evidence": evidence_input,
+        "restricted_margin": "redacted",
+        "raw_provider_payload": "redacted",
+        "private_notes": "redacted",
+    }))
+}
+
+fn ltl_enterprise_duplicate_key(
+    control_domain: &str,
+    control_type: &str,
+    request: &LtlEnterpriseControlRequest,
+) -> Option<String> {
+    clean_optional(&request.duplicate_key).or_else(|| {
+        if control_domain == "notification" {
+            request
+                .notification_id
+                .map(|id| format!("{control_domain}:{control_type}:{id}"))
+                .or_else(|| request.retry_of.map(|id| format!("{control_domain}:retry:{id}")))
+        } else {
+            None
+        }
+    })
+}
+
+fn ltl_notification_event_allowed(event: &str) -> bool {
+    matches!(
+        event.trim(),
+        "tender"
+            | "pickup"
+            | "delay"
+            | "exception"
+            | "pod"
+            | "claim"
+            | "dispute"
+            | "invoice_variance"
+            | "rebill"
+            | "cancellation"
+            | "closeout"
+    )
+}
+
+fn ltl_data_quality_issue_allowed(issue: &str) -> bool {
+    matches!(
+        issue.trim(),
+        "missing_provider_credentials"
+            | "provider_outage"
+            | "stale_tender"
+            | "stale_tracking"
+            | "missing_pod"
+            | "unresolved_exception"
+            | "open_claim"
+            | "missing_invoice"
+            | "invoice_variance"
+            | "missing_bill_to"
+            | "unapproved_accessorial"
+            | "reweigh_reclass_dispute"
+            | "overcharge_dispute"
+            | "missing_route_docs"
+            | "missing_smoke_evidence"
+            | "missing_pro"
+            | "missing_bol"
+            | "missing_carrier"
+            | "duplicate_reference"
+            | "orphaned_tracking_event"
+    )
+}
+
+fn ltl_data_quality_remediation_allowed(action: &str) -> bool {
+    matches!(
+        action.trim(),
+        "request_credentials"
+            | "record_outage"
+            | "refresh_tender"
+            | "refresh_tracking"
+            | "request_pod"
+            | "resolve_exception"
+            | "review_claim"
+            | "request_invoice"
+            | "review_invoice_variance"
+            | "update_bill_to"
+            | "approve_accessorial"
+            | "review_reweigh_reclass"
+            | "review_overcharge_dispute"
+            | "update_route_docs"
+            | "attach_smoke_evidence"
+            | "request_pro"
+            | "request_bol"
+            | "assign_carrier"
+            | "merge_duplicate_reference"
+            | "link_tracking_event"
+            | "bulk_review"
+            | "suppress_false_positive"
+    )
+}
+
+fn ltl_enterprise_redacted_fields() -> Vec<&'static str> {
+    vec![
+        "restricted_liability",
+        "insurance_details",
+        "restricted_commodity",
+        "claim_settlement",
+        "restricted_rates",
+        "carrier_cost",
+        "customer_sell",
+        "margin",
+        "private_tariffs",
+        "provider_rates",
+        "negotiated_discounts",
+        "invoice_variance",
+        "raw_provider_payload",
+        "credentials",
+        "tokens",
+        "private_notes",
+    ]
 }
 
 fn can_view_ltl_orders(user: &AuthUser) -> bool {
@@ -5662,6 +22861,13 @@ fn can_view_ltl_billing(user: &AuthUser) -> bool {
         || can_admin_ltl_orders(user)
 }
 
+fn can_view_ltl_customer_accessorials(user: &AuthUser) -> bool {
+    has_permission(user, LTL_ORDERS_CUSTOMER_VISIBILITY)
+        || has_permission(user, LTL_ORDERS_BILLING)
+        || has_permission(user, LTL_ORDERS_VIEW)
+        || can_admin_ltl_orders(user)
+}
+
 fn can_view_ltl_financials(user: &AuthUser) -> bool {
     has_permission(user, LTL_ORDERS_BILLING) || can_admin_ltl_orders(user)
 }
@@ -5670,12 +22876,163 @@ fn can_view_ltl_audit(user: &AuthUser) -> bool {
     has_permission(user, LTL_ORDERS_AUDIT) || can_admin_ltl_orders(user)
 }
 
+fn can_cancel_ltl_orders(user: &AuthUser) -> bool {
+    has_permission(user, LTL_ORDERS_CANCEL)
+        || has_permission(user, LTL_ORDERS_EDIT)
+        || can_admin_ltl_orders(user)
+}
+
+fn can_manage_ltl_provider_operations(user: &AuthUser) -> bool {
+    has_permission(user, LTL_ORDERS_PROVIDER_OPERATIONS) || can_admin_ltl_orders(user)
+}
+
+fn can_manage_ltl_notifications(user: &AuthUser) -> bool {
+    has_permission(user, LTL_ORDERS_NOTIFICATIONS)
+        || has_permission(user, LTL_ORDERS_CUSTOMER_VISIBILITY)
+        || can_admin_ltl_orders(user)
+}
+
+fn can_manage_ltl_accounting_audit(user: &AuthUser) -> bool {
+    has_permission(user, LTL_ORDERS_ACCOUNTING_AUDIT)
+        || has_permission(user, LTL_ORDERS_BILLING)
+        || can_admin_ltl_orders(user)
+}
+
+fn can_manage_ltl_disputes(user: &AuthUser) -> bool {
+    has_permission(user, LTL_ORDERS_DISPUTE_MANAGEMENT)
+        || has_permission(user, LTL_ORDERS_CLAIMS)
+        || can_admin_ltl_orders(user)
+}
+
+fn can_manage_ltl_closeout(user: &AuthUser) -> bool {
+    has_permission(user, LTL_ORDERS_CLOSEOUT)
+        || has_permission(user, LTL_ORDERS_BILLING)
+        || can_admin_ltl_orders(user)
+}
+
+fn can_manage_ltl_billing(user: &AuthUser) -> bool {
+    has_permission(user, LTL_ORDERS_BILLING) || can_admin_ltl_orders(user)
+}
+
+fn can_manage_ltl_reweigh_reclass(user: &AuthUser) -> bool {
+    has_permission(user, LTL_ORDERS_BILLING)
+        || has_permission(user, LTL_ORDERS_DISPUTE_MANAGEMENT)
+        || has_permission(user, LTL_ORDERS_CLAIMS)
+        || can_admin_ltl_orders(user)
+}
+
+fn can_manage_ltl_accessorial_controls(user: &AuthUser) -> bool {
+    has_permission(user, LTL_ORDERS_BILLING)
+        || has_permission(user, LTL_ORDERS_DOCUMENTS)
+        || has_permission(user, LTL_ORDERS_EDIT)
+        || can_admin_ltl_orders(user)
+}
+
+fn can_manage_ltl_claims(user: &AuthUser) -> bool {
+    has_permission(user, LTL_ORDERS_CLAIMS)
+        || has_permission(user, LTL_ORDERS_BILLING)
+        || can_admin_ltl_orders(user)
+}
+
+fn can_manage_ltl_exceptions(user: &AuthUser) -> bool {
+    has_permission(user, LTL_ORDERS_EXCEPTIONS)
+        || has_permission(user, LTL_ORDERS_TRACKING)
+        || can_admin_ltl_orders(user)
+}
+
+fn can_export_ltl_orders(user: &AuthUser) -> bool {
+    has_permission(user, LTL_ORDERS_EXPORT)
+        || has_permission(user, "search.export")
+        || can_admin_ltl_orders(user)
+}
+
 fn normalized_company_name(user: &AuthUser) -> Option<String> {
     user.company_name
         .as_deref()
         .map(str::trim)
         .filter(|company| !company.is_empty())
         .map(str::to_string)
+}
+
+fn ltl_cancellation_stage_for_status(status: &str) -> Option<&'static str> {
+    match status.trim() {
+        "draft" | "rated" | "carrier_selected" => Some("before_tender"),
+        "tendered" | "booked" => Some("after_tender"),
+        "pickup_scheduled" => Some("after_pickup_request"),
+        "picked_up" | "in_transit" | "out_for_delivery" | "delivered" | "billing_ready"
+        | "billed" => Some("after_pickup"),
+        _ => None,
+    }
+}
+
+fn ltl_cancellation_stage_requires_carrier(stage: &str) -> bool {
+    matches!(stage, "after_tender" | "after_pickup_request" | "after_pickup")
+}
+
+fn ltl_cancellation_stage_requires_tender(stage: &str) -> bool {
+    matches!(stage, "after_tender" | "after_pickup_request" | "after_pickup")
+}
+
+fn ltl_cancellation_stage_requires_pickup_confirmation(stage: &str) -> bool {
+    matches!(stage, "after_pickup_request" | "after_pickup")
+}
+
+fn ltl_cancellation_notification_state_for_stage(stage: &str) -> &'static str {
+    match stage {
+        "before_tender" => "not_required",
+        "after_tender" => "carrier_notification_required",
+        "after_pickup_request" => "pickup_cancellation_required",
+        "after_pickup" => "return_or_terminal_disposition_required",
+        _ => "manual_review_required",
+    }
+}
+
+fn ltl_normalize_claim_type(value: &str) -> Result<String, Response> {
+    let normalized = value.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    match normalized.as_str() {
+        "damage" | "shortage" | "loss" | "lost_freight" | "refusal" | "concealed_damage"
+        | "overage" => Ok(if normalized == "lost_freight" {
+            "loss".to_string()
+        } else {
+            normalized
+        }),
+        _ => Err(api_error(StatusCode::BAD_REQUEST, "ltl_claim_source_invalid")),
+    }
+}
+
+fn ltl_normalize_claim_status(value: &str) -> Result<String, Response> {
+    let normalized = value.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    match normalized.as_str() {
+        "evidence_pending" | "draft" | "open" => Ok("draft".to_string()),
+        "filed" | "submitted" => Ok("submitted".to_string()),
+        "carrier_review" | "in_review" => Ok("in_review".to_string()),
+        "resolved" | "approved" => Ok("approved".to_string()),
+        "denied" => Ok("denied".to_string()),
+        "closed" => Ok("closed".to_string()),
+        _ => Err(api_error(StatusCode::BAD_REQUEST, "ltl_claim_status_invalid")),
+    }
+}
+
+fn ltl_normalize_exception_type(value: &str) -> Result<String, Response> {
+    let normalized = value.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    match normalized.as_str() {
+        "pickup" | "missed_pickup" | "terminal" | "terminal_hold" | "delivery"
+        | "appointment" | "appointment_missed" | "weather" | "damaged_freight" | "damage"
+        | "refused_delivery" | "missing_document" | "reweigh" | "reclass" | "billing"
+        | "billing_exception" | "carrier_no_response" | "delayed_linehaul" => Ok(normalized),
+        _ => Err(api_error(StatusCode::BAD_REQUEST, "ltl_exception_type_invalid")),
+    }
+}
+
+fn ltl_normalize_bulk_action(value: &str) -> Result<String, Response> {
+    let normalized = value.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    match normalized.as_str() {
+        "assign_owner" | "request_tracking" | "update_status" | "archive" | "export"
+        | "print_packet" | "print_labels_bol" | "labels" | "documents" | "review_only" => {
+            Ok(normalized)
+        }
+        _ => Err(api_error(StatusCode::BAD_REQUEST, "ltl_bulk_action_invalid")),
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -5958,6 +23315,7 @@ fn ltl_quote_workflow_contract() -> LtlWorkflowContract {
             "POST /api/ltl/orders/:order_id/quotes/:quote_id/expire",
             "POST /api/ltl/orders/:order_id/quotes/:quote_id/reject",
             "POST /api/ltl/orders/:order_id/quotes/:quote_id/requote",
+            "GET /api/ltl/orders/:order_id/quotes/audit",
             "POST /api/ltl/orders/quotes/:quote_id/convert",
         ],
         states: &[
@@ -5985,6 +23343,7 @@ fn ltl_quote_workflow_contract() -> LtlWorkflowContract {
 fn ltl_quote_workflow_permission(action: &str) -> &'static str {
     match action {
         "request" | "compare" | "select" | "expire" | "reject" | "requote" => LTL_ORDERS_RATE,
+        "audit" => LTL_ORDERS_AUDIT,
         "convert" => LTL_ORDERS_CREATE,
         _ => LTL_ORDERS_ADMIN,
     }
@@ -6013,7 +23372,15 @@ fn ltl_pickup_workflow_contract() -> LtlLinkedWorkflowContract {
             "POST /api/ltl/orders/:order_id/pickup/missed",
             "POST /api/ltl/orders/:order_id/pickup/reschedule",
             "GET /api/ltl/orders/:order_id/pickup/documents",
+            "POST /api/ltl/orders/:order_id/pickup/documents",
             "POST /api/ltl/orders/:order_id/pickup/exceptions",
+            "GET /api/ltl/orders/:order_id/pickup/manifests",
+            "POST /api/ltl/orders/:order_id/pickup/manifests",
+            "GET /api/ltl/orders/:order_id/pickup/signoffs",
+            "POST /api/ltl/orders/:order_id/pickup/signoffs",
+            "GET /api/ltl/orders/:order_id/pickup/dock-events",
+            "POST /api/ltl/orders/:order_id/pickup/dock-events",
+            "POST /api/ltl/orders/:order_id/pickup/appointments/:appointment_id/link",
         ],
         linked_context: &[
             "shipper",
@@ -6030,8 +23397,9 @@ fn ltl_pickup_workflow_contract() -> LtlLinkedWorkflowContract {
 fn ltl_pickup_workflow_permission(action: &str) -> &'static str {
     match action {
         "request" | "confirm" | "dock_ready" | "missed" | "reschedule" => LTL_ORDERS_APPOINTMENTS,
+        "manifest" | "signoff" | "appointment_link" => LTL_ORDERS_APPOINTMENTS,
         "documents" => LTL_ORDERS_DOCUMENTS,
-        "exceptions" => LTL_ORDERS_TRACKING,
+        "exceptions" | "dock_event" => LTL_ORDERS_TRACKING,
         _ => LTL_ORDERS_ADMIN,
     }
 }
@@ -6045,6 +23413,10 @@ fn ltl_pickup_workflow_audit_event(action: &str) -> &'static str {
         "reschedule" => "ltl_pickup_rescheduled",
         "documents" => "ltl_pickup_documents_linked",
         "exceptions" => "ltl_pickup_exception_recorded",
+        "manifest" => "ltl_pickup_manifest_recorded",
+        "signoff" => "ltl_pickup_signoff_recorded",
+        "dock_event" => "ltl_pickup_dock_event_recorded",
+        "appointment_link" => "ltl_pickup_appointment_linked",
         _ => "ltl_pickup_workflow_reviewed",
     }
 }
@@ -6970,8 +24342,13 @@ fn ltl_post_deploy_smoke_contract() -> LtlPostDeploySmokeContract {
             "GET /api/ltl/orders/:order_id",
             "POST /api/ltl/orders/:order_id/quotes/request",
             "POST /api/ltl/orders/:order_id/pickup/request",
-            "POST /api/ltl/orders/:order_id/tracking-sync",
+            "POST /api/ltl/orders/:order_id/tracking-events",
             "POST /api/ltl/orders/:order_id/documents/generate",
+            "POST /api/ltl/orders/:order_id/billing-handoff",
+            "POST /api/ltl/orders/:order_id/claims",
+            "POST /api/ltl/orders/:order_id/exceptions",
+            "GET /api/ltl/orders/:order_id/quotes/compare",
+            "GET /api/ltl/orders/:order_id/pickup/manifests",
             "GET /api/ltl/orders/export",
             "POST /api/ltl/orders/bulk",
         ],
@@ -8391,6 +25768,7 @@ mod tests {
             "POST /api/ltl/orders/:order_id/quotes/:quote_id/expire",
             "POST /api/ltl/orders/:order_id/quotes/:quote_id/reject",
             "POST /api/ltl/orders/:order_id/quotes/:quote_id/requote",
+            "GET /api/ltl/orders/:order_id/quotes/audit",
             "POST /api/ltl/orders/quotes/:quote_id/convert",
         ] {
             assert!(workflow.routes.contains(&route));
@@ -8446,7 +25824,15 @@ mod tests {
             "POST /api/ltl/orders/:order_id/pickup/missed",
             "POST /api/ltl/orders/:order_id/pickup/reschedule",
             "GET /api/ltl/orders/:order_id/pickup/documents",
+            "POST /api/ltl/orders/:order_id/pickup/documents",
             "POST /api/ltl/orders/:order_id/pickup/exceptions",
+            "GET /api/ltl/orders/:order_id/pickup/manifests",
+            "POST /api/ltl/orders/:order_id/pickup/manifests",
+            "GET /api/ltl/orders/:order_id/pickup/signoffs",
+            "POST /api/ltl/orders/:order_id/pickup/signoffs",
+            "GET /api/ltl/orders/:order_id/pickup/dock-events",
+            "POST /api/ltl/orders/:order_id/pickup/dock-events",
+            "POST /api/ltl/orders/:order_id/pickup/appointments/:appointment_id/link",
         ] {
             assert!(workflow.routes.contains(&route));
             assert!(
@@ -9416,8 +26802,13 @@ mod tests {
             "GET /api/ltl/orders/:order_id",
             "POST /api/ltl/orders/:order_id/quotes/request",
             "POST /api/ltl/orders/:order_id/pickup/request",
-            "POST /api/ltl/orders/:order_id/tracking-sync",
+            "POST /api/ltl/orders/:order_id/tracking-events",
             "POST /api/ltl/orders/:order_id/documents/generate",
+            "POST /api/ltl/orders/:order_id/billing-handoff",
+            "POST /api/ltl/orders/:order_id/claims",
+            "POST /api/ltl/orders/:order_id/exceptions",
+            "GET /api/ltl/orders/:order_id/quotes/compare",
+            "GET /api/ltl/orders/:order_id/pickup/manifests",
             "GET /api/ltl/orders/export",
             "POST /api/ltl/orders/bulk",
         ] {
