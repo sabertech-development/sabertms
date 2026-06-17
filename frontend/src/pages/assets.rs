@@ -5,6 +5,7 @@ use serde::{de::Deserializer, Deserialize, Serialize};
 use wasm_bindgen_futures::spawn_local;
 
 const ASSET_LIST_ROUTE: &str = "/api/assets?limit=25";
+const ASSET_API_CONTRACT_VERSION: &str = "assets.v1";
 const TABS: &[&str] = &["Directory", "Assignments", "Maintenance", "Compliance"];
 const COLUMNS: &[&str] = &[
     "Unit",
@@ -86,11 +87,13 @@ const SORT_OPTIONS: &[(&str, &str)] = &[
     ("updated_desc", "Updated newest"),
 ];
 const PAGE_LIMITS: &[usize] = &[25, 50, 75, 100];
+const ASSET_ACTIVITY_FEED_LIMIT: usize = 10;
 const ASSIGNMENT_HISTORY_COLUMNS: &[&str] = &[
     "Type", "Target", "Status", "Start", "End", "Actor", "Reason", "Loads", "Tracking",
 ];
 const ASSET_INSPECTOR_SECTIONS: &[&str] = &[
     "Profile",
+    "Sandbox",
     "Availability",
     "Hierarchy",
     "Yard",
@@ -107,6 +110,7 @@ const ASSET_INSPECTOR_SECTIONS: &[&str] = &[
     "Brake Components",
     "Parts Inventory",
     "Vendor Shops",
+    "Shop Appointments",
     "Warranties",
     "Lease Lifecycle",
     "Lease Buyout Return",
@@ -119,6 +123,8 @@ const ASSET_INSPECTOR_SECTIONS: &[&str] = &[
     "Permit Routing",
     "Environmental Compliance",
     "Stale Review",
+    "Ownership Labels",
+    "Legal Hold",
     "Record Lock",
     "Lifecycle State",
     "Approvals",
@@ -139,7 +145,9 @@ const ASSET_INSPECTOR_SECTIONS: &[&str] = &[
     "Utilization",
     "Utilization Forecast",
     "Loads",
+    "Event Stream",
     "Activity",
+    "Notifications",
     "Audit",
 ];
 
@@ -151,8 +159,14 @@ where
     Option::<Vec<T>>::deserialize(deserializer).map(Option::unwrap_or_default)
 }
 
+fn asset_default_contract_version() -> String {
+    ASSET_API_CONTRACT_VERSION.to_string()
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 struct AssetListResponse {
+    #[serde(default = "asset_default_contract_version")]
+    contract_version: String,
     #[serde(default, deserialize_with = "empty_vec_on_null")]
     assets: Vec<AssetRow>,
 }
@@ -238,6 +252,20 @@ struct AssetMaintenanceSummaryRow {
     #[serde(default)]
     maintenance_overdue: Option<bool>,
     #[serde(default)]
+    sla_policy_key: Option<String>,
+    #[serde(default)]
+    sla_due_at: Option<String>,
+    #[serde(default)]
+    sla_state: Option<String>,
+    #[serde(default)]
+    sla_due_soon: Option<bool>,
+    #[serde(default)]
+    sla_overdue: Option<bool>,
+    #[serde(default)]
+    sla_breached: Option<bool>,
+    #[serde(default)]
+    sla_task_route: Option<String>,
+    #[serde(default)]
     availability_status: Option<String>,
     #[serde(default)]
     available_now: Option<bool>,
@@ -254,10 +282,76 @@ struct AssetMaintenanceSummaryRow {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct AssetShopAppointmentListResponse {
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    appointments: Vec<AssetShopAppointmentRow>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct AssetShopAppointmentRow {
+    id: String,
+    asset_id: String,
+    unit_number: String,
+    appointment_at: String,
+    vendor: String,
+    location: String,
+    status: String,
+    owner: String,
+    required_work: String,
+    #[serde(default)]
+    maintenance_issue_id: Option<String>,
+    #[serde(default)]
+    maintenance_issue_route: Option<String>,
+    availability_status: String,
+    #[serde(default)]
+    availability_blocked: bool,
+    availability_route: String,
+    #[serde(default)]
+    conflict: bool,
+    #[serde(default)]
+    conflict_reason: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    created_by: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    updated_by: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetSandboxSummary {
+    #[serde(default)]
+    sandbox_record: bool,
+    #[serde(default)]
+    test_record: bool,
+    #[serde(default)]
+    sandbox_reason: Option<String>,
+    #[serde(default)]
+    sandbox_owner: Option<String>,
+    #[serde(default)]
+    sandbox_created_at: Option<String>,
+    #[serde(default)]
+    sandbox_created_by: Option<String>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    production_blocked_actions: Vec<String>,
+    #[serde(default)]
+    audit_state: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[allow(dead_code)]
 struct AssetDetailResponse {
+    #[serde(default = "asset_default_contract_version")]
+    contract_version: String,
     profile: AssetProfileRecord,
     availability: AssetDetailAvailability,
+    #[serde(default)]
+    sandbox: Option<AssetSandboxSummary>,
     #[serde(default, deserialize_with = "empty_vec_on_null")]
     hierarchy: Vec<AssetHierarchyRelationshipRecord>,
     #[serde(default)]
@@ -293,6 +387,8 @@ struct AssetDetailResponse {
     #[serde(default, deserialize_with = "empty_vec_on_null")]
     vendor_shops: Vec<AssetVendorShopLinkView>,
     #[serde(default, deserialize_with = "empty_vec_on_null")]
+    shop_appointments: Vec<AssetShopAppointmentRow>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
     warranties: Vec<AssetWarrantyView>,
     #[serde(default)]
     lease_lifecycle: Option<AssetLeaseLifecycleView>,
@@ -316,6 +412,10 @@ struct AssetDetailResponse {
     environmental_compliance: Option<AssetEnvironmentalComplianceView>,
     #[serde(default)]
     stale_data_review: Option<AssetStaleDataReviewView>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    ownership_labels: Vec<AssetDataOwnershipLabelView>,
+    #[serde(default)]
+    legal_hold: Option<AssetLegalHoldView>,
     #[serde(default)]
     record_lock: Option<AssetRecordLockView>,
     #[serde(default)]
@@ -352,6 +452,10 @@ struct AssetDetailResponse {
     load_history: AssetLoadHistoryResponse,
     #[serde(default)]
     risk_summary: Option<AssetRiskFlagsResponse>,
+    #[serde(default)]
+    event_stream: AssetEventStreamResponse,
+    #[serde(default)]
+    notifications: AssetNotificationRulesResponse,
     #[serde(default)]
     audit_summary: AssetDetailAuditSummary,
     #[serde(default)]
@@ -1606,6 +1710,26 @@ struct AssetVendorShopLinkView {
     #[serde(default)]
     performance_score: f64,
     #[serde(default)]
+    repair_turnaround_days: Option<f64>,
+    #[serde(default)]
+    estimate_accuracy_percent: Option<f64>,
+    #[serde(default)]
+    repeat_repair_count: i32,
+    #[serde(default)]
+    invoice_dispute_count: Option<i32>,
+    #[serde(default)]
+    compliance_document_quality_score: Option<f64>,
+    #[serde(default)]
+    service_availability_percent: Option<f64>,
+    #[serde(default)]
+    vendor_review_task_route: Option<String>,
+    #[serde(default)]
+    vendor_review_required: bool,
+    #[serde(default)]
+    poor_performance: bool,
+    #[serde(default)]
+    financial_metrics_restricted: bool,
+    #[serde(default)]
     preferred: bool,
     #[serde(default)]
     preference_label: String,
@@ -2149,6 +2273,86 @@ struct AssetStaleDataReviewView {
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[allow(dead_code)]
+struct AssetDataOwnershipLabelView {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    section_key: String,
+    #[serde(default)]
+    accountable_owner_group: String,
+    #[serde(default)]
+    task_owner_group: String,
+    #[serde(default)]
+    approval_owner_group: String,
+    #[serde(default)]
+    data_quality_owner_group: String,
+    #[serde(default)]
+    audit_owner_group: String,
+    #[serde(default)]
+    task_route: String,
+    #[serde(default)]
+    approval_route: String,
+    #[serde(default)]
+    data_quality_route: String,
+    #[serde(default)]
+    audit_scope: String,
+    #[serde(default)]
+    inspector_visible: bool,
+    #[serde(default)]
+    owner_routing_complete: bool,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    updated_by: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetLegalHoldView {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    hold_state: String,
+    #[serde(default)]
+    active: bool,
+    #[serde(default)]
+    hold_reason: String,
+    #[serde(default)]
+    hold_owner: String,
+    #[serde(default)]
+    effective_at: String,
+    #[serde(default)]
+    release_approval: String,
+    #[serde(default)]
+    release_approved_by: Option<String>,
+    #[serde(default)]
+    release_approved_at: Option<String>,
+    #[serde(default)]
+    release_reason: Option<String>,
+    #[serde(default)]
+    destructive_actions_blocked: bool,
+    #[serde(default)]
+    purge_blocked: bool,
+    #[serde(default)]
+    release_approval_required: bool,
+    #[serde(default)]
+    updated_by: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
 struct AssetRecordLockView {
     #[serde(default)]
     id: String,
@@ -2411,6 +2615,146 @@ struct AssetDetailAuditSummary {
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[allow(dead_code)]
+struct AssetNotificationRulesResponse {
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    rules: Vec<AssetNotificationRule>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    active_notifications: Vec<AssetNotificationCandidate>,
+    #[serde(default)]
+    suppressed_duplicate_count: i64,
+    #[serde(default)]
+    bounded_by: i64,
+    #[serde(default)]
+    notification_route: String,
+    #[serde(default)]
+    audit: AssetNotificationAuditSummary,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[allow(dead_code)]
+struct AssetNotificationRule {
+    #[serde(default)]
+    rule_key: String,
+    #[serde(default)]
+    event_type: String,
+    #[serde(default)]
+    owner_group: String,
+    #[serde(default)]
+    terminal: String,
+    #[serde(default)]
+    asset_type: String,
+    #[serde(default)]
+    severity: String,
+    #[serde(default)]
+    route_target: String,
+    #[serde(default)]
+    source_route: String,
+    #[serde(default)]
+    active: bool,
+    #[serde(default)]
+    audit_operation: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[allow(dead_code)]
+struct AssetNotificationCandidate {
+    #[serde(default)]
+    notification_key: String,
+    #[serde(default)]
+    event_type: String,
+    #[serde(default)]
+    severity: String,
+    #[serde(default)]
+    owner_group: String,
+    #[serde(default)]
+    terminal: String,
+    #[serde(default)]
+    asset_type: String,
+    #[serde(default)]
+    route_target: String,
+    #[serde(default)]
+    source_route: String,
+    #[serde(default)]
+    source_record: Option<String>,
+    #[serde(default)]
+    reason: String,
+    #[serde(default)]
+    active: bool,
+    #[serde(default)]
+    dedupe_key: String,
+    #[serde(default)]
+    audit_operation: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[allow(dead_code)]
+struct AssetNotificationAuditSummary {
+    #[serde(default)]
+    operation: String,
+    #[serde(default)]
+    route: String,
+    #[serde(default)]
+    active_notification_count: i64,
+    #[serde(default)]
+    suppressed_duplicate_count: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetEventStreamResponse {
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    events: Vec<AssetEventStreamRecord>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    categories: Vec<String>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    requested_categories: Vec<String>,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    redacted_fields: Vec<String>,
+    #[serde(default)]
+    bounded_by: i64,
+    #[serde(default)]
+    event_route: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[allow(dead_code)]
+struct AssetEventStreamRecord {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    asset_id: String,
+    #[serde(default)]
+    category: String,
+    #[serde(default)]
+    operation: String,
+    #[serde(default)]
+    route: String,
+    #[serde(default)]
+    actor_email: Option<String>,
+    #[serde(default)]
+    occurred_at: String,
+    #[serde(default)]
+    linked_record_type: Option<String>,
+    #[serde(default)]
+    linked_record_id: Option<String>,
+    #[serde(default)]
+    payload: serde_json::Value,
+    #[serde(default, deserialize_with = "empty_vec_on_null")]
+    redacted_fields: Vec<String>,
+    #[serde(default)]
+    correlation_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[allow(dead_code)]
 struct AssetDetailSectionLimits {
     #[serde(default)]
     assignments: usize,
@@ -2420,6 +2764,10 @@ struct AssetDetailSectionLimits {
     location_history: i64,
     #[serde(default)]
     load_history: i64,
+    #[serde(default)]
+    event_stream: i64,
+    #[serde(default)]
+    notifications: i64,
     #[serde(default)]
     audit_events: i64,
 }
@@ -4111,6 +4459,112 @@ pub fn AssetMaintenancePage() -> impl IntoView {
     }
 }
 
+#[component]
+pub fn AssetShopAppointmentsPage() -> impl IntoView {
+    let params = use_params_map();
+    let appointments = create_rw_signal(Vec::<AssetShopAppointmentRow>::new());
+    let state = create_rw_signal(AssetShellState::Loading);
+    let asset_id = create_memo(move |_| {
+        params.with(|params| params.get("asset_id").cloned().unwrap_or_default())
+    });
+
+    create_effect(move |_| {
+        let asset_id = asset_id.get();
+        if asset_id.trim().is_empty() {
+            state.set(AssetShellState::Error(
+                "Asset shop appointments unavailable.".to_string(),
+            ));
+            appointments.set(Vec::new());
+            return;
+        }
+
+        let route = asset_shop_appointments_route(&asset_id);
+        state.set(AssetShellState::Loading);
+        appointments.set(Vec::new());
+
+        spawn_local(async move {
+            match Request::get(&route).send().await {
+                Ok(response) if response.status() == 401 || response.status() == 403 => {
+                    state.try_set(AssetShellState::PermissionDenied);
+                }
+                Ok(response) if response.ok() => {
+                    match response.json::<AssetShopAppointmentListResponse>().await {
+                        Ok(payload) => {
+                            if payload.appointments.is_empty() {
+                                state.try_set(AssetShellState::Empty);
+                            } else {
+                                state.try_set(AssetShellState::Ready);
+                            }
+                            appointments.try_set(payload.appointments);
+                        }
+                        Err(_) => {
+                            state.try_set(AssetShellState::Error(
+                                "Asset shop appointments unavailable.".to_string(),
+                            ));
+                        }
+                    }
+                }
+                Ok(_) | Err(_) => {
+                    state.try_set(AssetShellState::Error(
+                        "Asset shop appointments unavailable.".to_string(),
+                    ));
+                }
+            }
+        });
+    });
+
+    view! {
+        <section class="feature-page">
+            <div class="feature-heading">
+                <div>
+                    <p class="eyebrow">"Assets"</p>
+                    <h1>"Shop Appointments"</h1>
+                </div>
+                <div class="header-actions">
+                    <a class="secondary-action" href="/assets">"Assets"</a>
+                    <a class="secondary-action" href=move || format!("/assets/{}/maintenance", urlencoding::encode(asset_id.get().trim()))>"Maintenance"</a>
+                </div>
+            </div>
+            <main class="work-area">
+                <div class="data-panel">
+                    <div class="panel-toolbar">
+                        <h2>{move || asset_id.get()}</h2>
+                    </div>
+                    {move || {
+                        let rows = appointments.get();
+                        if rows.is_empty() {
+                            view! {
+                                <p class="empty-state">{asset_shell_state_label(&state.get())}</p>
+                            }.into_view()
+                        } else {
+                            view! {
+                                <div class="inspector-stack">
+                                    {rows.into_iter().map(|appointment| {
+                                        let title = format!("{} / {}", appointment.vendor, appointment.appointment_at);
+                                        view! {
+                                            <section class="asset-inspector-section" data-appointment-id=appointment.id.clone()>
+                                                <h3>{title}</h3>
+                                                <dl class="detail-list">
+                                                    {asset_shop_appointment_rows(&appointment).into_iter().map(|(label, value)| view! {
+                                                        <>
+                                                            <dt>{label}</dt>
+                                                            <dd>{value}</dd>
+                                                        </>
+                                                    }).collect_view()}
+                                                </dl>
+                                            </section>
+                                        }
+                                    }).collect_view()}
+                                </div>
+                            }.into_view()
+                        }
+                    }}
+                </div>
+            </main>
+        </section>
+    }
+}
+
 fn asset_table_body(
     state: AssetShellState,
     assets: Vec<AssetRow>,
@@ -4222,6 +4676,13 @@ fn asset_maintenance_route(asset_id: &str) -> String {
     )
 }
 
+fn asset_shop_appointments_route(asset_id: &str) -> String {
+    format!(
+        "/api/assets/{}/shop-appointments",
+        urlencoding::encode(asset_id.trim())
+    )
+}
+
 fn asset_maintenance_rows(summary: &AssetMaintenanceSummaryRow) -> Vec<(String, String)> {
     vec![
         (
@@ -4272,6 +4733,34 @@ fn asset_maintenance_rows(summary: &AssetMaintenanceSummaryRow) -> Vec<(String, 
         (
             "Maintenance overdue".to_string(),
             asset_bool_cell(summary.maintenance_overdue, "Yes", "No"),
+        ),
+        (
+            "SLA policy".to_string(),
+            asset_cell(summary.sla_policy_key.clone()),
+        ),
+        (
+            "SLA due".to_string(),
+            asset_cell(summary.sla_due_at.clone()),
+        ),
+        (
+            "SLA state".to_string(),
+            asset_cell(summary.sla_state.clone()),
+        ),
+        (
+            "SLA due soon".to_string(),
+            asset_bool_cell(summary.sla_due_soon, "Yes", "No"),
+        ),
+        (
+            "SLA overdue".to_string(),
+            asset_bool_cell(summary.sla_overdue, "Yes", "No"),
+        ),
+        (
+            "SLA breached".to_string(),
+            asset_bool_cell(summary.sla_breached, "Yes", "No"),
+        ),
+        (
+            "SLA task".to_string(),
+            asset_cell(summary.sla_task_route.clone()),
         ),
         (
             "Availability".to_string(),
@@ -4603,6 +5092,9 @@ fn asset_inspector_sections(
                 "Profile" => detail
                     .map(|detail| asset_profile_record_rows(&detail.profile, permissions))
                     .unwrap_or_else(|| asset_profile_rows(asset, permissions)),
+                "Sandbox" => detail
+                    .map(|detail| asset_sandbox_rows(detail.sandbox.as_ref()))
+                    .unwrap_or_else(|| asset_sandbox_rows(None)),
                 "Availability" => detail
                     .map(|detail| asset_availability_rows(&detail.availability))
                     .unwrap_or_else(|| asset_availability_rows_from_asset(asset)),
@@ -4651,6 +5143,9 @@ fn asset_inspector_sections(
                 "Vendor Shops" => detail
                     .map(asset_vendor_shop_detail_rows)
                     .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Shop Appointments" => detail
+                    .map(asset_shop_appointment_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
                 "Warranties" => detail
                     .map(asset_warranty_detail_rows)
                     .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
@@ -4686,6 +5181,12 @@ fn asset_inspector_sections(
                     .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
                 "Stale Review" => detail
                     .map(asset_stale_data_review_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Ownership Labels" => detail
+                    .map(asset_data_ownership_label_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Legal Hold" => detail
+                    .map(asset_legal_hold_detail_rows)
                     .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
                 "Record Lock" => detail
                     .map(asset_record_lock_detail_rows)
@@ -4747,8 +5248,14 @@ fn asset_inspector_sections(
                 "Loads" => detail
                     .map(asset_load_detail_rows)
                     .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Event Stream" => detail
+                    .map(asset_event_stream_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
                 "Activity" => detail
                     .map(asset_activity_detail_rows)
+                    .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
+                "Notifications" => detail
+                    .map(asset_notification_detail_rows)
                     .unwrap_or_else(|| asset_pending_detail_rows(detail_state)),
                 "Audit" => detail
                     .map(asset_audit_detail_rows)
@@ -4762,6 +5269,78 @@ fn asset_inspector_sections(
 
 fn asset_pending_detail_rows(state: &AssetShellState) -> Vec<(String, String)> {
     vec![("State".to_string(), asset_shell_state_label(state))]
+}
+
+fn asset_is_sandbox_record(sandbox_record: bool, test_record: bool) -> bool {
+    sandbox_record || test_record
+}
+
+fn asset_default_production_view_allows_record(sandbox_record: bool, test_record: bool) -> bool {
+    !asset_is_sandbox_record(sandbox_record, test_record)
+}
+
+fn asset_sandbox_rows(summary: Option<&AssetSandboxSummary>) -> Vec<(String, String)> {
+    let Some(summary) = summary else {
+        return vec![("Sandbox".to_string(), "Production record".to_string())];
+    };
+
+    if !asset_is_sandbox_record(summary.sandbox_record, summary.test_record) {
+        return vec![("Sandbox".to_string(), "Production record".to_string())];
+    }
+
+    vec![
+        (
+            "Record type".to_string(),
+            if summary.test_record {
+                "Test record".to_string()
+            } else {
+                "Sandbox record".to_string()
+            },
+        ),
+        (
+            "Reason".to_string(),
+            summary
+                .sandbox_reason
+                .clone()
+                .unwrap_or_else(|| "Reason required before production use".to_string()),
+        ),
+        (
+            "Owner".to_string(),
+            summary
+                .sandbox_owner
+                .clone()
+                .unwrap_or_else(|| "Unassigned".to_string()),
+        ),
+        (
+            "Created".to_string(),
+            summary
+                .sandbox_created_at
+                .clone()
+                .unwrap_or_else(|| "Unknown".to_string()),
+        ),
+        (
+            "Created by".to_string(),
+            summary
+                .sandbox_created_by
+                .clone()
+                .unwrap_or_else(|| "Unknown".to_string()),
+        ),
+        (
+            "Blocked actions".to_string(),
+            if summary.production_blocked_actions.is_empty() {
+                "production loads, exports, assignments, maintenance, compliance, and telematics automations".to_string()
+            } else {
+                summary.production_blocked_actions.join(", ")
+            },
+        ),
+        (
+            "Audit".to_string(),
+            summary
+                .audit_state
+                .clone()
+                .unwrap_or_else(|| "asset_sandbox_record_policy_update".to_string()),
+        ),
+    ]
 }
 
 fn asset_hierarchy_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
@@ -5722,20 +6301,51 @@ fn asset_vendor_shop_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, S
             format!("Contact {}", vendor.contact_name),
             asset_vendor_shop_status_label(&vendor.status),
             format!("Performance {:.1}", vendor.performance_score),
+            format!("Repeat repairs {}", vendor.repeat_repair_count),
             format!("Maintenance issue {}", vendor.maintenance_issue_route),
             format!("Repair vendor {}", vendor.vendor_route),
         ];
+        if let Some(turnaround) = vendor.repair_turnaround_days {
+            value.push(format!("Repair turnaround {:.1} days", turnaround));
+        }
+        if vendor.financial_metrics_restricted {
+            value.push("Financial metrics restricted".to_string());
+        } else {
+            if let Some(estimate_accuracy) = vendor.estimate_accuracy_percent {
+                value.push(format!("Estimate accuracy {:.1}%", estimate_accuracy));
+            }
+            if let Some(invoice_disputes) = vendor.invoice_dispute_count {
+                value.push(format!("Invoice disputes {invoice_disputes}"));
+            }
+        }
+        if let Some(quality) = vendor.compliance_document_quality_score {
+            value.push(format!("Compliance document quality {:.1}%", quality));
+        }
+        if let Some(availability) = vendor.service_availability_percent {
+            value.push(format!("Service availability {:.1}%", availability));
+        }
+        if vendor.poor_performance {
+            value.push("Poor performance".to_string());
+        }
+        if vendor.vendor_review_required {
+            value.push("Vendor review required".to_string());
+        }
+        if let Some(task_route) = vendor.vendor_review_task_route.clone() {
+            value.push(format!("Vendor review task {task_route}"));
+        }
         if let Some(terminal) = vendor.terminal.clone() {
             value.push(format!("Terminal {terminal}"));
         }
         if let Some(asset_type) = vendor.asset_type.clone() {
             value.push(format!("Asset type {asset_type}"));
         }
-        if let Some(estimate) = vendor.estimate_amount {
-            value.push(format!("Estimate {:.2}", estimate));
-        }
-        if let Some(invoice) = vendor.invoice_number.clone() {
-            value.push(format!("Invoice {invoice}"));
+        if !vendor.financial_metrics_restricted {
+            if let Some(estimate) = vendor.estimate_amount {
+                value.push(format!("Estimate {:.2}", estimate));
+            }
+            if let Some(invoice) = vendor.invoice_number.clone() {
+                value.push(format!("Invoice {invoice}"));
+            }
         }
         if vendor.preferred {
             value.push(asset_vendor_shop_preference_label(
@@ -5777,6 +6387,121 @@ fn asset_vendor_shop_preference_label(
         (Some(terminal), None) => format!("Preferred vendor for {terminal}"),
         (None, Some(asset_type)) => format!("Preferred vendor for {asset_type}"),
         (None, None) => "Preferred vendor".to_string(),
+    }
+}
+
+fn asset_shop_appointment_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    if detail.shop_appointments.is_empty() {
+        return vec![(
+            "Shop Appointments".to_string(),
+            "Not scheduled".to_string(),
+        )];
+    }
+    let conflict_count = detail
+        .shop_appointments
+        .iter()
+        .filter(|appointment| appointment.conflict)
+        .count();
+    let mut rows = vec![
+        (
+            "Shop Appointments".to_string(),
+            format!("{} scheduled", detail.shop_appointments.len()),
+        ),
+        ("Appointment conflicts".to_string(), conflict_count.to_string()),
+    ];
+    rows.extend(detail.shop_appointments.iter().map(|appointment| {
+        let mut value = vec![
+            format!("Date {}", appointment.appointment_at),
+            format!("Location {}", appointment.location),
+            asset_shop_appointment_status_label(&appointment.status),
+            format!("Owner {}", appointment.owner),
+            format!("Required work {}", appointment.required_work),
+            format!("Availability {}", appointment.availability_status),
+            format!("Availability route {}", appointment.availability_route),
+        ];
+        if appointment.availability_blocked {
+            value.push("Availability blocked".to_string());
+        }
+        if let Some(route) = appointment.maintenance_issue_route.clone() {
+            value.push(format!("Maintenance issue {route}"));
+        }
+        if appointment.conflict {
+            value.push(format!(
+                "Conflict {}",
+                appointment
+                    .conflict_reason
+                    .clone()
+                    .unwrap_or_else(|| "detected".to_string())
+            ));
+        }
+        if let Some(notes) = appointment.notes.clone() {
+            value.push(format!("Notes {notes}"));
+        }
+        (appointment.vendor.clone(), value.join(" / "))
+    }));
+    rows
+}
+
+fn asset_shop_appointment_rows(appointment: &AssetShopAppointmentRow) -> Vec<(String, String)> {
+    let mut rows = vec![
+        ("Unit".to_string(), asset_cell(Some(appointment.unit_number.clone()))),
+        ("Date".to_string(), appointment.appointment_at.clone()),
+        ("Vendor".to_string(), appointment.vendor.clone()),
+        ("Location".to_string(), appointment.location.clone()),
+        (
+            "Status".to_string(),
+            asset_shop_appointment_status_label(&appointment.status),
+        ),
+        ("Owner".to_string(), appointment.owner.clone()),
+        ("Required work".to_string(), appointment.required_work.clone()),
+        (
+            "Availability".to_string(),
+            format!(
+                "{} / {}",
+                appointment.availability_status,
+                if appointment.availability_blocked {
+                    "blocked"
+                } else {
+                    "available"
+                }
+            ),
+        ),
+        (
+            "Availability route".to_string(),
+            appointment.availability_route.clone(),
+        ),
+    ];
+    if let Some(route) = appointment.maintenance_issue_route.clone() {
+        rows.push(("Maintenance issue".to_string(), route));
+    }
+    if appointment.conflict {
+        rows.push((
+            "Conflict".to_string(),
+            appointment
+                .conflict_reason
+                .clone()
+                .unwrap_or_else(|| "Detected".to_string()),
+        ));
+    }
+    if let Some(notes) = appointment.notes.clone() {
+        rows.push(("Notes".to_string(), notes));
+    }
+    if let Some(updated_at) = appointment.updated_at.clone() {
+        rows.push(("Updated".to_string(), updated_at));
+    }
+    rows
+}
+
+fn asset_shop_appointment_status_label(status: &str) -> String {
+    match status {
+        "scheduled" => "Scheduled".to_string(),
+        "confirmed" => "Confirmed".to_string(),
+        "in_shop" => "In shop".to_string(),
+        "completed" => "Completed".to_string(),
+        "cancelled" => "Cancelled".to_string(),
+        "missed" => "Missed".to_string(),
+        "rescheduled" => "Rescheduled".to_string(),
+        other => asset_reefer_state_label(other),
     }
 }
 
@@ -6562,6 +7287,117 @@ fn asset_stale_data_review_detail_rows(detail: &AssetDetailResponse) -> Vec<(Str
             asset_cell(review.review_outcome.clone()),
         ),
         ("Updated".to_string(), asset_cell(review.updated_at.clone())),
+    ]
+}
+
+fn asset_data_ownership_label_detail_rows(
+    detail: &AssetDetailResponse,
+) -> Vec<(String, String)> {
+    if detail.ownership_labels.is_empty() {
+        return vec![("Ownership Labels".to_string(), "Not configured".to_string())];
+    }
+    let mut rows = vec![(
+        "Ownership Labels".to_string(),
+        format!("{} sections", detail.ownership_labels.len()),
+    )];
+    for label in detail
+        .ownership_labels
+        .iter()
+        .filter(|label| label.inspector_visible)
+    {
+        rows.push((
+            asset_reefer_state_label(&label.section_key),
+            format!(
+                "{} | tasks {} | approvals {} | data quality {} | audit {}",
+                asset_cell(Some(label.accountable_owner_group.clone())),
+                asset_cell(Some(label.task_route.clone())),
+                asset_cell(Some(label.approval_route.clone())),
+                asset_cell(Some(label.data_quality_route.clone())),
+                asset_cell(Some(label.audit_scope.clone()))
+            ),
+        ));
+    }
+    rows.push((
+        "Owner routing".to_string(),
+        asset_bool_cell(
+            Some(
+                detail
+                    .ownership_labels
+                    .iter()
+                    .all(|label| label.owner_routing_complete),
+            ),
+            "Complete",
+            "Incomplete",
+        ),
+    ));
+    rows
+}
+
+fn asset_legal_hold_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    let Some(legal_hold) = detail.legal_hold.as_ref() else {
+        return vec![("Legal Hold".to_string(), "Not configured".to_string())];
+    };
+    vec![
+        (
+            "Legal Hold".to_string(),
+            if legal_hold.active {
+                "Active".to_string()
+            } else {
+                asset_reefer_state_label(&legal_hold.hold_state)
+            },
+        ),
+        (
+            "Reason".to_string(),
+            asset_cell(Some(legal_hold.hold_reason.clone())),
+        ),
+        (
+            "Owner".to_string(),
+            asset_cell(Some(legal_hold.hold_owner.clone())),
+        ),
+        (
+            "Effective".to_string(),
+            asset_cell(Some(legal_hold.effective_at.clone())),
+        ),
+        (
+            "Release approval".to_string(),
+            asset_reefer_state_label(&legal_hold.release_approval),
+        ),
+        (
+            "Release approver".to_string(),
+            asset_cell(legal_hold.release_approved_by.clone()),
+        ),
+        (
+            "Release approved".to_string(),
+            asset_cell(legal_hold.release_approved_at.clone()),
+        ),
+        (
+            "Release reason".to_string(),
+            asset_cell(legal_hold.release_reason.clone()),
+        ),
+        (
+            "Destructive edits".to_string(),
+            asset_bool_cell(
+                Some(legal_hold.destructive_actions_blocked),
+                "Blocked",
+                "Clear",
+            ),
+        ),
+        (
+            "Purge".to_string(),
+            asset_bool_cell(Some(legal_hold.purge_blocked), "Blocked", "Clear"),
+        ),
+        (
+            "Release required".to_string(),
+            asset_bool_cell(
+                Some(legal_hold.release_approval_required),
+                "Required",
+                "Not required",
+            ),
+        ),
+        (
+            "Updated".to_string(),
+            asset_cell(legal_hold.updated_at.clone()),
+        ),
     ]
 }
 
@@ -7618,40 +8454,38 @@ fn asset_load_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)>
 }
 
 fn asset_activity_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
-    let mut rows = vec![(
-        "Location events shown".to_string(),
-        format!(
-            "{} of {}",
-            detail.location_history.locations.len(),
-            detail.section_limits.location_history
+    let limit = asset_activity_feed_limit(detail);
+    let activity_events = asset_activity_ordered_events(detail);
+    let mut rows = vec![
+        (
+            "Activity shown".to_string(),
+            format!("{} of {}", activity_events.len(), limit),
         ),
-    )];
+        (
+            "Activity source".to_string(),
+            "asset_audit_events via GET /api/assets/:id and GET /api/assets/:id/events"
+                .to_string(),
+        ),
+    ];
 
-    if detail.location_history.locations.is_empty() {
-        rows.push(("Latest".to_string(), "None".to_string()));
+    if activity_events.is_empty() {
+        rows.push(("Latest".to_string(), "No activity".to_string()));
     } else {
-        rows.extend(
-            detail
-                .location_history
-                .locations
-                .iter()
-                .take(5)
-                .map(|event| {
-                    (
-                        asset_cell(Some(event.location_timestamp.clone())),
-                        format!(
-                            "{} / {} / {}",
-                            asset_cell(Some(event.location_label.clone())),
-                            asset_cell(Some(event.confidence.clone())),
-                            if event.precise_location_restricted {
-                                "Restricted".to_string()
-                            } else {
-                                asset_lat_lon_cell(event.latitude, event.longitude)
-                            }
-                        ),
-                    )
-                }),
-        );
+        rows.extend(activity_events.into_iter().map(|event| {
+            (
+                format!(
+                    "{} / {}",
+                    asset_cell(Some(event.occurred_at.clone())),
+                    asset_activity_action_label(&event.operation)
+                ),
+                format!(
+                    "actor: {} / source route: {} / linked record: {}",
+                    asset_activity_actor(event),
+                    asset_cell(Some(event.route.clone())),
+                    asset_activity_linked_record(event)
+                ),
+            )
+        }));
     }
 
     if let Some(risk) = detail.risk_summary.as_ref() {
@@ -7669,6 +8503,190 @@ fn asset_activity_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, Stri
                     .join(", ")
             },
         ));
+    }
+
+    rows
+}
+
+fn asset_activity_feed_limit(detail: &AssetDetailResponse) -> usize {
+    if detail.event_stream.bounded_by > 0 {
+        (detail.event_stream.bounded_by as usize).min(ASSET_ACTIVITY_FEED_LIMIT)
+    } else {
+        ASSET_ACTIVITY_FEED_LIMIT
+    }
+}
+
+fn asset_activity_ordered_events(detail: &AssetDetailResponse) -> Vec<&AssetEventStreamRecord> {
+    let mut events = detail.event_stream.events.iter().collect::<Vec<_>>();
+    events.sort_by(|left, right| {
+        right
+            .occurred_at
+            .cmp(&left.occurred_at)
+            .then_with(|| right.id.cmp(&left.id))
+    });
+    events.truncate(asset_activity_feed_limit(detail));
+    events
+}
+
+fn asset_activity_action_label(operation: &str) -> String {
+    let action = operation.trim();
+    if action.is_empty() {
+        "activity recorded".to_string()
+    } else {
+        action.replace(['_', '-'], " ")
+    }
+}
+
+fn asset_activity_actor(event: &AssetEventStreamRecord) -> String {
+    event.actor_email
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("system")
+        .to_string()
+}
+
+fn asset_activity_linked_record(event: &AssetEventStreamRecord) -> String {
+    match (&event.linked_record_type, &event.linked_record_id) {
+        (Some(record_type), Some(record_id)) => format!("{record_type}:{record_id}"),
+        (Some(record_type), None) => record_type.clone(),
+        (None, Some(record_id)) => record_id.clone(),
+        (None, None) => "None".to_string(),
+    }
+}
+
+fn asset_event_stream_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    let stream = &detail.event_stream;
+    let mut rows = vec![
+        (
+            "Events shown".to_string(),
+            format!("{} of {}", stream.events.len(), stream.bounded_by),
+        ),
+        (
+            "Categories".to_string(),
+            if stream.categories.is_empty() {
+                "None".to_string()
+            } else {
+                stream.categories.join(", ")
+            },
+        ),
+        (
+            "Filters".to_string(),
+            if stream.requested_categories.is_empty() {
+                "All".to_string()
+            } else {
+                stream.requested_categories.join(", ")
+            },
+        ),
+        (
+            "Redacted fields".to_string(),
+            if stream.redacted_fields.is_empty() {
+                "None".to_string()
+            } else {
+                stream.redacted_fields.join(", ")
+            },
+        ),
+        (
+            "Event route".to_string(),
+            asset_cell(Some(stream.event_route.clone())),
+        ),
+    ];
+
+    if stream.events.is_empty() {
+        rows.push(("Latest".to_string(), "No events".to_string()));
+    } else {
+        rows.extend(stream.events.iter().take(5).map(|event| {
+            let actor = event.actor_email.clone().unwrap_or_else(|| "system".to_string());
+            let linked_record = match (&event.linked_record_type, &event.linked_record_id) {
+                (Some(record_type), Some(record_id)) => format!(" / {record_type}:{record_id}"),
+                (Some(record_type), None) => format!(" / {record_type}"),
+                (None, Some(record_id)) => format!(" / {record_id}"),
+                (None, None) => String::new(),
+            };
+            (
+                format!("{} {}", event.category, event.occurred_at),
+                format!(
+                    "{} / {} / {}{}",
+                    event.operation, event.route, actor, linked_record
+                ),
+            )
+        }));
+    }
+
+    rows
+}
+
+fn asset_notification_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
+    let notifications = &detail.notifications;
+    let mut rows = vec![
+        (
+            "Active notifications".to_string(),
+            format!(
+                "{} of {}",
+                notifications.active_notifications.len(),
+                notifications.bounded_by
+            ),
+        ),
+        (
+            "Rules".to_string(),
+            if notifications.rules.is_empty() {
+                "None".to_string()
+            } else {
+                notifications
+                    .rules
+                    .iter()
+                    .map(|rule| rule.event_type.clone())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            },
+        ),
+        (
+            "Duplicate suppression".to_string(),
+            notifications.suppressed_duplicate_count.to_string(),
+        ),
+        (
+            "Notification route".to_string(),
+            asset_cell(Some(notifications.notification_route.clone())),
+        ),
+        (
+            "Audit".to_string(),
+            if notifications.audit.operation.is_empty() {
+                "None".to_string()
+            } else {
+                format!(
+                    "{} / {}",
+                    notifications.audit.operation, notifications.audit.route
+                )
+            },
+        ),
+    ];
+
+    if notifications.active_notifications.is_empty() {
+        rows.push(("Latest".to_string(), "No active notifications".to_string()));
+    } else {
+        rows.extend(
+            notifications
+                .active_notifications
+                .iter()
+                .take(5)
+                .map(|notification| {
+                    (
+                        format!(
+                            "{} / {}",
+                            notification.event_type, notification.severity
+                        ),
+                        format!(
+                            "owner: {} / terminal: {} / asset type: {} / route: {} / source: {} / reason: {}",
+                            asset_cell(Some(notification.owner_group.clone())),
+                            asset_cell(Some(notification.terminal.clone())),
+                            asset_cell(Some(notification.asset_type.clone())),
+                            asset_cell(Some(notification.route_target.clone())),
+                            asset_cell(Some(notification.source_route.clone())),
+                            asset_cell(Some(notification.reason.clone()))
+                        ),
+                    )
+                }),
+        );
     }
 
     rows
@@ -7844,6 +8862,10 @@ fn asset_profile_links(asset: &AssetRow, permissions: &[String]) -> Vec<(String,
         links.push((
             "Maintenance".to_string(),
             format!("/assets/{id}/maintenance"),
+        ));
+        links.push((
+            "Shop Appointments".to_string(),
+            format!("/assets/{id}/shop-appointments"),
         ));
     }
     if asset_can_compliance(permissions) {
@@ -8441,6 +9463,15 @@ mod tests {
         }))
         .expect("asset list response should default null assets to empty");
         assert!(list.assets.is_empty());
+        assert_eq!(list.contract_version, ASSET_API_CONTRACT_VERSION);
+
+        let explicit_list: AssetListResponse = serde_json::from_value(serde_json::json!({
+            "contract_version": "assets.v1",
+            "assets": []
+        }))
+        .expect("asset list response should accept explicit v1 contract");
+        assert_eq!(explicit_list.contract_version, ASSET_API_CONTRACT_VERSION);
+        assert_eq!(asset_default_contract_version(), ASSET_API_CONTRACT_VERSION);
 
         let detail: AssetDetailResponse = serde_json::from_value(serde_json::json!({
             "profile": {
@@ -8520,6 +9551,31 @@ mod tests {
                 "table_route": "/assets",
                 "inspector_route": "/assets?selected_id=asset-100"
             },
+            "event_stream": {
+                "asset_id": "asset-100",
+                "unit_number": "TRK-100",
+                "events": null,
+                "categories": null,
+                "requested_categories": null,
+                "redacted_fields": null,
+                "bounded_by": 10,
+                "event_route": "/api/assets/asset-100/events"
+            },
+            "notifications": {
+                "asset_id": "asset-100",
+                "unit_number": "TRK-100",
+                "rules": null,
+                "active_notifications": null,
+                "suppressed_duplicate_count": 0,
+                "bounded_by": 10,
+                "notification_route": "/assets?selected_id=asset-100#notifications",
+                "audit": {
+                    "operation": "asset_notification_generation_evaluated",
+                    "route": "GET /api/assets/:id",
+                    "active_notification_count": 0,
+                    "suppressed_duplicate_count": 0
+                }
+            },
             "audit_summary": {
                 "recent_event_count": 0,
                 "last_event_at": null,
@@ -8532,11 +9588,14 @@ mod tests {
                 "documents": 25,
                 "location_history": 25,
                 "load_history": 25,
+                "event_stream": 10,
+                "notifications": 10,
                 "audit_events": 10
             }
         }))
         .expect("asset detail response should deserialize");
 
+        assert_eq!(detail.contract_version, ASSET_API_CONTRACT_VERSION);
         assert_eq!(detail.profile.id, "asset-100");
         assert_eq!(detail.profile.ownership_cost, None);
         assert!(detail.assignments.is_empty());
@@ -8556,6 +9615,12 @@ mod tests {
             true
         );
         assert!(detail.risk_summary.unwrap().risk_flags.is_empty());
+        assert!(detail.event_stream.events.is_empty());
+        assert_eq!(detail.event_stream.event_route, "/api/assets/asset-100/events");
+        assert_eq!(detail.section_limits.event_stream, 10);
+        assert!(detail.notifications.rules.is_empty());
+        assert_eq!(detail.notifications.bounded_by, 10);
+        assert_eq!(detail.section_limits.notifications, 10);
         assert!(detail.audit_summary.operations.is_empty());
         assert_eq!(detail.section_limits.audit_events, 10);
     }
@@ -8566,6 +9631,7 @@ mod tests {
             asset_inspector_section_titles(),
             &[
                 "Profile",
+                "Sandbox",
                 "Availability",
                 "Hierarchy",
                 "Yard",
@@ -8582,6 +9648,7 @@ mod tests {
                 "Brake Components",
                 "Parts Inventory",
                 "Vendor Shops",
+                "Shop Appointments",
                 "Warranties",
                 "Lease Lifecycle",
                 "Lease Buyout Return",
@@ -8594,6 +9661,8 @@ mod tests {
                 "Permit Routing",
                 "Environmental Compliance",
                 "Stale Review",
+                "Ownership Labels",
+                "Legal Hold",
                 "Record Lock",
                 "Lifecycle State",
                 "Approvals",
@@ -8614,11 +9683,51 @@ mod tests {
                 "Utilization",
                 "Utilization Forecast",
                 "Loads",
+                "Event Stream",
                 "Activity",
+                "Notifications",
                 "Audit",
             ]
         );
         assert_eq!(asset_detail_route(" asset 100 "), "/api/assets/asset%20100");
+        assert_eq!(
+            asset_shop_appointments_route(" asset 100 "),
+            "/api/assets/asset%20100/shop-appointments"
+        );
+        assert!(asset_default_production_view_allows_record(false, false));
+        assert!(!asset_default_production_view_allows_record(true, false));
+        assert!(!asset_default_production_view_allows_record(false, true));
+
+        let sandbox_summary = AssetSandboxSummary {
+            sandbox_record: true,
+            sandbox_reason: Some("training fleet".to_string()),
+            sandbox_owner: Some("QA".to_string()),
+            sandbox_created_at: Some("2026-06-12T12:00:00Z".to_string()),
+            sandbox_created_by: Some("qa@saber.test".to_string()),
+            production_blocked_actions: vec![
+                "production loads".to_string(),
+                "exports".to_string(),
+                "assignments".to_string(),
+                "maintenance".to_string(),
+                "compliance".to_string(),
+                "telematics automations".to_string(),
+            ],
+            audit_state: Some("asset_sandbox_record_policy_update".to_string()),
+            ..Default::default()
+        };
+        let sandbox_rows = asset_sandbox_rows(Some(&sandbox_summary));
+        assert!(sandbox_rows
+            .iter()
+            .any(|(label, value)| label == "Record type" && value == "Sandbox record"));
+        assert!(sandbox_rows
+            .iter()
+            .any(|(label, value)| label == "Blocked actions"
+                && value.contains("production loads")
+                && value.contains("telematics automations")));
+        assert_eq!(
+            asset_sandbox_rows(None)[0],
+            ("Sandbox".to_string(), "Production record".to_string())
+        );
 
         let mut detail = AssetDetailResponse {
             profile: AssetProfileRecord {
@@ -8641,7 +9750,95 @@ mod tests {
                 documents: 25,
                 location_history: 25,
                 load_history: 25,
+                event_stream: 10,
+                notifications: 10,
                 audit_events: 10,
+            },
+            event_stream: AssetEventStreamResponse {
+                asset_id: "asset-100".to_string(),
+                unit_number: "TRK-100".to_string(),
+                categories: vec![
+                    "assignment".to_string(),
+                    "status".to_string(),
+                    "maintenance".to_string(),
+                    "compliance".to_string(),
+                    "inspection".to_string(),
+                    "telematics".to_string(),
+                    "document".to_string(),
+                    "hold".to_string(),
+                    "reservation".to_string(),
+                    "damage".to_string(),
+                    "accident".to_string(),
+                    "audit".to_string(),
+                ],
+                requested_categories: vec!["assignment".to_string(), "audit".to_string()],
+                redacted_fields: vec!["provider_token".to_string()],
+                bounded_by: 10,
+                event_route: "/api/assets/asset-100/events".to_string(),
+                events: vec![AssetEventStreamRecord {
+                    id: "event-1".to_string(),
+                    asset_id: "asset-100".to_string(),
+                    category: "assignment".to_string(),
+                    operation: "asset_assigned".to_string(),
+                    route: "POST /api/assets/:id/assignments".to_string(),
+                    actor_email: Some("dispatcher@example.com".to_string()),
+                    occurred_at: "2026-06-09T12:00:00Z".to_string(),
+                    linked_record_type: Some("asset_assignment".to_string()),
+                    linked_record_id: Some("assign-1".to_string()),
+                    payload: serde_json::json!({
+                        "metadata": {
+                            "sensitive_values_redacted": true
+                        }
+                    }),
+                    redacted_fields: vec!["provider_token".to_string()],
+                    correlation_id: Some("corr-event-1".to_string()),
+                }],
+            },
+            notifications: AssetNotificationRulesResponse {
+                asset_id: "asset-100".to_string(),
+                unit_number: "TRK-100".to_string(),
+                rules: vec![AssetNotificationRule {
+                    rule_key: "asset_notification_rule_maintenance_due".to_string(),
+                    event_type: "maintenance_due".to_string(),
+                    owner_group: "Maintenance".to_string(),
+                    terminal: "DFW".to_string(),
+                    asset_type: "tractor".to_string(),
+                    severity: "high".to_string(),
+                    route_target:
+                        "/tasks?source=assets&asset_id=asset-100&event_type=maintenance-due&owner=maintenance&terminal=dfw&asset_type=tractor&severity=high"
+                            .to_string(),
+                    source_route: "GET /api/assets/:id/maintenance".to_string(),
+                    active: true,
+                    audit_operation: "asset_notification_generation_evaluated".to_string(),
+                }],
+                active_notifications: vec![AssetNotificationCandidate {
+                    notification_key: "asset_notification_maintenance_due_maintenance-summary"
+                        .to_string(),
+                    event_type: "maintenance_due".to_string(),
+                    severity: "high".to_string(),
+                    owner_group: "Maintenance".to_string(),
+                    terminal: "DFW".to_string(),
+                    asset_type: "tractor".to_string(),
+                    route_target:
+                        "/tasks?source=assets&asset_id=asset-100&event_type=maintenance-due&owner=maintenance&terminal=dfw&asset_type=tractor&severity=high"
+                            .to_string(),
+                    source_route: "GET /api/assets/:id/maintenance".to_string(),
+                    source_record: Some("maintenance-summary".to_string()),
+                    reason: "Maintenance due by 2026-06-10".to_string(),
+                    active: true,
+                    dedupe_key: "asset-100|maintenance_due|maintenance-summary|maintenance|dfw|high"
+                        .to_string(),
+                    audit_operation: "asset_notification_generation_evaluated".to_string(),
+                }],
+                suppressed_duplicate_count: 1,
+                bounded_by: 10,
+                notification_route: "/assets?selected_id=asset-100#notifications".to_string(),
+                audit: AssetNotificationAuditSummary {
+                    operation: "asset_notification_generation_evaluated".to_string(),
+                    route: "GET /api/assets/:id".to_string(),
+                    active_notification_count: 1,
+                    suppressed_duplicate_count: 1,
+                },
             },
             audit_summary: AssetDetailAuditSummary {
                 recent_event_count: 2,
@@ -8938,8 +10135,40 @@ mod tests {
             estimate_amount: Some(1250.0),
             invoice_number: Some("INV-7788".to_string()),
             performance_score: 96.5,
+            repair_turnaround_days: Some(2.5),
+            estimate_accuracy_percent: Some(98.0),
+            repeat_repair_count: 0,
+            invoice_dispute_count: Some(0),
+            compliance_document_quality_score: Some(100.0),
+            service_availability_percent: Some(99.0),
+            vendor_review_task_route: None,
+            vendor_review_required: false,
+            poor_performance: false,
+            financial_metrics_restricted: false,
             preferred: true,
             preference_label: "Preferred vendor for Dallas tractor".to_string(),
+            ..Default::default()
+        }];
+        detail.shop_appointments = vec![AssetShopAppointmentRow {
+            id: "appointment-100".to_string(),
+            asset_id: "asset-100".to_string(),
+            unit_number: "TRK-100".to_string(),
+            appointment_at: "2026-06-18T09:00:00Z".to_string(),
+            vendor: "Dallas Fleet Shop".to_string(),
+            location: "Dallas Terminal Bay 3".to_string(),
+            status: "scheduled".to_string(),
+            owner: "Fleet Maintenance".to_string(),
+            required_work: "Replace brake chamber and road test".to_string(),
+            maintenance_issue_id: Some("maint-103".to_string()),
+            maintenance_issue_route: Some(
+                "/assets/asset-100/maintenance?issue_id=maint-103".to_string(),
+            ),
+            availability_status: "assigned".to_string(),
+            availability_blocked: true,
+            availability_route: "/assets/asset-100#availability".to_string(),
+            conflict: true,
+            conflict_reason: Some("Conflicts with Dallas Fleet Shop at Bay 4".to_string()),
+            notes: Some("Parts staged".to_string()),
             ..Default::default()
         }];
         detail.warranties = vec![AssetWarrantyView {
@@ -9062,6 +10291,40 @@ mod tests {
             stale_data_flag: true,
             ..Default::default()
         });
+        detail.ownership_labels.push(AssetDataOwnershipLabelView {
+            asset_id: "asset-100".to_string(),
+            unit_number: "TRK-100".to_string(),
+            section_key: "profile".to_string(),
+            accountable_owner_group: "Asset Operations".to_string(),
+            task_owner_group: "Task Owners".to_string(),
+            approval_owner_group: "Approval Owners".to_string(),
+            data_quality_owner_group: "Data Quality Owners".to_string(),
+            audit_owner_group: "Audit Owners".to_string(),
+            task_route: "/tasks?source=assets&section=profile&owner=task-owners".to_string(),
+            approval_route: "/approvals?source=assets&section=profile&owner=approval-owners"
+                .to_string(),
+            data_quality_route:
+                "/data-quality?source=assets&section=profile&owner=data-quality-owners"
+                    .to_string(),
+            audit_scope: "asset.data_ownership.profile.audit-owners".to_string(),
+            inspector_visible: true,
+            owner_routing_complete: true,
+            ..Default::default()
+        });
+        detail.legal_hold = Some(AssetLegalHoldView {
+            asset_id: "asset-100".to_string(),
+            unit_number: "TRK-100".to_string(),
+            hold_state: "active".to_string(),
+            active: true,
+            hold_reason: "Litigation preservation".to_string(),
+            hold_owner: "Legal".to_string(),
+            effective_at: "2026-06-17T12:00:00Z".to_string(),
+            release_approval: "pending".to_string(),
+            destructive_actions_blocked: true,
+            purge_blocked: true,
+            release_approval_required: true,
+            ..Default::default()
+        });
         detail.documents.push(AssetDocumentRecord {
             document_label: "Registration".to_string(),
             status: "ready".to_string(),
@@ -9133,6 +10396,25 @@ mod tests {
             "Owner task".to_string(),
             "/tasks?source=assets&queue=asset-owner&reason=stale-data-review".to_string()
         )));
+        let ownership_label_rows = &sections
+            .iter()
+            .find(|(section, _)| *section == "Ownership Labels")
+            .unwrap()
+            .1;
+        assert!(ownership_label_rows
+            .iter()
+            .any(|(label, value)| label == "Profile" && value.contains("task-owners")));
+        let legal_hold_rows = &sections
+            .iter()
+            .find(|(section, _)| *section == "Legal Hold")
+            .unwrap()
+            .1;
+        assert!(legal_hold_rows.contains(&("Legal Hold".to_string(), "Active".to_string())));
+        assert!(legal_hold_rows.contains(&(
+            "Destructive edits".to_string(),
+            "Blocked".to_string()
+        )));
+        assert!(legal_hold_rows.contains(&("Purge".to_string(), "Blocked".to_string())));
         assert!(damage_rows.iter().any(|(label, value)| {
             label.contains("left side panel")
                 && value.contains("Repair required")
@@ -9308,7 +10590,37 @@ mod tests {
                 && value.contains("Estimate 1250.00")
                 && value.contains("Invoice INV-7788")
                 && value.contains("Performance 96.5")
+                && value.contains("Repair turnaround 2.5 days")
+                && value.contains("Estimate accuracy 98.0%")
+                && value.contains("Repeat repairs 0")
+                && value.contains("Invoice disputes 0")
+                && value.contains("Compliance document quality 100.0%")
+                && value.contains("Service availability 99.0%")
                 && value.contains("Repair vendor /vendors/550e8400-e29b-41d4-a716-446655440002")
+        }));
+        let appointment_rows = &sections
+            .iter()
+            .find(|(section, _)| *section == "Shop Appointments")
+            .unwrap()
+            .1;
+        assert!(appointment_rows.contains(&(
+            "Shop Appointments".to_string(),
+            "1 scheduled".to_string()
+        )));
+        assert!(appointment_rows.contains(&(
+            "Appointment conflicts".to_string(),
+            "1".to_string()
+        )));
+        assert_eq!(
+            asset_shop_appointment_status_label("in_shop"),
+            "In shop".to_string()
+        );
+        assert!(appointment_rows.iter().any(|(label, value)| {
+            label == "Dallas Fleet Shop"
+                && value.contains("Date 2026-06-18T09:00:00Z")
+                && value.contains("Availability blocked")
+                && value.contains("/assets/asset-100/maintenance?issue_id=maint-103")
+                && value.contains("Conflict Conflicts with Dallas Fleet Shop at Bay 4")
         }));
         let warranty_rows = &sections
             .iter()
@@ -9540,12 +10852,136 @@ mod tests {
             .1
             .iter()
             .any(|(label, value)| label == "Registration" && value.contains("ready / clean")));
+        let event_stream_rows = &sections
+            .iter()
+            .find(|(section, _)| *section == "Event Stream")
+            .unwrap()
+            .1;
+        assert!(event_stream_rows.contains(&("Events shown".to_string(), "1 of 10".to_string())));
+        assert!(event_stream_rows.contains(&(
+            "Redacted fields".to_string(),
+            "provider_token".to_string()
+        )));
+        assert!(event_stream_rows.iter().any(|(label, value)| {
+            label.contains("assignment 2026-06-09T12:00:00Z")
+                && value.contains("POST /api/assets/:id/assignments")
+                && value.contains("dispatcher@example.com")
+                && value.contains("asset_assignment:assign-1")
+        }));
+        let activity_rows = &sections
+            .iter()
+            .find(|(section, _)| *section == "Activity")
+            .unwrap()
+            .1;
+        assert!(activity_rows.contains(&("Activity shown".to_string(), "1 of 10".to_string())));
+        assert!(activity_rows.iter().any(|(label, value)| {
+            label == "2026-06-09T12:00:00Z / asset assigned"
+                && value.contains("actor: dispatcher@example.com")
+                && value.contains("source route: POST /api/assets/:id/assignments")
+                && value.contains("linked record: asset_assignment:assign-1")
+        }));
+        let notification_rows = &sections
+            .iter()
+            .find(|(section, _)| *section == "Notifications")
+            .unwrap()
+            .1;
+        assert!(notification_rows.contains(&(
+            "Duplicate suppression".to_string(),
+            "1".to_string()
+        )));
+        assert!(notification_rows.iter().any(|(label, value)| {
+            label == "maintenance_due / high"
+                && value.contains("owner: Maintenance")
+                && value.contains("terminal: DFW")
+                && value.contains("asset type: tractor")
+                && value.contains("route: /tasks?source=assets")
+                && value.contains("source: GET /api/assets/:id/maintenance")
+        }));
+        assert!(notification_rows.iter().any(|(label, value)| {
+            label == "Audit" && value.contains("asset_notification_generation_evaluated")
+        }));
         assert!(sections
             .iter()
             .find(|(section, _)| *section == "Audit")
             .unwrap()
             .1
             .contains(&("Recent events".to_string(), "2".to_string())));
+    }
+
+    #[test]
+    fn asset_activity_feed_orders_events_and_shows_route_actor_link() {
+        let event = |id: &str,
+                     occurred_at: &str,
+                     operation: &str,
+                     route: &str,
+                     actor: Option<&str>,
+                     linked_record_type: Option<&str>,
+                     linked_record_id: Option<&str>| {
+            AssetEventStreamRecord {
+                id: id.to_string(),
+                occurred_at: occurred_at.to_string(),
+                operation: operation.to_string(),
+                route: route.to_string(),
+                actor_email: actor.map(str::to_string),
+                linked_record_type: linked_record_type.map(str::to_string),
+                linked_record_id: linked_record_id.map(str::to_string),
+                ..Default::default()
+            }
+        };
+        let detail = AssetDetailResponse {
+            event_stream: AssetEventStreamResponse {
+                bounded_by: 2,
+                events: vec![
+                    event(
+                        "event-a",
+                        "2026-06-10T12:00:00Z",
+                        "asset_document_uploaded",
+                        "POST /api/assets/:id/documents",
+                        Some("docs@example.com"),
+                        Some("asset_document"),
+                        Some("document-1"),
+                    ),
+                    event(
+                        "event-b",
+                        "2026-06-11T12:00:00Z",
+                        "asset_status_updated",
+                        "PATCH /api/assets/:id",
+                        None,
+                        None,
+                        None,
+                    ),
+                    event(
+                        "event-c",
+                        "2026-06-11T12:00:00Z",
+                        "asset_assigned",
+                        "POST /api/assets/:id/assignments",
+                        Some("dispatcher@example.com"),
+                        Some("asset_assignment"),
+                        Some("assign-1"),
+                    ),
+                ],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let rows = asset_activity_detail_rows(&detail);
+        assert!(rows.contains(&("Activity shown".to_string(), "2 of 2".to_string())));
+        assert!(rows.iter().any(|(label, value)| {
+            label == "2026-06-11T12:00:00Z / asset assigned"
+                && value.contains("actor: dispatcher@example.com")
+                && value.contains("source route: POST /api/assets/:id/assignments")
+                && value.contains("linked record: asset_assignment:assign-1")
+        }));
+        assert!(rows.iter().any(|(label, value)| {
+            label == "2026-06-11T12:00:00Z / asset status updated"
+                && value.contains("actor: system")
+                && value.contains("source route: PATCH /api/assets/:id")
+                && value.contains("linked record: None")
+        }));
+        assert!(!rows.iter().any(|(label, value)| {
+            label.contains("2026-06-10T12:00:00Z") || value.contains("document-1")
+        }));
     }
 
     #[test]
@@ -10388,6 +11824,13 @@ mod tests {
             documents: Some("doc-1".to_string()),
             maintenance_due: Some(true),
             maintenance_overdue: Some(false),
+            sla_policy_key: Some("maintenance_sla:high:tractor:dallas:preferred".to_string()),
+            sla_due_at: Some("2026-06-17T14:00:00Z".to_string()),
+            sla_state: Some("due_soon".to_string()),
+            sla_due_soon: Some(true),
+            sla_overdue: Some(false),
+            sla_breached: Some(false),
+            sla_task_route: Some("/tasks?source=asset_maintenance_sla&issue_id=issue-1".to_string()),
             availability_status: Some("maintenance_hold".to_string()),
             available_now: Some(false),
             maintenance_hold: Some(true),
@@ -10413,6 +11856,19 @@ mod tests {
             ("Shop / vendor".to_string(), "Dallas Fleet Shop".to_string()),
             ("Maintenance due".to_string(), "Yes".to_string()),
             ("Maintenance overdue".to_string(), "No".to_string()),
+            (
+                "SLA policy".to_string(),
+                "maintenance_sla:high:tractor:dallas:preferred".to_string(),
+            ),
+            ("SLA due".to_string(), "2026-06-17T14:00:00Z".to_string()),
+            ("SLA state".to_string(), "due_soon".to_string()),
+            ("SLA due soon".to_string(), "Yes".to_string()),
+            ("SLA overdue".to_string(), "No".to_string()),
+            ("SLA breached".to_string(), "No".to_string()),
+            (
+                "SLA task".to_string(),
+                "/tasks?source=asset_maintenance_sla&issue_id=issue-1".to_string(),
+            ),
             ("Availability".to_string(), "maintenance_hold".to_string()),
             ("Current load".to_string(), "LD-77".to_string()),
             ("Documents".to_string(), "doc-1".to_string()),

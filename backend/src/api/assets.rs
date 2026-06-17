@@ -7,12 +7,15 @@ use axum::{
     routing::{get, patch, post, put},
     Json, Router,
 };
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 use uuid::Uuid;
 
 use crate::{
@@ -33,7 +36,12 @@ const ASSET_IDEMPOTENCY_REPLAY_HEADER: &str = "x-sabertms-idempotency-replay";
 const ASSET_IDEMPOTENCY_TTL_HOURS: i32 = 24;
 const ASSET_CSRF_HEADER: &str = "x-sabertms-csrf";
 const ASSET_CSRF_TOKEN: &str = "assets.v1";
+const ASSET_API_CONTRACT_VERSION: &str = "assets.v1";
 const ASSET_METRICS_LOG_TARGET: &str = "saber_tms.assets.metrics";
+
+fn asset_default_contract_version() -> String {
+    ASSET_API_CONTRACT_VERSION.to_string()
+}
 const ASSET_AUDIT_MUTATION_ROUTES: &[&str] = &[
     "GET /api/assets/export",
     "POST /api/assets",
@@ -70,6 +78,8 @@ const ASSET_AUDIT_MUTATION_ROUTES: &[&str] = &[
     "PUT /api/assets/:id/permit-routing",
     "PUT /api/assets/:id/environmental-compliance",
     "PUT /api/assets/:id/stale-data-review",
+    "PUT /api/assets/:id/ownership-labels",
+    "PUT /api/assets/:id/legal-hold",
     "PUT /api/assets/:id/record-lock",
     "PUT /api/assets/:id/lifecycle-state",
     "PUT /api/assets/:id/approvals",
@@ -111,6 +121,34 @@ const ASSET_AUDIT_MUTATION_ROUTES: &[&str] = &[
     "PUT /api/assets/:id/costs",
     "PUT /api/assets/:id/compliance",
     "POST /api/assets/compliance/alerts/sync",
+];
+
+const ASSET_LEGAL_HOLD_BLOCKED_MUTATION_ROUTES: &[&str] = &[
+    "PATCH /api/assets/:id",
+    "PUT /api/assets/:id/ownership-labels",
+    "PUT /api/assets/:id/record-lock",
+    "PUT /api/assets/:id/lifecycle-state",
+    "PUT /api/assets/:id/approvals",
+    "PUT /api/assets/:id/command-event-boundary",
+    "PUT /api/assets/:id/downtime-reason",
+    "PUT /api/assets/:id/retirement",
+    "POST /api/assets/:id/retirement/restore",
+    "PUT /api/assets/:id/out-of-service",
+    "POST /api/assets/:id/documents",
+    "PUT /api/assets/:id/tracking-provider",
+    "PUT /api/assets/:id/utilization-forecast",
+    "PUT /api/assets/:id/costs",
+    "PUT /api/assets/:id/compliance",
+    "PUT /api/assets/:id/accounting-linkage",
+    "PUT /api/assets/:id/depreciation",
+    "PUT /api/assets/:id/replacement-planning",
+    "PUT /api/assets/:id/lease-lifecycle",
+    "PUT /api/assets/:id/lease-buyout-return",
+    "PUT /api/assets/:id/maintenance-schedule",
+    "PUT /api/assets/:id/maintenance-documents",
+    "PUT /api/assets/:id/maintenance-hold",
+    "PUT /api/assets/:id/compliance-hold",
+    "PUT /api/assets/:id/dispatch-hold",
 ];
 
 tokio::task_local! {
@@ -260,6 +298,7 @@ struct AssetAcceptanceCriterion {
 
 pub fn asset_routes(state: AppState) -> Router<AppState> {
     // Route contract: .route("/:id", get(get_asset_detail).patch(update_asset))
+    // Route contract: .route("/:id/events", get(list_asset_events))
     // Route contract: .route("/:id/hierarchy", get(get_asset_hierarchy).put(update_asset_hierarchy))
     // Route contract: .route("/:id/yard", get(get_asset_yard_state).put(update_asset_yard_state))
     // Route contract: .route("/:id/reservations", get(list_asset_reservations).post(create_asset_reservation))
@@ -291,6 +330,8 @@ pub fn asset_routes(state: AppState) -> Router<AppState> {
     // Route contract: .route("/:id/permit-routing", get(get_asset_permit_routing_rule).put(update_asset_permit_routing_rule))
     // Route contract: .route("/:id/environmental-compliance", get(get_asset_environmental_compliance).put(update_asset_environmental_compliance))
     // Route contract: .route("/:id/stale-data-review", get(get_asset_stale_data_review).put(update_asset_stale_data_review))
+    // Route contract: .route("/:id/ownership-labels", get(get_asset_data_ownership_labels).put(update_asset_data_ownership_labels))
+    // Route contract: .route("/:id/legal-hold", get(get_asset_legal_hold).put(update_asset_legal_hold))
     // Route contract: .route("/:id/record-lock", get(get_asset_record_lock).put(update_asset_record_lock))
     // Route contract: .route("/:id/lifecycle-state", get(get_asset_lifecycle_state).put(update_asset_lifecycle_state))
     // Route contract: .route("/:id/approvals", get(get_asset_approval_workflow).put(update_asset_approval_workflow))
@@ -314,6 +355,8 @@ pub fn asset_routes(state: AppState) -> Router<AppState> {
     // Route contract: .route("/:id/duplicate-candidates", get(get_asset_duplicate_candidates))
     // Route contract: .route("/:id/duplicate-review", post(review_asset_duplicate_candidate))
     // Route contract: .route("/:id/maintenance", get(get_asset_maintenance_summary))
+    // Route contract: .route("/:id/shop-appointments", get(list_asset_shop_appointments).post(create_asset_shop_appointment))
+    // Route contract: .route("/:id/shop-appointments/:appointment_id", patch(update_asset_shop_appointment))
     // Route contract: .route("/:id/risk-flags", get(get_asset_risk_flags))
     // Route contract: .route("/:id/setup-completeness", get(get_asset_setup_completeness))
     // Route contract: .route("/:id/maintenance-hold", get(get_asset_maintenance_hold).put(update_asset_maintenance_hold))
@@ -348,6 +391,7 @@ pub fn asset_routes(state: AppState) -> Router<AppState> {
             patch(update_asset_inspection_checklist_template),
         )
         .route("/:id", get(get_asset_detail).patch(update_asset))
+        .route("/:id/events", get(list_asset_events))
         .route(
             "/:id/hierarchy",
             get(get_asset_hierarchy).put(update_asset_hierarchy),
@@ -468,6 +512,14 @@ pub fn asset_routes(state: AppState) -> Router<AppState> {
             get(get_asset_stale_data_review).put(update_asset_stale_data_review),
         )
         .route(
+            "/:id/ownership-labels",
+            get(get_asset_data_ownership_labels).put(update_asset_data_ownership_labels),
+        )
+        .route(
+            "/:id/legal-hold",
+            get(get_asset_legal_hold).put(update_asset_legal_hold),
+        )
+        .route(
             "/:id/record-lock",
             get(get_asset_record_lock).put(update_asset_record_lock),
         )
@@ -545,6 +597,14 @@ pub fn asset_routes(state: AppState) -> Router<AppState> {
         .route(
             "/:id/maintenance/:maintenance_id",
             patch(update_asset_maintenance_issue),
+        )
+        .route(
+            "/:id/shop-appointments",
+            get(list_asset_shop_appointments).post(create_asset_shop_appointment),
+        )
+        .route(
+            "/:id/shop-appointments/:appointment_id",
+            patch(update_asset_shop_appointment),
         )
         .route(
             "/:id/maintenance-schedule",
@@ -2199,6 +2259,62 @@ fn asset_acceptance_criteria() -> &'static [AssetAcceptanceCriterion] {
             production_review: "Engineering owner reviews profile evidence before production release",
         },
         AssetAcceptanceCriterion {
+            area: "asset event stream",
+            done_criteria: "Asset event stream records assignment, status, maintenance, compliance, inspection, telematics, document, hold, reservation, damage, accident, and audit events; exposes GET /api/assets/:id/events; supports event category filters; and redacts sensitive event payload fields",
+            measurable_evidence: "GET /api/assets/:id/events, AssetEventStreamResponse, AssetEventStreamRecord, AssetEventStreamQuery, asset_event_stream_response, fetch_asset_event_stream, asset_event_stream_redact_payload, requested_categories, redacted_fields, asset_event_stream_category_invalid, and asset_event_stream_query_failed",
+            linked_tests: "scripts/assets-event-stream-check.ps1; asset_event_stream_contract_records_filters_redacts_and_routes",
+            production_review: "Operations owner, fleet owner, QA owner, security owner, and integration owner review asset event stream evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "asset activity feed",
+            done_criteria: "Asset activity feed shows recent asset activity in the inspector, includes actor, timestamp, action, source route, and linked record, keeps the feed bounded, and orders newest activity first",
+            measurable_evidence: "Activity inspector section, GET /api/assets/:id, GET /api/assets/:id/events, AssetEventStreamRecord, asset_audit_events, asset_activity_detail_rows, asset_activity_ordered_events, asset_activity_feed_limit, asset_activity_action_label, asset_activity_actor, asset_activity_linked_record, ASSET_ACTIVITY_FEED_LIMIT, and asset_activity_feed_orders_events_and_shows_route_actor_link",
+            linked_tests: "docs/assets-activity-feed.md; scripts/assets-activity-feed-check.ps1; asset_activity_feed_orders_events_and_shows_route_actor_link",
+            production_review: "Operations owner, fleet owner, QA owner, and security owner review asset activity feed evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "asset notification rules",
+            done_criteria: "Asset notification rules support maintenance due, compliance expiring, assignment conflict, telematics failure, inspection failure, damage report, theft status, and hold release notifications; route active notifications by owner, terminal, asset type, and severity; suppress duplicate active notifications; and expose notification generation audit evidence",
+            measurable_evidence: "GET /api/assets/:id, Notifications inspector section, AssetNotificationRulesResponse, AssetNotificationRule, AssetNotificationCandidate, AssetNotificationAuditSummary, asset_notification_rules_response, asset_notification_candidates, asset_notification_deduped, route_target, owner_group, terminal, asset_type, severity, suppressed_duplicate_count, asset_notification_generation_evaluated, and ASSET_DETAIL_NOTIFICATION_LIMIT",
+            linked_tests: "docs/assets-notification-rules.md; scripts/assets-notification-rules-check.ps1; asset_notification_rules_contract_routes_dedupes_and_audits",
+            production_review: "Operations owner, fleet owner, maintenance owner, compliance owner, security owner, and QA owner review asset notification rules evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "asset role matrix",
+            done_criteria: "Asset role matrix defines dispatcher, maintenance, compliance, asset manager, finance, admin, driver, and read-only roles; maps each role to asset permissions; documents restricted fields by role; and adds permission matrix tests",
+            measurable_evidence: "AssetRoleMatrixEntry, asset_role_matrix_entries, role_key, operator_role, default_permissions, restricted_fields, allowed_actions, denied_actions, stable asset_role_matrix_permission_denied errors, full Asset browser route coverage, and full Asset API route inventory coverage",
+            linked_tests: "docs/assets-role-matrix.md; scripts/assets-role-matrix-check.ps1; asset_role_matrix_contract_maps_roles_permissions_restricted_fields_and_routes",
+            production_review: "Operations owner, fleet owner, finance owner, compliance owner, maintenance owner, security owner, and QA owner review asset role matrix evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "asset data retention policy",
+            done_criteria: "Asset data retention policy defines retention periods for profile, assignments, maintenance, compliance, telematics, inspections, documents, incidents, events, and audit; respects legal hold overrides; documents purge eligibility; and adds tests for retention classification",
+            measurable_evidence: "AssetDataRetentionPolicy, AssetRetentionClassification, asset_data_retention_policies, asset_data_retention_classification, data_domain, retention_period, retention_trigger, legal_hold_override, purge_eligibility, data_owner, stable asset_data_retention_* errors, full Asset browser route coverage, and full Asset API route inventory coverage",
+            linked_tests: "docs/assets-data-retention-policy.md; scripts/assets-data-retention-policy-check.ps1; asset_data_retention_policy_contract_classifies_retention_holds_and_purge_eligibility",
+            production_review: "Operations owner, fleet owner, compliance owner, maintenance owner, telematics owner, document owner, security owner, and QA owner review asset data retention policy evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "asset purge workflow",
+            done_criteria: "Asset purge workflow requires admin permission and retention eligibility; previews affected records before purge; blocks purge when legal hold or active operational references exist; and audits purge decisions",
+            measurable_evidence: "AssetPurgeWorkflowStep, asset_purge_workflow_steps, step_key, required_permission, required_evidence, blocked_when, stable_error, audit_operation, stable asset_purge_* errors, asset_data_retention_policies, full Asset browser route coverage, and full Asset API route inventory coverage",
+            linked_tests: "docs/assets-purge-workflow.md; scripts/assets-purge-workflow-check.ps1; asset_purge_workflow_contract_requires_admin_preview_blockers_and_audit",
+            production_review: "Operations owner, fleet owner, compliance owner, security owner, engineering owner, and QA owner review asset purge workflow evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "asset legal hold",
+            done_criteria: "Asset legal hold supports hold state, reason, owner, effective date, release approval, inspector visibility, purge blocking, destructive edit blocking, and audited hold changes",
+            measurable_evidence: "asset_legal_holds, AssetLegalHoldRecord, AssetLegalHoldView, AssetLegalHoldMutationRequest, validate_asset_legal_hold_request, asset_legal_hold_view, asset_legal_hold_blocks_route, ASSET_LEGAL_HOLD_BLOCKED_MUTATION_ROUTES, Legal Hold inspector state, asset_legal_hold_placed, asset_legal_hold_released, asset_legal_hold_blocked_destructive_edit, asset_legal_hold_active_destructive_edit_blocked, full Asset browser route coverage, and full Asset API route inventory coverage",
+            linked_tests: "docs/assets-legal-hold.md; scripts/assets-legal-hold-check.ps1; asset_legal_hold_contract_supports_release_approval_blocks_destructive_routes_and_audits",
+            production_review: "Operations owner, fleet owner, compliance owner, legal owner, security owner, engineering owner, and QA owner review asset legal hold evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "asset incident response runbook",
+            done_criteria: "Asset incident response runbook documents response steps for theft, accident, telematics outage, maintenance vendor failure, compliance expiration, assignment conflict, and data breach; includes owner, severity, escalation, rollback, and smoke checks; links runbook steps to monitoring alerts; and treats a missing runbook as a release blocker",
+            measurable_evidence: "AssetIncidentResponseRunbookStep, asset_incident_response_runbook_steps, scenario_key, owner, severity, response_steps, escalation, rollback, smoke_check, monitoring_alert, release_blocker, asset_incident_response_runbook_missing, asset_incident_response_alert_unlinked, asset_incident_response_smoke_check_missing, full Asset browser route coverage, and full Asset API route inventory coverage",
+            linked_tests: "docs/assets-incident-response-runbook.md; scripts/assets-incident-response-runbook-check.ps1; asset_incident_response_runbook_contract_covers_required_scenarios_alerts_and_release_blocker",
+            production_review: "Operations owner, fleet owner, maintenance owner, compliance owner, telematics owner, dispatch owner, security owner, engineering owner, and QA owner review asset incident response runbook evidence before production release",
+        },
+        AssetAcceptanceCriterion {
             area: "availability",
             done_criteria: "Availability state reflects assignment, maintenance hold, compliance hold, dispatch hold, retirement, out-of-service, setup completeness, and next planned load without fabricated rows",
             measurable_evidence: "GET /api/assets, GET /api/assets/:id, GET /api/assets/:id/setup-completeness, GET /api/assets/:id/out-of-service, hold route statuses, availability flags, blocker count, and stable denied/not-found samples",
@@ -2290,6 +2406,27 @@ fn asset_acceptance_criteria() -> &'static [AssetAcceptanceCriterion] {
             production_review: "Operations owner, maintenance owner, vendor management owner, finance owner, and security owner review vendor and shop linkage evidence before production release",
         },
         AssetAcceptanceCriterion {
+            area: "asset vendor performance scorecards",
+            done_criteria: "Asset vendor performance scorecards track repair turnaround, estimate accuracy, repeat repairs, invoice disputes, compliance document quality, and service availability by vendor; show vendor performance on maintenance records; link poor performance to vendor review tasks; and permission-gate financial metrics",
+            measurable_evidence: "GET /api/assets/:id, GET /api/assets/:id/vendor-shops, PUT /api/assets/:id/vendor-shops, GET /api/assets/:id/maintenance, POST /api/assets/:id/maintenance, PATCH /api/assets/:id/maintenance/:maintenance_id, Vendor Shops inspector state, repair_turnaround_days, estimate_accuracy_percent, repeat_repair_count, invoice_dispute_count, compliance_document_quality_score, service_availability_percent, vendor_review_task_route, vendor_review_required, poor_performance, financial_metrics_restricted, asset_vendor_performance_requires_review, asset_can_view_vendor_performance_financials, asset_vendor_performance_review_task_required, asset_vendor_performance_review_task_invalid, and asset_vendor_performance_scorecards_contract_tracks_metrics_tasks_and_financial_gates",
+            linked_tests: "docs/assets-vendor-performance-scorecards.md; scripts/assets-vendor-performance-scorecards-check.ps1; asset_vendor_performance_scorecards_contract_tracks_metrics_tasks_and_financial_gates",
+            production_review: "Operations owner, maintenance owner, vendor management owner, finance owner, compliance owner, engineering owner, and security owner review asset vendor performance scorecards before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "maintenance SLA tracking",
+            done_criteria: "Maintenance SLA tracking defines SLA policy by severity, asset type, terminal, and vendor; tracks due, due soon, overdue, and breached states; routes overdue maintenance to Tasks; and covers SLA calculations without placeholder rows",
+            measurable_evidence: "GET /api/assets/:id, GET /api/assets/:id/maintenance, POST /api/assets/:id/maintenance, PATCH /api/assets/:id/maintenance/:maintenance_id, Maintenance inspector SLA rows, sla_policy_key, sla_target_minutes, sla_due_at, sla_state, sla_due_soon, sla_overdue, sla_breached, sla_task_route, asset_maintenance_sla_for_issue, asset_maintenance_sla_target_minutes, create_asset_maintenance_sla_task, asset_maintenance_sla_task_create_failed, and /tasks?source=asset_maintenance_sla task routing",
+            linked_tests: "docs/assets-maintenance-sla-tracking.md; scripts/assets-maintenance-sla-tracking-check.ps1; asset_maintenance_sla_tracking_calculates_states_tasks_and_policy_scope; asset_maintenance_sla_tracking_contract_documents_routes_tasks_and_migration",
+            production_review: "Operations owner, maintenance owner, dispatch owner, engineering owner, QA owner, and security owner review maintenance SLA tracking before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "shop appointment scheduling",
+            done_criteria: "Shop appointment scheduling stores appointment date, vendor, location, status, owner, and required work; links appointments to maintenance issues and asset availability; surfaces conflicts; and audits appointment changes without placeholder rows",
+            measurable_evidence: "GET /api/assets/:id, GET /api/assets/:id/shop-appointments, POST /api/assets/:id/shop-appointments, PATCH /api/assets/:id/shop-appointments/:appointment_id, Shop Appointments inspector state, appointment_at, vendor, location, owner, required_work, maintenance_issue_route, availability_status, availability_blocked, conflict, conflict_reason, asset_shop_appointment_created, and asset_shop_appointment_updated audit evidence",
+            linked_tests: "docs/assets-shop-appointment-scheduling.md; scripts/assets-shop-appointment-scheduling-check.ps1; asset_shop_appointment_workflow_validates_create_and_update_payloads; asset_shop_appointment_route_and_migration_contracts_are_registered",
+            production_review: "Operations owner, maintenance owner, dispatch owner, vendor management owner, engineering owner, QA owner, and security owner review shop appointment scheduling before production release",
+        },
+        AssetAcceptanceCriterion {
             area: "warranty tracking",
             done_criteria: "Warranty tracking captures provider, coverage type, start date, expiration date, mileage or hour limits, claim number, claim status, maintenance eligibility, warranty documents, and audited warranty changes without placeholder rows",
             measurable_evidence: "GET /api/assets/:id, GET /api/assets/:id/warranties, PUT /api/assets/:id/warranties, Warranties inspector state, Warranty eligibility state, Warranty document route, and asset_warranty_updated audit evidence",
@@ -2372,6 +2509,27 @@ fn asset_acceptance_criteria() -> &'static [AssetAcceptanceCriterion] {
             measurable_evidence: "GET /api/assets/:id/stale-data-review, PUT /api/assets/:id/stale-data-review, Stale Review inspector state, reviewed sections, stale sections, policy days, owner task route, review completion, next review date, review outcome, and asset_stale_data_review_updated audit evidence",
             linked_tests: "scripts/assets-stale-data-review-check.ps1; asset_stale_data_review_cycle_contract_flags_unreviewed_sections_routes_tasks_and_completion",
             production_review: "Operations owner, asset owner, compliance owner, maintenance owner, telematics owner, and security owner review stale data review evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "asset data ownership labels",
+            done_criteria: "Asset data ownership labels assign accountable owner groups to required asset sections, route task, approval, data quality, and audit ownership by section, surface ownership in the inspector, and audit owner label changes without placeholder rows",
+            measurable_evidence: "GET /api/assets/:id/ownership-labels, PUT /api/assets/:id/ownership-labels, Ownership Labels inspector state, section owner groups, task routes, approval routes, data quality routes, audit scopes, owner routing completeness, and asset_data_ownership_labels_updated audit evidence",
+            linked_tests: "scripts/assets-data-ownership-labels-check.ps1; asset_data_ownership_labels_contract_routes_tasks_approvals_data_quality_and_audit",
+            production_review: "Operations owner, asset owner, compliance owner, QA owner, and security owner review ownership label evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "asset API versioning",
+            done_criteria: "Asset API response contracts are versioned through assets.v1, supported and deprecated fields are documented, active integrations remain backward compatible, and versioned response contract tests cover list, detail, export, section, mutation, and legacy compatibility envelopes",
+            measurable_evidence: "ASSET_API_CONTRACT_VERSION, contract_version, asset_api_version_contracts, asset_list_response_v1, asset_detail_response_v1, asset_export_response_v1, asset_section_response_v1, asset_mutation_response_v1, asset_legacy_compatibility_v1, x-sabertms-contract-version, stable asset_contract_version_missing and asset_contract_version_unsupported errors, and full Asset API route inventory coverage",
+            linked_tests: "scripts/assets-api-versioning-check.ps1; asset_api_versioning_contract_preserves_v1_and_legacy_payloads",
+            production_review: "Engineering owner, integration owner, QA owner, and security owner review asset API versioning evidence before production release",
+        },
+        AssetAcceptanceCriterion {
+            area: "asset sandbox record policy",
+            done_criteria: "Asset sandbox record policy marks sandbox and test assets explicitly, blocks sandbox assets from production loads, exports, assignments, maintenance, compliance, and telematics automations, hides sandbox records from default production views, and audits sandbox creation and use",
+            measurable_evidence: "AssetSandboxRecordPolicy, AssetSandboxSummary, asset_sandbox_record_policies, asset_default_production_view_allows_record, asset_sandbox_rows, sandbox_record, test_record, sandbox_reason, sandbox_owner, sandbox_created_at, sandbox_created_by, production_blocked_actions, asset_sandbox_record_policy_update, and stable asset_sandbox_* errors",
+            linked_tests: "scripts/assets-sandbox-record-policy-check.ps1; asset_sandbox_record_policy_contract_marks_blocks_hides_and_audits",
+            production_review: "Operations owner, fleet owner, QA owner, integration owner, and security owner review asset sandbox record policy evidence before production release",
         },
         AssetAcceptanceCriterion {
             area: "asset record locking behavior",
@@ -2537,10 +2695,219 @@ fn asset_acceptance_criteria() -> &'static [AssetAcceptanceCriterion] {
     ]
 }
 
+fn asset_api_version_contracts() -> &'static [AssetApiVersionContract] {
+    &[
+        AssetApiVersionContract {
+            contract_key: "asset_list_response_v1",
+            route_family: "GET /api/assets",
+            contract_version: ASSET_API_CONTRACT_VERSION,
+            supported_fields: "contract_version, assets, filters, sort, pagination cursor compatibility, permission-redacted Asset row fields, risk/setup summaries, and additive Asset row fields",
+            deprecated_fields: "none; legacy payloads may omit contract_version and contract metadata while assets.v1 remains active",
+            backward_compatibility: "missing contract_version defaults to assets.v1; unknown additive fields are ignored by supported clients",
+            stable_error: "asset_contract_version_unsupported",
+        },
+        AssetApiVersionContract {
+            contract_key: "asset_detail_response_v1",
+            route_family: "GET /api/assets/:id",
+            contract_version: ASSET_API_CONTRACT_VERSION,
+            supported_fields: "contract_version, profile, availability, hierarchy, yard, reservations, compatibility, damage, incidents, fuel/energy, reefer controls, tire/brake components, parts inventory, vendors including performance scorecards and financial_metrics_restricted redaction state, warranties, lease, accounting, depreciation, replacement planning, security, insurance, jurisdiction, permit routing, environmental compliance, stale review, ownership labels, record lock, lifecycle, approvals, command/event boundary, downtime reason, assignments, maintenance including SLA tracking fields, compliance, documents, tracking, telematics, location history, utilization, load history, risk summary, audit summary, and section limits",
+            deprecated_fields: "top-level profile aliases are not preferred; nested profile remains the canonical Asset detail envelope",
+            backward_compatibility: "legacy detail payloads without contract_version continue to hydrate through the profile envelope and default optional sections",
+            stable_error: "asset_contract_version_unsupported",
+        },
+        AssetApiVersionContract {
+            contract_key: "asset_export_response_v1",
+            route_family: "GET /api/assets/export",
+            contract_version: ASSET_API_CONTRACT_VERSION,
+            supported_fields: "x-sabertms-contract-version, CSV column allowlist, filters, selected ids, redaction state, generated timestamp, row count, and audit correlation",
+            deprecated_fields: "unversioned export metadata is deprecated but accepted while assets.v1 is the only active Asset contract",
+            backward_compatibility: "CSV exports keep existing columns additive-only, preserve active integrations, and surface assets.v1 through response metadata",
+            stable_error: "asset_contract_version_missing",
+        },
+        AssetApiVersionContract {
+            contract_key: "asset_section_response_v1",
+            route_family: "Asset section GET routes",
+            contract_version: ASSET_API_CONTRACT_VERSION,
+            supported_fields: "contract_version plus hierarchy, yard, reservations, compatibility, damage, incidents, fuel/energy, reefer, components, parts, vendors including vendor performance scorecard fields, warranties, lease, finance, security, claims, jurisdiction, permits, environmental compliance, stale review, ownership labels, record lock, lifecycle, approvals, command/event boundary, downtime, inspections, assignments, maintenance including SLA tracking fields, compliance, documents, tracking, geofence, location history, utilization, costs, and load history fields",
+            deprecated_fields: "none; omitted optional section arrays default to empty collections",
+            backward_compatibility: "older section clients may omit optional arrays and contract_version metadata; frontend defaults preserve empty sections",
+            stable_error: "asset_contract_version_unsupported",
+        },
+        AssetApiVersionContract {
+            contract_key: "asset_mutation_response_v1",
+            route_family: "Asset POST, PATCH, PUT, import, duplicate review, restore, inspection, document, assignment, maintenance, compliance, telematics, and workflow mutation routes",
+            contract_version: ASSET_API_CONTRACT_VERSION,
+            supported_fields: "contract_version, asset id, mutation state, refreshed asset row, updated_at, changed fields, stable error, correlation id, idempotency key, and route-owned audit operation",
+            deprecated_fields: "unversioned mutation success envelopes are deprecated for new integrations",
+            backward_compatibility: "active integrations may keep reading existing top-level mutation fields while ignoring contract_version",
+            stable_error: "asset_contract_version_missing",
+        },
+        AssetApiVersionContract {
+            contract_key: "asset_legacy_compatibility_v1",
+            route_family: "all Asset API routes",
+            contract_version: ASSET_API_CONTRACT_VERSION,
+            supported_fields: "contract_version is additive and never removes existing v1 fields without a new documented Asset contract",
+            deprecated_fields: "removed fields are not allowed inside assets.v1; deprecated fields must remain readable until a new Asset contract version ships",
+            backward_compatibility: "missing contract_version is treated as assets.v1 for active integrations",
+            stable_error: "asset_contract_version_unsupported",
+        },
+    ]
+}
+
+fn asset_sandbox_record_policies() -> &'static [AssetSandboxRecordPolicy] {
+    &[
+        AssetSandboxRecordPolicy {
+            control_key: "asset_sandbox_mark_record",
+            route_family: "POST /api/assets and PATCH /api/assets/:id",
+            marker_fields: "sandbox_record, test_record, sandbox_reason, sandbox_owner, sandbox_created_at, sandbox_created_by",
+            production_blocked_actions: "record marking requires company scope, reason, actor, CSRF token, idempotency key, and correlation id",
+            default_view_behavior: "non-default views and detail inspectors show an explicit Sandbox marker",
+            stable_error: "asset_sandbox_reason_required",
+            audit_operation: "asset_sandbox_record_policy_update",
+        },
+        AssetSandboxRecordPolicy {
+            control_key: "asset_sandbox_default_production_view",
+            route_family: "GET /api/assets",
+            marker_fields: "sandbox_record and test_record",
+            production_blocked_actions: "default production list, dashboard, export preview, assignment search, maintenance queue, compliance queue, telematics automation, and load creation views exclude sandbox assets",
+            default_view_behavior: "asset_default_production_view_allows_record returns false when sandbox_record or test_record is true",
+            stable_error: "asset_sandbox_default_excludes_record",
+            audit_operation: "asset_sandbox_default_view_filtered",
+        },
+        AssetSandboxRecordPolicy {
+            control_key: "asset_sandbox_production_load_block",
+            route_family: "load creation, dispatch, open loads, load history, and STLoads handoff asset reads",
+            marker_fields: "sandbox_record, test_record, production_blocked_actions",
+            production_blocked_actions: "prevent sandbox assets from production loads, load creation, dispatch, assignment to production freight, tender intake, route planning, and STLoads handoff",
+            default_view_behavior: "production load workflows hide sandbox assets unless an explicit sandbox context is active",
+            stable_error: "asset_sandbox_record_blocked",
+            audit_operation: "asset_sandbox_production_load_blocked",
+        },
+        AssetSandboxRecordPolicy {
+            control_key: "asset_sandbox_export_block",
+            route_family: "GET /api/assets/export",
+            marker_fields: "sandbox_record, test_record, sandbox_reason",
+            production_blocked_actions: "prevent sandbox assets from production exports unless an explicit sandbox export scope is requested and audited",
+            default_view_behavior: "default production exports exclude sandbox and test Asset rows",
+            stable_error: "asset_sandbox_record_blocked",
+            audit_operation: "asset_sandbox_export_blocked",
+        },
+        AssetSandboxRecordPolicy {
+            control_key: "asset_sandbox_assignment_block",
+            route_family: "GET /api/assets/:id/assignments, POST /api/assets/:id/assignments, and PATCH /api/assets/:id/assignments/:assignment_id",
+            marker_fields: "sandbox_record, test_record, assignment state, dispatch state, and production_blocked_actions",
+            production_blocked_actions: "prevent sandbox assets from production assignments, driver assignments, carrier assignments, duplicate-active assignment creation, and assignment automation",
+            default_view_behavior: "assignment candidate views exclude sandbox assets by default",
+            stable_error: "asset_sandbox_record_blocked",
+            audit_operation: "asset_sandbox_assignment_blocked",
+        },
+        AssetSandboxRecordPolicy {
+            control_key: "asset_sandbox_maintenance_compliance_block",
+            route_family: "maintenance, compliance, holds, inspections, DVIR, and compliance alert automation routes",
+            marker_fields: "sandbox_record, test_record, maintenance state, compliance state, inspection state, and production_blocked_actions",
+            production_blocked_actions: "prevent sandbox assets from production maintenance automations, compliance automations, alert sync, inspection escalation, DVIR escalation, and hold automation",
+            default_view_behavior: "maintenance and compliance queues exclude sandbox assets by default",
+            stable_error: "asset_sandbox_record_blocked",
+            audit_operation: "asset_sandbox_maintenance_compliance_blocked",
+        },
+        AssetSandboxRecordPolicy {
+            control_key: "asset_sandbox_telematics_automation_block",
+            route_family: "tracking provider, telematics webhook, geofence, location history, reefer, and utilization automation routes",
+            marker_fields: "sandbox_record, test_record, provider profile, geofence state, location state, and production_blocked_actions",
+            production_blocked_actions: "prevent sandbox assets from production telematics automations, provider command automation, geofence automation, tracking alerts, reefer alerts, utilization forecasting automation, and customer-facing location updates",
+            default_view_behavior: "telematics automation queues exclude sandbox assets by default",
+            stable_error: "asset_sandbox_record_blocked",
+            audit_operation: "asset_sandbox_telematics_automation_blocked",
+        },
+        AssetSandboxRecordPolicy {
+            control_key: "asset_sandbox_audit",
+            route_family: "all Asset sandbox policy reads and writes",
+            marker_fields: "sandbox_record, test_record, sandbox_reason, sandbox_owner, sandbox_created_at, sandbox_created_by, production_blocked_actions",
+            production_blocked_actions: "write audit evidence before allowing sandbox marker changes or blocked production-use decisions to complete",
+            default_view_behavior: "audit rows remain company-scoped and visible in the Asset inspector audit context",
+            stable_error: "asset_sandbox_audit_failed",
+            audit_operation: "asset_sandbox_record_policy_update",
+        },
+    ]
+}
+
+fn asset_is_sandbox_record(sandbox_record: bool, test_record: bool) -> bool {
+    sandbox_record || test_record
+}
+
+fn asset_default_production_view_allows_record(sandbox_record: bool, test_record: bool) -> bool {
+    !asset_is_sandbox_record(sandbox_record, test_record)
+}
+
+fn asset_sandbox_rows(summary: Option<&AssetSandboxSummary>) -> Vec<(String, String)> {
+    let Some(summary) = summary else {
+        return vec![("Sandbox".to_string(), "Production record".to_string())];
+    };
+
+    if !asset_is_sandbox_record(summary.sandbox_record, summary.test_record) {
+        return vec![("Sandbox".to_string(), "Production record".to_string())];
+    }
+
+    vec![
+        (
+            "Record type".to_string(),
+            if summary.test_record {
+                "Test record".to_string()
+            } else {
+                "Sandbox record".to_string()
+            },
+        ),
+        (
+            "Reason".to_string(),
+            summary
+                .sandbox_reason
+                .clone()
+                .unwrap_or_else(|| "Reason required before production use".to_string()),
+        ),
+        (
+            "Owner".to_string(),
+            summary
+                .sandbox_owner
+                .clone()
+                .unwrap_or_else(|| "Unassigned".to_string()),
+        ),
+        (
+            "Created".to_string(),
+            summary
+                .sandbox_created_at
+                .clone()
+                .unwrap_or_else(|| "Unknown".to_string()),
+        ),
+        (
+            "Created by".to_string(),
+            summary
+                .sandbox_created_by
+                .clone()
+                .unwrap_or_else(|| "Unknown".to_string()),
+        ),
+        (
+            "Blocked actions".to_string(),
+            if summary.production_blocked_actions.is_empty() {
+                "production loads, exports, assignments, maintenance, compliance, and telematics automations".to_string()
+            } else {
+                summary.production_blocked_actions.join(", ")
+            },
+        ),
+        (
+            "Audit".to_string(),
+            summary
+                .audit_state
+                .clone()
+                .unwrap_or_else(|| "asset_sandbox_record_policy_update".to_string()),
+        ),
+    ]
+}
+
 fn asset_operation_for_route(route: &str) -> &'static str {
     match route {
         "GET /api/assets" => "asset_list",
         "GET /api/assets/:id" => "asset_detail",
+        "GET /api/assets/:id/events" => "asset_event_stream",
         "GET /api/assets/export" => "asset_export",
         "POST /api/assets" => "asset_create",
         "POST /api/assets/import/validate" => "asset_import_validate",
@@ -2613,6 +2980,10 @@ fn asset_operation_for_route(route: &str) -> &'static str {
         "PUT /api/assets/:id/environmental-compliance" => "asset_environmental_compliance_update",
         "GET /api/assets/:id/stale-data-review" => "asset_stale_data_review_detail",
         "PUT /api/assets/:id/stale-data-review" => "asset_stale_data_review_update",
+        "GET /api/assets/:id/ownership-labels" => "asset_data_ownership_labels_detail",
+        "PUT /api/assets/:id/ownership-labels" => "asset_data_ownership_labels_update",
+        "GET /api/assets/:id/legal-hold" => "asset_legal_hold_detail",
+        "PUT /api/assets/:id/legal-hold" => "asset_legal_hold_update",
         "GET /api/assets/:id/record-lock" => "asset_record_lock_detail",
         "PUT /api/assets/:id/record-lock" => "asset_record_lock_update",
         "GET /api/assets/:id/lifecycle-state" => "asset_lifecycle_state_detail",
@@ -2933,6 +3304,48 @@ async fn asset_idempotency_middleware(
         }
     }
 
+    if asset_legal_hold_blocks_route(route) {
+        if let Some(asset_id) = asset_id_from_asset_route_path(request.uri().path()) {
+            match fetch_active_asset_legal_hold(db, company_name, asset_id).await {
+                Ok(Some(legal_hold)) => {
+                    let correlation_id = correlation_id_from_headers(&headers);
+                    if write_asset_mutation_audit(
+                        db,
+                        asset_legal_hold_blocked_action_audit_event(
+                            &user,
+                            company_name,
+                            &legal_hold,
+                            route,
+                            correlation_id.as_deref(),
+                        ),
+                    )
+                    .await
+                    .is_err()
+                    {
+                        return asset_api_error(
+                            &headers,
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "asset_legal_hold_audit_failed",
+                        );
+                    }
+                    return asset_api_error(
+                        &headers,
+                        StatusCode::CONFLICT,
+                        "asset_legal_hold_active_destructive_edit_blocked",
+                    );
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    return asset_api_error(
+                        &headers,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "asset_legal_hold_query_failed",
+                    )
+                }
+            }
+        }
+    }
+
     let (parts, body) = request.into_parts();
     let body_bytes = match to_bytes(body, usize::MAX).await {
         Ok(bytes) => bytes,
@@ -3051,6 +3464,10 @@ fn asset_idempotency_route(method: &Method, path: &str) -> Option<&'static str> 
             Some("PUT /api/assets/:id/environmental-compliance")
         }
         (&Method::PUT, [_, "stale-data-review"]) => Some("PUT /api/assets/:id/stale-data-review"),
+        (&Method::PUT, [_, "ownership-labels"]) => {
+            Some("PUT /api/assets/:id/ownership-labels")
+        }
+        (&Method::PUT, [_, "legal-hold"]) => Some("PUT /api/assets/:id/legal-hold"),
         (&Method::PUT, [_, "record-lock"]) => Some("PUT /api/assets/:id/record-lock"),
         (&Method::PUT, [_, "lifecycle-state"]) => Some("PUT /api/assets/:id/lifecycle-state"),
         (&Method::PUT, [_, "approvals"]) => Some("PUT /api/assets/:id/approvals"),
@@ -3098,6 +3515,20 @@ fn asset_idempotency_route(method: &Method, path: &str) -> Option<&'static str> 
         }
         _ => None,
     }
+}
+
+fn asset_legal_hold_blocks_route(route: &str) -> bool {
+    ASSET_LEGAL_HOLD_BLOCKED_MUTATION_ROUTES
+        .iter()
+        .any(|blocked| *blocked == route)
+}
+
+fn asset_id_from_asset_route_path(path: &str) -> Option<Uuid> {
+    let path = path.strip_prefix("/api/assets").unwrap_or(path);
+    path.trim_start_matches('/')
+        .split('/')
+        .find(|segment| !segment.is_empty())
+        .and_then(|segment| Uuid::parse_str(segment).ok())
 }
 
 fn asset_idempotency_key(headers: &HeaderMap, body: &[u8]) -> Result<String, Response> {
@@ -3496,6 +3927,7 @@ pub struct AssetRecord {
 
 #[derive(Debug, Serialize)]
 pub struct AssetListResponse {
+    pub contract_version: String,
     pub assets: Vec<AssetRecord>,
 }
 
@@ -3505,7 +3937,11 @@ const ASSET_DETAIL_LOCATION_LIMIT: i64 = 25;
 const ASSET_DETAIL_LOAD_HISTORY_LIMIT: i64 = 25;
 const ASSET_DETAIL_REEFER_TEMPERATURE_LIMIT: i64 = 25;
 const ASSET_DETAIL_REEFER_ALARM_LIMIT: i64 = 25;
+const ASSET_EVENT_STREAM_DEFAULT_LIMIT: i64 = 50;
+const ASSET_EVENT_STREAM_MAX_LIMIT: i64 = 100;
+const ASSET_DETAIL_EVENT_STREAM_LIMIT: i64 = 10;
 const ASSET_DETAIL_AUDIT_LIMIT: i64 = 10;
+const ASSET_DETAIL_NOTIFICATION_LIMIT: i64 = 10;
 
 #[derive(Debug, Serialize)]
 pub struct AssetDetailAvailability {
@@ -3530,6 +3966,8 @@ pub struct AssetDetailSectionLimits {
     pub documents: usize,
     pub location_history: i64,
     pub load_history: i64,
+    pub event_stream: i64,
+    pub notifications: i64,
     pub audit_events: i64,
 }
 
@@ -3540,6 +3978,108 @@ pub struct AssetDetailAuditSummary {
     pub operations: Vec<String>,
     pub audit_route: String,
     pub bounded_by: i64,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct AssetNotificationRule {
+    pub rule_key: String,
+    pub event_type: String,
+    pub owner_group: String,
+    pub terminal: String,
+    pub asset_type: String,
+    pub severity: String,
+    pub route_target: String,
+    pub source_route: String,
+    pub active: bool,
+    pub audit_operation: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct AssetNotificationCandidate {
+    pub notification_key: String,
+    pub event_type: String,
+    pub severity: String,
+    pub owner_group: String,
+    pub terminal: String,
+    pub asset_type: String,
+    pub route_target: String,
+    pub source_route: String,
+    pub source_record: Option<String>,
+    pub reason: String,
+    pub active: bool,
+    pub dedupe_key: String,
+    pub audit_operation: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct AssetNotificationAuditSummary {
+    pub operation: String,
+    pub route: String,
+    pub active_notification_count: i64,
+    pub suppressed_duplicate_count: i64,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct AssetNotificationRulesResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub rules: Vec<AssetNotificationRule>,
+    pub active_notifications: Vec<AssetNotificationCandidate>,
+    pub suppressed_duplicate_count: i64,
+    pub bounded_by: i64,
+    pub notification_route: String,
+    pub audit: AssetNotificationAuditSummary,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AssetEventStreamQuery {
+    pub category: Option<String>,
+    pub categories: Option<String>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AssetEventStreamResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub events: Vec<AssetEventStreamRecord>,
+    pub categories: Vec<String>,
+    pub requested_categories: Vec<String>,
+    pub redacted_fields: Vec<String>,
+    pub bounded_by: i64,
+    pub event_route: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct AssetEventStreamRecord {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub category: String,
+    pub operation: String,
+    pub route: String,
+    pub actor_email: Option<String>,
+    pub occurred_at: String,
+    pub linked_record_type: Option<String>,
+    pub linked_record_id: Option<String>,
+    pub payload: Value,
+    pub redacted_fields: Vec<String>,
+    pub correlation_id: Option<String>,
+}
+
+#[derive(Clone, Debug, sqlx::FromRow)]
+struct AssetEventStreamRow {
+    id: Uuid,
+    asset_id: Uuid,
+    event_type: String,
+    operation: String,
+    route: String,
+    actor_email: Option<String>,
+    before_snapshot: Option<Value>,
+    after_snapshot: Option<Value>,
+    changed_fields: Value,
+    metadata: Value,
+    correlation_id: Option<String>,
+    created_at: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
@@ -3898,6 +4438,7 @@ struct NormalizedAssetIncidentChange {
 
 #[derive(Debug, Serialize)]
 pub struct AssetDetailResponse {
+    pub contract_version: String,
     pub profile: AssetRecord,
     pub availability: AssetDetailAvailability,
     pub hierarchy: Vec<AssetHierarchyRelationshipRecord>,
@@ -3917,6 +4458,7 @@ pub struct AssetDetailResponse {
     pub brake_components: Vec<AssetBrakeComponentView>,
     pub parts_inventory: Vec<AssetPartsInventoryLinkView>,
     pub vendor_shops: Vec<AssetVendorShopLinkView>,
+    pub shop_appointments: Vec<AssetShopAppointmentRecord>,
     pub warranties: Vec<AssetWarrantyView>,
     pub lease_lifecycle: Option<AssetLeaseLifecycleView>,
     pub lease_buyout_return: Option<AssetLeaseBuyoutReturnView>,
@@ -3929,6 +4471,8 @@ pub struct AssetDetailResponse {
     pub permit_routing: Option<AssetPermitRoutingRuleView>,
     pub environmental_compliance: Option<AssetEnvironmentalComplianceView>,
     pub stale_data_review: Option<AssetStaleDataReviewView>,
+    pub ownership_labels: Vec<AssetDataOwnershipLabelView>,
+    pub legal_hold: Option<AssetLegalHoldView>,
     pub record_lock: Option<AssetRecordLockView>,
     pub lifecycle_state: Option<AssetLifecycleStateView>,
     pub approval_workflow: Option<AssetApprovalWorkflowView>,
@@ -3947,6 +4491,8 @@ pub struct AssetDetailResponse {
     pub utilization_forecast: Option<AssetUtilizationForecastResponse>,
     pub load_history: AssetLoadHistoryResponse,
     pub risk_summary: Option<AssetRiskFlagsResponse>,
+    pub event_stream: AssetEventStreamResponse,
+    pub notifications: AssetNotificationRulesResponse,
     pub audit_summary: AssetDetailAuditSummary,
     pub section_limits: AssetDetailSectionLimits,
 }
@@ -3964,6 +4510,390 @@ enum AssetPermission {
     Cost,
     Export,
     Retire,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct AssetRoleMatrixEntry {
+    role_key: &'static str,
+    operator_role: &'static str,
+    default_permissions: &'static str,
+    restricted_fields: &'static str,
+    allowed_actions: &'static str,
+    denied_actions: &'static str,
+    stable_error: &'static str,
+}
+
+fn asset_role_matrix_entries() -> &'static [AssetRoleMatrixEntry] {
+    &[
+        AssetRoleMatrixEntry {
+            role_key: "dispatcher",
+            operator_role: "dispatcher",
+            default_permissions: "assets.read; assets.assign; assets.update",
+            restricted_fields: "ownership_cost; accounting_linkage; depreciation; replacement_budget_amount; insurance_claim_amount; precise_location; provider_secret_ref; raw_provider_payload; sensitive_incident_details; police_report_number; security_theft_details; title_lien_details; restricted_documents; fuel_card_reference; driver_private_notes",
+            allowed_actions: "read directory, view safe profile fields, manage dispatch assignment, view availability, view reservations, manage dispatch hold, view load history, route assignment conflicts",
+            denied_actions: "create asset, import, export, retire, view costs, view accounting linkage, view depreciation, view provider secrets, view restricted documents, view sensitive incidents, manage compliance, manage maintenance, admin",
+            stable_error: "asset_role_matrix_permission_denied",
+        },
+        AssetRoleMatrixEntry {
+            role_key: "maintenance",
+            operator_role: "maintenance",
+            default_permissions: "assets.read; assets.maintenance; assets.document",
+            restricted_fields: "ownership_cost; accounting_linkage; depreciation; replacement_budget_amount; insurance_claim_amount; precise_location; provider_secret_ref; raw_provider_payload; sensitive_incident_details; police_report_number; security_theft_details; title_lien_details; fuel_card_reference; driver_private_notes",
+            allowed_actions: "read directory, view safe profile fields, manage maintenance issues, maintenance schedule, maintenance documents, maintenance hold, inspections, DVIR, pre-trip, post-trip, driver defects, mobile inspection drafts, out-of-service state",
+            denied_actions: "create asset, import, export, assign unless separately granted, retire, view cost and accounting fields, view provider secrets, manage compliance, manage dispatch hold, admin",
+            stable_error: "asset_role_matrix_permission_denied",
+        },
+        AssetRoleMatrixEntry {
+            role_key: "compliance",
+            operator_role: "compliance",
+            default_permissions: "assets.read; assets.compliance; assets.document",
+            restricted_fields: "ownership_cost; accounting_linkage; depreciation; replacement_budget_amount; provider_secret_ref; raw_provider_payload; sensitive_incident_details; security_theft_details; fuel_card_reference; driver_private_notes",
+            allowed_actions: "read directory, view safe profile fields, manage compliance summary, compliance hold, documents, jurisdiction rules, permit routing, environmental compliance, insurance evidence, inspection template review",
+            denied_actions: "create asset, import, assign, routine maintenance mutation, retire, view raw costs, view accounting linkage, view provider secrets, update telematics provider, admin",
+            stable_error: "asset_role_matrix_permission_denied",
+        },
+        AssetRoleMatrixEntry {
+            role_key: "asset_manager",
+            operator_role: "asset manager",
+            default_permissions: "assets.read; assets.create; assets.update; assets.assign; assets.maintenance; assets.compliance; assets.document; assets.telematics; assets.export; assets.retire",
+            restricted_fields: "ownership_cost; accounting_linkage; depreciation; replacement_budget_amount; insurance_claim_amount; provider_secret_ref; raw_provider_payload; fuel_card_reference; driver_private_notes",
+            allowed_actions: "read directory, create assets, update profile, manage hierarchy, yard, reservations, compatibility, assignment, maintenance, compliance, documents, telematics profile, retirement, restore request, export operational asset data",
+            denied_actions: "view or mutate financial ownership cost, depreciation, accounting linkage, insurance claim amounts, raw provider payloads, provider secrets, fuel card references, admin",
+            stable_error: "asset_role_matrix_permission_denied",
+        },
+        AssetRoleMatrixEntry {
+            role_key: "finance",
+            operator_role: "finance",
+            default_permissions: "assets.read; assets.cost; assets.export; search.accounting",
+            restricted_fields: "precise_location; provider_secret_ref; raw_provider_payload; sensitive_incident_details; police_report_number; security_theft_details; restricted_documents; driver_private_notes",
+            allowed_actions: "read directory, view safe profile fields, view cost profile, update asset costs when explicitly approved, view accounting linkage, view depreciation, view replacement planning, export finance fields",
+            denied_actions: "create asset, import, assign, maintenance mutation, compliance mutation, telematics provider mutation, retire, view provider secrets, view precise location, view sensitive incidents, admin",
+            stable_error: "asset_role_matrix_permission_denied",
+        },
+        AssetRoleMatrixEntry {
+            role_key: "admin",
+            operator_role: "admin",
+            default_permissions: "assets.admin; assets.read; assets.create; assets.update; assets.assign; assets.maintenance; assets.compliance; assets.document; assets.telematics; assets.cost; assets.export; assets.retire; search.network; search.documents; search.accounting",
+            restricted_fields: "provider_secret_ref; raw_provider_payload; credentials; tokens",
+            allowed_actions: "all asset read, create, update, import, export, assignment, maintenance, compliance, document, telematics, cost, lifecycle, approval, retire, restore, and admin actions",
+            denied_actions: "raw provider secret values, credentials, and tokens remain redacted",
+            stable_error: "asset_role_matrix_permission_denied",
+        },
+        AssetRoleMatrixEntry {
+            role_key: "driver",
+            operator_role: "driver",
+            default_permissions: "assets.read; assets.maintenance",
+            restricted_fields: "ownership_cost; accounting_linkage; depreciation; replacement_budget_amount; insurance_claim_amount; precise_location; provider_secret_ref; raw_provider_payload; sensitive_incident_details; police_report_number; security_theft_details; title_lien_details; restricted_documents; fuel_card_reference; driver_private_notes",
+            allowed_actions: "read assigned asset safe profile, view own inspection state, create DVIR, create pre-trip and post-trip inspection evidence, create driver defects, save and submit mobile inspection drafts",
+            denied_actions: "create asset, import, export, assign, update core profile, manage maintenance schedule or holds outside assigned inspection workflow, manage compliance, view costs, view precise location, view provider secrets, retire, admin",
+            stable_error: "asset_role_matrix_permission_denied",
+        },
+        AssetRoleMatrixEntry {
+            role_key: "read_only",
+            operator_role: "read-only",
+            default_permissions: "assets.read",
+            restricted_fields: "ownership_cost; accounting_linkage; depreciation; replacement_budget_amount; insurance_claim_amount; precise_location; provider_secret_ref; raw_provider_payload; sensitive_incident_details; police_report_number; security_theft_details; title_lien_details; restricted_documents; fuel_card_reference; driver_private_notes",
+            allowed_actions: "read directory, read safe profile fields, read safe availability, read safe assignment status, read safe maintenance and compliance status",
+            denied_actions: "create, update, import, export, assign, maintenance mutation, compliance mutation, document mutation, telematics mutation, cost view, retirement, restore, precise location, provider secrets, sensitive incidents, admin",
+            stable_error: "asset_role_matrix_permission_denied",
+        },
+    ]
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct AssetDataRetentionPolicy {
+    data_domain: &'static str,
+    retention_period: &'static str,
+    retention_trigger: &'static str,
+    legal_hold_override: &'static str,
+    purge_eligibility: &'static str,
+    data_owner: &'static str,
+    stable_error: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AssetRetentionClassification {
+    LegalHoldRetained,
+    ActiveReferenceRetained,
+    RetentionWindowOpen,
+    PurgeEligible,
+}
+
+fn asset_data_retention_policies() -> &'static [AssetDataRetentionPolicy] {
+    &[
+        AssetDataRetentionPolicy {
+            data_domain: "profile",
+            retention_period: "7 years after retired, disposed, archived, or inactive with no open operational references",
+            retention_trigger: "asset lifecycle reaches retired, disposed, archived, or inactive and no open assignment, load, maintenance, compliance, incident, document, event, approval, or audit reference remains",
+            legal_hold_override: "retain while legal hold, regulatory retention hold, claim, accident review, billing dispute, insurance review, audit, security investigation, or litigation matter is active",
+            purge_eligibility: "eligible after retention period expires, no legal hold exists, and no active assignment, load, maintenance, compliance, incident, document, event, approval, or audit reference remains",
+            data_owner: "fleet operations owner",
+            stable_error: "asset_data_retention_policy_required",
+        },
+        AssetDataRetentionPolicy {
+            data_domain: "assignments",
+            retention_period: "7 years after assignment closes and related load, driver, carrier, billing, and dispute references close",
+            retention_trigger: "assignment is ended, superseded, corrected, or asset lifecycle closes with no active load or dispatch hold dependency",
+            legal_hold_override: "retain while legal hold, customer dispute, carrier dispute, billing dispute, claim, service failure review, audit, or litigation matter references the assignment",
+            purge_eligibility: "eligible after retention period expires and no active load, dispatch hold, claim, billing dispute, customer dispute, carrier dispute, legal hold, or audit dependency remains",
+            data_owner: "dispatch owner",
+            stable_error: "asset_data_retention_purge_blocked",
+        },
+        AssetDataRetentionPolicy {
+            data_domain: "maintenance",
+            retention_period: "7 years after maintenance issue, schedule, hold, repair order, warranty, and vendor evidence closes",
+            retention_trigger: "maintenance issue is closed, schedule is superseded, hold is released, repair order closes, or asset lifecycle closes",
+            legal_hold_override: "retain while legal hold, warranty claim, accident review, safety review, vendor dispute, billing dispute, regulatory review, or audit references maintenance evidence",
+            purge_eligibility: "eligible after retention period expires and no open maintenance issue, hold, inspection, warranty, vendor dispute, document, legal hold, or audit dependency remains",
+            data_owner: "maintenance owner",
+            stable_error: "asset_data_retention_purge_blocked",
+        },
+        AssetDataRetentionPolicy {
+            data_domain: "compliance",
+            retention_period: "10 years after compliance requirement, permit, jurisdiction rule, environmental evidence, or compliance hold is superseded or released",
+            retention_trigger: "compliance record expires, is superseded, hold is released, jurisdiction rule changes, permit is replaced, or asset lifecycle closes",
+            legal_hold_override: "retain while legal hold, regulatory retention hold, DOT or agency review, insurance review, customer dispute, safety review, audit, or litigation matter is active",
+            purge_eligibility: "eligible after retention period expires, no legal hold exists, and no active regulatory review, compliance hold, permit, inspection, document, incident, or audit dependency remains",
+            data_owner: "compliance owner",
+            stable_error: "asset_data_retention_legal_hold_active",
+        },
+        AssetDataRetentionPolicy {
+            data_domain: "telematics",
+            retention_period: "3 years for raw provider pings and 7 years for summarized location, device, webhook, geofence, and provider health evidence tied to loads or disputes",
+            retention_trigger: "provider ping, webhook, location history, telematics device state, geofence event, or provider health record is recorded or superseded",
+            legal_hold_override: "retain while legal hold, claim, accident review, service dispute, security investigation, regulatory review, provider dispute, or audit references telematics evidence",
+            purge_eligibility: "eligible after retention period expires and no active load, claim, accident, geofence, provider dispute, legal hold, security review, or audit dependency remains",
+            data_owner: "telematics owner",
+            stable_error: "asset_data_retention_purge_blocked",
+        },
+        AssetDataRetentionPolicy {
+            data_domain: "inspections",
+            retention_period: "7 years after inspection, DVIR, pre-trip, post-trip, driver defect, or mobile inspection draft closes",
+            retention_trigger: "inspection is completed, failed defect is repaired and certified, mobile draft is submitted or abandoned under policy, or asset lifecycle closes",
+            legal_hold_override: "retain while legal hold, safety review, accident review, DOT or agency review, maintenance dispute, claim, driver dispute, audit, or litigation matter is active",
+            purge_eligibility: "eligible after retention period expires and no unresolved defect, maintenance hold, compliance hold, claim, safety review, legal hold, document, or audit dependency remains",
+            data_owner: "safety owner",
+            stable_error: "asset_data_retention_legal_hold_active",
+        },
+        AssetDataRetentionPolicy {
+            data_domain: "documents",
+            retention_period: "7 years after document is superseded, expired, unlinked, or linked Asset record closes; longer linked document policy wins",
+            retention_trigger: "asset document is uploaded, replaced, scanned, expired, deleted, unlinked, or the linked Asset lifecycle closes",
+            legal_hold_override: "retain while legal hold, document hold, regulatory retention hold, claim, billing dispute, insurance review, compliance review, audit, or litigation matter is active",
+            purge_eligibility: "eligible after linked document retention is satisfied, no legal hold exists, scan/storage references are safe to remove, and no active workflow depends on the document",
+            data_owner: "document owner",
+            stable_error: "asset_data_retention_legal_hold_active",
+        },
+        AssetDataRetentionPolicy {
+            data_domain: "incidents",
+            retention_period: "10 years after accident, damage, theft, insurance claim, police report, or incident resolution closes",
+            retention_trigger: "incident is resolved, claim is closed, police report is finalized, theft recovery completes, damage repair closes, or asset lifecycle closes",
+            legal_hold_override: "retain while legal hold, insurance claim, accident review, police report, litigation, safety review, security investigation, customer dispute, carrier dispute, or audit is active",
+            purge_eligibility: "eligible after retention period expires and no open claim, accident review, theft case, security review, police report, litigation hold, document, legal hold, or audit dependency remains",
+            data_owner: "claims owner",
+            stable_error: "asset_data_retention_legal_hold_active",
+        },
+        AssetDataRetentionPolicy {
+            data_domain: "events",
+            retention_period: "7 years after asset event stream entry creation; 10 years when tied to incident, compliance, security, or audit evidence",
+            retention_trigger: "asset assignment, status, maintenance, compliance, inspection, telematics, document, hold, reservation, damage, accident, notification, or activity event is recorded",
+            legal_hold_override: "retain while legal hold, regulatory retention hold, claim, incident, service dispute, security investigation, audit, or litigation matter references the event",
+            purge_eligibility: "eligible after retention period expires and no linked Asset workflow, claim, incident, compliance review, legal hold, event stream, or audit dependency remains",
+            data_owner: "operations evidence owner",
+            stable_error: "asset_data_retention_purge_blocked",
+        },
+        AssetDataRetentionPolicy {
+            data_domain: "audit",
+            retention_period: "10 years after audit event creation",
+            retention_trigger: "asset audit, search audit, import, export, mutation, assignment, maintenance, compliance, telematics, purge, legal hold, or retention decision event is written",
+            legal_hold_override: "retain while any legal hold, regulatory retention hold, audit hold, security investigation, dispute, claim, or litigation matter is active",
+            purge_eligibility: "eligible only through reviewed audit retention cleanup after legal hold checks, compliance approval, immutable evidence review, and audit-owner signoff",
+            data_owner: "audit owner",
+            stable_error: "asset_data_retention_legal_hold_active",
+        },
+    ]
+}
+
+fn asset_data_retention_classification(
+    legal_hold_active: bool,
+    active_operational_reference: bool,
+    retention_period_expired: bool,
+) -> AssetRetentionClassification {
+    if legal_hold_active {
+        AssetRetentionClassification::LegalHoldRetained
+    } else if active_operational_reference {
+        AssetRetentionClassification::ActiveReferenceRetained
+    } else if retention_period_expired {
+        AssetRetentionClassification::PurgeEligible
+    } else {
+        AssetRetentionClassification::RetentionWindowOpen
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct AssetPurgeWorkflowStep {
+    step_key: &'static str,
+    required_permission: &'static str,
+    required_evidence: &'static str,
+    blocked_when: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+fn asset_purge_workflow_steps() -> &'static [AssetPurgeWorkflowStep] {
+    &[
+        AssetPurgeWorkflowStep {
+            step_key: "admin_permission_gate",
+            required_permission: "assets.admin",
+            required_evidence: "authenticated company-scoped admin session, purge reason, CSRF token, idempotency key, and correlation id",
+            blocked_when: "actor lacks assets.admin or search.admin, or company scope is missing",
+            stable_error: "asset_purge_permission_denied",
+            audit_operation: "asset_purge_denied",
+        },
+        AssetPurgeWorkflowStep {
+            step_key: "retention_eligibility_check",
+            required_permission: "assets.admin",
+            required_evidence: "expired asset_data_retention_policies classification, retired, disposed, archived, or inactive lifecycle, and no retained profile, assignment, maintenance, compliance, telematics, inspection, document, incident, event, or audit dependency",
+            blocked_when: "retention period is not satisfied or required retention classification is missing",
+            stable_error: "asset_purge_retention_not_eligible",
+            audit_operation: "asset_purge_eligibility_checked",
+        },
+        AssetPurgeWorkflowStep {
+            step_key: "affected_records_preview",
+            required_permission: "assets.admin",
+            required_evidence: "preview counts for profile, assignments, maintenance, compliance, telematics, inspections, documents, incidents, events, costs, utilization, fuel and energy, reefer, tire, brake, parts, vendor, warranty, lease, accounting, security, insurance, jurisdiction, permit, environmental, stale data, ownership, lifecycle, approvals, holds, imports, exports, duplicate reviews, and audit",
+            blocked_when: "preview is stale, missing, unacknowledged, or no longer matches the asset purge candidate",
+            stable_error: "asset_purge_preview_required",
+            audit_operation: "asset_purge_previewed",
+        },
+        AssetPurgeWorkflowStep {
+            step_key: "legal_hold_block",
+            required_permission: "assets.admin",
+            required_evidence: "legal hold, regulatory hold, audit hold, accident hold, claim hold, billing hold, insurance hold, compliance hold, document hold, safety hold, security hold, and litigation hold check",
+            blocked_when: "any legal hold, regulatory retention hold, audit hold, document hold, claim hold, safety hold, security hold, or dispute hold is active",
+            stable_error: "asset_purge_legal_hold_active",
+            audit_operation: "asset_purge_blocked",
+        },
+        AssetPurgeWorkflowStep {
+            step_key: "active_operational_reference_block",
+            required_permission: "assets.admin",
+            required_evidence: "open loads, active assignments, reservations, maintenance issues, maintenance holds, compliance holds, dispatch holds, inspections, unresolved defects, active incidents, documents, telematics dependencies, geofence events, tasks, claims, disputes, accounting links, replacement planning, security reviews, and STLoads reconciliation check",
+            blocked_when: "active operational references exist",
+            stable_error: "asset_purge_active_reference_exists",
+            audit_operation: "asset_purge_blocked",
+        },
+        AssetPurgeWorkflowStep {
+            step_key: "purge_confirmation",
+            required_permission: "assets.admin",
+            required_evidence: "confirm=true, approved preview id, final reason, retention decision, legal hold clear result, active reference clear result, redaction plan, and final approver",
+            blocked_when: "confirmation, reason, preview acknowledgement, retention eligibility, legal hold result, active-reference result, or final approver evidence is missing",
+            stable_error: "asset_purge_confirmation_required",
+            audit_operation: "asset_purge_confirmed",
+        },
+        AssetPurgeWorkflowStep {
+            step_key: "audit_decision",
+            required_permission: "assets.admin",
+            required_evidence: "actor, company, asset id, affected record counts, before purge state, after purge state, reason, route, operation, idempotency key, correlation id, retention eligibility, legal hold state, active reference state, and redaction state",
+            blocked_when: "purge decision audit cannot be written",
+            stable_error: "asset_purge_audit_failed",
+            audit_operation: "asset_purge_decision",
+        },
+    ]
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct AssetIncidentResponseRunbookStep {
+    scenario_key: &'static str,
+    owner: &'static str,
+    severity: &'static str,
+    response_steps: &'static str,
+    escalation: &'static str,
+    rollback: &'static str,
+    smoke_check: &'static str,
+    monitoring_alert: &'static str,
+    release_blocker: &'static str,
+}
+
+fn asset_incident_response_runbook_steps() -> &'static [AssetIncidentResponseRunbookStep] {
+    &[
+        AssetIncidentResponseRunbookStep {
+            scenario_key: "theft",
+            owner: "security owner",
+            severity: "critical",
+            response_steps: "lock assignment, mark theft status, preserve telematics and location evidence, notify operations, open police or security case, and route insurance claim evidence",
+            escalation: "security owner escalates to operations commander, compliance owner, legal owner, insurance owner, and engineering owner when provider evidence or audit writes fail",
+            rollback: "release dispatch block only after recovered or false-positive status is approved, legal hold review is clear, and security case evidence is retained",
+            smoke_check: "GET /api/assets/:id/security-theft, GET /api/assets/:id/incidents, GET /api/assets/:id/telematics, GET /api/assets/:id/events, and GET /api/assets/:id/risk-flags show theft state, evidence links, and audit events",
+            monitoring_alert: "asset_theft_incident_alert",
+            release_blocker: "release blocker asset_incident_response_runbook_missing when theft runbook evidence, owner, smoke check, or alert link is missing",
+        },
+        AssetIncidentResponseRunbookStep {
+            scenario_key: "accident",
+            owner: "safety owner",
+            severity: "critical",
+            response_steps: "create incident, capture accident date, location, driver, injuries, tow state, police report, damage links, claim links, documents, and out-of-service decision",
+            escalation: "safety owner escalates to operations commander, maintenance owner, compliance owner, legal owner, insurance owner, and security owner for injury, tow, police, or claim exposure",
+            rollback: "return asset to assignment eligibility only after maintenance, compliance, insurance, and legal hold owners approve recovery and documents remain linked",
+            smoke_check: "GET /api/assets/:id/incidents, GET /api/assets/:id/damage, GET /api/assets/:id/maintenance, GET /api/assets/:id/compliance, and GET /api/assets/:id/events show accident state and audit evidence",
+            monitoring_alert: "asset_accident_incident_alert",
+            release_blocker: "release blocker asset_incident_response_smoke_check_missing when accident smoke evidence is incomplete",
+        },
+        AssetIncidentResponseRunbookStep {
+            scenario_key: "telematics_outage",
+            owner: "telematics owner",
+            severity: "high",
+            response_steps: "confirm provider health, compare latest telematics, tracking provider, webhook intake, geofence, and location history state, then route degraded visibility to dispatch and tracking owners",
+            escalation: "telematics owner escalates to integration owner, operations commander, dispatch owner, and engineering owner when provider webhooks, signatures, or precise-location redaction fail",
+            rollback: "clear degraded tracking only after provider heartbeat resumes, stale location risk is removed, and manual location fallback is documented",
+            smoke_check: "GET /api/assets/:id/telematics, GET /api/assets/:id/tracking-provider, GET /api/assets/:id/location-history, POST /api/assets/telematics/webhooks/:provider, and GET /api/assets/:id/events show restored provider evidence",
+            monitoring_alert: "asset_telematics_outage_alert",
+            release_blocker: "release blocker asset_incident_response_alert_unlinked when telematics outage alert ownership or runbook linkage is missing",
+        },
+        AssetIncidentResponseRunbookStep {
+            scenario_key: "maintenance_vendor_failure",
+            owner: "maintenance owner",
+            severity: "high",
+            response_steps: "open maintenance issue, confirm maintenance hold, review vendor shop status, repair estimate, documents, appointment state, and reassignment or alternate vendor path",
+            escalation: "maintenance owner escalates to operations commander, vendor owner, dispatch owner, compliance owner, and finance owner for downtime, invoice dispute, or service failure exposure",
+            rollback: "release maintenance hold only after alternate repair path, vendor status, required documents, and dispatch availability are rechecked",
+            smoke_check: "GET /api/assets/:id/maintenance, GET /api/assets/:id/vendor-shops, GET /api/assets/:id/maintenance-hold, GET /api/assets/:id/documents, and GET /api/assets/:id/events show vendor failure response evidence",
+            monitoring_alert: "asset_maintenance_vendor_failure_alert",
+            release_blocker: "release blocker asset_incident_response_runbook_missing when maintenance vendor failure steps or owner routing are missing",
+        },
+        AssetIncidentResponseRunbookStep {
+            scenario_key: "compliance_expiration",
+            owner: "compliance owner",
+            severity: "high",
+            response_steps: "confirm expired requirement, apply or verify compliance hold, link required documents, sync compliance alerts, and block assignment until renewal evidence is present",
+            escalation: "compliance owner escalates to operations commander, dispatch owner, document owner, safety owner, and engineering owner when hold, alert sync, or document validation fails",
+            rollback: "release compliance hold only after renewal documents pass scan and same-company checks, compliance summary is current, and assignment blockers are cleared",
+            smoke_check: "GET /api/assets/:id/compliance, PUT /api/assets/:id/compliance, GET /api/assets/:id/compliance-hold, POST /api/assets/compliance/alerts/sync, and GET /api/assets/:id/events show expiration response evidence",
+            monitoring_alert: "asset_compliance_expiration_alert",
+            release_blocker: "release blocker asset_incident_response_alert_unlinked when compliance expiration alert linkage is missing",
+        },
+        AssetIncidentResponseRunbookStep {
+            scenario_key: "assignment_conflict",
+            owner: "dispatch owner",
+            severity: "medium",
+            response_steps: "review active assignments, reservations, current load, next planned load, dispatch hold, compatibility, setup completeness, and duplicate assignment evidence",
+            escalation: "dispatch owner escalates to operations commander, fleet owner, maintenance owner, compliance owner, and engineering owner when conflict resolution or assignment audit fails",
+            rollback: "restore the prior assignment state or block assignment until reservation, hold, compatibility, and setup blockers are resolved",
+            smoke_check: "GET /api/assets/:id/assignments, GET /api/assets/:id/reservations, GET /api/assets/:id/compatibility, GET /api/assets/:id/setup-completeness, and GET /api/assets/:id/events show assignment conflict evidence",
+            monitoring_alert: "asset_assignment_conflict_alert",
+            release_blocker: "release blocker asset_incident_response_smoke_check_missing when assignment conflict smoke evidence is missing",
+        },
+        AssetIncidentResponseRunbookStep {
+            scenario_key: "data_breach",
+            owner: "security owner",
+            severity: "critical",
+            response_steps: "freeze risky mutations, preserve audit and event evidence, review permissions, exports, sensitive incident fields, precise location redaction, document redaction, and provider payload exposure",
+            escalation: "security owner escalates to operations commander, legal owner, compliance owner, engineering owner, document owner, telematics owner, and executive incident owner",
+            rollback: "re-enable affected routes only after permission policy, redaction state, export audit, legal hold review, and security signoff are complete",
+            smoke_check: "GET /api/assets/export, GET /api/assets/:id/events, GET /api/assets/:id/incidents, GET /api/assets/:id/documents, GET /api/assets/:id/telematics, and GET /api/assets/:id/risk-flags show breach response evidence without restricted values",
+            monitoring_alert: "asset_data_breach_alert",
+            release_blocker: "release blocker asset_incident_response_runbook_missing when data breach owner, escalation, rollback, smoke, or alert evidence is missing",
+        },
+    ]
 }
 
 #[derive(Clone, Debug, sqlx::FromRow)]
@@ -4388,6 +5318,20 @@ pub struct AssetMaintenanceSummaryRecord {
     pub documents: Option<String>,
     pub maintenance_due: Option<bool>,
     pub maintenance_overdue: Option<bool>,
+    #[sqlx(default)]
+    pub sla_policy_key: Option<String>,
+    #[sqlx(default)]
+    pub sla_due_at: Option<String>,
+    #[sqlx(default)]
+    pub sla_state: Option<String>,
+    #[sqlx(default)]
+    pub sla_due_soon: Option<bool>,
+    #[sqlx(default)]
+    pub sla_overdue: Option<bool>,
+    #[sqlx(default)]
+    pub sla_breached: Option<bool>,
+    #[sqlx(default)]
+    pub sla_task_route: Option<String>,
     pub availability_status: Option<String>,
     pub available_now: Option<bool>,
     pub maintenance_hold: Option<bool>,
@@ -4416,6 +5360,18 @@ pub struct AssetMaintenanceIssueRecord {
     pub estimated_return: Option<String>,
     pub hold: Option<bool>,
     pub notes: Option<String>,
+    #[sqlx(default)]
+    pub sla_policy_key: Option<String>,
+    #[sqlx(default)]
+    pub sla_target_minutes: Option<i32>,
+    #[sqlx(default)]
+    pub sla_due_at: Option<String>,
+    #[sqlx(default)]
+    pub sla_state: Option<String>,
+    #[sqlx(default)]
+    pub sla_breached: Option<bool>,
+    #[sqlx(default)]
+    pub sla_task_route: Option<String>,
     pub closed_at: Option<String>,
     pub created_by: Option<String>,
     pub created_at: Option<String>,
@@ -4456,6 +5412,68 @@ pub struct AssetMaintenanceIssueUpdateRequest {
 pub struct AssetMaintenanceIssueUpdateResponse {
     pub issue: AssetMaintenanceIssueRecord,
     pub maintenance: AssetMaintenanceSummaryRecord,
+    pub asset: AssetRecord,
+}
+
+#[derive(Clone, Debug, Default, Serialize, sqlx::FromRow)]
+pub struct AssetShopAppointmentRecord {
+    pub id: String,
+    pub asset_id: String,
+    pub unit_number: String,
+    pub appointment_at: String,
+    pub vendor: String,
+    pub location: String,
+    pub status: String,
+    pub owner: String,
+    pub required_work: String,
+    pub maintenance_issue_id: Option<String>,
+    pub maintenance_issue_route: Option<String>,
+    pub availability_status: String,
+    pub availability_blocked: bool,
+    pub availability_route: String,
+    pub conflict: bool,
+    pub conflict_reason: Option<String>,
+    pub notes: Option<String>,
+    pub created_by: Option<String>,
+    pub created_at: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AssetShopAppointmentListResponse {
+    pub appointments: Vec<AssetShopAppointmentRecord>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AssetShopAppointmentCreateRequest {
+    pub appointment_at: Option<String>,
+    pub vendor: Option<String>,
+    pub location: Option<String>,
+    pub status: Option<String>,
+    pub owner: Option<String>,
+    pub required_work: Option<String>,
+    pub maintenance_issue_id: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AssetShopAppointmentUpdateRequest {
+    pub appointment_at: Option<String>,
+    pub vendor: Option<String>,
+    pub location: Option<String>,
+    pub status: Option<String>,
+    pub owner: Option<String>,
+    pub required_work: Option<String>,
+    pub maintenance_issue_id: Option<String>,
+    pub notes: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AssetShopAppointmentMutationResponse {
+    pub appointment: AssetShopAppointmentRecord,
+    pub appointments: Vec<AssetShopAppointmentRecord>,
     pub asset: AssetRecord,
 }
 
@@ -5972,6 +6990,14 @@ pub struct AssetVendorShopLinkRecord {
     pub estimate_amount: Option<f64>,
     pub invoice_number: Option<String>,
     pub performance_score: f64,
+    pub repair_turnaround_days: Option<f64>,
+    pub estimate_accuracy_percent: Option<f64>,
+    pub repeat_repair_count: i32,
+    pub invoice_dispute_count: i32,
+    pub compliance_document_quality_score: Option<f64>,
+    pub service_availability_percent: Option<f64>,
+    pub vendor_review_task_route: Option<String>,
+    pub vendor_review_required: bool,
     pub preferred: bool,
     pub notes: Option<String>,
     pub updated_by: Option<String>,
@@ -6003,6 +7029,16 @@ pub struct AssetVendorShopLinkView {
     pub estimate_amount: Option<f64>,
     pub invoice_number: Option<String>,
     pub performance_score: f64,
+    pub repair_turnaround_days: Option<f64>,
+    pub estimate_accuracy_percent: Option<f64>,
+    pub repeat_repair_count: i32,
+    pub invoice_dispute_count: Option<i32>,
+    pub compliance_document_quality_score: Option<f64>,
+    pub service_availability_percent: Option<f64>,
+    pub vendor_review_task_route: Option<String>,
+    pub vendor_review_required: bool,
+    pub poor_performance: bool,
+    pub financial_metrics_restricted: bool,
     pub preferred: bool,
     pub preference_label: String,
     pub notes: Option<String>,
@@ -6050,6 +7086,13 @@ pub struct AssetVendorShopInput {
     pub estimate_amount: Option<f64>,
     pub invoice_number: Option<String>,
     pub performance_score: Option<f64>,
+    pub repair_turnaround_days: Option<f64>,
+    pub estimate_accuracy_percent: Option<f64>,
+    pub repeat_repair_count: Option<i32>,
+    pub invoice_dispute_count: Option<i32>,
+    pub compliance_document_quality_score: Option<f64>,
+    pub service_availability_percent: Option<f64>,
+    pub vendor_review_task_route: Option<String>,
     pub preferred: Option<bool>,
     pub notes: Option<String>,
 }
@@ -6071,6 +7114,14 @@ struct NormalizedAssetVendorShopLink {
     estimate_amount: Option<f64>,
     invoice_number: Option<String>,
     performance_score: f64,
+    repair_turnaround_days: Option<f64>,
+    estimate_accuracy_percent: Option<f64>,
+    repeat_repair_count: i32,
+    invoice_dispute_count: i32,
+    compliance_document_quality_score: Option<f64>,
+    service_availability_percent: Option<f64>,
+    vendor_review_task_route: Option<String>,
+    vendor_review_required: bool,
     preferred: bool,
     notes: Option<String>,
 }
@@ -7192,6 +8243,226 @@ struct NormalizedAssetStaleDataReview {
     owner_task_route: String,
     review_outcome: Option<String>,
     notes: Option<String>,
+    reason: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct AssetApiVersionContract {
+    contract_key: &'static str,
+    route_family: &'static str,
+    contract_version: &'static str,
+    supported_fields: &'static str,
+    deprecated_fields: &'static str,
+    backward_compatibility: &'static str,
+    stable_error: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct AssetSandboxRecordPolicy {
+    control_key: &'static str,
+    route_family: &'static str,
+    marker_fields: &'static str,
+    production_blocked_actions: &'static str,
+    default_view_behavior: &'static str,
+    stable_error: &'static str,
+    audit_operation: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct AssetSandboxSummary {
+    sandbox_record: bool,
+    test_record: bool,
+    sandbox_reason: Option<String>,
+    sandbox_owner: Option<String>,
+    sandbox_created_at: Option<String>,
+    sandbox_created_by: Option<String>,
+    production_blocked_actions: Vec<String>,
+    audit_state: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
+pub struct AssetDataOwnershipLabelRecord {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub section_key: String,
+    pub accountable_owner_group: String,
+    pub task_owner_group: String,
+    pub approval_owner_group: String,
+    pub data_quality_owner_group: String,
+    pub audit_owner_group: String,
+    pub task_route: String,
+    pub approval_route: String,
+    pub data_quality_route: String,
+    pub audit_scope: String,
+    pub inspector_visible: bool,
+    pub notes: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct AssetDataOwnershipLabelView {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub section_key: String,
+    pub accountable_owner_group: String,
+    pub task_owner_group: String,
+    pub approval_owner_group: String,
+    pub data_quality_owner_group: String,
+    pub audit_owner_group: String,
+    pub task_route: String,
+    pub approval_route: String,
+    pub data_quality_route: String,
+    pub audit_scope: String,
+    pub inspector_visible: bool,
+    pub owner_routing_complete: bool,
+    pub notes: Option<String>,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetDataOwnershipLabelsResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub ownership_labels: Vec<AssetDataOwnershipLabelView>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetDataOwnershipLabelsMutationResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub ownership_labels: Vec<AssetDataOwnershipLabelView>,
+    pub asset: AssetRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetDataOwnershipLabelsMutationRequest {
+    #[serde(default)]
+    pub labels: Vec<AssetDataOwnershipLabelInput>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetDataOwnershipLabelInput {
+    pub section_key: Option<String>,
+    pub accountable_owner_group: Option<String>,
+    pub task_owner_group: Option<String>,
+    pub approval_owner_group: Option<String>,
+    pub data_quality_owner_group: Option<String>,
+    pub audit_owner_group: Option<String>,
+    pub task_route: Option<String>,
+    pub approval_route: Option<String>,
+    pub data_quality_route: Option<String>,
+    pub audit_scope: Option<String>,
+    pub inspector_visible: Option<bool>,
+    pub notes: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetDataOwnershipLabel {
+    section_key: String,
+    accountable_owner_group: String,
+    task_owner_group: String,
+    approval_owner_group: String,
+    data_quality_owner_group: String,
+    audit_owner_group: String,
+    task_route: String,
+    approval_route: String,
+    data_quality_route: String,
+    audit_scope: String,
+    inspector_visible: bool,
+    notes: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetDataOwnershipLabelsUpdate {
+    labels: Vec<NormalizedAssetDataOwnershipLabel>,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, sqlx::FromRow)]
+pub struct AssetLegalHoldRecord {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub hold_state: String,
+    pub hold_reason: String,
+    pub hold_owner: String,
+    pub effective_at: String,
+    pub release_approval: String,
+    pub release_approved_by: Option<String>,
+    pub release_approved_at: Option<String>,
+    pub release_reason: Option<String>,
+    pub destructive_actions_blocked: bool,
+    pub purge_blocked: bool,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct AssetLegalHoldView {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub hold_state: String,
+    pub active: bool,
+    pub hold_reason: String,
+    pub hold_owner: String,
+    pub effective_at: String,
+    pub release_approval: String,
+    pub release_approved_by: Option<String>,
+    pub release_approved_at: Option<String>,
+    pub release_reason: Option<String>,
+    pub destructive_actions_blocked: bool,
+    pub purge_blocked: bool,
+    pub release_approval_required: bool,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetLegalHoldResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub legal_hold: Option<AssetLegalHoldView>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct AssetLegalHoldMutationResponse {
+    pub asset_id: Uuid,
+    pub unit_number: String,
+    pub legal_hold: AssetLegalHoldView,
+    pub asset: AssetRecord,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct AssetLegalHoldMutationRequest {
+    pub hold_state: Option<String>,
+    pub hold_reason: Option<String>,
+    pub hold_owner: Option<String>,
+    pub effective_at: Option<String>,
+    pub release_approval: Option<String>,
+    pub release_approved_by: Option<String>,
+    pub release_approved_at: Option<String>,
+    pub release_reason: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct NormalizedAssetLegalHold {
+    hold_state: String,
+    hold_reason: String,
+    hold_owner: String,
+    effective_at: String,
+    release_approval: String,
+    release_approved_by: Option<String>,
+    release_approved_at: Option<String>,
+    release_reason: Option<String>,
+    destructive_actions_blocked: bool,
+    purge_blocked: bool,
     reason: String,
 }
 
@@ -9021,7 +10292,11 @@ async fn list_assets(
                 Some(company_name),
             ));
             redact_asset_list_records(&mut assets, &user);
-            Json(AssetListResponse { assets }).into_response()
+            Json(AssetListResponse {
+                contract_version: asset_default_contract_version(),
+                assets,
+            })
+            .into_response()
         }
         Err(_) => {
             emit_asset_metric_samples(asset_route_metric_samples(
@@ -9114,6 +10389,113 @@ async fn get_asset_detail(
                 &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "asset_detail_query_failed",
+            )
+        }
+    }
+}
+
+async fn list_asset_events(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(query): Query<AssetEventStreamQuery>,
+) -> Response {
+    let started = Instant::now();
+    // GET /api/assets/:id/events
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+
+    let categories = match asset_event_stream_query_categories(&query) {
+        Ok(categories) => categories,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    let limit = asset_event_stream_limit(query.limit);
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+
+    let profile = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(profile)) => profile,
+        Ok(None) => {
+            emit_asset_metric_samples(asset_route_metric_samples(
+                "GET /api/assets/:id/events",
+                "asset_event_stream",
+                Some(company_name),
+                false,
+                started.elapsed().as_millis().min(i64::MAX as u128) as i64,
+                0,
+                serde_json::json!({ "asset_id": id, "status": 404 }),
+            ));
+            return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found");
+        }
+        Err(_) => {
+            emit_asset_metric_samples(asset_route_metric_samples(
+                "GET /api/assets/:id/events",
+                "asset_event_stream",
+                Some(company_name),
+                false,
+                started.elapsed().as_millis().min(i64::MAX as u128) as i64,
+                0,
+                serde_json::json!({ "asset_id": id, "error": "asset_event_stream_query_failed" }),
+            ));
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_event_stream_query_failed",
+            );
+        }
+    };
+
+    match fetch_asset_event_stream(db, company_name, id, &categories, limit).await {
+        Ok(rows) => {
+            let response =
+                asset_event_stream_response(id, profile.unit_number, rows, &categories, limit);
+            let result_count = response.events.len();
+            emit_asset_metric_samples(asset_route_metric_samples(
+                "GET /api/assets/:id/events",
+                "asset_event_stream",
+                Some(company_name),
+                true,
+                started.elapsed().as_millis().min(i64::MAX as u128) as i64,
+                result_count.min(i64::MAX as usize) as i64,
+                serde_json::json!({ "asset_id": id, "categories": categories }),
+            ));
+            Json(response).into_response()
+        }
+        Err(_) => {
+            emit_asset_metric_samples(asset_route_metric_samples(
+                "GET /api/assets/:id/events",
+                "asset_event_stream",
+                Some(company_name),
+                false,
+                started.elapsed().as_millis().min(i64::MAX as u128) as i64,
+                0,
+                serde_json::json!({ "asset_id": id, "error": "asset_event_stream_query_failed" }),
+            ));
+            asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_event_stream_query_failed",
             )
         }
     }
@@ -12236,19 +13618,27 @@ async fn create_asset_maintenance_issue(
         }
     };
 
-    let issue =
-        match insert_asset_maintenance_issue(&mut tx, company_name, id, &request, &user).await {
-            Ok(issue) => issue,
-            Err(_) => {
-                return asset_api_error(
-                    &headers,
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "asset_maintenance_issue_create_failed",
-                )
-            }
-        };
+    let issue = match insert_asset_maintenance_issue(
+        &mut tx,
+        company_name,
+        id,
+        &before,
+        &request,
+        &user,
+    )
+    .await
+    {
+        Ok(issue) => issue,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_maintenance_issue_create_failed",
+            )
+        }
+    };
 
-    if upsert_asset_maintenance_summary_for_issue(&mut tx, company_name, id, &issue)
+    if refresh_asset_maintenance_summary_from_issues(&mut tx, company_name, id, &issue)
         .await
         .is_err()
     {
@@ -12268,6 +13658,24 @@ async fn create_asset_maintenance_issue(
             &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_maintenance_hold_update_failed",
+        );
+    }
+
+    if create_asset_maintenance_sla_task(
+        &mut tx,
+        company_name,
+        id,
+        &before.unit_number,
+        &issue,
+        &user,
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_maintenance_sla_task_create_failed",
         );
     }
 
@@ -12426,6 +13834,8 @@ async fn update_asset_maintenance_issue(
         company_name,
         id,
         maintenance_id,
+        &before_asset,
+        &before_issue,
         &request,
         &user,
     )
@@ -12461,6 +13871,24 @@ async fn update_asset_maintenance_issue(
             &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             "asset_maintenance_hold_update_failed",
+        );
+    }
+
+    if create_asset_maintenance_sla_task(
+        &mut tx,
+        company_name,
+        id,
+        &before_asset.unit_number,
+        &issue,
+        &user,
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_maintenance_sla_task_create_failed",
         );
     }
 
@@ -12524,6 +13952,478 @@ async fn update_asset_maintenance_issue(
     Json(AssetMaintenanceIssueUpdateResponse {
         issue,
         maintenance,
+        asset,
+    })
+    .into_response()
+}
+
+async fn list_asset_shop_appointments(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/shop-appointments
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Maintenance) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+
+    match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    }
+
+    let appointments = match fetch_asset_shop_appointments(db, company_name, id).await {
+        Ok(appointments) => appointments,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_shop_appointment_query_failed",
+            )
+        }
+    };
+
+    Json(AssetShopAppointmentListResponse { appointments }).into_response()
+}
+
+async fn create_asset_shop_appointment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetShopAppointmentCreateRequest>,
+) -> Response {
+    // POST /api/assets/:id/shop-appointments
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Maintenance) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+
+    if let Err(error) = validate_asset_shop_appointment_create_request(&request) {
+        return asset_api_error(&headers, StatusCode::BAD_REQUEST, error);
+    }
+
+    let maintenance_issue_id =
+        match normalize_asset_shop_appointment_maintenance_issue_id(
+            request.maintenance_issue_id.as_deref(),
+        ) {
+            Ok(issue_id) => issue_id,
+            Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+        };
+
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+
+    if let Some(issue_id) = maintenance_issue_id {
+        match asset_shop_appointment_maintenance_issue_exists(db, company_name, id, issue_id).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return asset_api_error(
+                    &headers,
+                    StatusCode::BAD_REQUEST,
+                    "asset_shop_appointment_maintenance_issue_invalid",
+                )
+            }
+            Err(_) => {
+                return asset_api_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_shop_appointment_maintenance_issue_lookup_failed",
+                )
+            }
+        }
+    }
+
+    let mut tx = match db.begin().await {
+        Ok(tx) => tx,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_shop_appointment_create_failed",
+            )
+        }
+    };
+
+    let appointment_at =
+        normalize_asset_timestamp_text(request.appointment_at.as_deref()).unwrap_or_default();
+    let appointment_status =
+        normalize_asset_shop_appointment_status(request.status.as_deref()).unwrap_or_default();
+    let conflict_reason = if asset_shop_appointment_terminal_status(&appointment_status) {
+        None
+    } else {
+        match fetch_asset_shop_appointment_conflict(
+            &mut tx,
+            company_name,
+            id,
+            None,
+            &appointment_at,
+        )
+        .await
+        {
+            Ok(conflict) => conflict,
+            Err(_) => {
+                return asset_api_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_shop_appointment_conflict_lookup_failed",
+                )
+            }
+        }
+    };
+    let availability_status = asset_shop_appointment_availability_status(&before_asset);
+    let availability_blocked = asset_shop_appointment_availability_blocked(&before_asset);
+
+    let appointment = match insert_asset_shop_appointment(
+        &mut tx,
+        company_name,
+        id,
+        &request,
+        maintenance_issue_id,
+        &availability_status,
+        availability_blocked,
+        conflict_reason.as_deref(),
+        &user,
+    )
+    .await
+    {
+        Ok(appointment) => appointment,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_shop_appointment_create_failed",
+            )
+        }
+    };
+
+    if tx.commit().await.is_err() {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_shop_appointment_create_failed",
+        );
+    }
+
+    if write_asset_shop_appointment_audit(
+        db,
+        &user,
+        company_name,
+        &before_asset,
+        &appointment,
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_shop_appointment_audit_failed",
+        );
+    }
+
+    let appointments = match fetch_asset_shop_appointments(db, company_name, id).await {
+        Ok(appointments) => appointments,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_shop_appointment_query_failed",
+            )
+        }
+    };
+
+    let mut asset = before_asset;
+    redact_asset_ownership_financials(&mut asset, &user);
+
+    (
+        StatusCode::CREATED,
+        Json(AssetShopAppointmentMutationResponse {
+            appointment,
+            appointments,
+            asset,
+        }),
+    )
+        .into_response()
+}
+
+async fn update_asset_shop_appointment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, appointment_id)): Path<(Uuid, Uuid)>,
+    Json(request): Json<AssetShopAppointmentUpdateRequest>,
+) -> Response {
+    // PATCH /api/assets/:id/shop-appointments/:appointment_id
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Maintenance) {
+        return response;
+    }
+
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+
+    if let Err(error) = validate_asset_shop_appointment_update_request(&request) {
+        return asset_api_error(&headers, StatusCode::BAD_REQUEST, error);
+    }
+
+    let requested_maintenance_issue_id =
+        match normalize_asset_shop_appointment_maintenance_issue_id(
+            request.maintenance_issue_id.as_deref(),
+        ) {
+            Ok(issue_id) => issue_id,
+            Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+        };
+
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+
+    let before_appointment =
+        match fetch_asset_shop_appointment(db, company_name, id, appointment_id).await {
+            Ok(Some(appointment)) => appointment,
+            Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+            Err(_) => {
+                return asset_api_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_shop_appointment_lookup_failed",
+                )
+            }
+        };
+
+    if asset_shop_appointment_update_requires_reason(&before_appointment, &request)
+        && normalize_asset_text(request.reason.as_deref()).is_none()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "asset_shop_appointment_reason_required",
+        );
+    }
+
+    let maintenance_issue_id = requested_maintenance_issue_id.or_else(|| {
+        before_appointment
+            .maintenance_issue_id
+            .as_deref()
+            .and_then(parse_uuid)
+    });
+    if let Some(issue_id) = maintenance_issue_id {
+        match asset_shop_appointment_maintenance_issue_exists(db, company_name, id, issue_id).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return asset_api_error(
+                    &headers,
+                    StatusCode::BAD_REQUEST,
+                    "asset_shop_appointment_maintenance_issue_invalid",
+                )
+            }
+            Err(_) => {
+                return asset_api_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_shop_appointment_maintenance_issue_lookup_failed",
+                )
+            }
+        }
+    }
+
+    let mut tx = match db.begin().await {
+        Ok(tx) => tx,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_shop_appointment_update_failed",
+            )
+        }
+    };
+
+    let appointment_at = normalize_asset_timestamp_text(request.appointment_at.as_deref())
+        .or_else(|| normalize_asset_timestamp_text(Some(&before_appointment.appointment_at)))
+        .unwrap_or_else(|| before_appointment.appointment_at.clone());
+    let next_status = normalize_asset_shop_appointment_status(request.status.as_deref())
+        .unwrap_or_else(|| before_appointment.status.clone());
+    let conflict_reason = if asset_shop_appointment_terminal_status(&next_status) {
+        None
+    } else {
+        match fetch_asset_shop_appointment_conflict(
+            &mut tx,
+            company_name,
+            id,
+            Some(appointment_id),
+            &appointment_at,
+        )
+        .await
+        {
+            Ok(conflict) => conflict,
+            Err(_) => {
+                return asset_api_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_shop_appointment_conflict_lookup_failed",
+                )
+            }
+        }
+    };
+    let availability_status = asset_shop_appointment_availability_status(&before_asset);
+    let availability_blocked = asset_shop_appointment_availability_blocked(&before_asset);
+
+    let appointment = match update_asset_shop_appointment_row(
+        &mut tx,
+        company_name,
+        id,
+        appointment_id,
+        &request,
+        requested_maintenance_issue_id,
+        &availability_status,
+        availability_blocked,
+        conflict_reason.as_deref(),
+        &user,
+    )
+    .await
+    {
+        Ok(Some(appointment)) => appointment,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_shop_appointment_update_failed",
+            )
+        }
+    };
+
+    if tx.commit().await.is_err() {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_shop_appointment_update_failed",
+        );
+    }
+
+    let audit_reason = normalize_asset_text(request.reason.as_deref());
+    if write_asset_shop_appointment_update_audit(
+        db,
+        &user,
+        company_name,
+        &before_asset,
+        &before_appointment,
+        &appointment,
+        audit_reason.as_deref(),
+        correlation_id_from_headers(&headers).as_deref(),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_shop_appointment_update_audit_failed",
+        );
+    }
+
+    let appointments = match fetch_asset_shop_appointments(db, company_name, id).await {
+        Ok(appointments) => appointments,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_shop_appointment_query_failed",
+            )
+        }
+    };
+
+    let mut asset = before_asset;
+    redact_asset_ownership_financials(&mut asset, &user);
+
+    Json(AssetShopAppointmentMutationResponse {
+        appointment,
+        appointments,
         asset,
     })
     .into_response()
@@ -16423,6 +18323,14 @@ async fn fetch_asset_vendor_shops(
                avsl.estimate_amount,
                avsl.invoice_number,
                avsl.performance_score,
+               avsl.repair_turnaround_days,
+               avsl.estimate_accuracy_percent,
+               avsl.repeat_repair_count,
+               avsl.invoice_dispute_count,
+               avsl.compliance_document_quality_score,
+               avsl.service_availability_percent,
+               avsl.vendor_review_task_route,
+               avsl.vendor_review_required,
                avsl.preferred,
                avsl.notes,
                avsl.updated_by,
@@ -16465,10 +18373,15 @@ async fn replace_asset_vendor_shops(
                 vendor_id, vendor_name, shop_location_id, shop_location_name,
                 contact_name, contact_phone, contact_email, terminal, asset_type,
                 status, estimate_amount, invoice_number, performance_score,
+                repair_turnaround_days, estimate_accuracy_percent,
+                repeat_repair_count, invoice_dispute_count,
+                compliance_document_quality_score, service_availability_percent,
+                vendor_review_task_route, vendor_review_required,
                 preferred, notes, updated_by
             )
             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-                    $15, $16, $17, $18, $19, $20, $21)
+                    $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
+                    $27, $28, $29)
             "#,
         )
         .bind(Uuid::new_v4())
@@ -16489,6 +18402,14 @@ async fn replace_asset_vendor_shops(
         .bind(vendor.estimate_amount)
         .bind(vendor.invoice_number.as_deref())
         .bind(vendor.performance_score)
+        .bind(vendor.repair_turnaround_days)
+        .bind(vendor.estimate_accuracy_percent)
+        .bind(vendor.repeat_repair_count)
+        .bind(vendor.invoice_dispute_count)
+        .bind(vendor.compliance_document_quality_score)
+        .bind(vendor.service_availability_percent)
+        .bind(vendor.vendor_review_task_route.as_deref())
+        .bind(vendor.vendor_review_required)
         .bind(vendor.preferred)
         .bind(vendor.notes.as_deref())
         .bind(user.email.as_str())
@@ -16541,13 +18462,23 @@ fn asset_vendor_shop_audit_event(
                 "estimate_amount",
                 "invoice_number",
                 "performance_score",
+                "repair_turnaround_days",
+                "estimate_accuracy_percent",
+                "repeat_repair_count",
+                "invoice_dispute_count",
+                "compliance_document_quality_score",
+                "service_availability_percent",
+                "vendor_review_task_route",
+                "vendor_review_required",
                 "preferred"
             ],
             "reason": request.reason,
             "maintenance_issue_routes": after.iter().map(|vendor| format!("/assets/{}/maintenance?issue_id={}", vendor.asset_id, vendor.maintenance_issue_id)).collect::<Vec<_>>(),
             "repair_order_routes": after.iter().map(|vendor| format!("/assets/{}/maintenance?repair_order_id={}", vendor.asset_id, vendor.repair_order_id)).collect::<Vec<_>>(),
             "vendor_routes": after.iter().map(|vendor| format!("/vendors/{}", vendor.vendor_id)).collect::<Vec<_>>(),
+            "vendor_review_task_routes": after.iter().filter_map(|vendor| vendor.vendor_review_task_route.clone()).collect::<Vec<_>>(),
             "preferred_vendor_count": after.iter().filter(|vendor| vendor.preferred).count(),
+            "vendor_review_required_count": after.iter().filter(|vendor| vendor.vendor_review_required).count(),
         }),
         after.len(),
         0,
@@ -16584,6 +18515,23 @@ fn asset_vendor_shop_audit_snapshot(vendor: &AssetVendorShopLinkRecord) -> serde
         "estimate_amount": vendor.estimate_amount,
         "invoice_number": vendor.invoice_number,
         "performance_score": vendor.performance_score,
+        "repair_turnaround_days": vendor.repair_turnaround_days,
+        "estimate_accuracy_percent": vendor.estimate_accuracy_percent,
+        "repeat_repair_count": vendor.repeat_repair_count,
+        "invoice_dispute_count": vendor.invoice_dispute_count,
+        "compliance_document_quality_score": vendor.compliance_document_quality_score,
+        "service_availability_percent": vendor.service_availability_percent,
+        "vendor_review_task_route": vendor.vendor_review_task_route,
+        "vendor_review_required": vendor.vendor_review_required,
+        "poor_performance": asset_vendor_performance_requires_review(
+            vendor.performance_score,
+            vendor.repair_turnaround_days,
+            vendor.estimate_accuracy_percent,
+            vendor.repeat_repair_count,
+            vendor.invoice_dispute_count,
+            vendor.compliance_document_quality_score,
+            vendor.service_availability_percent,
+        ),
         "preferred": vendor.preferred,
         "preference_label": asset_vendor_shop_preference_label(vendor.preferred, vendor.terminal.as_deref(), vendor.asset_type.as_deref()),
         "notes": vendor.notes,
@@ -17882,6 +19830,179 @@ fn asset_stale_data_review_audit_snapshot(
     })
 }
 
+fn asset_data_ownership_labels_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    before: &[AssetDataOwnershipLabelRecord],
+    after: &[AssetDataOwnershipLabelRecord],
+    request: &NormalizedAssetDataOwnershipLabelsUpdate,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "before": before.iter().map(asset_data_ownership_label_audit_snapshot).collect::<Vec<_>>(),
+            "after": after.iter().map(asset_data_ownership_label_audit_snapshot).collect::<Vec<_>>(),
+            "before_asset": asset_update_audit_snapshot(before_asset),
+            "after_asset": asset_update_audit_snapshot(after_asset),
+            "reason": request.reason,
+            "section owner groups": after.iter().map(|label| serde_json::json!({
+                "section_key": label.section_key.as_str(),
+                "accountable_owner_group": label.accountable_owner_group.as_str(),
+                "task_owner_group": label.task_owner_group.as_str(),
+                "approval_owner_group": label.approval_owner_group.as_str(),
+                "data_quality_owner_group": label.data_quality_owner_group.as_str(),
+                "audit_owner_group": label.audit_owner_group.as_str(),
+            })).collect::<Vec<_>>(),
+            "task routes": after.iter().map(|label| label.task_route.as_str()).collect::<Vec<_>>(),
+            "approval routes": after.iter().map(|label| label.approval_route.as_str()).collect::<Vec<_>>(),
+            "data quality routes": after.iter().map(|label| label.data_quality_route.as_str()).collect::<Vec<_>>(),
+            "audit scopes": after.iter().map(|label| label.audit_scope.as_str()).collect::<Vec<_>>(),
+            "owner routing complete": after.iter().all(asset_data_ownership_label_routing_complete),
+        }),
+        after.len(),
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/assets/:id/ownership-labels")
+    .with_operation("asset_data_ownership_labels_updated")
+    .with_record(Some("asset"), Some(&after_asset.id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_data_ownership_label_audit_snapshot(
+    label: &AssetDataOwnershipLabelRecord,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": label.id,
+        "asset_id": label.asset_id,
+        "unit_number": label.unit_number.as_str(),
+        "section_key": label.section_key.as_str(),
+        "accountable_owner_group": label.accountable_owner_group.as_str(),
+        "task_owner_group": label.task_owner_group.as_str(),
+        "approval_owner_group": label.approval_owner_group.as_str(),
+        "data_quality_owner_group": label.data_quality_owner_group.as_str(),
+        "audit_owner_group": label.audit_owner_group.as_str(),
+        "task_route": label.task_route.as_str(),
+        "approval_route": label.approval_route.as_str(),
+        "data_quality_route": label.data_quality_route.as_str(),
+        "audit_scope": label.audit_scope.as_str(),
+        "inspector_visible": label.inspector_visible,
+        "notes_present": label.notes.is_some(),
+        "updated_by": label.updated_by.as_ref(),
+        "updated_at": label.updated_at.as_ref(),
+    })
+}
+
+fn asset_legal_hold_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    before_asset: &AssetRecord,
+    after_asset: &AssetRecord,
+    before: Option<&AssetLegalHoldRecord>,
+    after: &AssetLegalHoldRecord,
+    request: &NormalizedAssetLegalHold,
+    changed_fields: &[String],
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "before": before.map(asset_legal_hold_audit_snapshot),
+            "after": asset_legal_hold_audit_snapshot(after),
+            "before_asset": asset_update_audit_snapshot(before_asset),
+            "after_asset": asset_update_audit_snapshot(after_asset),
+            "changed_fields": changed_fields,
+            "reason": request.reason,
+            "hold_state": after.hold_state.as_str(),
+            "hold_reason_present": !after.hold_reason.trim().is_empty(),
+            "hold_owner": after.hold_owner.as_str(),
+            "effective_at": after.effective_at.as_str(),
+            "release_approval": after.release_approval.as_str(),
+            "release_approved_by": after.release_approved_by.as_ref(),
+            "release_approved_at": after.release_approved_at.as_ref(),
+            "release_reason_present": after.release_reason.is_some(),
+            "destructive_actions_blocked": after.destructive_actions_blocked,
+            "purge_blocked": after.purge_blocked,
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PUT /api/assets/:id/legal-hold")
+    .with_operation(asset_legal_hold_audit_operation(before, after))
+    .with_record(Some("asset"), Some(&after.asset_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_legal_hold_blocked_action_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    legal_hold: &AssetLegalHoldRecord,
+    blocked_route: &'static str,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "legal_hold": asset_legal_hold_audit_snapshot(legal_hold),
+            "blocked_route": blocked_route,
+            "stable_error": "asset_legal_hold_active_destructive_edit_blocked",
+            "destructive_actions_blocked": legal_hold.destructive_actions_blocked,
+            "purge_blocked": legal_hold.purge_blocked,
+        }),
+        1,
+        1,
+    )
+    .for_company(Some(company_name))
+    .with_route(blocked_route)
+    .with_operation("asset_legal_hold_blocked_destructive_edit")
+    .with_record(Some("asset"), Some(&legal_hold.asset_id.to_string()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_legal_hold_audit_operation(
+    before: Option<&AssetLegalHoldRecord>,
+    after: &AssetLegalHoldRecord,
+) -> &'static str {
+    match (before.map(|record| record.hold_state.as_str()), after.hold_state.as_str()) {
+        (_, "released") => "asset_legal_hold_released",
+        (None, "active") => "asset_legal_hold_placed",
+        _ => "asset_legal_hold_updated",
+    }
+}
+
+fn asset_legal_hold_audit_snapshot(legal_hold: &AssetLegalHoldRecord) -> serde_json::Value {
+    serde_json::json!({
+        "id": legal_hold.id,
+        "asset_id": legal_hold.asset_id,
+        "unit_number": legal_hold.unit_number.as_str(),
+        "hold_state": legal_hold.hold_state.as_str(),
+        "hold_reason_present": !legal_hold.hold_reason.trim().is_empty(),
+        "hold_owner": legal_hold.hold_owner.as_str(),
+        "effective_at": legal_hold.effective_at.as_str(),
+        "release_approval": legal_hold.release_approval.as_str(),
+        "release_approved_by": legal_hold.release_approved_by.as_ref(),
+        "release_approved_at": legal_hold.release_approved_at.as_ref(),
+        "release_reason_present": legal_hold.release_reason.is_some(),
+        "destructive_actions_blocked": legal_hold.destructive_actions_blocked,
+        "purge_blocked": legal_hold.purge_blocked,
+        "updated_by": legal_hold.updated_by.as_ref(),
+        "updated_at": legal_hold.updated_at.as_ref(),
+    })
+}
+
 fn asset_record_lock_audit_event(
     actor: &AuthUser,
     company_name: &str,
@@ -18721,7 +20842,7 @@ async fn get_asset_vendor_shops(
         Ok(vendors) => {
             let views = vendors
                 .into_iter()
-                .map(asset_vendor_shop_link_view)
+                .map(|vendor| asset_vendor_shop_link_view(vendor, &user))
                 .collect::<Vec<_>>();
             let preferred_count = views.iter().filter(|vendor| vendor.preferred).count();
             Json(AssetVendorShopResponse {
@@ -18832,7 +20953,7 @@ async fn update_asset_vendor_shops(
     }
     let views = updated
         .into_iter()
-        .map(asset_vendor_shop_link_view)
+        .map(|vendor| asset_vendor_shop_link_view(vendor, &user))
         .collect::<Vec<_>>();
     let preferred_count = views.iter().filter(|vendor| vendor.preferred).count();
     Json(AssetVendorShopMutationResponse {
@@ -20803,6 +22924,166 @@ async fn update_asset_stale_data_review(
     .into_response()
 }
 
+async fn get_asset_data_ownership_labels(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/ownership-labels
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    match fetch_asset_data_ownership_labels(db, company_name, id).await {
+        Ok(labels) => Json(AssetDataOwnershipLabelsResponse {
+            asset_id: id,
+            unit_number: asset.unit_number,
+            ownership_labels: labels
+                .into_iter()
+                .map(asset_data_ownership_label_view)
+                .collect(),
+        })
+        .into_response(),
+        Err(_) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_data_ownership_labels_query_failed",
+        ),
+    }
+}
+
+async fn update_asset_data_ownership_labels(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetDataOwnershipLabelsMutationRequest>,
+) -> Response {
+    // PUT /api/assets/:id/ownership-labels
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Update) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let normalized = match validate_asset_data_ownership_labels_request(&request) {
+        Ok(normalized) => normalized,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let before = match fetch_asset_data_ownership_labels(db, company_name, id).await {
+        Ok(labels) => labels,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_data_ownership_labels_query_failed",
+            )
+        }
+    };
+    let updated =
+        match replace_asset_data_ownership_labels(db, company_name, id, &normalized, &user).await {
+            Ok(labels) => labels,
+            Err(_) => {
+                return asset_api_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_data_ownership_labels_update_failed",
+                )
+            }
+        };
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    if write_asset_mutation_audit(
+        db,
+        asset_data_ownership_labels_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            &before,
+            &updated,
+            &normalized,
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_data_ownership_labels_audit_failed",
+        );
+    }
+    Json(AssetDataOwnershipLabelsMutationResponse {
+        asset_id: id,
+        unit_number: after_asset.unit_number.clone(),
+        ownership_labels: updated
+            .into_iter()
+            .map(asset_data_ownership_label_view)
+            .collect(),
+        asset: after_asset,
+    })
+    .into_response()
+}
+
 async fn get_asset_load_history(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -20913,6 +23194,161 @@ async fn get_asset_record_lock(
             "asset_record_lock_query_failed",
         ),
     }
+}
+
+async fn get_asset_legal_hold(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    // GET /api/assets/:id/legal-hold
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = require_asset_permission(&user, AssetPermission::Read) {
+        return response;
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    match fetch_asset_legal_hold(db, company_name, id).await {
+        Ok(legal_hold) => Json(AssetLegalHoldResponse {
+            asset_id: id,
+            unit_number: asset.unit_number,
+            legal_hold: legal_hold.map(asset_legal_hold_view),
+        })
+        .into_response(),
+        Err(_) => asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_legal_hold_query_failed",
+        ),
+    }
+}
+
+async fn update_asset_legal_hold(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AssetLegalHoldMutationRequest>,
+) -> Response {
+    // PUT /api/assets/:id/legal-hold
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if !asset_can_manage_legal_hold(&user) {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "forbidden");
+    }
+    let Some(company_name) = user
+        .company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return asset_api_error(&headers, StatusCode::FORBIDDEN, "missing_company_scope");
+    };
+    let normalized = match validate_asset_legal_hold_request(&request) {
+        Ok(normalized) => normalized,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
+    let Some(db) = &state.db else {
+        return asset_api_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let before_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        Ok(None) => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_lookup_failed",
+            )
+        }
+    };
+    let before = match fetch_asset_legal_hold(db, company_name, id).await {
+        Ok(legal_hold) => legal_hold,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_legal_hold_query_failed",
+            )
+        }
+    };
+    let updated = match upsert_asset_legal_hold(db, company_name, id, &normalized, &user).await {
+        Ok(legal_hold) => legal_hold,
+        Err(_) => {
+            return asset_api_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "asset_legal_hold_update_failed",
+            )
+        }
+    };
+    let after_asset = match fetch_asset_record(db, company_name, id).await {
+        Ok(Some(asset)) => asset,
+        _ => return asset_api_error(&headers, StatusCode::NOT_FOUND, "not_found"),
+    };
+    let changed_fields = asset_legal_hold_changed_fields(&before, &updated);
+    if write_asset_mutation_audit(
+        db,
+        asset_legal_hold_audit_event(
+            &user,
+            company_name,
+            &before_asset,
+            &after_asset,
+            before.as_ref(),
+            &updated,
+            &normalized,
+            &changed_fields,
+            correlation_id_from_headers(&headers).as_deref(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return asset_api_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "asset_legal_hold_audit_failed",
+        );
+    }
+    Json(AssetLegalHoldMutationResponse {
+        asset_id: id,
+        unit_number: after_asset.unit_number.clone(),
+        legal_hold: asset_legal_hold_view(updated),
+        asset: after_asset,
+    })
+    .into_response()
 }
 
 async fn update_asset_record_lock(
@@ -24609,6 +27045,78 @@ fn validate_asset_maintenance_issue_update_request(
     Ok(())
 }
 
+fn validate_asset_shop_appointment_create_request(
+    request: &AssetShopAppointmentCreateRequest,
+) -> Result<(), &'static str> {
+    if normalize_asset_text(request.appointment_at.as_deref()).is_none() {
+        return Err("asset_shop_appointment_date_required");
+    }
+    if normalize_asset_timestamp_text(request.appointment_at.as_deref()).is_none() {
+        return Err("asset_shop_appointment_date_invalid");
+    }
+    if normalize_asset_text(request.vendor.as_deref()).is_none() {
+        return Err("asset_shop_appointment_vendor_required");
+    }
+    if normalize_asset_text(request.location.as_deref()).is_none() {
+        return Err("asset_shop_appointment_location_required");
+    }
+    if normalize_asset_shop_appointment_status(request.status.as_deref()).is_none() {
+        return Err("asset_shop_appointment_status_invalid");
+    }
+    if normalize_asset_text(request.owner.as_deref()).is_none() {
+        return Err("asset_shop_appointment_owner_required");
+    }
+    if normalize_asset_text(request.required_work.as_deref()).is_none() {
+        return Err("asset_shop_appointment_required_work_required");
+    }
+    normalize_asset_shop_appointment_maintenance_issue_id(request.maintenance_issue_id.as_deref())?;
+
+    Ok(())
+}
+
+fn validate_asset_shop_appointment_update_request(
+    request: &AssetShopAppointmentUpdateRequest,
+) -> Result<(), &'static str> {
+    let has_update = request.appointment_at.is_some()
+        || request.vendor.is_some()
+        || request.location.is_some()
+        || request.status.is_some()
+        || request.owner.is_some()
+        || request.required_work.is_some()
+        || request.maintenance_issue_id.is_some()
+        || request.notes.is_some();
+    if !has_update {
+        return Err("asset_shop_appointment_update_required");
+    }
+    if request.appointment_at.is_some()
+        && normalize_asset_timestamp_text(request.appointment_at.as_deref()).is_none()
+    {
+        return Err("asset_shop_appointment_date_invalid");
+    }
+    if request.vendor.is_some() && normalize_asset_text(request.vendor.as_deref()).is_none() {
+        return Err("asset_shop_appointment_vendor_required");
+    }
+    if request.location.is_some() && normalize_asset_text(request.location.as_deref()).is_none() {
+        return Err("asset_shop_appointment_location_required");
+    }
+    if request.status.is_some()
+        && normalize_asset_shop_appointment_status(request.status.as_deref()).is_none()
+    {
+        return Err("asset_shop_appointment_status_invalid");
+    }
+    if request.owner.is_some() && normalize_asset_text(request.owner.as_deref()).is_none() {
+        return Err("asset_shop_appointment_owner_required");
+    }
+    if request.required_work.is_some()
+        && normalize_asset_text(request.required_work.as_deref()).is_none()
+    {
+        return Err("asset_shop_appointment_required_work_required");
+    }
+    normalize_asset_shop_appointment_maintenance_issue_id(request.maintenance_issue_id.as_deref())?;
+
+    Ok(())
+}
+
 fn validate_asset_preventive_maintenance_schedule_request(
     request: &AssetPreventiveMaintenanceScheduleUpdateRequest,
 ) -> Result<(), &'static str> {
@@ -26812,6 +29320,285 @@ fn normalize_asset_maintenance_issue_status(value: Option<&str>) -> Option<Strin
         "open" | "in_progress" | "waiting_parts" | "closed" | "cancelled" => Some(token),
         _ => None,
     }
+}
+
+fn normalize_asset_shop_appointment_status(value: Option<&str>) -> Option<String> {
+    let token = normalize_asset_text(value)?
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+
+    match token.as_str() {
+        "scheduled" | "confirmed" | "in_shop" | "completed" | "cancelled" | "missed"
+        | "rescheduled" => Some(token),
+        _ => None,
+    }
+}
+
+fn normalize_asset_shop_appointment_maintenance_issue_id(
+    value: Option<&str>,
+) -> Result<Option<Uuid>, &'static str> {
+    let Some(value) =
+        normalize_asset_uuid_text(value, "asset_shop_appointment_maintenance_issue_invalid")?
+    else {
+        return Ok(None);
+    };
+    Uuid::parse_str(&value)
+        .map(Some)
+        .map_err(|_| "asset_shop_appointment_maintenance_issue_invalid")
+}
+
+fn asset_shop_appointment_terminal_status(status: &str) -> bool {
+    matches!(status, "completed" | "cancelled" | "missed")
+}
+
+fn asset_shop_appointment_update_requires_reason(
+    before: &AssetShopAppointmentRecord,
+    request: &AssetShopAppointmentUpdateRequest,
+) -> bool {
+    let next_status = normalize_asset_shop_appointment_status(request.status.as_deref())
+        .unwrap_or_else(|| before.status.clone());
+    let status_terminal =
+        asset_shop_appointment_terminal_status(&next_status) && next_status != before.status;
+    let rescheduled = request.appointment_at.is_some()
+        || matches!(
+            normalize_asset_shop_appointment_status(request.status.as_deref()).as_deref(),
+            Some("rescheduled")
+        );
+
+    status_terminal || rescheduled
+}
+
+fn asset_shop_appointment_availability_status(asset: &AssetRecord) -> String {
+    if asset.maintenance_hold.unwrap_or(false) {
+        "maintenance_hold".to_string()
+    } else if asset.compliance_hold.unwrap_or(false) {
+        "compliance_hold".to_string()
+    } else if asset.dispatch_hold.unwrap_or(false) {
+        "dispatch_hold".to_string()
+    } else if asset.current_load.as_deref().map(str::trim).is_some_and(|value| !value.is_empty()) {
+        "assigned".to_string()
+    } else if asset.available_now.unwrap_or(false) {
+        "available".to_string()
+    } else {
+        "unavailable".to_string()
+    }
+}
+
+fn asset_shop_appointment_availability_blocked(asset: &AssetRecord) -> bool {
+    asset_shop_appointment_availability_status(asset) != "available"
+}
+
+fn asset_shop_appointment_changed_fields(
+    before: &AssetShopAppointmentRecord,
+    after: &AssetShopAppointmentRecord,
+) -> Vec<String> {
+    let mut fields = Vec::new();
+    macro_rules! push_change {
+        ($field:ident) => {
+            if before.$field != after.$field {
+                fields.push(stringify!($field).to_string());
+            }
+        };
+    }
+    push_change!(appointment_at);
+    push_change!(vendor);
+    push_change!(location);
+    push_change!(status);
+    push_change!(owner);
+    push_change!(required_work);
+    push_change!(maintenance_issue_id);
+    push_change!(availability_status);
+    push_change!(availability_blocked);
+    push_change!(conflict);
+    push_change!(conflict_reason);
+    push_change!(notes);
+    fields
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct AssetMaintenanceSlaComputation {
+    policy_key: String,
+    target_minutes: i32,
+    due_at: String,
+    state: String,
+    breached: bool,
+    task_route: Option<String>,
+}
+
+fn asset_maintenance_sla_for_issue(
+    issue_id: Option<&str>,
+    severity: &str,
+    asset_type: Option<&str>,
+    terminal: Option<&str>,
+    vendor: Option<&str>,
+    reported_at: Option<&str>,
+    status: Option<&str>,
+    now: DateTime<Utc>,
+) -> AssetMaintenanceSlaComputation {
+    let severity = normalize_asset_maintenance_severity(Some(severity))
+        .unwrap_or_else(|| "medium".to_string());
+    let target_minutes =
+        asset_maintenance_sla_target_minutes(&severity, asset_type, terminal, vendor);
+    let reported_at = parse_asset_maintenance_sla_timestamp(reported_at, now);
+    let due_at = reported_at + Duration::minutes(i64::from(target_minutes));
+    let (state, breached) = asset_maintenance_sla_state(status, due_at, now);
+    let task_route = if matches!(state.as_str(), "overdue" | "breached") {
+        issue_id.map(asset_maintenance_sla_task_route)
+    } else {
+        None
+    };
+
+    AssetMaintenanceSlaComputation {
+        policy_key: format!(
+            "maintenance_sla:{}:{}:{}:{}",
+            severity,
+            asset_maintenance_sla_scope_token(asset_type),
+            asset_maintenance_sla_scope_token(terminal),
+            asset_maintenance_sla_vendor_tier(vendor)
+        ),
+        target_minutes,
+        due_at: due_at.to_rfc3339(),
+        state,
+        breached,
+        task_route,
+    }
+}
+
+fn asset_maintenance_sla_target_minutes(
+    severity: &str,
+    asset_type: Option<&str>,
+    terminal: Option<&str>,
+    vendor: Option<&str>,
+) -> i32 {
+    let mut target = match severity {
+        "critical" | "out_of_service" => 240,
+        "high" => 720,
+        "medium" => 1_440,
+        "low" => 4_320,
+        _ => 1_440,
+    };
+
+    let asset_scope = normalize_asset_text(asset_type).unwrap_or_default().to_ascii_lowercase();
+    if asset_scope.contains("reefer")
+        || asset_scope.contains("temperature")
+        || asset_scope.contains("hazmat")
+    {
+        target -= 120;
+    } else if asset_scope.contains("trailer")
+        || asset_scope.contains("chassis")
+        || asset_scope.contains("container")
+    {
+        target += 60;
+    }
+
+    let terminal_scope = normalize_asset_text(terminal).unwrap_or_default().to_ascii_lowercase();
+    if terminal_scope.contains("remote") || terminal_scope.contains("outstation") {
+        target += 240;
+    } else if terminal_scope.contains("hub") || terminal_scope.contains("main") {
+        target -= 30;
+    }
+
+    let vendor_scope = normalize_asset_text(vendor).unwrap_or_default().to_ascii_lowercase();
+    if vendor_scope.contains("preferred")
+        || vendor_scope.contains("fleet shop")
+        || vendor_scope.contains("dedicated")
+    {
+        target -= 60;
+    } else if vendor_scope.contains("third party") || vendor_scope.contains("external") {
+        target += 120;
+    }
+
+    target.max(60)
+}
+
+fn asset_maintenance_sla_scope_token(value: Option<&str>) -> String {
+    normalize_asset_text(value)
+        .map(|value| {
+            value
+                .to_ascii_lowercase()
+                .chars()
+                .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+                .collect::<String>()
+                .trim_matches('_')
+                .to_string()
+        })
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "any".to_string())
+}
+
+fn asset_maintenance_sla_vendor_tier(value: Option<&str>) -> &'static str {
+    let vendor = normalize_asset_text(value).unwrap_or_default().to_ascii_lowercase();
+    if vendor.contains("preferred") || vendor.contains("fleet shop") || vendor.contains("dedicated")
+    {
+        "preferred"
+    } else if vendor.contains("third party") || vendor.contains("external") {
+        "external"
+    } else if vendor.is_empty() {
+        "unassigned"
+    } else {
+        "standard"
+    }
+}
+
+fn asset_maintenance_sla_state(
+    status: Option<&str>,
+    due_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> (String, bool) {
+    match status.and_then(|value| normalize_asset_maintenance_issue_status(Some(value))) {
+        Some(status) if status == "closed" => return ("satisfied".to_string(), false),
+        Some(status) if status == "cancelled" => return ("cancelled".to_string(), false),
+        _ => {}
+    }
+
+    if now > due_at + Duration::minutes(60) {
+        ("breached".to_string(), true)
+    } else if now > due_at {
+        ("overdue".to_string(), false)
+    } else if due_at - now <= Duration::minutes(120) {
+        ("due_soon".to_string(), false)
+    } else {
+        ("due".to_string(), false)
+    }
+}
+
+fn parse_asset_maintenance_sla_timestamp(
+    value: Option<&str>,
+    fallback: DateTime<Utc>,
+) -> DateTime<Utc> {
+    let Some(value) = normalize_asset_timestamp_text(value) else {
+        return fallback;
+    };
+    if let Ok(date) = NaiveDate::parse_from_str(&value, "%Y-%m-%d") {
+        if let Some(at_midnight) = date.and_hms_opt(0, 0, 0) {
+            return DateTime::<Utc>::from_naive_utc_and_offset(at_midnight, Utc);
+        }
+    }
+    if let Ok(parsed) = DateTime::parse_from_rfc3339(&value) {
+        return parsed.with_timezone(&Utc);
+    }
+
+    let mut normalized = value.replace(' ', "T");
+    if normalized.len() > 3 {
+        let offset = &normalized[normalized.len() - 3..];
+        if (offset.starts_with('+') || offset.starts_with('-'))
+            && offset[1..].chars().all(|ch| ch.is_ascii_digit())
+        {
+            normalized.push_str(":00");
+        }
+    }
+    if let Ok(parsed) = DateTime::parse_from_rfc3339(&normalized) {
+        return parsed.with_timezone(&Utc);
+    }
+    if let Ok(parsed) = NaiveDateTime::parse_from_str(&normalized, "%Y-%m-%dT%H:%M:%S") {
+        return DateTime::<Utc>::from_naive_utc_and_offset(parsed, Utc);
+    }
+
+    fallback
+}
+
+fn asset_maintenance_sla_task_route(issue_id: &str) -> String {
+    format!("/tasks?source=asset_maintenance_sla&issue_id={issue_id}")
 }
 
 fn asset_maintenance_issue_update_requires_reason(
@@ -29787,7 +32574,20 @@ fn asset_parts_inventory_status_label(status: &str) -> String {
     }
 }
 
-fn asset_vendor_shop_link_view(record: AssetVendorShopLinkRecord) -> AssetVendorShopLinkView {
+fn asset_vendor_shop_link_view(
+    record: AssetVendorShopLinkRecord,
+    user: &AuthUser,
+) -> AssetVendorShopLinkView {
+    let can_view_financials = asset_can_view_vendor_performance_financials(user);
+    let poor_performance = asset_vendor_performance_requires_review(
+        record.performance_score,
+        record.repair_turnaround_days,
+        record.estimate_accuracy_percent,
+        record.repeat_repair_count,
+        record.invoice_dispute_count,
+        record.compliance_document_quality_score,
+        record.service_availability_percent,
+    );
     AssetVendorShopLinkView {
         maintenance_issue_route: format!(
             "/assets/{}/maintenance?issue_id={}",
@@ -29822,9 +32622,25 @@ fn asset_vendor_shop_link_view(record: AssetVendorShopLinkRecord) -> AssetVendor
         terminal: record.terminal,
         asset_type: record.asset_type,
         status: record.status,
-        estimate_amount: record.estimate_amount,
-        invoice_number: record.invoice_number,
+        estimate_amount: can_view_financials
+            .then_some(record.estimate_amount)
+            .flatten(),
+        invoice_number: can_view_financials
+            .then_some(record.invoice_number)
+            .flatten(),
         performance_score: record.performance_score,
+        repair_turnaround_days: record.repair_turnaround_days,
+        estimate_accuracy_percent: can_view_financials
+            .then_some(record.estimate_accuracy_percent)
+            .flatten(),
+        repeat_repair_count: record.repeat_repair_count,
+        invoice_dispute_count: can_view_financials.then_some(record.invoice_dispute_count),
+        compliance_document_quality_score: record.compliance_document_quality_score,
+        service_availability_percent: record.service_availability_percent,
+        vendor_review_task_route: record.vendor_review_task_route,
+        vendor_review_required: record.vendor_review_required,
+        poor_performance,
+        financial_metrics_restricted: !can_view_financials,
         preferred: record.preferred,
         notes: record.notes,
         updated_by: record.updated_by,
@@ -29908,6 +32724,51 @@ fn validate_asset_vendor_shop_update_request(
         if !(0.0..=100.0).contains(&performance_score) {
             return Err("asset_vendor_shop_performance_invalid");
         }
+        let repair_turnaround_days =
+            validate_asset_vendor_scorecard_metric(vendor.repair_turnaround_days, 3650.0)
+                .map_err(|_| "asset_vendor_performance_turnaround_invalid")?;
+        let estimate_accuracy_percent =
+            validate_asset_vendor_scorecard_metric(vendor.estimate_accuracy_percent, 100.0)
+                .map_err(|_| "asset_vendor_performance_estimate_accuracy_invalid")?;
+        let repeat_repair_count = vendor.repeat_repair_count.unwrap_or(0);
+        if !(0..=1000).contains(&repeat_repair_count) {
+            return Err("asset_vendor_performance_repeat_repair_invalid");
+        }
+        let invoice_dispute_count = vendor.invoice_dispute_count.unwrap_or(0);
+        if !(0..=1000).contains(&invoice_dispute_count) {
+            return Err("asset_vendor_performance_invoice_dispute_invalid");
+        }
+        let compliance_document_quality_score = validate_asset_vendor_scorecard_metric(
+            vendor.compliance_document_quality_score,
+            100.0,
+        )
+        .map_err(|_| "asset_vendor_performance_compliance_quality_invalid")?;
+        let service_availability_percent =
+            validate_asset_vendor_scorecard_metric(vendor.service_availability_percent, 100.0)
+                .map_err(|_| "asset_vendor_performance_service_availability_invalid")?;
+        let vendor_review_required = asset_vendor_performance_requires_review(
+            performance_score,
+            repair_turnaround_days,
+            estimate_accuracy_percent,
+            repeat_repair_count,
+            invoice_dispute_count,
+            compliance_document_quality_score,
+            service_availability_percent,
+        );
+        let vendor_review_task_route =
+            normalize_asset_text(vendor.vendor_review_task_route.as_deref())
+                .map(|value| value.chars().take(200).collect::<String>());
+        if let Some(route) = vendor_review_task_route.as_deref() {
+            if route != "/tasks"
+                && !route.starts_with("/tasks?")
+                && !route.starts_with("/tasks/")
+            {
+                return Err("asset_vendor_performance_review_task_invalid");
+            }
+        }
+        if vendor_review_required && vendor_review_task_route.is_none() {
+            return Err("asset_vendor_performance_review_task_required");
+        }
         let preferred = vendor.preferred.unwrap_or(false);
         if preferred && terminal.is_none() && asset_type.is_none() {
             return Err("asset_vendor_shop_preference_scope_required");
@@ -29928,12 +32789,57 @@ fn validate_asset_vendor_shop_update_request(
             estimate_amount,
             invoice_number,
             performance_score,
+            repair_turnaround_days,
+            estimate_accuracy_percent,
+            repeat_repair_count,
+            invoice_dispute_count,
+            compliance_document_quality_score,
+            service_availability_percent,
+            vendor_review_task_route,
+            vendor_review_required,
             preferred,
             notes: normalize_asset_text(vendor.notes.as_deref())
                 .map(|value| value.chars().take(500).collect()),
         });
     }
     Ok(NormalizedAssetVendorShopUpdate { vendors, reason })
+}
+
+fn validate_asset_vendor_scorecard_metric(
+    value: Option<f64>,
+    max: f64,
+) -> Result<Option<f64>, &'static str> {
+    match value {
+        Some(metric) if metric.is_finite() && (0.0..=max).contains(&metric) => Ok(Some(metric)),
+        Some(_) => Err("asset_vendor_scorecard_metric_invalid"),
+        None => Ok(None),
+    }
+}
+
+fn asset_vendor_performance_requires_review(
+    performance_score: f64,
+    repair_turnaround_days: Option<f64>,
+    estimate_accuracy_percent: Option<f64>,
+    repeat_repair_count: i32,
+    invoice_dispute_count: i32,
+    compliance_document_quality_score: Option<f64>,
+    service_availability_percent: Option<f64>,
+) -> bool {
+    performance_score < 70.0
+        || repair_turnaround_days
+            .map(|days| days > 14.0)
+            .unwrap_or(false)
+        || estimate_accuracy_percent
+            .map(|accuracy| accuracy < 80.0)
+            .unwrap_or(false)
+        || repeat_repair_count >= 2
+        || invoice_dispute_count > 0
+        || compliance_document_quality_score
+            .map(|score| score < 85.0)
+            .unwrap_or(false)
+        || service_availability_percent
+            .map(|availability| availability < 90.0)
+            .unwrap_or(false)
 }
 
 fn normalize_asset_vendor_shop_status(value: Option<&str>) -> Result<String, &'static str> {
@@ -31765,6 +34671,350 @@ fn asset_stale_data_review_changed_fields(
     fields
 }
 
+fn asset_data_ownership_label_view(
+    label: AssetDataOwnershipLabelRecord,
+) -> AssetDataOwnershipLabelView {
+    let owner_routing_complete = asset_data_ownership_label_routing_complete(&label);
+    AssetDataOwnershipLabelView {
+        id: label.id,
+        asset_id: label.asset_id,
+        unit_number: label.unit_number,
+        section_key: label.section_key,
+        accountable_owner_group: label.accountable_owner_group,
+        task_owner_group: label.task_owner_group,
+        approval_owner_group: label.approval_owner_group,
+        data_quality_owner_group: label.data_quality_owner_group,
+        audit_owner_group: label.audit_owner_group,
+        task_route: label.task_route,
+        approval_route: label.approval_route,
+        data_quality_route: label.data_quality_route,
+        audit_scope: label.audit_scope,
+        inspector_visible: label.inspector_visible,
+        owner_routing_complete,
+        notes: label.notes,
+        updated_by: label.updated_by,
+        updated_at: label.updated_at,
+    }
+}
+
+fn validate_asset_data_ownership_labels_request(
+    request: &AssetDataOwnershipLabelsMutationRequest,
+) -> Result<NormalizedAssetDataOwnershipLabelsUpdate, &'static str> {
+    let reason = normalize_asset_text(request.reason.as_deref())
+        .ok_or("asset_data_ownership_labels_reason_required")?;
+    if request.labels.is_empty() {
+        return Err("asset_data_ownership_labels_required");
+    }
+
+    let mut labels = Vec::new();
+    for input in &request.labels {
+        let section_key =
+            normalize_asset_data_ownership_section(input.section_key.as_deref())?;
+        if labels
+            .iter()
+            .any(|label: &NormalizedAssetDataOwnershipLabel| label.section_key == section_key)
+        {
+            return Err("asset_data_ownership_section_duplicate");
+        }
+        let accountable_owner_group =
+            normalize_asset_data_owner_group(input.accountable_owner_group.as_deref())
+                .ok_or("asset_data_ownership_accountable_owner_required")?;
+        let task_owner_group = normalize_asset_data_owner_group(input.task_owner_group.as_deref())
+            .unwrap_or_else(|| accountable_owner_group.clone());
+        let approval_owner_group =
+            normalize_asset_data_owner_group(input.approval_owner_group.as_deref())
+                .unwrap_or_else(|| accountable_owner_group.clone());
+        let data_quality_owner_group =
+            normalize_asset_data_owner_group(input.data_quality_owner_group.as_deref())
+                .unwrap_or_else(|| accountable_owner_group.clone());
+        let audit_owner_group = normalize_asset_data_owner_group(input.audit_owner_group.as_deref())
+            .unwrap_or_else(|| accountable_owner_group.clone());
+        let task_route = normalize_asset_text(input.task_route.as_deref())
+            .map(|value| value.chars().take(240).collect())
+            .unwrap_or_else(|| {
+                asset_data_ownership_route("tasks", &section_key, &task_owner_group)
+            });
+        let approval_route = normalize_asset_text(input.approval_route.as_deref())
+            .map(|value| value.chars().take(240).collect())
+            .unwrap_or_else(|| {
+                asset_data_ownership_route("approvals", &section_key, &approval_owner_group)
+            });
+        let data_quality_route = normalize_asset_text(input.data_quality_route.as_deref())
+            .map(|value| value.chars().take(240).collect())
+            .unwrap_or_else(|| {
+                asset_data_ownership_route(
+                    "data-quality",
+                    &section_key,
+                    &data_quality_owner_group,
+                )
+            });
+        let audit_scope = normalize_asset_text(input.audit_scope.as_deref())
+            .map(|value| value.replace([' ', '-'], "_").to_ascii_lowercase())
+            .unwrap_or_else(|| {
+                format!(
+                    "asset.data_ownership.{}.{}",
+                    section_key,
+                    asset_data_ownership_owner_token(&audit_owner_group)
+                )
+            });
+        labels.push(NormalizedAssetDataOwnershipLabel {
+            section_key,
+            accountable_owner_group,
+            task_owner_group,
+            approval_owner_group,
+            data_quality_owner_group,
+            audit_owner_group,
+            task_route,
+            approval_route,
+            data_quality_route,
+            audit_scope,
+            inspector_visible: input.inspector_visible.unwrap_or(true),
+            notes: normalize_asset_long_text(input.notes.as_deref(), 500),
+        });
+    }
+
+    let missing_sections = asset_data_ownership_required_sections()
+        .iter()
+        .filter(|section| {
+            !labels
+                .iter()
+                .any(|label| label.section_key.as_str() == **section)
+        })
+        .copied()
+        .collect::<Vec<_>>();
+    if !missing_sections.is_empty() {
+        return Err("asset_data_ownership_section_missing");
+    }
+
+    labels.sort_by(|left, right| left.section_key.cmp(&right.section_key));
+    Ok(NormalizedAssetDataOwnershipLabelsUpdate { labels, reason })
+}
+
+fn asset_data_ownership_required_sections() -> &'static [&'static str] {
+    &[
+        "profile",
+        "ownership",
+        "availability",
+        "assignments",
+        "maintenance",
+        "compliance",
+        "documents",
+        "telematics_profile",
+        "terminal",
+        "tasks",
+        "approvals",
+        "data_quality",
+        "audit",
+    ]
+}
+
+fn normalize_asset_data_ownership_section(value: Option<&str>) -> Result<String, &'static str> {
+    let token = normalize_asset_text(value)
+        .ok_or("asset_data_ownership_section_required")?
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+    if asset_data_ownership_required_sections()
+        .iter()
+        .any(|section| *section == token.as_str())
+    {
+        Ok(token)
+    } else {
+        Err("asset_data_ownership_section_invalid")
+    }
+}
+
+fn normalize_asset_data_owner_group(value: Option<&str>) -> Option<String> {
+    normalize_asset_text(value).map(|value| value.chars().take(160).collect())
+}
+
+fn asset_data_ownership_owner_token(owner_group: &str) -> String {
+    let mut token = owner_group
+        .trim()
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>();
+    while token.contains("--") {
+        token = token.replace("--", "-");
+    }
+    let token = token.trim_matches('-');
+    if token.is_empty() {
+        "asset-owner".to_string()
+    } else {
+        token.to_string()
+    }
+}
+
+fn asset_data_ownership_route(route_family: &str, section_key: &str, owner_group: &str) -> String {
+    format!(
+        "/{route_family}?source=assets&section={section_key}&owner={}",
+        asset_data_ownership_owner_token(owner_group)
+    )
+}
+
+fn asset_data_ownership_label_routing_complete(label: &AssetDataOwnershipLabelRecord) -> bool {
+    !label.accountable_owner_group.trim().is_empty()
+        && !label.task_owner_group.trim().is_empty()
+        && !label.approval_owner_group.trim().is_empty()
+        && !label.data_quality_owner_group.trim().is_empty()
+        && !label.audit_owner_group.trim().is_empty()
+        && !label.task_route.trim().is_empty()
+        && !label.approval_route.trim().is_empty()
+        && !label.data_quality_route.trim().is_empty()
+        && !label.audit_scope.trim().is_empty()
+}
+
+fn asset_legal_hold_view(record: AssetLegalHoldRecord) -> AssetLegalHoldView {
+    let active = record.hold_state == "active";
+    AssetLegalHoldView {
+        id: record.id,
+        asset_id: record.asset_id,
+        unit_number: record.unit_number,
+        hold_state: record.hold_state,
+        active,
+        hold_reason: record.hold_reason,
+        hold_owner: record.hold_owner,
+        effective_at: record.effective_at,
+        release_approval: record.release_approval,
+        release_approved_by: record.release_approved_by,
+        release_approved_at: record.release_approved_at,
+        release_reason: record.release_reason,
+        destructive_actions_blocked: record.destructive_actions_blocked,
+        purge_blocked: record.purge_blocked,
+        release_approval_required: active,
+        updated_by: record.updated_by,
+        updated_at: record.updated_at,
+    }
+}
+
+fn validate_asset_legal_hold_request(
+    request: &AssetLegalHoldMutationRequest,
+) -> Result<NormalizedAssetLegalHold, &'static str> {
+    let reason = normalize_asset_text(request.reason.as_deref())
+        .ok_or("asset_legal_hold_update_reason_required")?;
+    let hold_state = normalize_asset_legal_hold_state(request.hold_state.as_deref())?
+        .ok_or("asset_legal_hold_state_required")?;
+    let hold_reason = normalize_asset_long_text(request.hold_reason.as_deref(), 1000)
+        .ok_or("asset_legal_hold_reason_required")?;
+    let hold_owner = normalize_asset_text(request.hold_owner.as_deref())
+        .ok_or("asset_legal_hold_owner_required")?;
+    let effective_at = normalize_asset_timestamp_text(request.effective_at.as_deref())
+        .ok_or("asset_legal_hold_effective_at_required")?;
+    let release_approval = normalize_asset_legal_hold_release_approval(
+        request.release_approval.as_deref(),
+        &hold_state,
+    )?;
+    let release_approved_by = normalize_asset_text(request.release_approved_by.as_deref())
+        .map(|value| value.chars().take(160).collect::<String>());
+    let release_approved_at = match request.release_approved_at.as_deref() {
+        Some(_) => Some(
+            normalize_asset_timestamp_text(request.release_approved_at.as_deref())
+                .ok_or("asset_legal_hold_release_approved_at_invalid")?,
+        ),
+        None => None,
+    };
+    let release_reason = normalize_asset_long_text(request.release_reason.as_deref(), 1000);
+
+    if hold_state == "released" {
+        if release_approval != "approved" {
+            return Err("asset_legal_hold_release_approval_required");
+        }
+        if release_approved_by.is_none() {
+            return Err("asset_legal_hold_release_approver_required");
+        }
+        if release_approved_at.is_none() {
+            return Err("asset_legal_hold_release_approved_at_required");
+        }
+        if release_reason.is_none() {
+            return Err("asset_legal_hold_release_reason_required");
+        }
+    }
+
+    Ok(NormalizedAssetLegalHold {
+        hold_state: hold_state.clone(),
+        hold_reason: hold_reason.chars().take(1000).collect(),
+        hold_owner: hold_owner.chars().take(160).collect(),
+        effective_at,
+        release_approval,
+        release_approved_by,
+        release_approved_at,
+        release_reason,
+        destructive_actions_blocked: hold_state == "active",
+        purge_blocked: hold_state == "active",
+        reason,
+    })
+}
+
+fn normalize_asset_legal_hold_state(value: Option<&str>) -> Result<Option<String>, &'static str> {
+    let Some(value) = normalize_asset_text(value) else {
+        return Ok(None);
+    };
+    let token = value.replace([' ', '-'], "_").to_ascii_lowercase();
+    match token.as_str() {
+        "active" | "released" => Ok(Some(token)),
+        _ => Err("asset_legal_hold_state_invalid"),
+    }
+}
+
+fn normalize_asset_legal_hold_release_approval(
+    value: Option<&str>,
+    hold_state: &str,
+) -> Result<String, &'static str> {
+    let Some(value) = normalize_asset_text(value) else {
+        return Ok(if hold_state == "released" {
+            "pending".to_string()
+        } else {
+            "not_requested".to_string()
+        });
+    };
+    let token = value.replace([' ', '-'], "_").to_ascii_lowercase();
+    match token.as_str() {
+        "not_requested" | "pending" | "approved" | "rejected" => Ok(token),
+        _ => Err("asset_legal_hold_release_approval_invalid"),
+    }
+}
+
+fn asset_legal_hold_changed_fields(
+    before: &Option<AssetLegalHoldRecord>,
+    after: &AssetLegalHoldRecord,
+) -> Vec<String> {
+    let Some(before) = before else {
+        return vec![
+            "hold_state".to_string(),
+            "hold_reason".to_string(),
+            "hold_owner".to_string(),
+            "effective_at".to_string(),
+            "release_approval".to_string(),
+            "destructive_actions_blocked".to_string(),
+            "purge_blocked".to_string(),
+        ];
+    };
+    let mut fields = Vec::new();
+    macro_rules! push_change {
+        ($field:ident) => {
+            if before.$field != after.$field {
+                fields.push(stringify!($field).to_string());
+            }
+        };
+    }
+    push_change!(hold_state);
+    push_change!(hold_reason);
+    push_change!(hold_owner);
+    push_change!(effective_at);
+    push_change!(release_approval);
+    push_change!(release_approved_by);
+    push_change!(release_approved_at);
+    push_change!(release_reason);
+    push_change!(destructive_actions_blocked);
+    push_change!(purge_blocked);
+    fields
+}
+
 fn asset_record_lock_view(record: AssetRecordLockRecord) -> AssetRecordLockView {
     let overwrite_warning = record.conflict_detected || record.warning_message.is_some();
     AssetRecordLockView {
@@ -32657,6 +35907,9 @@ async fn asset_detail_response(
 
     let maintenance = fetch_asset_maintenance_summary(db, company_name, asset_id).await?;
     let compliance = fetch_asset_compliance_summary(db, company_name, asset_id).await?;
+    let maintenance_holds = fetch_active_asset_maintenance_holds(db, company_name, asset_id).await?;
+    let compliance_holds = fetch_active_asset_compliance_holds(db, company_name, asset_id).await?;
+    let dispatch_hold = fetch_active_asset_dispatch_hold(db, company_name, asset_id).await?;
 
     let documents_restricted = !asset_document_permission_allowed(user, false);
     let documents = if documents_restricted {
@@ -32745,8 +35998,9 @@ async fn asset_detail_response(
     let vendor_shops = fetch_asset_vendor_shops(db, company_name, asset_id)
         .await?
         .into_iter()
-        .map(asset_vendor_shop_link_view)
+        .map(|vendor| asset_vendor_shop_link_view(vendor, user))
         .collect();
+    let shop_appointments = fetch_asset_shop_appointments(db, company_name, asset_id).await?;
     let warranties = fetch_asset_warranties(db, company_name, asset_id)
         .await?
         .into_iter()
@@ -32785,6 +36039,14 @@ async fn asset_detail_response(
     let stale_data_review = fetch_asset_stale_data_review(db, company_name, asset_id)
         .await?
         .map(asset_stale_data_review_view);
+    let ownership_labels = fetch_asset_data_ownership_labels(db, company_name, asset_id)
+        .await?
+        .into_iter()
+        .map(asset_data_ownership_label_view)
+        .collect();
+    let legal_hold = fetch_asset_legal_hold(db, company_name, asset_id)
+        .await?
+        .map(asset_legal_hold_view);
     let record_lock = fetch_asset_record_lock(db, company_name, asset_id)
         .await?
         .map(asset_record_lock_view);
@@ -32806,11 +36068,43 @@ async fn asset_detail_response(
             let flags = asset_risk_flags_from_evidence(&evidence);
             asset_risk_flags_response(evidence, flags)
         });
+    let detail_event_categories = asset_event_stream_default_category_strings();
+    let event_stream = asset_event_stream_response(
+        asset_id,
+        profile.unit_number.clone(),
+        fetch_asset_event_stream(
+            db,
+            company_name,
+            asset_id,
+            &detail_event_categories,
+            ASSET_DETAIL_EVENT_STREAM_LIMIT,
+        )
+        .await?,
+        &detail_event_categories,
+        ASSET_DETAIL_EVENT_STREAM_LIMIT,
+    );
     let audit_summary =
         fetch_asset_detail_audit_summary(db, company_name, asset_id, ASSET_DETAIL_AUDIT_LIMIT)
             .await?;
+    let notifications = asset_notification_rules_response(
+        asset_id,
+        &profile,
+        maintenance.as_ref(),
+        compliance.as_ref(),
+        tracking_provider.as_ref(),
+        telematics.as_ref(),
+        risk_summary.as_ref(),
+        &damage_reports,
+        &incidents,
+        security_theft.as_ref(),
+        &maintenance_holds,
+        &compliance_holds,
+        dispatch_hold.as_ref(),
+        now,
+    );
 
     Ok(Some(AssetDetailResponse {
+        contract_version: asset_default_contract_version(),
         profile,
         availability,
         hierarchy,
@@ -32830,6 +36124,7 @@ async fn asset_detail_response(
         brake_components,
         parts_inventory,
         vendor_shops,
+        shop_appointments,
         warranties,
         lease_lifecycle,
         lease_buyout_return,
@@ -32842,6 +36137,8 @@ async fn asset_detail_response(
         permit_routing,
         environmental_compliance,
         stale_data_review,
+        ownership_labels,
+        legal_hold,
         record_lock,
         lifecycle_state,
         approval_workflow,
@@ -32860,15 +36157,768 @@ async fn asset_detail_response(
         utilization_forecast,
         load_history,
         risk_summary,
+        event_stream,
+        notifications,
         audit_summary,
         section_limits: AssetDetailSectionLimits {
             assignments: ASSET_DETAIL_ASSIGNMENT_LIMIT,
             documents: ASSET_DETAIL_DOCUMENT_LIMIT,
             location_history: ASSET_DETAIL_LOCATION_LIMIT,
             load_history: ASSET_DETAIL_LOAD_HISTORY_LIMIT,
+            event_stream: ASSET_DETAIL_EVENT_STREAM_LIMIT,
+            notifications: ASSET_DETAIL_NOTIFICATION_LIMIT,
             audit_events: ASSET_DETAIL_AUDIT_LIMIT,
         },
     }))
+}
+
+fn asset_notification_rules_response(
+    asset_id: Uuid,
+    asset: &AssetRecord,
+    maintenance: Option<&AssetMaintenanceSummaryRecord>,
+    compliance: Option<&AssetComplianceSummaryRecord>,
+    tracking_provider: Option<&AssetTrackingProviderProfileResponse>,
+    telematics: Option<&AssetTelematicsReadModelResponse>,
+    risk_summary: Option<&AssetRiskFlagsResponse>,
+    damage_reports: &[AssetDamageReportRecord],
+    incidents: &[AssetIncidentRecord],
+    security_theft: Option<&AssetSecurityTheftCaseView>,
+    maintenance_holds: &[AssetMaintenanceHoldRecord],
+    compliance_holds: &[AssetComplianceHoldRecord],
+    dispatch_hold: Option<&AssetDispatchHoldRecord>,
+    now: DateTime<Utc>,
+) -> AssetNotificationRulesResponse {
+    let rules = asset_notification_rules(asset_id, asset);
+    let candidates = asset_notification_candidates(
+        asset_id,
+        asset,
+        maintenance,
+        compliance,
+        tracking_provider,
+        telematics,
+        risk_summary,
+        damage_reports,
+        incidents,
+        security_theft,
+        maintenance_holds,
+        compliance_holds,
+        dispatch_hold,
+        now,
+    );
+    let (active_notifications, suppressed_duplicate_count) =
+        asset_notification_deduped(candidates, ASSET_DETAIL_NOTIFICATION_LIMIT);
+
+    AssetNotificationRulesResponse {
+        asset_id,
+        unit_number: asset.unit_number.clone(),
+        rules,
+        suppressed_duplicate_count,
+        bounded_by: ASSET_DETAIL_NOTIFICATION_LIMIT,
+        notification_route: format!("/assets?selected_id={asset_id}#notifications"),
+        audit: AssetNotificationAuditSummary {
+            operation: "asset_notification_generation_evaluated".to_string(),
+            route: "GET /api/assets/:id".to_string(),
+            active_notification_count: active_notifications.len() as i64,
+            suppressed_duplicate_count,
+        },
+        active_notifications,
+    }
+}
+
+fn asset_notification_rules(asset_id: Uuid, asset: &AssetRecord) -> Vec<AssetNotificationRule> {
+    [
+        ("maintenance_due", "Maintenance", "high", "GET /api/assets/:id/maintenance"),
+        (
+            "compliance_expiring",
+            "Compliance",
+            "high",
+            "GET /api/assets/:id/compliance",
+        ),
+        (
+            "assignment_conflict",
+            "Operations",
+            "high",
+            "GET /api/assets/:id/assignments",
+        ),
+        (
+            "telematics_failure",
+            "Telematics",
+            "high",
+            "GET /api/assets/:id/telematics",
+        ),
+        (
+            "inspection_failure",
+            "Safety",
+            "high",
+            "GET /api/assets/:id/inspections",
+        ),
+        (
+            "damage_report",
+            "Maintenance",
+            "high",
+            "GET /api/assets/:id/damage",
+        ),
+        (
+            "theft_status",
+            "Security",
+            "critical",
+            "GET /api/assets/:id/security-theft",
+        ),
+        (
+            "hold_release",
+            "Operations",
+            "medium",
+            "GET /api/assets/:id/maintenance-hold",
+        ),
+    ]
+    .into_iter()
+    .map(|(event_type, owner_group, severity, source_route)| {
+        let owner_group = asset_notification_owner_group(asset, owner_group);
+        let terminal = asset_notification_terminal(asset);
+        let asset_type = asset_notification_asset_type(asset);
+        AssetNotificationRule {
+            rule_key: format!("asset_notification_rule_{event_type}"),
+            event_type: event_type.to_string(),
+            route_target: asset_notification_task_route(
+                asset_id,
+                event_type,
+                &owner_group,
+                &terminal,
+                &asset_type,
+                severity,
+            ),
+            owner_group,
+            terminal,
+            asset_type,
+            severity: severity.to_string(),
+            source_route: source_route.to_string(),
+            active: true,
+            audit_operation: "asset_notification_generation_evaluated".to_string(),
+        }
+    })
+    .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn asset_notification_candidates(
+    asset_id: Uuid,
+    asset: &AssetRecord,
+    maintenance: Option<&AssetMaintenanceSummaryRecord>,
+    compliance: Option<&AssetComplianceSummaryRecord>,
+    tracking_provider: Option<&AssetTrackingProviderProfileResponse>,
+    telematics: Option<&AssetTelematicsReadModelResponse>,
+    risk_summary: Option<&AssetRiskFlagsResponse>,
+    damage_reports: &[AssetDamageReportRecord],
+    incidents: &[AssetIncidentRecord],
+    security_theft: Option<&AssetSecurityTheftCaseView>,
+    maintenance_holds: &[AssetMaintenanceHoldRecord],
+    compliance_holds: &[AssetComplianceHoldRecord],
+    dispatch_hold: Option<&AssetDispatchHoldRecord>,
+    now: DateTime<Utc>,
+) -> Vec<AssetNotificationCandidate> {
+    let mut candidates = Vec::new();
+
+    if asset_notification_maintenance_due(asset, maintenance, risk_summary) {
+        let overdue = maintenance
+            .and_then(|summary| summary.maintenance_overdue)
+            .unwrap_or(false)
+            || asset_notification_has_risk_code(risk_summary, "maintenance_overdue");
+        let severity = if overdue { "critical" } else { "high" };
+        let reason = maintenance
+            .and_then(|summary| summary.next_service_due.clone())
+            .map(|due| format!("Maintenance due by {due}"))
+            .unwrap_or_else(|| "Maintenance due or overdue evidence is active".to_string());
+        candidates.push(asset_notification_candidate(
+            asset_id,
+            asset,
+            "maintenance_due",
+            severity,
+            Some("Maintenance"),
+            "GET /api/assets/:id/maintenance",
+            Some("maintenance-summary".to_string()),
+            reason,
+        ));
+    }
+
+    if asset_notification_compliance_expiring(compliance, risk_summary) {
+        let expired = compliance
+            .and_then(|summary| summary.compliance_expired)
+            .unwrap_or(false)
+            || compliance
+                .and_then(|summary| summary.expired_items)
+                .unwrap_or_default()
+                > 0
+            || asset_notification_has_risk_code(risk_summary, "compliance_expired");
+        let severity = if expired { "critical" } else { "high" };
+        let reason = compliance
+            .map(|summary| {
+                format!(
+                    "{} expired / {} expiring compliance items",
+                    summary.expired_items.unwrap_or_default(),
+                    summary.expiring_items.unwrap_or_default()
+                )
+            })
+            .unwrap_or_else(|| "Compliance expiration evidence is active".to_string());
+        candidates.push(asset_notification_candidate(
+            asset_id,
+            asset,
+            "compliance_expiring",
+            severity,
+            Some("Compliance"),
+            "GET /api/assets/:id/compliance",
+            Some("compliance-summary".to_string()),
+            reason,
+        ));
+    }
+
+    if asset_notification_assignment_conflict(asset, risk_summary) {
+        candidates.push(asset_notification_candidate(
+            asset_id,
+            asset,
+            "assignment_conflict",
+            "high",
+            Some("Operations"),
+            "GET /api/assets/:id/assignments",
+            asset.current_load.clone(),
+            "Asset assignment conflicts with active hold, blocked dispatch, or risk evidence"
+                .to_string(),
+        ));
+    }
+
+    if asset_notification_telematics_failure(tracking_provider, telematics, risk_summary) {
+        candidates.push(asset_notification_candidate(
+            asset_id,
+            asset,
+            "telematics_failure",
+            "high",
+            Some("Telematics"),
+            "GET /api/assets/:id/telematics",
+            telematics
+                .and_then(|response| response.telematics.device_id.clone())
+                .or_else(|| {
+                    tracking_provider.and_then(|response| response.profile.device_id.clone())
+                })
+                .or_else(|| Some("telematics-health".to_string())),
+            "Telematics provider, signal, ping freshness, or tracking health requires attention"
+                .to_string(),
+        ));
+    }
+
+    if asset_notification_inspection_failure(asset, risk_summary) {
+        candidates.push(asset_notification_candidate(
+            asset_id,
+            asset,
+            "inspection_failure",
+            "high",
+            Some("Safety"),
+            "GET /api/assets/:id/inspections",
+            asset.last_inspection.clone(),
+            "Inspection evidence indicates a failed inspection or unresolved defect".to_string(),
+        ));
+    }
+
+    for report in damage_reports
+        .iter()
+        .filter(|report| asset_notification_damage_active(report))
+    {
+        candidates.push(asset_notification_candidate(
+            asset_id,
+            asset,
+            "damage_report",
+            asset_notification_damage_severity(&report.severity),
+            report.owner.as_deref().or(Some("Maintenance")),
+            "GET /api/assets/:id/damage",
+            Some(report.id.clone()),
+            format!(
+                "{} damage report at {} requires routing",
+                report.severity, report.damage_location
+            ),
+        ));
+    }
+
+    for incident in incidents
+        .iter()
+        .filter(|incident| asset_notification_incident_active(incident))
+    {
+        candidates.push(asset_notification_candidate(
+            asset_id,
+            asset,
+            "damage_report",
+            asset_notification_damage_severity(&incident.severity),
+            Some("Safety"),
+            "GET /api/assets/:id/incidents",
+            Some(incident.id.clone()),
+            format!(
+                "{} incident at {} requires notification routing",
+                incident.incident_type, incident.location
+            ),
+        ));
+    }
+
+    if let Some(theft) = security_theft.filter(|theft| asset_notification_theft_active(theft)) {
+        candidates.push(asset_notification_candidate(
+            asset_id,
+            asset,
+            "theft_status",
+            "critical",
+            Some(theft.owner.as_str()),
+            "GET /api/assets/:id/security-theft",
+            Some(theft.id.to_string()),
+            format!("Theft status is {}", theft.theft_status),
+        ));
+    }
+
+    for hold in maintenance_holds {
+        if let Some(expected_release) = asset_notification_optional_text(&hold.expected_release) {
+            candidates.push(asset_notification_candidate(
+                asset_id,
+                asset,
+                "hold_release",
+                asset_notification_hold_release_severity(expected_release, now),
+                Some(hold.owner.as_str()),
+                "GET /api/assets/:id/maintenance-hold",
+                Some(hold.id.to_string()),
+                format!(
+                    "Maintenance hold release expected {expected_release}: {}",
+                    hold.reason
+                ),
+            ));
+        }
+    }
+
+    for hold in compliance_holds {
+        if let Some(expected_release) = asset_notification_optional_text(&hold.expected_release) {
+            candidates.push(asset_notification_candidate(
+                asset_id,
+                asset,
+                "hold_release",
+                asset_notification_hold_release_severity(expected_release, now),
+                Some(hold.owner.as_str()),
+                "GET /api/assets/:id/compliance-hold",
+                Some(hold.id.to_string()),
+                format!(
+                    "Compliance hold release expected {expected_release}: {}",
+                    hold.reason
+                ),
+            ));
+        }
+    }
+
+    if let Some(hold) = dispatch_hold.filter(|hold| hold.active) {
+        if !hold.expected_release.trim().is_empty() {
+            candidates.push(asset_notification_candidate(
+                asset_id,
+                asset,
+                "hold_release",
+                asset_notification_hold_release_severity(&hold.expected_release, now),
+                Some(hold.owner.as_str()),
+                "GET /api/assets/:id/dispatch-hold",
+                Some(hold.id.to_string()),
+                format!(
+                    "Dispatch hold release expected {}: {}",
+                    hold.expected_release, hold.reason
+                ),
+            ));
+        }
+    }
+
+    candidates
+}
+
+fn asset_notification_candidate(
+    asset_id: Uuid,
+    asset: &AssetRecord,
+    event_type: &str,
+    severity: &str,
+    owner_group: Option<&str>,
+    source_route: &str,
+    source_record: Option<String>,
+    reason: String,
+) -> AssetNotificationCandidate {
+    let owner_group = owner_group
+        .and_then(asset_notification_trimmed)
+        .map(str::to_string)
+        .unwrap_or_else(|| asset_notification_owner_group(asset, "Operations"));
+    let terminal = asset_notification_terminal(asset);
+    let asset_type = asset_notification_asset_type(asset);
+    let route_target = asset_notification_task_route(
+        asset_id,
+        event_type,
+        &owner_group,
+        &terminal,
+        &asset_type,
+        severity,
+    );
+    let source_key = source_record
+        .clone()
+        .unwrap_or_else(|| source_route.to_string());
+    let notification_key = asset_notification_key(event_type, &source_key);
+    let dedupe_key = format!(
+        "{}|{}|{}|{}|{}|{}",
+        asset_id,
+        event_type,
+        asset_notification_slug(&source_key),
+        asset_notification_slug(&owner_group),
+        asset_notification_slug(&terminal),
+        severity
+    );
+
+    AssetNotificationCandidate {
+        notification_key,
+        event_type: event_type.to_string(),
+        severity: severity.to_string(),
+        owner_group,
+        terminal,
+        asset_type,
+        route_target,
+        source_route: source_route.to_string(),
+        source_record,
+        reason,
+        active: true,
+        dedupe_key,
+        audit_operation: "asset_notification_generation_evaluated".to_string(),
+    }
+}
+
+fn asset_notification_deduped(
+    mut candidates: Vec<AssetNotificationCandidate>,
+    limit: i64,
+) -> (Vec<AssetNotificationCandidate>, i64) {
+    let mut seen = HashSet::new();
+    let mut suppressed_duplicate_count = 0;
+    let mut active_notifications = Vec::new();
+
+    for candidate in candidates.drain(..).filter(|candidate| candidate.active) {
+        if seen.insert(candidate.dedupe_key.clone()) {
+            active_notifications.push(candidate);
+        } else {
+            suppressed_duplicate_count += 1;
+        }
+    }
+
+    active_notifications.sort_by(|left, right| {
+        asset_notification_severity_weight(&right.severity)
+            .cmp(&asset_notification_severity_weight(&left.severity))
+            .then_with(|| left.event_type.cmp(&right.event_type))
+            .then_with(|| left.owner_group.cmp(&right.owner_group))
+            .then_with(|| left.source_record.cmp(&right.source_record))
+    });
+    active_notifications.truncate(limit.max(0) as usize);
+
+    (active_notifications, suppressed_duplicate_count)
+}
+
+fn asset_notification_maintenance_due(
+    asset: &AssetRecord,
+    maintenance: Option<&AssetMaintenanceSummaryRecord>,
+    risk_summary: Option<&AssetRiskFlagsResponse>,
+) -> bool {
+    maintenance
+        .map(|summary| {
+            summary.maintenance_due.unwrap_or(false)
+                || summary.maintenance_overdue.unwrap_or(false)
+                || asset_notification_option_has_any(
+                    summary.maintenance_status.as_deref(),
+                    &["due", "overdue", "hold"],
+                )
+        })
+        .unwrap_or(false)
+        || asset_notification_option_has_any(asset.maintenance_due.as_deref(), &["due", "overdue"])
+        || asset_notification_has_risk_code(risk_summary, "maintenance_overdue")
+}
+
+fn asset_notification_compliance_expiring(
+    compliance: Option<&AssetComplianceSummaryRecord>,
+    risk_summary: Option<&AssetRiskFlagsResponse>,
+) -> bool {
+    compliance
+        .map(|summary| {
+            summary.expired_items.unwrap_or_default() > 0
+                || summary.expiring_items.unwrap_or_default() > 0
+                || summary.compliance_due.unwrap_or(false)
+                || summary.compliance_expired.unwrap_or(false)
+                || asset_notification_option_has_any(
+                    summary.compliance_status.as_deref(),
+                    &["due", "expiring", "expired", "hold"],
+                )
+                || asset_notification_option_has_any(
+                    summary.registration_status.as_deref(),
+                    &["due", "expiring", "expired"],
+                )
+                || asset_notification_option_has_any(
+                    summary.annual_inspection_status.as_deref(),
+                    &["due", "expiring", "expired"],
+                )
+                || asset_notification_option_has_any(
+                    summary.insurance_status.as_deref(),
+                    &["due", "expiring", "expired"],
+                )
+        })
+        .unwrap_or(false)
+        || asset_notification_has_risk_code(risk_summary, "compliance_expired")
+}
+
+fn asset_notification_assignment_conflict(
+    asset: &AssetRecord,
+    risk_summary: Option<&AssetRiskFlagsResponse>,
+) -> bool {
+    asset_notification_has_risk_code(risk_summary, "assignment_conflict")
+        || (asset.current_load.as_deref().is_some_and(|load| !load.trim().is_empty())
+            && (asset.maintenance_hold.unwrap_or(false)
+                || asset.compliance_hold.unwrap_or(false)
+                || asset.dispatch_hold.unwrap_or(false)
+                || asset.dispatch_blocked.unwrap_or(false)))
+}
+
+fn asset_notification_telematics_failure(
+    tracking_provider: Option<&AssetTrackingProviderProfileResponse>,
+    telematics: Option<&AssetTelematicsReadModelResponse>,
+    risk_summary: Option<&AssetRiskFlagsResponse>,
+) -> bool {
+    asset_notification_has_risk_code(risk_summary, "stale_tracking")
+        || tracking_provider
+            .map(|response| {
+                asset_notification_status_unhealthy(Some(response.profile.provider_status.as_str()))
+                    || asset_notification_status_unhealthy(Some(response.profile.signal_health.as_str()))
+                    || asset_notification_status_unhealthy(
+                        response.profile.provider_health_status.as_deref(),
+                    )
+            })
+            .unwrap_or(false)
+        || telematics
+            .map(|response| {
+                let view = &response.telematics;
+                asset_notification_status_unhealthy(Some(view.ping_freshness.as_str()))
+                    || asset_notification_status_unhealthy(Some(view.provider_state.as_str()))
+                    || asset_notification_status_unhealthy(view.provider_health.as_deref())
+                    || asset_notification_status_unhealthy(view.provider_status.as_deref())
+                    || asset_notification_status_unhealthy(view.signal_health.as_deref())
+            })
+            .unwrap_or(false)
+}
+
+fn asset_notification_inspection_failure(
+    asset: &AssetRecord,
+    risk_summary: Option<&AssetRiskFlagsResponse>,
+) -> bool {
+    asset_notification_has_risk_code(risk_summary, "failed_inspection")
+        || asset_notification_option_has_any(
+            asset.last_inspection.as_deref(),
+            &["fail", "failed", "defect", "hold", "rejected"],
+        )
+}
+
+fn asset_notification_damage_active(report: &AssetDamageReportRecord) -> bool {
+    report.active
+        && !asset_notification_option_has_any(
+            Some(report.status.as_str()),
+            &["closed", "resolved", "cancelled", "canceled"],
+        )
+        && (report.dispatch_blocking
+            || report.repair_required
+            || asset_notification_damage_severity(&report.severity) != "low")
+}
+
+fn asset_notification_incident_active(incident: &AssetIncidentRecord) -> bool {
+    incident.active
+        && !asset_notification_option_has_any(
+            Some(incident.status.as_str()),
+            &["closed", "resolved", "cancelled", "canceled"],
+        )
+}
+
+fn asset_notification_theft_active(theft: &AssetSecurityTheftCaseView) -> bool {
+    theft.stolen
+        || theft.suspected_theft
+        || theft.dispatch_blocked
+        || asset_notification_option_has_any(
+            Some(theft.theft_status.as_str()),
+            &["stolen", "suspected", "missing", "active", "open"],
+        )
+}
+
+fn asset_notification_hold_release_severity(expected_release: &str, now: DateTime<Utc>) -> &'static str {
+    if let Ok(expected_at) = DateTime::parse_from_rfc3339(expected_release) {
+        if expected_at.with_timezone(&Utc) <= now {
+            return "high";
+        }
+    } else if let Ok(expected_date) = NaiveDate::parse_from_str(expected_release, "%Y-%m-%d") {
+        if expected_date <= now.date_naive() {
+            return "high";
+        }
+    }
+
+    "medium"
+}
+
+fn asset_notification_damage_severity(severity: &str) -> &'static str {
+    let normalized = severity.trim().to_ascii_lowercase();
+    if normalized.contains("critical")
+        || normalized.contains("severe")
+        || normalized.contains("major")
+        || normalized.contains("high")
+    {
+        "critical"
+    } else if normalized.contains("medium") || normalized.contains("moderate") {
+        "medium"
+    } else {
+        "low"
+    }
+}
+
+fn asset_notification_has_risk_code(
+    risk_summary: Option<&AssetRiskFlagsResponse>,
+    code: &str,
+) -> bool {
+    risk_summary
+        .map(|summary| summary.risk_flags.iter().any(|flag| flag.code == code))
+        .unwrap_or(false)
+}
+
+fn asset_notification_status_unhealthy(value: Option<&str>) -> bool {
+    let Some(value) = asset_notification_optional_trimmed(value) else {
+        return false;
+    };
+    let normalized = value.to_ascii_lowercase();
+
+    if [
+        "fail",
+        "failed",
+        "failure",
+        "stale",
+        "offline",
+        "inactive",
+        "error",
+        "down",
+        "degraded",
+        "unhealthy",
+        "missing",
+    ]
+    .iter()
+    .any(|token| normalized.contains(token))
+    {
+        return true;
+    }
+
+    ![
+        "fresh",
+        "healthy",
+        "active",
+        "online",
+        "ok",
+        "connected",
+        "synced",
+        "enabled",
+    ]
+    .iter()
+    .any(|token| normalized == *token || normalized.contains(token))
+}
+
+fn asset_notification_option_has_any(value: Option<&str>, tokens: &[&str]) -> bool {
+    let Some(value) = asset_notification_optional_trimmed(value) else {
+        return false;
+    };
+    let normalized = value.to_ascii_lowercase();
+    tokens
+        .iter()
+        .any(|token| normalized.contains(&token.to_ascii_lowercase()))
+}
+
+fn asset_notification_owner_group(asset: &AssetRecord, fallback: &str) -> String {
+    asset.owner
+        .as_deref()
+        .and_then(asset_notification_trimmed)
+        .unwrap_or(fallback)
+        .to_string()
+}
+
+fn asset_notification_terminal(asset: &AssetRecord) -> String {
+    [
+        asset.terminal.as_deref(),
+        asset.home_base.as_deref(),
+        asset.yard.as_deref(),
+        asset.operating_region.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(asset_notification_trimmed)
+    .unwrap_or("unassigned-terminal")
+    .to_string()
+}
+
+fn asset_notification_asset_type(asset: &AssetRecord) -> String {
+    [asset.asset_type.as_deref(), asset.equipment_type.as_deref()]
+        .into_iter()
+        .flatten()
+        .find_map(asset_notification_trimmed)
+        .unwrap_or("asset")
+        .to_string()
+}
+
+fn asset_notification_task_route(
+    asset_id: Uuid,
+    event_type: &str,
+    owner_group: &str,
+    terminal: &str,
+    asset_type: &str,
+    severity: &str,
+) -> String {
+    format!(
+        "/tasks?source=assets&asset_id={asset_id}&event_type={}&owner={}&terminal={}&asset_type={}&severity={}",
+        asset_notification_slug(event_type),
+        asset_notification_slug(owner_group),
+        asset_notification_slug(terminal),
+        asset_notification_slug(asset_type),
+        asset_notification_slug(severity)
+    )
+}
+
+fn asset_notification_key(event_type: &str, source_key: &str) -> String {
+    format!(
+        "asset_notification_{}_{}",
+        asset_notification_slug(event_type),
+        asset_notification_slug(source_key)
+    )
+}
+
+fn asset_notification_slug(value: &str) -> String {
+    let mut slug = String::new();
+    let mut last_dash = false;
+
+    for character in value.trim().chars() {
+        if character.is_ascii_alphanumeric() {
+            slug.push(character.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+
+    slug.trim_matches('-').to_string()
+}
+
+fn asset_notification_trimmed(value: &str) -> Option<&str> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+fn asset_notification_optional_trimmed(value: Option<&str>) -> Option<&str> {
+    value.and_then(asset_notification_trimmed)
+}
+
+fn asset_notification_optional_text(value: &Option<String>) -> Option<&str> {
+    value.as_deref().and_then(asset_notification_trimmed)
+}
+
+fn asset_notification_severity_weight(severity: &str) -> i32 {
+    match severity {
+        "critical" => 5,
+        "high" => 4,
+        "medium" => 2,
+        "low" => 1,
+        _ => 0,
+    }
 }
 
 fn asset_detail_availability(asset: &AssetRecord) -> AssetDetailAvailability {
@@ -33232,10 +37282,26 @@ fn asset_can_view_fuel_energy_costs(user: &AuthUser) -> bool {
         || has_permission(user, "finance.fuel.restricted")
 }
 
+fn asset_can_view_vendor_performance_financials(user: &AuthUser) -> bool {
+    asset_can_view_utilization_financials(user)
+        || has_permission(user, "assets.vendor.financial")
+        || has_permission(user, "assets.maintenance.financial")
+        || has_permission(user, "finance.vendor")
+}
+
 fn asset_can_use_reefer_remote_commands(user: &AuthUser) -> bool {
     has_permission(user, "assets.reefer.command")
         || has_permission(user, "assets.telematics.command")
         || has_permission(user, "assets.admin")
+        || has_permission(user, "search.admin")
+}
+
+fn asset_can_manage_legal_hold(user: &AuthUser) -> bool {
+    has_permission(user, "assets.legal_hold")
+        || has_permission(user, ASSETS_COMPLIANCE)
+        || has_permission(user, ASSETS_ADMIN)
+        || has_permission(user, "operations.legal_hold")
+        || has_permission(user, "admin.compliance.write")
         || has_permission(user, "search.admin")
 }
 
@@ -35828,6 +39894,10 @@ fn asset_export_csv_response(csv: String) -> Response {
         header::CONTENT_DISPOSITION,
         HeaderValue::from_static(ASSET_EXPORT_CONTENT_DISPOSITION),
     );
+    response.headers_mut().insert(
+        "x-sabertms-contract-version",
+        HeaderValue::from_static(ASSET_API_CONTRACT_VERSION),
+    );
     response
 }
 
@@ -37997,6 +42067,339 @@ fn asset_hierarchy_path_exists(
         .any(|(_, child)| asset_hierarchy_path_exists(*child, target, edges, visited))
 }
 
+fn asset_event_stream_categories() -> &'static [&'static str] {
+    &[
+        "assignment",
+        "status",
+        "maintenance",
+        "compliance",
+        "inspection",
+        "telematics",
+        "document",
+        "hold",
+        "reservation",
+        "damage",
+        "accident",
+        "audit",
+    ]
+}
+
+fn asset_event_stream_default_category_strings() -> Vec<String> {
+    asset_event_stream_categories()
+        .iter()
+        .map(|category| (*category).to_string())
+        .collect()
+}
+
+fn asset_event_stream_limit(limit: Option<i64>) -> i64 {
+    limit
+        .unwrap_or(ASSET_EVENT_STREAM_DEFAULT_LIMIT)
+        .clamp(1, ASSET_EVENT_STREAM_MAX_LIMIT)
+}
+
+fn asset_event_stream_query_categories(
+    query: &AssetEventStreamQuery,
+) -> Result<Vec<String>, &'static str> {
+    let mut categories = Vec::new();
+
+    for raw in [query.category.as_deref(), query.categories.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        for value in raw.split(',') {
+            let value = value.trim();
+            if value.is_empty() {
+                continue;
+            }
+            let Some(category) = asset_event_stream_normalize_category(value) else {
+                return Err("asset_event_stream_category_invalid");
+            };
+            if category == "all" {
+                return Ok(asset_event_stream_default_category_strings());
+            }
+            if !categories.iter().any(|existing| existing == category) {
+                categories.push(category.to_string());
+            }
+        }
+    }
+
+    if categories.is_empty() {
+        Ok(asset_event_stream_default_category_strings())
+    } else {
+        Ok(categories)
+    }
+}
+
+fn asset_event_stream_normalize_category(value: &str) -> Option<&'static str> {
+    let token = value
+        .trim()
+        .replace([' ', '-'], "_")
+        .to_ascii_lowercase();
+    match token.as_str() {
+        "all" => Some("all"),
+        "assignment" | "assignments" => Some("assignment"),
+        "status" | "state" | "profile" | "lifecycle" | "lifecycle_state" | "record_lock"
+        | "approval" | "approval_workflow" | "command_event_boundary" | "downtime_reason"
+        | "hierarchy" | "yard" | "compatibility" => Some("status"),
+        "maintenance" | "parts_inventory" | "vendor_shop" | "warranty" | "tire_component"
+        | "brake_component" | "lease_lifecycle" | "lease_buyout_return"
+        | "depreciation" | "replacement_planning" => Some("maintenance"),
+        "compliance" | "regulatory_jurisdiction" | "permit_routing"
+        | "environmental_compliance" => Some("compliance"),
+        "inspection" | "inspections" | "dvir" | "pre_trip_inspection"
+        | "post_trip_inspection" | "driver_reported_defect" | "mobile_inspection" => {
+            Some("inspection")
+        }
+        "telematics" | "tracking" | "location" | "location_history" | "geofence_event"
+        | "geofence_events" | "reefer_controls" | "reefer_temperature" | "reefer_alarm"
+        | "reefer_calibration" | "fuel_energy" => Some("telematics"),
+        "document" | "documents" => Some("document"),
+        "hold" | "dispatch_hold" | "maintenance_hold" | "compliance_hold"
+        | "out_of_service" | "retirement" | "restore" => Some("hold"),
+        "reservation" | "reservations" => Some("reservation"),
+        "damage" => Some("damage"),
+        "accident" | "incident" | "incidents" | "security_theft" | "insurance_claim" => {
+            Some("accident")
+        }
+        "audit" | "system" | "import" | "export" | "duplicate_review" | "data_ownership"
+        | "accounting_linkage" | "cost" => Some("audit"),
+        _ if token.contains("assignment") => Some("assignment"),
+        _ if token.contains("hold")
+            || token.contains("retire")
+            || token.contains("out_of_service") =>
+        {
+            Some("hold")
+        }
+        _ if token.contains("maintenance")
+            || token.contains("tire")
+            || token.contains("brake")
+            || token.contains("parts")
+            || token.contains("vendor")
+            || token.contains("warranty") =>
+        {
+            Some("maintenance")
+        }
+        _ if token.contains("compliance")
+            || token.contains("permit")
+            || token.contains("regulatory")
+            || token.contains("environmental") =>
+        {
+            Some("compliance")
+        }
+        _ if token.contains("inspection") || token.contains("dvir") || token.contains("defect") => {
+            Some("inspection")
+        }
+        _ if token.contains("tracking")
+            || token.contains("telematics")
+            || token.contains("location")
+            || token.contains("geofence")
+            || token.contains("reefer")
+            || token.contains("fuel")
+            || token.contains("energy") =>
+        {
+            Some("telematics")
+        }
+        _ if token.contains("document") => Some("document"),
+        _ if token.contains("reservation") => Some("reservation"),
+        _ if token.contains("damage") => Some("damage"),
+        _ if token.contains("incident")
+            || token.contains("accident")
+            || token.contains("insurance_claim")
+            || token.contains("security_theft") =>
+        {
+            Some("accident")
+        }
+        _ if token.contains("profile")
+            || token.contains("status")
+            || token.contains("state")
+            || token.contains("approval")
+            || token.contains("lock")
+            || token.contains("boundary")
+            || token.contains("downtime")
+            || token.contains("hierarchy")
+            || token.contains("yard")
+            || token.contains("compatibility") =>
+        {
+            Some("status")
+        }
+        _ if token.contains("import")
+            || token.contains("export")
+            || token.contains("audit")
+            || token.contains("duplicate")
+            || token.contains("cost")
+            || token.contains("accounting") =>
+        {
+            Some("audit")
+        }
+        _ => None,
+    }
+}
+
+fn asset_event_stream_row_category(row: &AssetEventStreamRow) -> &'static str {
+    asset_event_stream_normalize_category(&row.event_type)
+        .filter(|category| *category != "all")
+        .or_else(|| asset_event_stream_normalize_category(&row.operation))
+        .filter(|category| *category != "all")
+        .unwrap_or("audit")
+}
+
+async fn fetch_asset_event_stream(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    categories: &[String],
+    limit: i64,
+) -> Result<Vec<AssetEventStreamRow>, sqlx::Error> {
+    let fetch_limit = limit.saturating_mul(4).clamp(limit, ASSET_EVENT_STREAM_MAX_LIMIT * 4);
+    let rows = sqlx::query_as::<_, AssetEventStreamRow>(
+        r#"
+        select id,
+               asset_id,
+               event_type,
+               operation,
+               route,
+               actor_email,
+               before_snapshot,
+               after_snapshot,
+               coalesce(changed_fields, '[]'::jsonb) as changed_fields,
+               coalesce(metadata, '{}'::jsonb) as metadata,
+               correlation_id,
+               created_at::text as created_at
+        from asset_audit_events
+        where company_name = $1
+          and asset_id = $2
+        order by created_at desc, id desc
+        limit $3
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(fetch_limit)
+    .fetch_all(db)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .filter(|row| {
+            let category = asset_event_stream_row_category(row);
+            categories.iter().any(|expected| expected == category)
+        })
+        .take(limit as usize)
+        .collect())
+}
+
+fn asset_event_stream_response(
+    asset_id: Uuid,
+    unit_number: String,
+    rows: Vec<AssetEventStreamRow>,
+    requested_categories: &[String],
+    limit: i64,
+) -> AssetEventStreamResponse {
+    let events = rows
+        .into_iter()
+        .map(asset_event_stream_record)
+        .take(limit as usize)
+        .collect::<Vec<_>>();
+    let mut redacted_fields = events
+        .iter()
+        .flat_map(|event| event.redacted_fields.iter().cloned())
+        .collect::<Vec<_>>();
+    redacted_fields.sort();
+    redacted_fields.dedup();
+
+    AssetEventStreamResponse {
+        asset_id,
+        unit_number,
+        events,
+        categories: asset_event_stream_default_category_strings(),
+        requested_categories: requested_categories.to_vec(),
+        redacted_fields,
+        bounded_by: limit,
+        event_route: format!("/api/assets/{asset_id}/events"),
+    }
+}
+
+fn asset_event_stream_record(row: AssetEventStreamRow) -> AssetEventStreamRecord {
+    let category = asset_event_stream_row_category(&row).to_string();
+    let linked_record_type = row
+        .metadata
+        .get("result_type")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let linked_record_id = row
+        .metadata
+        .get("record_id")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let mut payload = serde_json::Map::new();
+    payload.insert("event_type".to_string(), serde_json::json!(row.event_type));
+    if let Some(before) = row.before_snapshot {
+        payload.insert("before".to_string(), before);
+    }
+    if let Some(after) = row.after_snapshot {
+        payload.insert("after".to_string(), after);
+    }
+    payload.insert("changed_fields".to_string(), row.changed_fields);
+    payload.insert("metadata".to_string(), row.metadata);
+
+    let (payload, redacted_fields) = asset_event_stream_redact_payload(Value::Object(payload));
+
+    AssetEventStreamRecord {
+        id: row.id,
+        asset_id: row.asset_id,
+        category,
+        operation: row.operation,
+        route: row.route,
+        actor_email: row.actor_email,
+        occurred_at: row.created_at,
+        linked_record_type,
+        linked_record_id,
+        payload,
+        redacted_fields,
+        correlation_id: row.correlation_id,
+    }
+}
+
+fn asset_event_stream_redact_payload(value: Value) -> (Value, Vec<String>) {
+    let mut redacted_fields = Vec::new();
+    let payload = asset_event_stream_redact_value(None, value, &mut redacted_fields);
+    redacted_fields.sort();
+    redacted_fields.dedup();
+    (payload, redacted_fields)
+}
+
+fn asset_event_stream_redact_value(
+    parent_key: Option<&str>,
+    value: Value,
+    redacted_fields: &mut Vec<String>,
+) -> Value {
+    if let Some(key) = parent_key {
+        if asset_audit_sensitive_key(key) {
+            redacted_fields.push(key.to_string());
+            return serde_json::json!("[redacted]");
+        }
+    }
+
+    match value {
+        Value::Array(values) => Value::Array(
+            values
+                .into_iter()
+                .map(|value| asset_event_stream_redact_value(None, value, redacted_fields))
+                .collect(),
+        ),
+        Value::Object(values) => Value::Object(
+            values
+                .into_iter()
+                .map(|(key, value)| {
+                    let value = asset_event_stream_redact_value(Some(&key), value, redacted_fields);
+                    (key, value)
+                })
+                .collect(),
+        ),
+        value => value,
+    }
+}
+
 async fn fetch_asset_detail_audit_summary(
     db: &sqlx::PgPool,
     company_name: &str,
@@ -38129,6 +42532,13 @@ async fn fetch_asset_maintenance_summary(
             ms.documents,
             coalesce(ms.maintenance_due, a.maintenance_due in ('due', 'overdue'), false) as maintenance_due,
             coalesce(ms.maintenance_overdue, a.maintenance_due = 'overdue', false) as maintenance_overdue,
+            ms.sla_policy_key,
+            ms.sla_due_at::text as sla_due_at,
+            ms.sla_state,
+            coalesce(ms.sla_due_soon, false) as sla_due_soon,
+            coalesce(ms.sla_overdue, false) as sla_overdue,
+            coalesce(ms.sla_breached, false) as sla_breached,
+            ms.sla_task_route,
             case
                 when coalesce(a.maintenance_hold, false) then 'maintenance_hold'
                 when coalesce(a.available_now, false) then 'available'
@@ -38552,46 +42962,71 @@ async fn insert_asset_maintenance_issue(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     company_name: &str,
     asset_id: Uuid,
+    asset: &AssetRecord,
     request: &AssetMaintenanceIssueCreateRequest,
     user: &AuthUser,
 ) -> Result<AssetMaintenanceIssueRecord, sqlx::Error> {
+    let issue_id = Uuid::new_v4();
+    let issue_id_text = issue_id.to_string();
+    let issue_type =
+        normalize_asset_maintenance_issue_type(request.issue_type.as_deref()).unwrap_or_default();
+    let severity =
+        normalize_asset_maintenance_severity(request.severity.as_deref()).unwrap_or_default();
+    let reported_at = normalize_asset_timestamp_text(request.reported_at.as_deref());
+    let vendor = normalize_asset_text(request.vendor.as_deref());
+    let sla = asset_maintenance_sla_for_issue(
+        Some(&issue_id_text),
+        &severity,
+        asset.asset_type.as_deref(),
+        asset.terminal.as_deref(),
+        vendor.as_deref(),
+        reported_at.as_deref(),
+        Some("open"),
+        Utc::now(),
+    );
+
     sqlx::query_as::<_, AssetMaintenanceIssueRecord>(
         r#"
         insert into asset_maintenance_issues (
             id, company_name, asset_id, issue_type, severity, status, reported_by,
-            reported_at, description, vendor, estimated_return, hold, created_by
+            reported_at, description, vendor, estimated_return, hold, created_by,
+            sla_policy_key, sla_target_minutes, sla_due_at, sla_state, sla_breached,
+            sla_task_route
         )
         values (
             $1, $2, $3, $4, $5, 'open', $6, coalesce($7::timestamptz, now()),
-            $8, $9, $10::timestamptz, $11, $12
+            $8, $9, $10::timestamptz, $11, $12,
+            $13, $14, $15::timestamptz, $16, $17, $18
         )
         returning id::text as id, asset_id::text as asset_id, issue_type, severity, status,
             reported_by, reported_at::text as reported_at, description, vendor,
             estimated_return::text as estimated_return, hold, created_by,
-            null::text as notes, null::text as closed_at, created_at::text as created_at,
+            null::text as notes, sla_policy_key, sla_target_minutes,
+            sla_due_at::text as sla_due_at, sla_state, sla_breached, sla_task_route,
+            null::text as closed_at, created_at::text as created_at,
             null::text as updated_by, updated_at::text as updated_at
         "#,
     )
-    .bind(Uuid::new_v4())
+    .bind(issue_id)
     .bind(company_name)
     .bind(asset_id)
-    .bind(normalize_asset_maintenance_issue_type(
-        request.issue_type.as_deref(),
-    ))
-    .bind(normalize_asset_maintenance_severity(
-        request.severity.as_deref(),
-    ))
+    .bind(issue_type)
+    .bind(severity)
     .bind(normalize_asset_text(request.reported_by.as_deref()).or_else(|| Some(user.email.clone())))
-    .bind(normalize_asset_timestamp_text(
-        request.reported_at.as_deref(),
-    ))
+    .bind(reported_at)
     .bind(normalize_asset_text(request.description.as_deref()).unwrap_or_default())
-    .bind(normalize_asset_text(request.vendor.as_deref()))
+    .bind(vendor)
     .bind(normalize_asset_timestamp_text(
         request.estimated_return.as_deref(),
     ))
     .bind(request.hold.unwrap_or(false))
     .bind(user.email.as_str())
+    .bind(sla.policy_key)
+    .bind(sla.target_minutes)
+    .bind(sla.due_at)
+    .bind(sla.state)
+    .bind(sla.breached)
+    .bind(sla.task_route)
     .fetch_one(tx.as_mut())
     .await
 }
@@ -38607,6 +43042,8 @@ async fn fetch_asset_maintenance_issue(
         select id::text as id, asset_id::text as asset_id, issue_type, severity, status,
             reported_by, reported_at::text as reported_at, description, vendor,
             estimated_return::text as estimated_return, hold, notes,
+            sla_policy_key, sla_target_minutes, sla_due_at::text as sla_due_at,
+            sla_state, sla_breached, sla_task_route,
             closed_at::text as closed_at, created_by, created_at::text as created_at,
             updated_by, updated_at::text as updated_at
         from asset_maintenance_issues
@@ -38617,6 +43054,306 @@ async fn fetch_asset_maintenance_issue(
     .bind(asset_id)
     .bind(maintenance_id)
     .fetch_optional(db)
+    .await
+}
+
+async fn fetch_asset_shop_appointments(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Vec<AssetShopAppointmentRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetShopAppointmentRecord>(
+        r#"
+        select ap.id::text as id,
+            ap.asset_id::text as asset_id,
+            a.unit_number,
+            ap.appointment_at::text as appointment_at,
+            ap.vendor,
+            ap.location,
+            ap.status,
+            ap.owner,
+            ap.required_work,
+            ap.maintenance_issue_id::text as maintenance_issue_id,
+            case
+                when ap.maintenance_issue_id is not null
+                then '/assets/' || ap.asset_id::text || '/maintenance?issue_id=' || ap.maintenance_issue_id::text
+                else null
+            end as maintenance_issue_route,
+            ap.availability_status,
+            ap.availability_blocked,
+            '/assets/' || ap.asset_id::text || '#availability' as availability_route,
+            ap.conflict,
+            ap.conflict_reason,
+            ap.notes,
+            ap.created_by,
+            ap.created_at::text as created_at,
+            ap.updated_by,
+            ap.updated_at::text as updated_at
+        from asset_shop_appointments ap
+        join assets a
+          on a.company_name = ap.company_name and a.id = ap.asset_id
+        where ap.company_name = $1 and ap.asset_id = $2
+        order by ap.appointment_at asc, ap.updated_at desc
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn fetch_asset_shop_appointment(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    appointment_id: Uuid,
+) -> Result<Option<AssetShopAppointmentRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetShopAppointmentRecord>(
+        r#"
+        select ap.id::text as id,
+            ap.asset_id::text as asset_id,
+            a.unit_number,
+            ap.appointment_at::text as appointment_at,
+            ap.vendor,
+            ap.location,
+            ap.status,
+            ap.owner,
+            ap.required_work,
+            ap.maintenance_issue_id::text as maintenance_issue_id,
+            case
+                when ap.maintenance_issue_id is not null
+                then '/assets/' || ap.asset_id::text || '/maintenance?issue_id=' || ap.maintenance_issue_id::text
+                else null
+            end as maintenance_issue_route,
+            ap.availability_status,
+            ap.availability_blocked,
+            '/assets/' || ap.asset_id::text || '#availability' as availability_route,
+            ap.conflict,
+            ap.conflict_reason,
+            ap.notes,
+            ap.created_by,
+            ap.created_at::text as created_at,
+            ap.updated_by,
+            ap.updated_at::text as updated_at
+        from asset_shop_appointments ap
+        join assets a
+          on a.company_name = ap.company_name and a.id = ap.asset_id
+        where ap.company_name = $1 and ap.asset_id = $2 and ap.id = $3
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(appointment_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn asset_shop_appointment_maintenance_issue_exists(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    maintenance_issue_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, bool>(
+        r#"
+        select exists (
+            select 1
+            from asset_maintenance_issues
+            where company_name = $1 and asset_id = $2 and id = $3
+        )
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(maintenance_issue_id)
+    .fetch_one(db)
+    .await
+}
+
+async fn fetch_asset_shop_appointment_conflict(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    asset_id: Uuid,
+    appointment_id: Option<Uuid>,
+    appointment_at: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar::<_, String>(
+        r#"
+        select 'Conflicts with ' || vendor || ' at ' || location || ' on ' || appointment_at::text
+        from asset_shop_appointments
+        where company_name = $1
+          and asset_id = $2
+          and ($3::uuid is null or id <> $3::uuid)
+          and status not in ('completed', 'cancelled', 'missed')
+          and appointment_at between $4::timestamptz - interval '2 hours'
+                              and $4::timestamptz + interval '2 hours'
+        order by abs(extract(epoch from (appointment_at - $4::timestamptz))) asc,
+                 appointment_at asc
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(appointment_id)
+    .bind(appointment_at)
+    .fetch_optional(tx.as_mut())
+    .await
+}
+
+async fn insert_asset_shop_appointment(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    asset_id: Uuid,
+    request: &AssetShopAppointmentCreateRequest,
+    maintenance_issue_id: Option<Uuid>,
+    availability_status: &str,
+    availability_blocked: bool,
+    conflict_reason: Option<&str>,
+    user: &AuthUser,
+) -> Result<AssetShopAppointmentRecord, sqlx::Error> {
+    sqlx::query_as::<_, AssetShopAppointmentRecord>(
+        r#"
+        with inserted as (
+            insert into asset_shop_appointments (
+                id, company_name, asset_id, appointment_at, vendor, location,
+                status, owner, required_work, maintenance_issue_id,
+                availability_status, availability_blocked, conflict, conflict_reason,
+                notes, created_by, updated_by
+            )
+            values (
+                $1, $2, $3, $4::timestamptz, $5, $6, $7, $8, $9, $10,
+                $11, $12, $13, $14, $15, $16, $16
+            )
+            returning *
+        )
+        select i.id::text as id,
+            i.asset_id::text as asset_id,
+            a.unit_number,
+            i.appointment_at::text as appointment_at,
+            i.vendor,
+            i.location,
+            i.status,
+            i.owner,
+            i.required_work,
+            i.maintenance_issue_id::text as maintenance_issue_id,
+            case
+                when i.maintenance_issue_id is not null
+                then '/assets/' || i.asset_id::text || '/maintenance?issue_id=' || i.maintenance_issue_id::text
+                else null
+            end as maintenance_issue_route,
+            i.availability_status,
+            i.availability_blocked,
+            '/assets/' || i.asset_id::text || '#availability' as availability_route,
+            i.conflict,
+            i.conflict_reason,
+            i.notes,
+            i.created_by,
+            i.created_at::text as created_at,
+            i.updated_by,
+            i.updated_at::text as updated_at
+        from inserted i
+        join assets a on a.company_name = i.company_name and a.id = i.asset_id
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(normalize_asset_timestamp_text(request.appointment_at.as_deref()).unwrap_or_default())
+    .bind(normalize_asset_text(request.vendor.as_deref()).unwrap_or_default())
+    .bind(normalize_asset_text(request.location.as_deref()).unwrap_or_default())
+    .bind(normalize_asset_shop_appointment_status(request.status.as_deref()).unwrap_or_default())
+    .bind(normalize_asset_text(request.owner.as_deref()).unwrap_or_default())
+    .bind(normalize_asset_text(request.required_work.as_deref()).unwrap_or_default())
+    .bind(maintenance_issue_id)
+    .bind(availability_status)
+    .bind(availability_blocked)
+    .bind(conflict_reason.is_some())
+    .bind(conflict_reason)
+    .bind(normalize_asset_text(request.notes.as_deref()))
+    .bind(user.email.as_str())
+    .fetch_one(tx.as_mut())
+    .await
+}
+
+async fn update_asset_shop_appointment_row(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    asset_id: Uuid,
+    appointment_id: Uuid,
+    request: &AssetShopAppointmentUpdateRequest,
+    maintenance_issue_id: Option<Uuid>,
+    availability_status: &str,
+    availability_blocked: bool,
+    conflict_reason: Option<&str>,
+    user: &AuthUser,
+) -> Result<Option<AssetShopAppointmentRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetShopAppointmentRecord>(
+        r#"
+        with updated as (
+            update asset_shop_appointments
+            set appointment_at = coalesce($4::timestamptz, appointment_at),
+                vendor = coalesce($5, vendor),
+                location = coalesce($6, location),
+                status = coalesce($7, status),
+                owner = coalesce($8, owner),
+                required_work = coalesce($9, required_work),
+                maintenance_issue_id = coalesce($10::uuid, maintenance_issue_id),
+                availability_status = $11,
+                availability_blocked = $12,
+                conflict = $13,
+                conflict_reason = $14,
+                notes = coalesce($15, notes),
+                updated_by = $16,
+                updated_at = now()
+            where company_name = $1 and asset_id = $2 and id = $3
+            returning *
+        )
+        select u.id::text as id,
+            u.asset_id::text as asset_id,
+            a.unit_number,
+            u.appointment_at::text as appointment_at,
+            u.vendor,
+            u.location,
+            u.status,
+            u.owner,
+            u.required_work,
+            u.maintenance_issue_id::text as maintenance_issue_id,
+            case
+                when u.maintenance_issue_id is not null
+                then '/assets/' || u.asset_id::text || '/maintenance?issue_id=' || u.maintenance_issue_id::text
+                else null
+            end as maintenance_issue_route,
+            u.availability_status,
+            u.availability_blocked,
+            '/assets/' || u.asset_id::text || '#availability' as availability_route,
+            u.conflict,
+            u.conflict_reason,
+            u.notes,
+            u.created_by,
+            u.created_at::text as created_at,
+            u.updated_by,
+            u.updated_at::text as updated_at
+        from updated u
+        join assets a on a.company_name = u.company_name and a.id = u.asset_id
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(appointment_id)
+    .bind(normalize_asset_timestamp_text(request.appointment_at.as_deref()))
+    .bind(normalize_asset_text(request.vendor.as_deref()))
+    .bind(normalize_asset_text(request.location.as_deref()))
+    .bind(normalize_asset_shop_appointment_status(request.status.as_deref()))
+    .bind(normalize_asset_text(request.owner.as_deref()))
+    .bind(normalize_asset_text(request.required_work.as_deref()))
+    .bind(maintenance_issue_id)
+    .bind(availability_status)
+    .bind(availability_blocked)
+    .bind(conflict_reason.is_some())
+    .bind(conflict_reason)
+    .bind(normalize_asset_text(request.notes.as_deref()))
+    .bind(user.email.as_str())
+    .fetch_optional(tx.as_mut())
     .await
 }
 
@@ -38732,9 +43469,27 @@ async fn update_asset_maintenance_issue_row(
     company_name: &str,
     asset_id: Uuid,
     maintenance_id: Uuid,
+    asset: &AssetRecord,
+    before_issue: &AssetMaintenanceIssueRecord,
     request: &AssetMaintenanceIssueUpdateRequest,
     user: &AuthUser,
 ) -> Result<Option<AssetMaintenanceIssueRecord>, sqlx::Error> {
+    let next_status = normalize_asset_maintenance_issue_status(request.status.as_deref())
+        .or_else(|| before_issue.status.clone())
+        .unwrap_or_else(|| "open".to_string());
+    let next_vendor = normalize_asset_text(request.vendor.as_deref())
+        .or_else(|| before_issue.vendor.clone());
+    let sla = asset_maintenance_sla_for_issue(
+        Some(&before_issue.id),
+        &before_issue.severity,
+        asset.asset_type.as_deref(),
+        asset.terminal.as_deref(),
+        next_vendor.as_deref(),
+        before_issue.reported_at.as_deref(),
+        Some(&next_status),
+        Utc::now(),
+    );
+
     sqlx::query_as::<_, AssetMaintenanceIssueRecord>(
         r#"
         update asset_maintenance_issues
@@ -38748,11 +43503,19 @@ async fn update_asset_maintenance_issue_row(
                 else closed_at
             end,
             updated_by = $9,
+            sla_policy_key = $10,
+            sla_target_minutes = $11,
+            sla_due_at = $12::timestamptz,
+            sla_state = $13,
+            sla_breached = $14,
+            sla_task_route = $15,
             updated_at = now()
         where company_name = $1 and asset_id = $2 and id = $3
         returning id::text as id, asset_id::text as asset_id, issue_type, severity, status,
             reported_by, reported_at::text as reported_at, description, vendor,
             estimated_return::text as estimated_return, hold, notes,
+            sla_policy_key, sla_target_minutes, sla_due_at::text as sla_due_at,
+            sla_state, sla_breached, sla_task_route,
             closed_at::text as closed_at, created_by, created_at::text as created_at,
             updated_by, updated_at::text as updated_at
         "#,
@@ -38770,6 +43533,12 @@ async fn update_asset_maintenance_issue_row(
     .bind(normalize_asset_text(request.notes.as_deref()))
     .bind(request.hold)
     .bind(user.email.as_str())
+    .bind(sla.policy_key)
+    .bind(sla.target_minutes)
+    .bind(sla.due_at)
+    .bind(sla.state)
+    .bind(sla.breached)
+    .bind(sla.task_route)
     .fetch_optional(tx.as_mut())
     .await
 }
@@ -38899,6 +43668,76 @@ async fn create_asset_preventive_maintenance_reminder_tasks(
     }
 
     Ok(())
+}
+
+async fn create_asset_maintenance_sla_task(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_name: &str,
+    asset_id: Uuid,
+    unit_number: &str,
+    issue: &AssetMaintenanceIssueRecord,
+    user: &AuthUser,
+) -> Result<(), sqlx::Error> {
+    if !matches!(issue.sla_state.as_deref(), Some("overdue") | Some("breached"))
+        || matches!(
+            issue.status.as_deref(),
+            Some("closed") | Some("cancelled")
+        )
+    {
+        return Ok(());
+    }
+
+    let title = format!(
+        "{} maintenance SLA {}: {}",
+        unit_number,
+        issue.sla_state.as_deref().unwrap_or("overdue"),
+        issue.issue_type
+    );
+    let exists: Option<(Uuid,)> = sqlx::query_as(
+        r#"
+        select id
+        from tasks
+        where company_name = $1
+            and entity_type = 'asset'
+            and entity_id = $2
+            and source = 'asset_maintenance_sla'
+            and source_record_ref = $3
+            and status not in ('completed', 'cancelled', 'closed', 'done')
+        limit 1
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(&issue.id)
+    .fetch_optional(tx.as_mut())
+    .await?;
+
+    if exists.is_some() {
+        return Ok(());
+    }
+
+    sqlx::query(
+        r#"
+        insert into tasks (
+            id, company_name, entity_type, entity_id, title, status,
+            priority, queue, source, source_record_ref, created_by_user_id, due_at
+        )
+        values (
+            $1, $2, 'asset', $3, $4, 'open', 'high', 'maintenance',
+            'asset_maintenance_sla', $5, $6, $7::timestamptz
+        )
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(title)
+    .bind(&issue.id)
+    .bind(user.id)
+    .bind(issue.sla_due_at.as_deref())
+    .execute(tx.as_mut())
+    .await
+    .map(|_| ())
 }
 
 async fn create_asset_compliance_expiration_alert_tasks(
@@ -41902,6 +46741,237 @@ async fn upsert_asset_stale_data_review(
     .bind(&review.owner_task_route)
     .bind(review.review_outcome.as_deref())
     .bind(review.notes.as_deref())
+    .bind(user.id)
+    .bind(&user.email)
+    .fetch_one(db)
+    .await
+}
+
+async fn fetch_asset_data_ownership_labels(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Vec<AssetDataOwnershipLabelRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetDataOwnershipLabelRecord>(
+        r#"
+        select adol.id,
+               adol.asset_id,
+               a.unit_number,
+               adol.section_key,
+               adol.accountable_owner_group,
+               adol.task_owner_group,
+               adol.approval_owner_group,
+               adol.data_quality_owner_group,
+               adol.audit_owner_group,
+               adol.task_route,
+               adol.approval_route,
+               adol.data_quality_route,
+               adol.audit_scope,
+               adol.inspector_visible,
+               adol.notes,
+               adol.updated_by,
+               adol.updated_at::text as updated_at
+        from asset_data_ownership_labels adol
+        join assets a on a.company_name = adol.company_name and a.id = adol.asset_id
+        where adol.company_name = $1 and adol.asset_id = $2
+        order by adol.section_key
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_all(db)
+    .await
+}
+
+async fn replace_asset_data_ownership_labels(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    update: &NormalizedAssetDataOwnershipLabelsUpdate,
+    user: &AuthUser,
+) -> Result<Vec<AssetDataOwnershipLabelRecord>, sqlx::Error> {
+    let mut tx = db.begin().await?;
+    sqlx::query(
+        r#"
+        delete from asset_data_ownership_labels
+        where company_name = $1 and asset_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .execute(tx.as_mut())
+    .await?;
+
+    for label in &update.labels {
+        sqlx::query(
+            r#"
+            insert into asset_data_ownership_labels (
+                id, company_name, asset_id, section_key, accountable_owner_group,
+                task_owner_group, approval_owner_group, data_quality_owner_group,
+                audit_owner_group, task_route, approval_route, data_quality_route,
+                audit_scope, inspector_visible, notes, updated_by_user_id, updated_by
+            )
+            values (
+                gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7,
+                $8, $9, $10, $11, $12, $13, $14, $15, $16
+            )
+            "#,
+        )
+        .bind(company_name)
+        .bind(asset_id)
+        .bind(&label.section_key)
+        .bind(&label.accountable_owner_group)
+        .bind(&label.task_owner_group)
+        .bind(&label.approval_owner_group)
+        .bind(&label.data_quality_owner_group)
+        .bind(&label.audit_owner_group)
+        .bind(&label.task_route)
+        .bind(&label.approval_route)
+        .bind(&label.data_quality_route)
+        .bind(&label.audit_scope)
+        .bind(label.inspector_visible)
+        .bind(label.notes.as_deref())
+        .bind(user.id)
+        .bind(&user.email)
+        .execute(tx.as_mut())
+        .await?;
+    }
+    tx.commit().await?;
+    fetch_asset_data_ownership_labels(db, company_name, asset_id).await
+}
+
+async fn fetch_asset_legal_hold(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Option<AssetLegalHoldRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetLegalHoldRecord>(
+        r#"
+        select alh.id,
+               alh.asset_id,
+               a.unit_number,
+               alh.hold_state,
+               alh.hold_reason,
+               alh.hold_owner,
+               alh.effective_at::text as effective_at,
+               alh.release_approval,
+               alh.release_approved_by,
+               alh.release_approved_at::text as release_approved_at,
+               alh.release_reason,
+               alh.destructive_actions_blocked,
+               alh.purge_blocked,
+               alh.updated_by,
+               alh.updated_at::text as updated_at
+        from asset_legal_holds alh
+        join assets a on a.company_name = alh.company_name and a.id = alh.asset_id
+        where alh.company_name = $1 and alh.asset_id = $2
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn fetch_active_asset_legal_hold(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+) -> Result<Option<AssetLegalHoldRecord>, sqlx::Error> {
+    sqlx::query_as::<_, AssetLegalHoldRecord>(
+        r#"
+        select alh.id,
+               alh.asset_id,
+               a.unit_number,
+               alh.hold_state,
+               alh.hold_reason,
+               alh.hold_owner,
+               alh.effective_at::text as effective_at,
+               alh.release_approval,
+               alh.release_approved_by,
+               alh.release_approved_at::text as release_approved_at,
+               alh.release_reason,
+               alh.destructive_actions_blocked,
+               alh.purge_blocked,
+               alh.updated_by,
+               alh.updated_at::text as updated_at
+        from asset_legal_holds alh
+        join assets a on a.company_name = alh.company_name and a.id = alh.asset_id
+        where alh.company_name = $1
+          and alh.asset_id = $2
+          and alh.hold_state = 'active'
+          and alh.destructive_actions_blocked = true
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .fetch_optional(db)
+    .await
+}
+
+async fn upsert_asset_legal_hold(
+    db: &sqlx::PgPool,
+    company_name: &str,
+    asset_id: Uuid,
+    legal_hold: &NormalizedAssetLegalHold,
+    user: &AuthUser,
+) -> Result<AssetLegalHoldRecord, sqlx::Error> {
+    sqlx::query_as::<_, AssetLegalHoldRecord>(
+        r#"
+        insert into asset_legal_holds (
+            id, company_name, asset_id, hold_state, hold_reason, hold_owner,
+            effective_at, release_approval, release_approved_by, release_approved_at,
+            release_reason, destructive_actions_blocked, purge_blocked,
+            updated_by_user_id, updated_by
+        )
+        values (
+            gen_random_uuid(), $1, $2, $3, $4, $5,
+            $6::timestamptz, $7, $8, $9::timestamptz,
+            $10, $11, $12, $13, $14
+        )
+        on conflict (company_name, asset_id) do update set
+            hold_state = excluded.hold_state,
+            hold_reason = excluded.hold_reason,
+            hold_owner = excluded.hold_owner,
+            effective_at = excluded.effective_at,
+            release_approval = excluded.release_approval,
+            release_approved_by = excluded.release_approved_by,
+            release_approved_at = excluded.release_approved_at,
+            release_reason = excluded.release_reason,
+            destructive_actions_blocked = excluded.destructive_actions_blocked,
+            purge_blocked = excluded.purge_blocked,
+            updated_by_user_id = excluded.updated_by_user_id,
+            updated_by = excluded.updated_by,
+            updated_at = now()
+        returning id,
+                  asset_id,
+                  (select unit_number from assets a where a.company_name = asset_legal_holds.company_name and a.id = asset_legal_holds.asset_id) as unit_number,
+                  hold_state,
+                  hold_reason,
+                  hold_owner,
+                  effective_at::text as effective_at,
+                  release_approval,
+                  release_approved_by,
+                  release_approved_at::text as release_approved_at,
+                  release_reason,
+                  destructive_actions_blocked,
+                  purge_blocked,
+                  updated_by,
+                  updated_at::text as updated_at
+        "#,
+    )
+    .bind(company_name)
+    .bind(asset_id)
+    .bind(&legal_hold.hold_state)
+    .bind(&legal_hold.hold_reason)
+    .bind(&legal_hold.hold_owner)
+    .bind(&legal_hold.effective_at)
+    .bind(&legal_hold.release_approval)
+    .bind(legal_hold.release_approved_by.as_deref())
+    .bind(legal_hold.release_approved_at.as_deref())
+    .bind(legal_hold.release_reason.as_deref())
+    .bind(legal_hold.destructive_actions_blocked)
+    .bind(legal_hold.purge_blocked)
     .bind(user.id)
     .bind(&user.email)
     .fetch_one(db)
@@ -45385,49 +50455,6 @@ async fn update_asset_maintenance_summary_documents(
     .map(|_| ())
 }
 
-async fn upsert_asset_maintenance_summary_for_issue(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    company_name: &str,
-    asset_id: Uuid,
-    issue: &AssetMaintenanceIssueRecord,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        r#"
-        insert into asset_maintenance_summaries (
-            id, company_name, asset_id, maintenance_status, open_issues,
-            shop_vendor, estimated_return_to_service, notes, maintenance_due,
-            maintenance_overdue
-        )
-        values (
-            $1, $2, $3, $4, 1, $5, $6::timestamptz, $7, true, $8
-        )
-        on conflict (company_name, asset_id) do update
-        set maintenance_status = excluded.maintenance_status,
-            open_issues = asset_maintenance_summaries.open_issues + 1,
-            shop_vendor = coalesce(excluded.shop_vendor, asset_maintenance_summaries.shop_vendor),
-            estimated_return_to_service = coalesce(
-                excluded.estimated_return_to_service,
-                asset_maintenance_summaries.estimated_return_to_service
-            ),
-            notes = coalesce(excluded.notes, asset_maintenance_summaries.notes),
-            maintenance_due = true,
-            maintenance_overdue = asset_maintenance_summaries.maintenance_overdue or excluded.maintenance_overdue,
-            updated_at = now()
-        "#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(company_name)
-    .bind(asset_id)
-    .bind(asset_maintenance_status_for_issue(issue))
-    .bind(&issue.vendor)
-    .bind(&issue.estimated_return)
-    .bind(Some(issue.description.clone()))
-    .bind(issue.severity == "critical" || issue.severity == "out_of_service")
-    .execute(tx.as_mut())
-    .await
-    .map(|_| ())
-}
-
 async fn refresh_asset_maintenance_summary_from_issues(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     company_name: &str,
@@ -45436,29 +50463,51 @@ async fn refresh_asset_maintenance_summary_from_issues(
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         r#"
-        with issue_rollup as (
-            select
-                count(*) filter (where status not in ('closed', 'cancelled'))::int as open_count,
-                count(*) filter (
-                    where status not in ('closed', 'cancelled') and hold is true
-                )::int as hold_count,
-                count(*) filter (
-                    where status not in ('closed', 'cancelled')
-                        and severity in ('critical', 'out_of_service')
-                )::int as critical_count
+        with open_issues as (
+            select *
             from asset_maintenance_issues
-            where company_name = $2 and asset_id = $3
+            where company_name = $2
+              and asset_id = $3
+              and status not in ('closed', 'cancelled')
+        ),
+        issue_rollup as (
+            select
+                count(*)::int as open_count,
+                count(*) filter (where hold is true)::int as hold_count,
+                count(*) filter (where severity in ('critical', 'out_of_service'))::int as critical_count,
+                count(*) filter (where sla_state = 'due_soon')::int as due_soon_count,
+                count(*) filter (where sla_state in ('overdue', 'breached') or sla_breached is true)::int as sla_overdue_count,
+                count(*) filter (where sla_state = 'breached' or sla_breached is true)::int as breached_count
+            from open_issues
+        ),
+        urgent_issue as (
+            select sla_policy_key, sla_due_at, sla_state, sla_breached, sla_task_route
+            from open_issues
+            order by
+                case sla_state
+                    when 'breached' then 0
+                    when 'overdue' then 1
+                    when 'due_soon' then 2
+                    when 'due' then 3
+                    else 4
+                end,
+                sla_due_at nulls last,
+                created_at desc
+            limit 1
         )
         insert into asset_maintenance_summaries (
             id, company_name, asset_id, maintenance_status, open_issues,
             shop_vendor, estimated_return_to_service, notes, maintenance_due,
-            maintenance_overdue
+            maintenance_overdue, sla_policy_key, sla_due_at, sla_state,
+            sla_due_soon, sla_overdue, sla_breached, sla_task_route
         )
         select
             $1, $2, $3,
             case
                 when issue_rollup.hold_count > 0 then 'hold'
-                when issue_rollup.critical_count > 0 then 'overdue'
+                when issue_rollup.critical_count > 0
+                    or issue_rollup.sla_overdue_count > 0
+                    or issue_rollup.breached_count > 0 then 'overdue'
                 when issue_rollup.open_count > 0 then 'due'
                 else 'clear'
             end,
@@ -45468,7 +50517,17 @@ async fn refresh_asset_maintenance_summary_from_issues(
             $6,
             issue_rollup.open_count > 0,
             issue_rollup.critical_count > 0
+                or issue_rollup.sla_overdue_count > 0
+                or issue_rollup.breached_count > 0,
+            urgent_issue.sla_policy_key,
+            urgent_issue.sla_due_at,
+            coalesce(urgent_issue.sla_state, case when issue_rollup.open_count > 0 then 'due' else 'clear' end),
+            issue_rollup.due_soon_count > 0,
+            issue_rollup.sla_overdue_count > 0,
+            issue_rollup.breached_count > 0,
+            urgent_issue.sla_task_route
         from issue_rollup
+        left join urgent_issue on true
         on conflict (company_name, asset_id) do update
         set maintenance_status = excluded.maintenance_status,
             open_issues = excluded.open_issues,
@@ -45480,6 +50539,13 @@ async fn refresh_asset_maintenance_summary_from_issues(
             notes = coalesce(excluded.notes, asset_maintenance_summaries.notes),
             maintenance_due = excluded.maintenance_due,
             maintenance_overdue = excluded.maintenance_overdue,
+            sla_policy_key = excluded.sla_policy_key,
+            sla_due_at = excluded.sla_due_at,
+            sla_state = excluded.sla_state,
+            sla_due_soon = excluded.sla_due_soon,
+            sla_overdue = excluded.sla_overdue,
+            sla_breached = excluded.sla_breached,
+            sla_task_route = excluded.sla_task_route,
             updated_at = now()
         "#,
     )
@@ -45659,16 +50725,6 @@ async fn recompute_asset_maintenance_hold_state(
     .bind(asset_id)
     .fetch_optional(tx.as_mut())
     .await
-}
-
-fn asset_maintenance_status_for_issue(issue: &AssetMaintenanceIssueRecord) -> String {
-    if issue.hold == Some(true) {
-        "hold".to_string()
-    } else if matches!(issue.severity.as_str(), "critical" | "out_of_service") {
-        "overdue".to_string()
-    } else {
-        "due".to_string()
-    }
 }
 
 async fn fetch_asset_assignments(
@@ -46007,6 +51063,52 @@ async fn write_asset_maintenance_issue_update_audit(
             after_asset,
             before_issue,
             after_issue,
+            reason,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_asset_shop_appointment_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    asset: &AssetRecord,
+    appointment: &AssetShopAppointmentRecord,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_asset_mutation_audit(
+        db,
+        asset_shop_appointment_audit_event(
+            actor,
+            company_name,
+            asset,
+            appointment,
+            correlation_id,
+        ),
+    )
+    .await
+}
+
+async fn write_asset_shop_appointment_update_audit(
+    db: &sqlx::PgPool,
+    actor: &AuthUser,
+    company_name: &str,
+    asset: &AssetRecord,
+    before: &AssetShopAppointmentRecord,
+    after: &AssetShopAppointmentRecord,
+    reason: Option<&str>,
+    correlation_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    write_asset_mutation_audit(
+        db,
+        asset_shop_appointment_update_audit_event(
+            actor,
+            company_name,
+            asset,
+            before,
+            after,
             reason,
             correlation_id,
         ),
@@ -46671,6 +51773,7 @@ fn asset_audit_event_type(event: &SearchAuditEvent) -> &'static str {
         operation if operation.contains("permit_routing") => "permit_routing",
         operation if operation.contains("environmental_compliance") => "environmental_compliance",
         operation if operation.contains("stale_data_review") => "stale_data_review",
+        operation if operation.contains("data_ownership") => "data_ownership",
         operation if operation.contains("record_lock") => "record_lock",
         operation if operation.contains("lifecycle_state") => "lifecycle_state",
         operation if operation.contains("approval_workflow") => "approval_workflow",
@@ -47231,6 +52334,79 @@ fn asset_maintenance_issue_update_audit_event(
     .with_route("PATCH /api/assets/:id/maintenance/:maintenance_id")
     .with_operation("asset_maintenance_issue_updated")
     .with_record(Some("asset"), Some(after_asset.id.as_str()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_shop_appointment_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    asset: &AssetRecord,
+    appointment: &AssetShopAppointmentRecord,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "asset": asset_update_audit_snapshot(asset),
+            "appointment": asset_shop_appointment_audit_snapshot(appointment),
+            "availability": asset_detail_availability(asset),
+            "changed_fields": [
+                "shop_appointment",
+                "appointment_at",
+                "vendor",
+                "location",
+                "status",
+                "owner",
+                "required_work",
+                "maintenance_issue_id",
+                "availability_status",
+                "availability_blocked",
+                "conflict",
+                "conflict_reason"
+            ],
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("POST /api/assets/:id/shop-appointments")
+    .with_operation("asset_shop_appointment_created")
+    .with_record(Some("asset"), Some(asset.id.as_str()))
+    .with_correlation_id(correlation_id)
+}
+
+fn asset_shop_appointment_update_audit_event(
+    actor: &AuthUser,
+    company_name: &str,
+    asset: &AssetRecord,
+    before: &AssetShopAppointmentRecord,
+    after: &AssetShopAppointmentRecord,
+    reason: Option<&str>,
+    correlation_id: Option<&str>,
+) -> SearchAuditEvent {
+    SearchAuditEvent::new(
+        Some(actor.id),
+        None,
+        "assets",
+        serde_json::json!({
+            "actor": actor.email,
+            "reason": reason,
+            "asset": asset_update_audit_snapshot(asset),
+            "appointment_before": asset_shop_appointment_audit_snapshot(before),
+            "appointment_after": asset_shop_appointment_audit_snapshot(after),
+            "changed_fields": asset_shop_appointment_changed_fields(before, after),
+            "availability": asset_detail_availability(asset),
+        }),
+        1,
+        0,
+    )
+    .for_company(Some(company_name))
+    .with_route("PATCH /api/assets/:id/shop-appointments/:appointment_id")
+    .with_operation("asset_shop_appointment_updated")
+    .with_record(Some("asset"), Some(asset.id.as_str()))
     .with_correlation_id(correlation_id)
 }
 
@@ -49104,11 +54280,45 @@ fn asset_maintenance_issue_audit_snapshot(
         "estimated_return": issue.estimated_return,
         "hold": issue.hold,
         "notes": issue.notes,
+        "sla_policy_key": issue.sla_policy_key,
+        "sla_target_minutes": issue.sla_target_minutes,
+        "sla_due_at": issue.sla_due_at,
+        "sla_state": issue.sla_state,
+        "sla_breached": issue.sla_breached,
+        "sla_task_route": issue.sla_task_route,
         "closed_at": issue.closed_at,
         "created_by": issue.created_by,
         "created_at": issue.created_at,
         "updated_by": issue.updated_by,
         "updated_at": issue.updated_at,
+    })
+}
+
+fn asset_shop_appointment_audit_snapshot(
+    appointment: &AssetShopAppointmentRecord,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": appointment.id,
+        "asset_id": appointment.asset_id,
+        "unit_number": appointment.unit_number,
+        "appointment_at": appointment.appointment_at,
+        "vendor": appointment.vendor,
+        "location": appointment.location,
+        "status": appointment.status,
+        "owner": appointment.owner,
+        "required_work": appointment.required_work,
+        "maintenance_issue_id": appointment.maintenance_issue_id,
+        "maintenance_issue_route": appointment.maintenance_issue_route,
+        "availability_status": appointment.availability_status,
+        "availability_blocked": appointment.availability_blocked,
+        "availability_route": appointment.availability_route,
+        "conflict": appointment.conflict,
+        "conflict_reason": appointment.conflict_reason,
+        "notes": appointment.notes,
+        "created_by": appointment.created_by,
+        "created_at": appointment.created_at,
+        "updated_by": appointment.updated_by,
+        "updated_at": appointment.updated_at,
     })
 }
 
@@ -49771,7 +54981,9 @@ mod tests {
         AssetCreateRequest, AssetRecord, AssetUpdateRequest,
     };
     use crate::api::permissions::{
-        ASSETS_ADMIN, ASSETS_COST, ASSETS_EXPORT, ASSETS_READ, SEARCH_NETWORK,
+        ASSETS_ADMIN, ASSETS_ASSIGN, ASSETS_COMPLIANCE, ASSETS_COST, ASSETS_CREATE,
+        ASSETS_DOCUMENT, ASSETS_EXPORT, ASSETS_MAINTENANCE, ASSETS_READ, ASSETS_RETIRE,
+        ASSETS_TELEMATICS, ASSETS_UPDATE, SEARCH_ACCOUNTING, SEARCH_DOCUMENTS, SEARCH_NETWORK,
     };
 
     #[test]
@@ -50687,6 +55899,170 @@ mod tests {
     }
 
     #[test]
+    fn asset_event_stream_contract_records_filters_redacts_and_routes() {
+        let source = include_str!("assets.rs");
+        let production = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source before tests");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let event_docs = include_str!("../../../docs/assets-event-stream.md");
+        let route_documentation = include_str!("../../../docs/assets-route-documentation.md");
+        let event_script = include_str!("../../../scripts/assets-event-stream-check.ps1");
+
+        for expected in [
+            "async fn list_asset_events",
+            ".route(\"/:id/events\", get(list_asset_events))",
+            "AssetEventStreamQuery",
+            "AssetEventStreamResponse",
+            "AssetEventStreamRecord",
+            "asset_event_stream_query_categories",
+            "asset_event_stream_normalize_category",
+            "fetch_asset_event_stream",
+            "asset_event_stream_response",
+            "asset_event_stream_redact_payload",
+            "asset_event_stream_category_invalid",
+            "asset_event_stream_query_failed",
+            "GET /api/assets/:id/events",
+            "asset_audit_events",
+            "redacted_fields",
+        ] {
+            assert!(
+                production.contains(expected),
+                "missing asset event stream source contract {expected}"
+            );
+        }
+
+        for expected in [
+            "assignment",
+            "status",
+            "maintenance",
+            "compliance",
+            "inspection",
+            "telematics",
+            "document",
+            "hold",
+            "reservation",
+            "damage",
+            "accident",
+            "audit",
+        ] {
+            assert!(
+                super::asset_event_stream_categories().contains(&expected),
+                "missing asset event stream category {expected}"
+            );
+        }
+
+        let query = super::AssetEventStreamQuery {
+            category: Some("maintenance, accident".to_string()),
+            categories: Some("audit".to_string()),
+            limit: Some(250),
+        };
+        let categories = super::asset_event_stream_query_categories(&query)
+            .expect("event stream categories should normalize");
+        assert_eq!(super::asset_event_stream_limit(query.limit), 100);
+        assert!(categories.contains(&"maintenance".to_string()));
+        assert!(categories.contains(&"accident".to_string()));
+        assert!(categories.contains(&"audit".to_string()));
+        assert!(!categories.contains(&"assignment".to_string()));
+        assert_eq!(
+            super::asset_event_stream_query_categories(&super::AssetEventStreamQuery {
+                category: Some("unknown-stream".to_string()),
+                ..Default::default()
+            })
+            .unwrap_err(),
+            "asset_event_stream_category_invalid"
+        );
+
+        let asset_id = Uuid::new_v4();
+        let row = super::AssetEventStreamRow {
+            id: Uuid::new_v4(),
+            asset_id,
+            event_type: "incident".to_string(),
+            operation: "asset_incident_updated".to_string(),
+            route: "PATCH /api/assets/:id/incidents/:incident_id".to_string(),
+            actor_email: Some("safety@example.com".to_string()),
+            before_snapshot: Some(serde_json::json!({
+                "latitude": 32.1,
+                "driver": "Driver A"
+            })),
+            after_snapshot: Some(serde_json::json!({
+                "provider_token": "secret-token",
+                "status": "claim_pending"
+            })),
+            changed_fields: serde_json::json!(["provider_token", "status"]),
+            metadata: serde_json::json!({
+                "result_type": "asset_incident",
+                "record_id": "incident-1",
+                "current_location": "Dallas, TX"
+            }),
+            correlation_id: Some("corr-event-stream-1".to_string()),
+            created_at: "2026-06-17 12:00:00+00".to_string(),
+        };
+
+        let response = super::asset_event_stream_response(
+            asset_id,
+            "TRK-100".to_string(),
+            vec![row],
+            &categories,
+            50,
+        );
+        assert_eq!(response.events.len(), 1);
+        assert_eq!(response.events[0].category, "accident");
+        assert_eq!(
+            response.events[0].linked_record_type.as_deref(),
+            Some("asset_incident")
+        );
+        assert_eq!(
+            response.events[0].linked_record_id.as_deref(),
+            Some("incident-1")
+        );
+        assert_eq!(
+            response.events[0].payload["before"]["latitude"],
+            serde_json::json!("[redacted]")
+        );
+        assert_eq!(
+            response.events[0].payload["after"]["provider_token"],
+            serde_json::json!("[redacted]")
+        );
+        assert_eq!(
+            response.events[0].payload["metadata"]["current_location"],
+            serde_json::json!("[redacted]")
+        );
+        assert!(response.redacted_fields.contains(&"latitude".to_string()));
+        assert!(response
+            .redacted_fields
+            .contains(&"provider_token".to_string()));
+        assert!(response
+            .redacted_fields
+            .contains(&"current_location".to_string()));
+
+        for expected in [
+            "Asset event stream",
+            "GET /api/assets/:id/events",
+            "AssetEventStreamResponse",
+            "AssetEventStreamRecord",
+            "AssetEventStreamQuery",
+            "asset_event_stream_response",
+            "fetch_asset_event_stream",
+            "asset_event_stream_redact_payload",
+            "asset_event_stream_category_invalid",
+            "asset_event_stream_query_failed",
+            "Record assignment, status, maintenance, compliance, inspection, telematics, document, hold, reservation, damage, accident, and audit events.",
+            "Support event category filters.",
+            "Redact sensitive event payload fields.",
+        ] {
+            assert!(
+                route_docs.contains(expected)
+                    || event_docs.contains(expected)
+                    || route_documentation.contains(expected)
+                    || event_script.contains(expected),
+                "missing asset event stream documentation contract {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn asset_monitoring_metrics_define_thresholds_logs_labels_and_route_inventory() {
         let source = include_str!("assets.rs");
         let route_docs = include_str!("../../../apiroutes.md");
@@ -51502,6 +56878,7 @@ mod tests {
             "POST /api/assets/import/validate",
             "POST /api/assets/import",
             "GET /api/assets/:id",
+            "GET /api/assets/:id/events",
             "PATCH /api/assets/:id",
             "GET /api/assets/:id/hierarchy",
             "PUT /api/assets/:id/hierarchy",
@@ -52039,6 +57416,7 @@ mod tests {
             "\"/:id/dvir\"",
             "\"/:id/dvir/:dvir_id\"",
             ".route(\"/:id\", get(get_asset_detail).patch(update_asset))",
+            "\"/:id/events\"",
             "\"/:id/hierarchy\"",
             "\"/:id/yard\"",
             "\"/:id/reservations\"",
@@ -54247,12 +59625,27 @@ mod tests {
             estimate_amount: Some(1250.0),
             invoice_number: Some("INV-7788".to_string()),
             performance_score: 96.5,
+            repair_turnaround_days: Some(2.5),
+            estimate_accuracy_percent: Some(98.0),
+            repeat_repair_count: 0,
+            invoice_dispute_count: 0,
+            compliance_document_quality_score: Some(100.0),
+            service_availability_percent: Some(99.0),
+            vendor_review_task_route: None,
+            vendor_review_required: false,
             preferred: true,
             notes: Some("Preferred tractor shop".to_string()),
             updated_by: Some("ops@example.com".to_string()),
             updated_at: Some("2026-06-08T15:30:00Z".to_string()),
         };
-        let view = super::asset_vendor_shop_link_view(record.clone());
+        let actor = crate::api::auth::AuthUser {
+            id: uuid::Uuid::from_u128(1),
+            email: "ops@example.com".to_string(),
+            display_name: "Ops".to_string(),
+            company_name: Some("Saber".to_string()),
+            permissions: vec!["assets.update".to_string(), "assets.cost".to_string()],
+        };
+        let view = super::asset_vendor_shop_link_view(record.clone(), &actor);
         assert_eq!(view.status_label, "Preferred vendor");
         assert_eq!(view.preference_label, "Preferred vendor for Dallas tractor");
         assert!(view.repair_order_route.contains("repair_order_id=RO-200"));
@@ -54261,14 +59654,9 @@ mod tests {
             view.shop_location_route,
             Some(format!("/locations/{}", uuid::Uuid::from_u128(66)))
         );
-
-        let actor = crate::api::auth::AuthUser {
-            id: uuid::Uuid::from_u128(1),
-            email: "ops@example.com".to_string(),
-            display_name: "Ops".to_string(),
-            company_name: Some("Saber".to_string()),
-            permissions: vec!["assets.update".to_string()],
-        };
+        assert_eq!(view.estimate_accuracy_percent, Some(98.0));
+        assert_eq!(view.invoice_dispute_count, Some(0));
+        assert!(!view.financial_metrics_restricted);
         let asset = super::AssetRecord {
             id: uuid::Uuid::from_u128(100).to_string(),
             unit_number: "TRL-100".to_string(),
@@ -54286,6 +59674,187 @@ mod tests {
         );
         assert_eq!(event.operation, "asset_vendor_shop_updated");
         assert_eq!(super::asset_audit_event_type(&event), "vendor_shop");
+    }
+
+    #[test]
+    fn asset_vendor_performance_scorecards_contract_tracks_metrics_tasks_and_financial_gates() {
+        let source = include_str!("assets.rs");
+        let frontend = include_str!("../../../frontend/src/pages/assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let scorecard_docs = include_str!("../../../docs/assets-vendor-performance-scorecards.md");
+        let scorecard_script =
+            include_str!("../../../scripts/assets-vendor-performance-scorecards-check.ps1");
+        let route_guide = include_str!("../../../docs/assets-route-documentation.md");
+        let criteria = include_str!("../../../docs/assets-acceptance-criteria.md");
+        let migration = include_str!("../../migrations/0402_asset_vendor_performance_scorecards.sql");
+
+        for expected in [
+            "Asset vendor performance scorecards are documented in `docs/assets-vendor-performance-scorecards.md`",
+            "scripts/assets-vendor-performance-scorecards-check.ps1",
+            "backend/migrations/0402_asset_vendor_performance_scorecards.sql",
+            "Track repair turnaround, estimate accuracy, repeat repairs, invoice disputes, compliance document quality, and service availability by vendor",
+            "Show vendor performance on maintenance records",
+            "Link poor performance to vendor review tasks",
+            "Permission-gate financial metrics",
+            "repair_turnaround_days",
+            "estimate_accuracy_percent",
+            "repeat_repair_count",
+            "invoice_dispute_count",
+            "compliance_document_quality_score",
+            "service_availability_percent",
+            "vendor_review_task_route",
+            "vendor_review_required",
+            "poor_performance",
+            "financial_metrics_restricted",
+            "asset_vendor_performance_requires_review",
+            "asset_can_view_vendor_performance_financials",
+            "asset_vendor_performance_review_task_required",
+            "asset_vendor_performance_review_task_invalid",
+            "Assets vendor performance scorecards contract passed.",
+            "GET /api/assets/:id/vendor-shops",
+            "PUT /api/assets/:id/vendor-shops",
+            "GET /api/assets/:id/maintenance",
+            "POST /api/assets/:id/maintenance",
+            "PATCH /api/assets/:id/maintenance/:maintenance_id",
+            "/tasks",
+        ] {
+            assert!(
+                source.contains(expected)
+                    || frontend.contains(expected)
+                    || route_docs.contains(expected)
+                    || scorecard_docs.contains(expected)
+                    || scorecard_script.contains(expected)
+                    || route_guide.contains(expected)
+                    || criteria.contains(expected)
+                    || migration.contains(expected),
+                "missing Asset vendor performance scorecard term {expected}"
+            );
+        }
+
+        assert!(super::asset_vendor_performance_requires_review(
+            65.0,
+            Some(21.0),
+            Some(70.0),
+            2,
+            1,
+            Some(75.0),
+            Some(80.0)
+        ));
+        assert!(!super::asset_vendor_performance_requires_review(
+            95.0,
+            Some(2.0),
+            Some(98.0),
+            0,
+            0,
+            Some(100.0),
+            Some(99.0)
+        ));
+
+        let poor_request = super::AssetVendorShopUpdateRequest {
+            vendors: vec![super::AssetVendorShopInput {
+                maintenance_issue_id: Some("550e8400-e29b-41d4-a716-446655440000".to_string()),
+                repair_order_id: Some("RO-201".to_string()),
+                vendor_id: Some("550e8400-e29b-41d4-a716-446655440001".to_string()),
+                vendor_name: Some("Dallas Fleet Shop".to_string()),
+                shop_location_name: Some("Dallas Terminal Shop".to_string()),
+                contact_name: Some("Casey Rivera".to_string()),
+                status: Some("active".to_string()),
+                performance_score: Some(62.0),
+                repair_turnaround_days: Some(21.0),
+                estimate_accuracy_percent: Some(72.0),
+                repeat_repair_count: Some(2),
+                invoice_dispute_count: Some(1),
+                compliance_document_quality_score: Some(80.0),
+                service_availability_percent: Some(86.0),
+                ..Default::default()
+            }],
+            reason: Some("Vendor scorecard update".to_string()),
+        };
+        assert_eq!(
+            super::validate_asset_vendor_shop_update_request(&poor_request),
+            Err("asset_vendor_performance_review_task_required")
+        );
+
+        let invalid_route_request = super::AssetVendorShopUpdateRequest {
+            vendors: vec![super::AssetVendorShopInput {
+                vendor_review_task_route: Some("/tasks-archive/vendor-review".to_string()),
+                ..poor_request.vendors[0].clone()
+            }],
+            reason: Some("Vendor scorecard update".to_string()),
+        };
+        assert_eq!(
+            super::validate_asset_vendor_shop_update_request(&invalid_route_request),
+            Err("asset_vendor_performance_review_task_invalid")
+        );
+
+        let linked_request = super::AssetVendorShopUpdateRequest {
+            vendors: vec![super::AssetVendorShopInput {
+                vendor_review_task_route: Some(
+                    "/tasks?source=asset_vendor&vendor_id=550e8400-e29b-41d4-a716-446655440001"
+                        .to_string(),
+                ),
+                ..poor_request.vendors[0].clone()
+            }],
+            reason: Some("Vendor scorecard update".to_string()),
+        };
+        let normalized = super::validate_asset_vendor_shop_update_request(&linked_request)
+            .expect("poor vendor scorecard should normalize when task route is linked");
+        assert!(normalized.vendors[0].vendor_review_required);
+        assert_eq!(normalized.vendors[0].repeat_repair_count, 2);
+        assert_eq!(normalized.vendors[0].invoice_dispute_count, 1);
+
+        let record = super::AssetVendorShopLinkRecord {
+            id: uuid::Uuid::from_u128(18),
+            asset_id: uuid::Uuid::from_u128(100),
+            unit_number: "TRL-100".to_string(),
+            maintenance_issue_id: uuid::Uuid::from_u128(88),
+            repair_order_id: "RO-201".to_string(),
+            vendor_id: uuid::Uuid::from_u128(77),
+            vendor_name: "Dallas Fleet Shop".to_string(),
+            shop_location_name: "Dallas Terminal Shop".to_string(),
+            contact_name: "Casey Rivera".to_string(),
+            status: "active".to_string(),
+            estimate_amount: Some(2400.0),
+            invoice_number: Some("INV-9001".to_string()),
+            performance_score: 62.0,
+            repair_turnaround_days: Some(21.0),
+            estimate_accuracy_percent: Some(72.0),
+            repeat_repair_count: 2,
+            invoice_dispute_count: 1,
+            compliance_document_quality_score: Some(80.0),
+            service_availability_percent: Some(86.0),
+            vendor_review_task_route: Some("/tasks?source=asset_vendor&vendor_id=77".to_string()),
+            vendor_review_required: true,
+            ..Default::default()
+        };
+        let restricted_user = crate::api::auth::AuthUser {
+            id: uuid::Uuid::from_u128(2),
+            email: "viewer@example.com".to_string(),
+            display_name: "Viewer".to_string(),
+            company_name: Some("Saber".to_string()),
+            permissions: vec!["assets.read".to_string()],
+        };
+        let restricted_view = super::asset_vendor_shop_link_view(record.clone(), &restricted_user);
+        assert!(restricted_view.poor_performance);
+        assert!(restricted_view.vendor_review_required);
+        assert!(restricted_view.financial_metrics_restricted);
+        assert_eq!(restricted_view.estimate_amount, None);
+        assert_eq!(restricted_view.invoice_number, None);
+        assert_eq!(restricted_view.estimate_accuracy_percent, None);
+        assert_eq!(restricted_view.invoice_dispute_count, None);
+        assert_eq!(restricted_view.repeat_repair_count, 2);
+        assert_eq!(restricted_view.repair_turnaround_days, Some(21.0));
+
+        let finance_user = crate::api::auth::AuthUser {
+            permissions: vec!["assets.vendor.financial".to_string()],
+            ..restricted_user
+        };
+        let finance_view = super::asset_vendor_shop_link_view(record, &finance_user);
+        assert!(!finance_view.financial_metrics_restricted);
+        assert_eq!(finance_view.estimate_amount, Some(2400.0));
+        assert_eq!(finance_view.invoice_number, Some("INV-9001".to_string()));
+        assert_eq!(finance_view.estimate_accuracy_percent, Some(72.0));
+        assert_eq!(finance_view.invoice_dispute_count, Some(1));
     }
 
     #[test]
@@ -55371,6 +60940,1022 @@ mod tests {
     }
 
     #[test]
+    fn asset_role_matrix_contract_maps_roles_permissions_restricted_fields_and_routes() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/assets-role-matrix.md");
+        let checker = include_str!("../../../scripts/assets-role-matrix-check.ps1");
+        let source = include_str!("assets.rs");
+        let entries = super::asset_role_matrix_entries();
+        let roles = entries
+            .iter()
+            .map(|entry| entry.role_key)
+            .collect::<Vec<_>>();
+
+        assert_eq!(entries.len(), 8);
+
+        for required in [
+            "dispatcher",
+            "maintenance",
+            "compliance",
+            "asset_manager",
+            "finance",
+            "admin",
+            "driver",
+            "read_only",
+        ] {
+            assert!(roles.contains(&required), "missing Asset role {required}");
+            assert!(
+                docs.contains(required)
+                    && route_docs.contains(required)
+                    && checker.contains(required),
+                "missing Asset role matrix role {required}"
+            );
+        }
+
+        for permission in [
+            ASSETS_READ,
+            ASSETS_CREATE,
+            ASSETS_UPDATE,
+            ASSETS_ASSIGN,
+            ASSETS_MAINTENANCE,
+            ASSETS_COMPLIANCE,
+            ASSETS_DOCUMENT,
+            ASSETS_TELEMATICS,
+            ASSETS_COST,
+            ASSETS_EXPORT,
+            ASSETS_RETIRE,
+            ASSETS_ADMIN,
+            SEARCH_ACCOUNTING,
+            SEARCH_DOCUMENTS,
+            SEARCH_NETWORK,
+        ] {
+            assert!(
+                docs.contains(permission) && source.contains(permission),
+                "missing Asset role matrix permission {permission}"
+            );
+        }
+
+        for field in [
+            "ownership_cost",
+            "accounting_linkage",
+            "depreciation",
+            "replacement_budget_amount",
+            "insurance_claim_amount",
+            "precise_location",
+            "provider_secret_ref",
+            "raw_provider_payload",
+            "sensitive_incident_details",
+            "police_report_number",
+            "security_theft_details",
+            "title_lien_details",
+            "restricted_documents",
+            "fuel_card_reference",
+            "driver_private_notes",
+        ] {
+            assert!(
+                docs.contains(field) && source.contains(field),
+                "missing Asset role matrix restricted field {field}"
+            );
+        }
+
+        for entry in entries {
+            assert!(!entry.operator_role.trim().is_empty());
+            assert!(!entry.default_permissions.trim().is_empty());
+            assert!(!entry.restricted_fields.trim().is_empty());
+            assert!(!entry.allowed_actions.trim().is_empty());
+            assert!(!entry.denied_actions.trim().is_empty());
+            assert_eq!(
+                entry.stable_error, "asset_role_matrix_permission_denied",
+                "Asset role matrix stable error must be consistent"
+            );
+        }
+
+        assert!(entries
+            .iter()
+            .find(|entry| entry.role_key == "admin")
+            .expect("admin role matrix entry")
+            .default_permissions
+            .contains(ASSETS_ADMIN));
+        assert_eq!(
+            entries
+                .iter()
+                .find(|entry| entry.role_key == "read_only")
+                .expect("read-only role matrix entry")
+                .default_permissions,
+            ASSETS_READ
+        );
+        assert!(entries
+            .iter()
+            .find(|entry| entry.role_key == "driver")
+            .expect("driver role matrix entry")
+            .default_permissions
+            .contains(ASSETS_MAINTENANCE));
+        assert!(entries
+            .iter()
+            .find(|entry| entry.role_key == "finance")
+            .expect("finance role matrix entry")
+            .default_permissions
+            .contains(SEARCH_ACCOUNTING));
+
+        for required in [
+            "AssetRoleMatrixEntry",
+            "asset_role_matrix_entries",
+            "role_key",
+            "operator_role",
+            "default_permissions",
+            "restricted_fields",
+            "allowed_actions",
+            "denied_actions",
+            "stable_error",
+            "asset_role_matrix_contract_maps_roles_permissions_restricted_fields_and_routes",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Asset role matrix source term {required}"
+            );
+        }
+
+        for required in [
+            "Asset role matrix is documented in `docs/assets-role-matrix.md`",
+            "scripts/assets-role-matrix-check.ps1",
+            "AssetRoleMatrixEntry",
+            "asset_role_matrix_entries",
+            "dispatcher, maintenance, compliance, asset manager, finance, admin, driver, and read-only users",
+            "Map each role to asset permissions",
+            "Document restricted fields by role",
+            "Add permission matrix tests",
+            "Assets role matrix contract passed.",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Asset role matrix route term {required}"
+            );
+        }
+
+        for route in [
+            "/assets",
+            "/assets?selected_id={asset_id}",
+            "/assets?mode=create",
+            "/assets?mode=import",
+            "/assets?{filters}",
+            "/assets/:asset_id/assignments",
+            "/assets/:asset_id/maintenance",
+            "/assets/:asset_id/compliance",
+            "/assets/:asset_id/documents",
+            "/assets/:asset_id/tracking-provider",
+            "/assets/:asset_id/telematics",
+            "/assets/:asset_id/location-history",
+            "/assets/:asset_id/audit",
+            "/assets/:asset_id/setup-completeness",
+            "/tracking?asset={unit_number}",
+            "/loads?asset={unit_number}",
+            "GET /api/auth/session",
+            "GET /api/assets",
+            "GET /api/assets/export",
+            "POST /api/assets",
+            "POST /api/assets/import/validate",
+            "POST /api/assets/import",
+            "GET /api/assets/inspection-templates",
+            "POST /api/assets/inspection-templates",
+            "PATCH /api/assets/inspection-templates/:template_id",
+            "GET /api/assets/:id",
+            "GET /api/assets/:id/events",
+            "PATCH /api/assets/:id",
+            "GET /api/assets/:id/hierarchy",
+            "PUT /api/assets/:id/hierarchy",
+            "GET /api/assets/:id/yard",
+            "PUT /api/assets/:id/yard",
+            "GET /api/assets/:id/reservations",
+            "POST /api/assets/:id/reservations",
+            "PATCH /api/assets/:id/reservations/:reservation_id",
+            "GET /api/assets/:id/compatibility",
+            "PUT /api/assets/:id/compatibility",
+            "GET /api/assets/:id/damage",
+            "POST /api/assets/:id/damage",
+            "PATCH /api/assets/:id/damage/:damage_id",
+            "GET /api/assets/:id/incidents",
+            "POST /api/assets/:id/incidents",
+            "PATCH /api/assets/:id/incidents/:incident_id",
+            "GET /api/assets/:id/fuel-energy",
+            "POST /api/assets/:id/fuel-energy",
+            "GET /api/assets/:id/reefer-controls",
+            "PUT /api/assets/:id/reefer-controls",
+            "GET /api/assets/:id/reefer-temperature-history",
+            "POST /api/assets/:id/reefer-temperature-history",
+            "GET /api/assets/:id/reefer-alarms",
+            "POST /api/assets/:id/reefer-alarms",
+            "PATCH /api/assets/:id/reefer-alarms/:alarm_id",
+            "GET /api/assets/:id/reefer-calibration",
+            "PUT /api/assets/:id/reefer-calibration",
+            "GET /api/assets/:id/tire-components",
+            "PUT /api/assets/:id/tire-components",
+            "GET /api/assets/:id/brake-components",
+            "PUT /api/assets/:id/brake-components",
+            "GET /api/assets/:id/parts-inventory",
+            "PUT /api/assets/:id/parts-inventory",
+            "GET /api/assets/:id/vendor-shops",
+            "PUT /api/assets/:id/vendor-shops",
+            "GET /api/assets/:id/warranties",
+            "PUT /api/assets/:id/warranties",
+            "GET /api/assets/:id/lease-lifecycle",
+            "PUT /api/assets/:id/lease-lifecycle",
+            "GET /api/assets/:id/lease-buyout-return",
+            "PUT /api/assets/:id/lease-buyout-return",
+            "GET /api/assets/:id/accounting-linkage",
+            "PUT /api/assets/:id/accounting-linkage",
+            "GET /api/assets/:id/depreciation",
+            "PUT /api/assets/:id/depreciation",
+            "GET /api/assets/:id/replacement-planning",
+            "PUT /api/assets/:id/replacement-planning",
+            "GET /api/assets/:id/security-theft",
+            "PUT /api/assets/:id/security-theft",
+            "GET /api/assets/:id/insurance-claims",
+            "PUT /api/assets/:id/insurance-claims",
+            "GET /api/assets/:id/jurisdiction-rules",
+            "PUT /api/assets/:id/jurisdiction-rules",
+            "GET /api/assets/:id/permit-routing",
+            "PUT /api/assets/:id/permit-routing",
+            "GET /api/assets/:id/environmental-compliance",
+            "PUT /api/assets/:id/environmental-compliance",
+            "GET /api/assets/:id/stale-data-review",
+            "PUT /api/assets/:id/stale-data-review",
+            "GET /api/assets/:id/ownership-labels",
+            "PUT /api/assets/:id/ownership-labels",
+            "GET /api/assets/:id/legal-hold",
+            "PUT /api/assets/:id/legal-hold",
+            "GET /api/assets/:id/record-lock",
+            "PUT /api/assets/:id/record-lock",
+            "GET /api/assets/:id/lifecycle-state",
+            "PUT /api/assets/:id/lifecycle-state",
+            "GET /api/assets/:id/approvals",
+            "PUT /api/assets/:id/approvals",
+            "GET /api/assets/:id/command-event-boundary",
+            "PUT /api/assets/:id/command-event-boundary",
+            "GET /api/assets/:id/downtime-reason",
+            "PUT /api/assets/:id/downtime-reason",
+            "GET /api/assets/:id/dvir",
+            "POST /api/assets/:id/dvir",
+            "PATCH /api/assets/:id/dvir/:dvir_id",
+            "GET /api/assets/:id/pre-trip-inspections",
+            "POST /api/assets/:id/pre-trip-inspections",
+            "PATCH /api/assets/:id/pre-trip-inspections/:inspection_id",
+            "GET /api/assets/:id/post-trip-inspections",
+            "POST /api/assets/:id/post-trip-inspections",
+            "PATCH /api/assets/:id/post-trip-inspections/:inspection_id",
+            "GET /api/assets/:id/driver-defects",
+            "POST /api/assets/:id/driver-defects",
+            "PATCH /api/assets/:id/driver-defects/:defect_id",
+            "GET /api/assets/:id/mobile-inspection-drafts",
+            "POST /api/assets/:id/mobile-inspection-drafts",
+            "PATCH /api/assets/:id/mobile-inspection-drafts/:draft_id",
+            "POST /api/assets/:id/mobile-inspection-drafts/:draft_id/submit",
+            "GET /api/assets/:id/risk-flags",
+            "GET /api/assets/:id/setup-completeness",
+            "GET /api/assets/:id/duplicate-candidates",
+            "POST /api/assets/:id/duplicate-review",
+            "GET /api/assets/:id/assignments",
+            "POST /api/assets/:id/assignments",
+            "PATCH /api/assets/:id/assignments/:assignment_id",
+            "GET /api/assets/:id/maintenance",
+            "POST /api/assets/:id/maintenance",
+            "PATCH /api/assets/:id/maintenance/:maintenance_id",
+            "PUT /api/assets/:id/maintenance-schedule",
+            "GET /api/assets/:id/maintenance-documents",
+            "PUT /api/assets/:id/maintenance-documents",
+            "GET /api/assets/:id/maintenance-hold",
+            "PUT /api/assets/:id/maintenance-hold",
+            "GET /api/assets/:id/compliance",
+            "PUT /api/assets/:id/compliance",
+            "GET /api/assets/:id/compliance-hold",
+            "PUT /api/assets/:id/compliance-hold",
+            "GET /api/assets/:id/dispatch-hold",
+            "PUT /api/assets/:id/dispatch-hold",
+            "GET /api/assets/:id/retirement",
+            "PUT /api/assets/:id/retirement",
+            "POST /api/assets/:id/retirement/restore",
+            "GET /api/assets/:id/inspections",
+            "POST /api/assets/:id/inspections",
+            "GET /api/assets/:id/out-of-service",
+            "PUT /api/assets/:id/out-of-service",
+            "GET /api/assets/:id/documents",
+            "POST /api/assets/:id/documents",
+            "GET /api/assets/:id/tracking-provider",
+            "PUT /api/assets/:id/tracking-provider",
+            "GET /api/assets/:id/telematics",
+            "POST /api/assets/telematics/webhooks/:provider",
+            "GET /api/assets/:id/geofence-events",
+            "POST /api/assets/:id/geofence-events",
+            "GET /api/assets/:id/location-history",
+            "POST /api/assets/:id/location-history",
+            "GET /api/assets/:id/utilization",
+            "GET /api/assets/:id/utilization-forecast",
+            "PUT /api/assets/:id/utilization-forecast",
+            "GET /api/assets/:id/costs",
+            "PUT /api/assets/:id/costs",
+            "GET /api/assets/:id/load-history",
+            "POST /api/assets/compliance/alerts/sync",
+        ] {
+            assert!(
+                docs.contains(route) && route_docs.contains(route) && checker.contains(route),
+                "missing Asset role matrix route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn asset_data_retention_policy_contract_classifies_retention_holds_and_purge_eligibility() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/assets-data-retention-policy.md");
+        let checker = include_str!("../../../scripts/assets-data-retention-policy-check.ps1");
+        let source = include_str!("assets.rs");
+        let policies = super::asset_data_retention_policies();
+        let domains = policies
+            .iter()
+            .map(|policy| policy.data_domain)
+            .collect::<Vec<_>>();
+
+        assert_eq!(policies.len(), 10);
+
+        for required in [
+            "profile",
+            "assignments",
+            "maintenance",
+            "compliance",
+            "telematics",
+            "inspections",
+            "documents",
+            "incidents",
+            "events",
+            "audit",
+        ] {
+            assert!(
+                domains.contains(&required),
+                "missing Asset retention domain {required}"
+            );
+            assert!(
+                docs.contains(required)
+                    && route_docs.contains(required)
+                    && checker.contains(required),
+                "missing Asset retention domain {required}"
+            );
+        }
+
+        for policy in policies {
+            assert!(!policy.retention_period.trim().is_empty());
+            assert!(!policy.retention_trigger.trim().is_empty());
+            assert!(policy.legal_hold_override.contains("legal hold"));
+            assert!(policy.purge_eligibility.contains("eligible"));
+            assert!(policy.data_owner.contains("owner"));
+            assert!(
+                policy.stable_error.starts_with("asset_data_retention_"),
+                "Asset retention stable error must be namespaced: {}",
+                policy.stable_error
+            );
+        }
+
+        assert_eq!(
+            super::asset_data_retention_classification(true, true, true),
+            super::AssetRetentionClassification::LegalHoldRetained
+        );
+        assert_eq!(
+            super::asset_data_retention_classification(false, true, true),
+            super::AssetRetentionClassification::ActiveReferenceRetained
+        );
+        assert_eq!(
+            super::asset_data_retention_classification(false, false, false),
+            super::AssetRetentionClassification::RetentionWindowOpen
+        );
+        assert_eq!(
+            super::asset_data_retention_classification(false, false, true),
+            super::AssetRetentionClassification::PurgeEligible
+        );
+
+        for required in [
+            "AssetDataRetentionPolicy",
+            "AssetRetentionClassification",
+            "asset_data_retention_policies",
+            "asset_data_retention_classification",
+            "data_domain",
+            "retention_period",
+            "retention_trigger",
+            "legal_hold_override",
+            "purge_eligibility",
+            "data_owner",
+            "stable_error",
+            "asset_data_retention_policy_contract_classifies_retention_holds_and_purge_eligibility",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Asset retention source term {required}"
+            );
+        }
+
+        for required in [
+            "Asset data retention policy is documented in `docs/assets-data-retention-policy.md`",
+            "scripts/assets-data-retention-policy-check.ps1",
+            "AssetDataRetentionPolicy",
+            "AssetRetentionClassification",
+            "asset_data_retention_policies",
+            "asset_data_retention_classification",
+            "profile, assignments, maintenance, compliance, telematics, inspections, documents, incidents, events, and audit",
+            "Define retention periods for profile, assignments, maintenance, compliance, telematics, inspections, documents, incidents, events, and audit",
+            "Respect legal hold overrides",
+            "Document purge eligibility",
+            "Add tests for retention classification",
+            "asset_data_retention_legal_hold_active",
+            "asset_data_retention_purge_blocked",
+            "asset_data_retention_policy_required",
+            "Assets data retention policy contract passed.",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Asset retention route term {required}"
+            );
+        }
+
+        for route in [
+            "/assets",
+            "/assets?selected_id={asset_id}",
+            "/assets?mode=create",
+            "/assets?mode=import",
+            "/assets?{filters}",
+            "/assets/:asset_id/assignments",
+            "/assets/:asset_id/maintenance",
+            "/assets/:asset_id/compliance",
+            "/assets/:asset_id/documents",
+            "/assets/:asset_id/tracking-provider",
+            "/assets/:asset_id/telematics",
+            "/assets/:asset_id/location-history",
+            "/assets/:asset_id/audit",
+            "/assets/:asset_id/setup-completeness",
+            "/tracking?asset={unit_number}",
+            "/loads?asset={unit_number}",
+            "GET /api/auth/session",
+            "GET /api/assets",
+            "GET /api/assets/export",
+            "POST /api/assets",
+            "POST /api/assets/import/validate",
+            "POST /api/assets/import",
+            "GET /api/assets/inspection-templates",
+            "POST /api/assets/inspection-templates",
+            "PATCH /api/assets/inspection-templates/:template_id",
+            "GET /api/assets/:id",
+            "GET /api/assets/:id/events",
+            "PATCH /api/assets/:id",
+            "GET /api/assets/:id/hierarchy",
+            "PUT /api/assets/:id/hierarchy",
+            "GET /api/assets/:id/yard",
+            "PUT /api/assets/:id/yard",
+            "GET /api/assets/:id/reservations",
+            "POST /api/assets/:id/reservations",
+            "PATCH /api/assets/:id/reservations/:reservation_id",
+            "GET /api/assets/:id/compatibility",
+            "PUT /api/assets/:id/compatibility",
+            "GET /api/assets/:id/damage",
+            "POST /api/assets/:id/damage",
+            "PATCH /api/assets/:id/damage/:damage_id",
+            "GET /api/assets/:id/incidents",
+            "POST /api/assets/:id/incidents",
+            "PATCH /api/assets/:id/incidents/:incident_id",
+            "GET /api/assets/:id/fuel-energy",
+            "POST /api/assets/:id/fuel-energy",
+            "GET /api/assets/:id/reefer-controls",
+            "PUT /api/assets/:id/reefer-controls",
+            "GET /api/assets/:id/reefer-temperature-history",
+            "POST /api/assets/:id/reefer-temperature-history",
+            "GET /api/assets/:id/reefer-alarms",
+            "POST /api/assets/:id/reefer-alarms",
+            "PATCH /api/assets/:id/reefer-alarms/:alarm_id",
+            "GET /api/assets/:id/reefer-calibration",
+            "PUT /api/assets/:id/reefer-calibration",
+            "GET /api/assets/:id/tire-components",
+            "PUT /api/assets/:id/tire-components",
+            "GET /api/assets/:id/brake-components",
+            "PUT /api/assets/:id/brake-components",
+            "GET /api/assets/:id/parts-inventory",
+            "PUT /api/assets/:id/parts-inventory",
+            "GET /api/assets/:id/vendor-shops",
+            "PUT /api/assets/:id/vendor-shops",
+            "GET /api/assets/:id/warranties",
+            "PUT /api/assets/:id/warranties",
+            "GET /api/assets/:id/lease-lifecycle",
+            "PUT /api/assets/:id/lease-lifecycle",
+            "GET /api/assets/:id/lease-buyout-return",
+            "PUT /api/assets/:id/lease-buyout-return",
+            "GET /api/assets/:id/accounting-linkage",
+            "PUT /api/assets/:id/accounting-linkage",
+            "GET /api/assets/:id/depreciation",
+            "PUT /api/assets/:id/depreciation",
+            "GET /api/assets/:id/replacement-planning",
+            "PUT /api/assets/:id/replacement-planning",
+            "GET /api/assets/:id/security-theft",
+            "PUT /api/assets/:id/security-theft",
+            "GET /api/assets/:id/insurance-claims",
+            "PUT /api/assets/:id/insurance-claims",
+            "GET /api/assets/:id/jurisdiction-rules",
+            "PUT /api/assets/:id/jurisdiction-rules",
+            "GET /api/assets/:id/permit-routing",
+            "PUT /api/assets/:id/permit-routing",
+            "GET /api/assets/:id/environmental-compliance",
+            "PUT /api/assets/:id/environmental-compliance",
+            "GET /api/assets/:id/stale-data-review",
+            "PUT /api/assets/:id/stale-data-review",
+            "GET /api/assets/:id/ownership-labels",
+            "PUT /api/assets/:id/ownership-labels",
+            "GET /api/assets/:id/legal-hold",
+            "PUT /api/assets/:id/legal-hold",
+            "GET /api/assets/:id/record-lock",
+            "PUT /api/assets/:id/record-lock",
+            "GET /api/assets/:id/lifecycle-state",
+            "PUT /api/assets/:id/lifecycle-state",
+            "GET /api/assets/:id/approvals",
+            "PUT /api/assets/:id/approvals",
+            "GET /api/assets/:id/command-event-boundary",
+            "PUT /api/assets/:id/command-event-boundary",
+            "GET /api/assets/:id/downtime-reason",
+            "PUT /api/assets/:id/downtime-reason",
+            "GET /api/assets/:id/dvir",
+            "POST /api/assets/:id/dvir",
+            "PATCH /api/assets/:id/dvir/:dvir_id",
+            "GET /api/assets/:id/pre-trip-inspections",
+            "POST /api/assets/:id/pre-trip-inspections",
+            "PATCH /api/assets/:id/pre-trip-inspections/:inspection_id",
+            "GET /api/assets/:id/post-trip-inspections",
+            "POST /api/assets/:id/post-trip-inspections",
+            "PATCH /api/assets/:id/post-trip-inspections/:inspection_id",
+            "GET /api/assets/:id/driver-defects",
+            "POST /api/assets/:id/driver-defects",
+            "PATCH /api/assets/:id/driver-defects/:defect_id",
+            "GET /api/assets/:id/mobile-inspection-drafts",
+            "POST /api/assets/:id/mobile-inspection-drafts",
+            "PATCH /api/assets/:id/mobile-inspection-drafts/:draft_id",
+            "POST /api/assets/:id/mobile-inspection-drafts/:draft_id/submit",
+            "GET /api/assets/:id/risk-flags",
+            "GET /api/assets/:id/setup-completeness",
+            "GET /api/assets/:id/duplicate-candidates",
+            "POST /api/assets/:id/duplicate-review",
+            "GET /api/assets/:id/assignments",
+            "POST /api/assets/:id/assignments",
+            "PATCH /api/assets/:id/assignments/:assignment_id",
+            "GET /api/assets/:id/maintenance",
+            "POST /api/assets/:id/maintenance",
+            "PATCH /api/assets/:id/maintenance/:maintenance_id",
+            "PUT /api/assets/:id/maintenance-schedule",
+            "GET /api/assets/:id/maintenance-documents",
+            "PUT /api/assets/:id/maintenance-documents",
+            "GET /api/assets/:id/maintenance-hold",
+            "PUT /api/assets/:id/maintenance-hold",
+            "GET /api/assets/:id/compliance",
+            "PUT /api/assets/:id/compliance",
+            "GET /api/assets/:id/compliance-hold",
+            "PUT /api/assets/:id/compliance-hold",
+            "GET /api/assets/:id/dispatch-hold",
+            "PUT /api/assets/:id/dispatch-hold",
+            "GET /api/assets/:id/retirement",
+            "PUT /api/assets/:id/retirement",
+            "POST /api/assets/:id/retirement/restore",
+            "GET /api/assets/:id/inspections",
+            "POST /api/assets/:id/inspections",
+            "GET /api/assets/:id/out-of-service",
+            "PUT /api/assets/:id/out-of-service",
+            "GET /api/assets/:id/documents",
+            "POST /api/assets/:id/documents",
+            "GET /api/assets/:id/tracking-provider",
+            "PUT /api/assets/:id/tracking-provider",
+            "GET /api/assets/:id/telematics",
+            "POST /api/assets/telematics/webhooks/:provider",
+            "GET /api/assets/:id/geofence-events",
+            "POST /api/assets/:id/geofence-events",
+            "GET /api/assets/:id/location-history",
+            "POST /api/assets/:id/location-history",
+            "GET /api/assets/:id/utilization",
+            "GET /api/assets/:id/utilization-forecast",
+            "PUT /api/assets/:id/utilization-forecast",
+            "GET /api/assets/:id/costs",
+            "PUT /api/assets/:id/costs",
+            "GET /api/assets/:id/load-history",
+            "POST /api/assets/compliance/alerts/sync",
+        ] {
+            assert!(
+                docs.contains(route) && route_docs.contains(route) && checker.contains(route),
+                "missing Asset retention route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn asset_purge_workflow_contract_requires_admin_preview_blockers_and_audit() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/assets-purge-workflow.md");
+        let checker = include_str!("../../../scripts/assets-purge-workflow-check.ps1");
+        let source = include_str!("assets.rs");
+        let steps = super::asset_purge_workflow_steps();
+        let step_keys = steps.iter().map(|step| step.step_key).collect::<Vec<_>>();
+
+        assert_eq!(steps.len(), 7);
+
+        for required in [
+            "admin_permission_gate",
+            "retention_eligibility_check",
+            "affected_records_preview",
+            "legal_hold_block",
+            "active_operational_reference_block",
+            "purge_confirmation",
+            "audit_decision",
+        ] {
+            assert!(
+                step_keys.contains(&required),
+                "missing Asset purge workflow step {required}"
+            );
+            assert!(
+                docs.contains(required)
+                    && route_docs.contains(required)
+                    && checker.contains(required),
+                "missing Asset purge workflow step {required}"
+            );
+        }
+
+        for step in steps {
+            assert_eq!(step.required_permission, "assets.admin");
+            assert!(!step.required_evidence.trim().is_empty());
+            assert!(!step.blocked_when.trim().is_empty());
+            assert!(
+                step.stable_error.starts_with("asset_purge_"),
+                "Asset purge stable error must be namespaced: {}",
+                step.stable_error
+            );
+            assert!(
+                step.audit_operation.starts_with("asset_purge_"),
+                "Asset purge audit operation must be namespaced: {}",
+                step.audit_operation
+            );
+        }
+
+        for required in [
+            "AssetPurgeWorkflowStep",
+            "asset_purge_workflow_steps",
+            "step_key",
+            "required_permission",
+            "required_evidence",
+            "blocked_when",
+            "stable_error",
+            "audit_operation",
+            "asset_purge_workflow_contract_requires_admin_preview_blockers_and_audit",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Asset purge workflow source term {required}"
+            );
+        }
+
+        for required in [
+            "Asset purge workflow is documented in `docs/assets-purge-workflow.md`",
+            "scripts/assets-purge-workflow-check.ps1",
+            "AssetPurgeWorkflowStep",
+            "asset_purge_workflow_steps",
+            "Require admin permission and retention eligibility",
+            "Preview affected records before purge",
+            "Block purge when legal hold or active operational references exist",
+            "Audit purge decisions",
+            "asset_data_retention_policies",
+            "asset_purge_permission_denied",
+            "asset_purge_retention_not_eligible",
+            "asset_purge_preview_required",
+            "asset_purge_legal_hold_active",
+            "asset_purge_active_reference_exists",
+            "asset_purge_confirmation_required",
+            "asset_purge_audit_failed",
+            "asset_purge_decision",
+            "Assets purge workflow contract passed.",
+        ] {
+            assert!(
+                route_docs.contains(required),
+                "missing Asset purge workflow route term {required}"
+            );
+        }
+
+        for route in [
+            "/assets",
+            "/assets?selected_id={asset_id}",
+            "/assets?mode=create",
+            "/assets?mode=import",
+            "/assets?{filters}",
+            "/assets/:asset_id/assignments",
+            "/assets/:asset_id/maintenance",
+            "/assets/:asset_id/compliance",
+            "/assets/:asset_id/documents",
+            "/assets/:asset_id/tracking-provider",
+            "/assets/:asset_id/telematics",
+            "/assets/:asset_id/location-history",
+            "/assets/:asset_id/audit",
+            "/assets/:asset_id/setup-completeness",
+            "/tracking?asset={unit_number}",
+            "/loads?asset={unit_number}",
+            "GET /api/auth/session",
+            "GET /api/assets",
+            "GET /api/assets/export",
+            "POST /api/assets",
+            "POST /api/assets/import/validate",
+            "POST /api/assets/import",
+            "GET /api/assets/inspection-templates",
+            "POST /api/assets/inspection-templates",
+            "PATCH /api/assets/inspection-templates/:template_id",
+            "GET /api/assets/:id",
+            "GET /api/assets/:id/events",
+            "PATCH /api/assets/:id",
+            "GET /api/assets/:id/hierarchy",
+            "PUT /api/assets/:id/hierarchy",
+            "GET /api/assets/:id/yard",
+            "PUT /api/assets/:id/yard",
+            "GET /api/assets/:id/reservations",
+            "POST /api/assets/:id/reservations",
+            "PATCH /api/assets/:id/reservations/:reservation_id",
+            "GET /api/assets/:id/compatibility",
+            "PUT /api/assets/:id/compatibility",
+            "GET /api/assets/:id/damage",
+            "POST /api/assets/:id/damage",
+            "PATCH /api/assets/:id/damage/:damage_id",
+            "GET /api/assets/:id/incidents",
+            "POST /api/assets/:id/incidents",
+            "PATCH /api/assets/:id/incidents/:incident_id",
+            "GET /api/assets/:id/fuel-energy",
+            "POST /api/assets/:id/fuel-energy",
+            "GET /api/assets/:id/reefer-controls",
+            "PUT /api/assets/:id/reefer-controls",
+            "GET /api/assets/:id/reefer-temperature-history",
+            "POST /api/assets/:id/reefer-temperature-history",
+            "GET /api/assets/:id/reefer-alarms",
+            "POST /api/assets/:id/reefer-alarms",
+            "PATCH /api/assets/:id/reefer-alarms/:alarm_id",
+            "GET /api/assets/:id/reefer-calibration",
+            "PUT /api/assets/:id/reefer-calibration",
+            "GET /api/assets/:id/tire-components",
+            "PUT /api/assets/:id/tire-components",
+            "GET /api/assets/:id/brake-components",
+            "PUT /api/assets/:id/brake-components",
+            "GET /api/assets/:id/parts-inventory",
+            "PUT /api/assets/:id/parts-inventory",
+            "GET /api/assets/:id/vendor-shops",
+            "PUT /api/assets/:id/vendor-shops",
+            "GET /api/assets/:id/warranties",
+            "PUT /api/assets/:id/warranties",
+            "GET /api/assets/:id/lease-lifecycle",
+            "PUT /api/assets/:id/lease-lifecycle",
+            "GET /api/assets/:id/lease-buyout-return",
+            "PUT /api/assets/:id/lease-buyout-return",
+            "GET /api/assets/:id/accounting-linkage",
+            "PUT /api/assets/:id/accounting-linkage",
+            "GET /api/assets/:id/depreciation",
+            "PUT /api/assets/:id/depreciation",
+            "GET /api/assets/:id/replacement-planning",
+            "PUT /api/assets/:id/replacement-planning",
+            "GET /api/assets/:id/security-theft",
+            "PUT /api/assets/:id/security-theft",
+            "GET /api/assets/:id/insurance-claims",
+            "PUT /api/assets/:id/insurance-claims",
+            "GET /api/assets/:id/jurisdiction-rules",
+            "PUT /api/assets/:id/jurisdiction-rules",
+            "GET /api/assets/:id/permit-routing",
+            "PUT /api/assets/:id/permit-routing",
+            "GET /api/assets/:id/environmental-compliance",
+            "PUT /api/assets/:id/environmental-compliance",
+            "GET /api/assets/:id/stale-data-review",
+            "PUT /api/assets/:id/stale-data-review",
+            "GET /api/assets/:id/ownership-labels",
+            "PUT /api/assets/:id/ownership-labels",
+            "GET /api/assets/:id/legal-hold",
+            "PUT /api/assets/:id/legal-hold",
+            "GET /api/assets/:id/record-lock",
+            "PUT /api/assets/:id/record-lock",
+            "GET /api/assets/:id/lifecycle-state",
+            "PUT /api/assets/:id/lifecycle-state",
+            "GET /api/assets/:id/approvals",
+            "PUT /api/assets/:id/approvals",
+            "GET /api/assets/:id/command-event-boundary",
+            "PUT /api/assets/:id/command-event-boundary",
+            "GET /api/assets/:id/downtime-reason",
+            "PUT /api/assets/:id/downtime-reason",
+            "GET /api/assets/:id/dvir",
+            "POST /api/assets/:id/dvir",
+            "PATCH /api/assets/:id/dvir/:dvir_id",
+            "GET /api/assets/:id/pre-trip-inspections",
+            "POST /api/assets/:id/pre-trip-inspections",
+            "PATCH /api/assets/:id/pre-trip-inspections/:inspection_id",
+            "GET /api/assets/:id/post-trip-inspections",
+            "POST /api/assets/:id/post-trip-inspections",
+            "PATCH /api/assets/:id/post-trip-inspections/:inspection_id",
+            "GET /api/assets/:id/driver-defects",
+            "POST /api/assets/:id/driver-defects",
+            "PATCH /api/assets/:id/driver-defects/:defect_id",
+            "GET /api/assets/:id/mobile-inspection-drafts",
+            "POST /api/assets/:id/mobile-inspection-drafts",
+            "PATCH /api/assets/:id/mobile-inspection-drafts/:draft_id",
+            "POST /api/assets/:id/mobile-inspection-drafts/:draft_id/submit",
+            "GET /api/assets/:id/risk-flags",
+            "GET /api/assets/:id/setup-completeness",
+            "GET /api/assets/:id/duplicate-candidates",
+            "POST /api/assets/:id/duplicate-review",
+            "GET /api/assets/:id/assignments",
+            "POST /api/assets/:id/assignments",
+            "PATCH /api/assets/:id/assignments/:assignment_id",
+            "GET /api/assets/:id/maintenance",
+            "POST /api/assets/:id/maintenance",
+            "PATCH /api/assets/:id/maintenance/:maintenance_id",
+            "PUT /api/assets/:id/maintenance-schedule",
+            "GET /api/assets/:id/maintenance-documents",
+            "PUT /api/assets/:id/maintenance-documents",
+            "GET /api/assets/:id/maintenance-hold",
+            "PUT /api/assets/:id/maintenance-hold",
+            "GET /api/assets/:id/compliance",
+            "PUT /api/assets/:id/compliance",
+            "GET /api/assets/:id/compliance-hold",
+            "PUT /api/assets/:id/compliance-hold",
+            "GET /api/assets/:id/dispatch-hold",
+            "PUT /api/assets/:id/dispatch-hold",
+            "GET /api/assets/:id/retirement",
+            "PUT /api/assets/:id/retirement",
+            "POST /api/assets/:id/retirement/restore",
+            "GET /api/assets/:id/inspections",
+            "POST /api/assets/:id/inspections",
+            "GET /api/assets/:id/out-of-service",
+            "PUT /api/assets/:id/out-of-service",
+            "GET /api/assets/:id/documents",
+            "POST /api/assets/:id/documents",
+            "GET /api/assets/:id/tracking-provider",
+            "PUT /api/assets/:id/tracking-provider",
+            "GET /api/assets/:id/telematics",
+            "POST /api/assets/telematics/webhooks/:provider",
+            "GET /api/assets/:id/geofence-events",
+            "POST /api/assets/:id/geofence-events",
+            "GET /api/assets/:id/location-history",
+            "POST /api/assets/:id/location-history",
+            "GET /api/assets/:id/utilization",
+            "GET /api/assets/:id/utilization-forecast",
+            "PUT /api/assets/:id/utilization-forecast",
+            "GET /api/assets/:id/costs",
+            "PUT /api/assets/:id/costs",
+            "GET /api/assets/:id/load-history",
+            "POST /api/assets/compliance/alerts/sync",
+        ] {
+            assert!(
+                docs.contains(route) && route_docs.contains(route) && checker.contains(route),
+                "missing Asset purge workflow route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn asset_incident_response_runbook_contract_covers_required_scenarios_alerts_and_release_blocker() {
+        let source = include_str!("assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/assets-incident-response-runbook.md");
+        let checker = include_str!("../../../scripts/assets-incident-response-runbook-check.ps1");
+        let route_guide = include_str!("../../../docs/assets-route-documentation.md");
+        let criteria = include_str!("../../../docs/assets-acceptance-criteria.md");
+        let steps = super::asset_incident_response_runbook_steps();
+        let scenario_keys = steps
+            .iter()
+            .map(|step| step.scenario_key)
+            .collect::<Vec<_>>();
+
+        assert_eq!(steps.len(), 7);
+
+        for required in [
+            "theft",
+            "accident",
+            "telematics_outage",
+            "maintenance_vendor_failure",
+            "compliance_expiration",
+            "assignment_conflict",
+            "data_breach",
+        ] {
+            assert!(
+                scenario_keys.contains(&required),
+                "missing Asset incident response scenario {required}"
+            );
+            for artifact in [docs, route_docs, route_guide, criteria, checker] {
+                assert!(
+                    artifact.contains(required),
+                    "missing Asset incident response artifact scenario {required}"
+                );
+            }
+        }
+
+        for step in steps {
+            assert!(!step.owner.trim().is_empty());
+            assert!(!step.severity.trim().is_empty());
+            assert!(!step.response_steps.trim().is_empty());
+            assert!(!step.escalation.trim().is_empty());
+            assert!(!step.rollback.trim().is_empty());
+            assert!(!step.smoke_check.trim().is_empty());
+            assert!(
+                step.monitoring_alert.starts_with("asset_")
+                    && step.monitoring_alert.ends_with("_alert"),
+                "Asset incident response alert must be namespaced: {}",
+                step.monitoring_alert
+            );
+            assert!(
+                step.release_blocker.contains("release blocker")
+                    && step.release_blocker.contains("asset_incident_response_"),
+                "Asset incident response release blocker must be stable: {}",
+                step.release_blocker
+            );
+            let matching_alerts = steps
+                .iter()
+                .filter(|candidate| candidate.monitoring_alert == step.monitoring_alert)
+                .count();
+            assert_eq!(
+                matching_alerts, 1,
+                "Asset incident response alert must be unique: {}",
+                step.monitoring_alert
+            );
+        }
+
+        for required in [
+            "AssetIncidentResponseRunbookStep",
+            "asset_incident_response_runbook_steps",
+            "scenario_key",
+            "owner",
+            "severity",
+            "response_steps",
+            "escalation",
+            "rollback",
+            "smoke_check",
+            "monitoring_alert",
+            "release_blocker",
+            "asset_incident_response_runbook_contract_covers_required_scenarios_alerts_and_release_blocker",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Asset incident response source term {required}"
+            );
+        }
+
+        for required in [
+            "Asset incident response runbook is documented in `docs/assets-incident-response-runbook.md`",
+            "scripts/assets-incident-response-runbook-check.ps1",
+            "AssetIncidentResponseRunbookStep",
+            "asset_incident_response_runbook_steps",
+            "Document response steps for theft, accident, telematics outage, maintenance vendor failure, compliance expiration, assignment conflict, and data breach",
+            "Include owner, severity, escalation, rollback, and smoke checks",
+            "Link runbook to monitoring alerts",
+            "Treat missing runbook as a release blocker",
+            "asset_theft_incident_alert",
+            "asset_accident_incident_alert",
+            "asset_telematics_outage_alert",
+            "asset_maintenance_vendor_failure_alert",
+            "asset_compliance_expiration_alert",
+            "asset_assignment_conflict_alert",
+            "asset_data_breach_alert",
+            "asset_incident_response_runbook_missing",
+            "asset_incident_response_alert_unlinked",
+            "asset_incident_response_smoke_check_missing",
+            "Assets incident response runbook contract passed.",
+        ] {
+            for artifact in [docs, route_docs, route_guide, criteria, checker] {
+                assert!(
+                    artifact.contains(required),
+                    "missing Asset incident response artifact term {required}"
+                );
+            }
+        }
+
+        for route in [
+            "/assets",
+            "/assets?selected_id={asset_id}",
+            "GET /api/assets",
+            "GET /api/assets/:id",
+            "GET /api/assets/:id/events",
+            "GET /api/assets/:id/incidents",
+            "POST /api/assets/:id/incidents",
+            "PATCH /api/assets/:id/incidents/:incident_id",
+            "GET /api/assets/:id/security-theft",
+            "GET /api/assets/:id/insurance-claims",
+            "GET /api/assets/:id/telematics",
+            "POST /api/assets/telematics/webhooks/:provider",
+            "GET /api/assets/:id/location-history",
+            "GET /api/assets/:id/maintenance",
+            "GET /api/assets/:id/vendor-shops",
+            "GET /api/assets/:id/compliance",
+            "POST /api/assets/compliance/alerts/sync",
+            "GET /api/assets/:id/assignments",
+            "GET /api/assets/:id/reservations",
+            "GET /api/assets/:id/compatibility",
+            "GET /api/assets/export",
+            "GET /api/assets/:id/documents",
+            "GET /api/assets/:id/risk-flags",
+        ] {
+            assert!(
+                docs.contains(route)
+                    && route_docs.contains(route)
+                    && route_guide.contains(route)
+                    && checker.contains(route),
+                "missing Asset incident response route {route}"
+            );
+        }
+    }
+
+    #[test]
     fn asset_acceptance_criteria_contract_covers_required_done_areas_routes_and_release_review() {
         let source = include_str!("assets.rs");
         let route_docs = include_str!("../../../apiroutes.md");
@@ -55385,6 +61970,14 @@ mod tests {
         for required in [
             "directory",
             "profile",
+            "asset event stream",
+            "asset activity feed",
+            "asset notification rules",
+            "asset role matrix",
+            "asset data retention policy",
+            "asset purge workflow",
+            "asset legal hold",
+            "asset incident response runbook",
             "availability",
             "compatibility",
             "damage",
@@ -55398,12 +61991,19 @@ mod tests {
             "brake component tracking",
             "parts inventory linkage",
             "vendor and shop management linkage",
+            "asset vendor performance scorecards",
+            "maintenance SLA tracking",
+            "shop appointment scheduling",
             "warranty tracking",
             "lease lifecycle workflow",
             "lease buyout and return workflow",
             "accounting asset linkage",
             "depreciation tracking",
             "asset stale data review cycle",
+            "asset data ownership labels",
+            "asset API versioning",
+            "asset sandbox record policy",
+            "asset record locking behavior",
             "inspection checklist templates",
             "DVIR",
             "assignment",
@@ -55444,8 +62044,147 @@ mod tests {
             "production_review",
             "docs/assets-acceptance-criteria.md",
             "scripts/assets-acceptance-criteria-check.ps1",
+            "docs/assets-api-versioning.md",
+            "scripts/assets-api-versioning-check.ps1",
+            "asset_api_versioning_contract_preserves_v1_and_legacy_payloads",
+            "docs/assets-sandbox-record-policy.md",
+            "scripts/assets-sandbox-record-policy-check.ps1",
+            "asset_sandbox_record_policy_contract_marks_blocks_hides_and_audits",
+            "docs/assets-event-stream.md",
+            "scripts/assets-event-stream-check.ps1",
+            "asset_event_stream_contract_records_filters_redacts_and_routes",
+            "AssetEventStreamResponse",
+            "asset_event_stream_response",
+            "asset_event_stream_redact_payload",
+            "asset_event_stream_category_invalid",
+            "asset_event_stream_query_failed",
+            "docs/assets-activity-feed.md",
+            "scripts/assets-activity-feed-check.ps1",
+            "asset_activity_feed_orders_events_and_shows_route_actor_link",
+            "asset_activity_detail_rows",
+            "asset_activity_ordered_events",
+            "asset_activity_feed_limit",
+            "asset_activity_action_label",
+            "asset_activity_actor",
+            "asset_activity_linked_record",
+            "ASSET_ACTIVITY_FEED_LIMIT",
+            "docs/assets-notification-rules.md",
+            "scripts/assets-notification-rules-check.ps1",
+            "asset_notification_rules_contract_routes_dedupes_and_audits",
+            "AssetNotificationRulesResponse",
+            "AssetNotificationRule",
+            "AssetNotificationCandidate",
+            "AssetNotificationAuditSummary",
+            "asset_notification_rules_response",
+            "asset_notification_candidates",
+            "asset_notification_deduped",
+            "asset_notification_generation_evaluated",
+            "ASSET_DETAIL_NOTIFICATION_LIMIT",
+            "docs/assets-role-matrix.md",
+            "scripts/assets-role-matrix-check.ps1",
+            "asset_role_matrix_contract_maps_roles_permissions_restricted_fields_and_routes",
+            "AssetRoleMatrixEntry",
+            "asset_role_matrix_entries",
+            "asset_role_matrix_permission_denied",
+            "default_permissions",
+            "restricted_fields",
+            "allowed_actions",
+            "denied_actions",
+            "docs/assets-data-retention-policy.md",
+            "scripts/assets-data-retention-policy-check.ps1",
+            "asset_data_retention_policy_contract_classifies_retention_holds_and_purge_eligibility",
+            "AssetDataRetentionPolicy",
+            "AssetRetentionClassification",
+            "asset_data_retention_policies",
+            "asset_data_retention_classification",
+            "asset_data_retention_legal_hold_active",
+            "asset_data_retention_purge_blocked",
+            "asset_data_retention_policy_required",
+            "docs/assets-purge-workflow.md",
+            "scripts/assets-purge-workflow-check.ps1",
+            "asset_purge_workflow_contract_requires_admin_preview_blockers_and_audit",
+            "AssetPurgeWorkflowStep",
+            "asset_purge_workflow_steps",
+            "asset_purge_permission_denied",
+            "asset_purge_retention_not_eligible",
+            "asset_purge_preview_required",
+            "asset_purge_legal_hold_active",
+            "asset_purge_active_reference_exists",
+            "asset_purge_confirmation_required",
+            "asset_purge_audit_failed",
+            "asset_purge_decision",
+            "docs/assets-legal-hold.md",
+            "scripts/assets-legal-hold-check.ps1",
+            "asset_legal_hold_contract_supports_release_approval_blocks_destructive_routes_and_audits",
+            "AssetLegalHoldRecord",
+            "AssetLegalHoldView",
+            "AssetLegalHoldMutationRequest",
+            "asset_legal_holds",
+            "validate_asset_legal_hold_request",
+            "asset_legal_hold_view",
+            "asset_legal_hold_blocks_route",
+            "asset_legal_hold_placed",
+            "asset_legal_hold_released",
+            "asset_legal_hold_updated",
+            "asset_legal_hold_blocked_destructive_edit",
+            "asset_legal_hold_active_destructive_edit_blocked",
+            "docs/assets-incident-response-runbook.md",
+            "scripts/assets-incident-response-runbook-check.ps1",
+            "asset_incident_response_runbook_contract_covers_required_scenarios_alerts_and_release_blocker",
+            "AssetIncidentResponseRunbookStep",
+            "asset_incident_response_runbook_steps",
+            "asset_incident_response_runbook_missing",
+            "asset_incident_response_alert_unlinked",
+            "asset_incident_response_smoke_check_missing",
+            "docs/assets-vendor-performance-scorecards.md",
+            "scripts/assets-vendor-performance-scorecards-check.ps1",
+            "backend/migrations/0402_asset_vendor_performance_scorecards.sql",
+            "asset_vendor_performance_scorecards_contract_tracks_metrics_tasks_and_financial_gates",
+            "repair_turnaround_days",
+            "estimate_accuracy_percent",
+            "repeat_repair_count",
+            "invoice_dispute_count",
+            "compliance_document_quality_score",
+            "service_availability_percent",
+            "vendor_review_task_route",
+            "vendor_review_required",
+            "poor_performance",
+            "financial_metrics_restricted",
+            "asset_vendor_performance_review_task_required",
+            "docs/assets-maintenance-sla-tracking.md",
+            "scripts/assets-maintenance-sla-tracking-check.ps1",
+            "backend/migrations/0403_asset_maintenance_sla_tracking.sql",
+            "asset_maintenance_sla_tracking_calculates_states_tasks_and_policy_scope",
+            "asset_maintenance_sla_tracking_contract_documents_routes_tasks_and_migration",
+            "sla_policy_key",
+            "sla_target_minutes",
+            "sla_due_at",
+            "sla_state",
+            "sla_due_soon",
+            "sla_overdue",
+            "sla_breached",
+            "sla_task_route",
+            "asset_maintenance_sla_for_issue",
+            "asset_maintenance_sla_target_minutes",
+            "create_asset_maintenance_sla_task",
+            "asset_maintenance_sla_task_create_failed",
+            "docs/assets-shop-appointment-scheduling.md",
+            "scripts/assets-shop-appointment-scheduling-check.ps1",
+            "backend/migrations/0404_asset_shop_appointment_scheduling.sql",
+            "AssetShopAppointmentRecord",
+            "AssetShopAppointmentListResponse",
+            "asset_shop_appointment_audit_event",
+            "asset_shop_appointment_update_audit_event",
+            "asset_shop_appointment_conflict_lookup_failed",
+            "GET /api/assets/:id/shop-appointments",
+            "POST /api/assets/:id/shop-appointments",
+            "PATCH /api/assets/:id/shop-appointments/:appointment_id",
+            "sandbox_record",
+            "test_record",
+            "production_blocked_actions",
             "GET /api/assets",
             "GET /api/assets/:id",
+            "GET /api/assets/:id/events",
             "GET /api/assets/:id/hierarchy",
             "PUT /api/assets/:id/hierarchy",
             "GET /api/assets/:id/yard",
@@ -55567,6 +62306,7 @@ mod tests {
             "POST /api/assets/import/validate",
             "POST /api/assets/import",
             "GET /api/assets/:id",
+            "GET /api/assets/:id/events",
             "PATCH /api/assets/:id",
             "GET /api/assets/:id/hierarchy",
             "PUT /api/assets/:id/hierarchy",
@@ -55631,6 +62371,316 @@ mod tests {
             assert!(
                 route_docs.contains(route),
                 "missing Asset acceptance criteria route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn asset_api_versioning_contract_preserves_v1_and_legacy_payloads() {
+        let source = include_str!("assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/assets-api-versioning.md");
+        let checker = include_str!("../../../scripts/assets-api-versioning-check.ps1");
+        let route_guide = include_str!("../../../docs/assets-route-documentation.md");
+        let contracts = super::asset_api_version_contracts();
+        let contract_keys = [
+            "asset_list_response_v1",
+            "asset_detail_response_v1",
+            "asset_export_response_v1",
+            "asset_section_response_v1",
+            "asset_mutation_response_v1",
+            "asset_legacy_compatibility_v1",
+        ];
+
+        assert_eq!(
+            super::asset_default_contract_version(),
+            super::ASSET_API_CONTRACT_VERSION
+        );
+        assert_eq!(contracts.len(), contract_keys.len());
+
+        let list_response = serde_json::to_value(super::AssetListResponse {
+            contract_version: super::asset_default_contract_version(),
+            assets: Vec::new(),
+        })
+        .expect("asset list response serializes");
+        assert_eq!(
+            list_response["contract_version"].as_str(),
+            Some(super::ASSET_API_CONTRACT_VERSION)
+        );
+
+        for contract in contracts {
+            assert_eq!(contract.contract_version, super::ASSET_API_CONTRACT_VERSION);
+            assert!(!contract.route_family.trim().is_empty());
+            assert!(!contract.supported_fields.trim().is_empty());
+            assert!(!contract.deprecated_fields.trim().is_empty());
+            assert!(!contract.backward_compatibility.trim().is_empty());
+            assert!(
+                contract.backward_compatibility.contains("contract_version")
+                    || contract.backward_compatibility.contains("active integrations"),
+                "Asset API contract {} must document legacy compatibility",
+                contract.contract_key
+            );
+            assert!(contract.stable_error.starts_with("asset_contract_version_"));
+        }
+
+        for key in contract_keys {
+            assert!(
+                contracts.iter().any(|contract| contract.contract_key == key),
+                "missing Asset API version contract key {key}"
+            );
+            for artifact in [source, route_docs, docs, checker] {
+                assert!(
+                    artifact.contains(key),
+                    "missing Asset API version artifact token {key}"
+                );
+            }
+        }
+
+        for required in [
+            "ASSET_API_CONTRACT_VERSION",
+            "assets.v1",
+            "AssetApiVersionContract",
+            "asset_api_version_contracts",
+            "asset_default_contract_version",
+            "contract_version",
+            "supported_fields",
+            "deprecated_fields",
+            "backward_compatibility",
+            "stable_error",
+            "asset_contract_version_missing",
+            "asset_contract_version_unsupported",
+            "docs/assets-api-versioning.md",
+            "scripts/assets-api-versioning-check.ps1",
+            "Version asset API response contracts.",
+            "Document supported and deprecated fields.",
+            "Preserve backward compatibility for active integrations.",
+            "Add contract tests for versioned responses.",
+            "Assets API versioning contract passed.",
+        ] {
+            assert!(
+                source.contains(required)
+                    || route_docs.contains(required)
+                    || docs.contains(required)
+                    || checker.contains(required),
+                "missing Asset API versioning evidence {required}"
+            );
+        }
+
+        for route in [
+            "GET /api/assets",
+            "GET /api/assets/export",
+            "POST /api/assets",
+            "GET /api/assets/:id",
+            "PATCH /api/assets/:id",
+            "GET /api/assets/:id/ownership-labels",
+            "PUT /api/assets/:id/ownership-labels",
+            "GET /api/assets/:id/legal-hold",
+            "PUT /api/assets/:id/legal-hold",
+            "GET /api/assets/:id/record-lock",
+            "PUT /api/assets/:id/record-lock",
+            "GET /api/assets/:id/lifecycle-state",
+            "PUT /api/assets/:id/lifecycle-state",
+            "GET /api/assets/:id/approvals",
+            "PUT /api/assets/:id/approvals",
+            "GET /api/assets/:id/command-event-boundary",
+            "PUT /api/assets/:id/command-event-boundary",
+            "GET /api/assets/:id/downtime-reason",
+            "PUT /api/assets/:id/downtime-reason",
+            "POST /api/assets/compliance/alerts/sync",
+        ] {
+            assert!(
+                route_guide.contains(route),
+                "missing Asset API versioning route guide coverage {route}"
+            );
+            assert!(
+                route_docs.contains(route),
+                "missing Asset API versioning apiroutes coverage {route}"
+            );
+        }
+
+        for expected in [
+            "x-sabertms-contract-version",
+            "Full Asset API inventory remains API-versioning aware",
+            "$AssetRoutes.Count -lt 100",
+            "missing Asset API route in apiroutes versioning section",
+        ] {
+            assert!(
+                source.contains(expected)
+                    || route_docs.contains(expected)
+                    || docs.contains(expected)
+                    || checker.contains(expected),
+                "missing Asset API versioning coverage marker {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn asset_sandbox_record_policy_contract_marks_blocks_hides_and_audits() {
+        let source = include_str!("assets.rs");
+        let frontend = include_str!("../../../frontend/src/pages/assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/assets-sandbox-record-policy.md");
+        let checker = include_str!("../../../scripts/assets-sandbox-record-policy-check.ps1");
+        let route_guide = include_str!("../../../docs/assets-route-documentation.md");
+        let policies = super::asset_sandbox_record_policies();
+        let controls = [
+            "asset_sandbox_mark_record",
+            "asset_sandbox_default_production_view",
+            "asset_sandbox_production_load_block",
+            "asset_sandbox_export_block",
+            "asset_sandbox_assignment_block",
+            "asset_sandbox_maintenance_compliance_block",
+            "asset_sandbox_telematics_automation_block",
+            "asset_sandbox_audit",
+        ];
+
+        assert_eq!(policies.len(), controls.len());
+
+        for control in controls {
+            assert!(
+                policies.iter().any(|policy| policy.control_key == control),
+                "missing Asset sandbox policy control {control}"
+            );
+            for artifact in [source, route_docs, docs, checker] {
+                assert!(
+                    artifact.contains(control),
+                    "missing Asset sandbox policy artifact token {control}"
+                );
+            }
+        }
+
+        for required in [
+            "Asset sandbox record policy is documented in `docs/assets-sandbox-record-policy.md`",
+            "AssetSandboxRecordPolicy",
+            "AssetSandboxSummary",
+            "asset_sandbox_record_policies",
+            "asset_is_sandbox_record",
+            "asset_default_production_view_allows_record",
+            "asset_sandbox_rows",
+            "sandbox_record",
+            "test_record",
+            "sandbox_reason",
+            "sandbox_owner",
+            "sandbox_created_at",
+            "sandbox_created_by",
+            "production_blocked_actions",
+            "stable_error",
+            "audit_operation",
+            "Mark sandbox and test asset records explicitly",
+            "Prevent sandbox assets from production loads, exports, assignments, maintenance, compliance, and telematics automations",
+            "Hide sandbox records from default production views",
+            "Audit sandbox record creation and use",
+            "asset_sandbox_reason_required",
+            "asset_sandbox_record_blocked",
+            "asset_sandbox_default_excludes_record",
+            "asset_sandbox_audit_failed",
+            "asset_sandbox_record_policy_update",
+            "docs/assets-sandbox-record-policy.md",
+            "scripts/assets-sandbox-record-policy-check.ps1",
+            "Assets sandbox record policy contract passed.",
+            "Full Asset API inventory remains sandbox-policy aware",
+        ] {
+            assert!(
+                source.contains(required)
+                    || frontend.contains(required)
+                    || route_docs.contains(required)
+                    || docs.contains(required)
+                    || checker.contains(required),
+                "missing Asset sandbox policy evidence {required}"
+            );
+        }
+
+        for policy in policies {
+            assert!(!policy.route_family.trim().is_empty());
+            assert!(
+                policy.marker_fields.contains("sandbox_record")
+                    || policy.marker_fields.contains("test_record"),
+                "Asset sandbox policy {} must name sandbox markers",
+                policy.control_key
+            );
+            assert!(!policy.production_blocked_actions.trim().is_empty());
+            assert!(!policy.default_view_behavior.trim().is_empty());
+            assert!(policy.stable_error.starts_with("asset_sandbox_"));
+            assert!(policy.audit_operation.starts_with("asset_sandbox_"));
+        }
+
+        assert!(super::asset_is_sandbox_record(true, false));
+        assert!(super::asset_is_sandbox_record(false, true));
+        assert!(super::asset_default_production_view_allows_record(false, false));
+        assert!(!super::asset_default_production_view_allows_record(true, false));
+        assert!(!super::asset_default_production_view_allows_record(false, true));
+
+        let sandbox_summary = super::AssetSandboxSummary {
+            sandbox_record: true,
+            test_record: false,
+            sandbox_reason: Some("QA load isolation".to_string()),
+            sandbox_owner: Some("fleet-qa".to_string()),
+            sandbox_created_at: Some("2026-06-17T12:00:00Z".to_string()),
+            sandbox_created_by: Some("qa@example.com".to_string()),
+            production_blocked_actions: vec![
+                "production loads".to_string(),
+                "exports".to_string(),
+                "assignments".to_string(),
+                "maintenance".to_string(),
+                "compliance".to_string(),
+                "telematics automations".to_string(),
+            ],
+            audit_state: Some("asset_sandbox_record_policy_update".to_string()),
+        };
+        let sandbox_rows = super::asset_sandbox_rows(Some(&sandbox_summary));
+        assert!(sandbox_rows
+            .iter()
+            .any(|(label, value)| label == "Record type" && value == "Sandbox record"));
+        assert!(sandbox_rows
+            .iter()
+            .any(|(label, value)| label == "Reason" && value == "QA load isolation"));
+        assert!(sandbox_rows.iter().any(|(label, value)| {
+            label == "Blocked actions"
+                && value.contains("production loads")
+                && value.contains("telematics automations")
+        }));
+        assert!(sandbox_rows.iter().any(|(label, value)| {
+            label == "Audit" && value == "asset_sandbox_record_policy_update"
+        }));
+
+        let test_summary = super::AssetSandboxSummary {
+            sandbox_record: false,
+            test_record: true,
+            sandbox_reason: Some("Integration fixture".to_string()),
+            sandbox_owner: None,
+            sandbox_created_at: None,
+            sandbox_created_by: None,
+            production_blocked_actions: Vec::new(),
+            audit_state: None,
+        };
+        assert!(super::asset_sandbox_rows(Some(&test_summary))
+            .iter()
+            .any(|(label, value)| label == "Record type" && value == "Test record"));
+        assert_eq!(
+            super::asset_sandbox_rows(None)[0],
+            ("Sandbox".to_string(), "Production record".to_string())
+        );
+
+        for route in [
+            "GET /api/assets",
+            "POST /api/assets",
+            "GET /api/assets/export",
+            "PATCH /api/assets/:id",
+            "GET /api/assets/:id/assignments",
+            "POST /api/assets/:id/assignments",
+            "GET /api/assets/:id/maintenance",
+            "GET /api/assets/:id/compliance",
+            "GET /api/assets/:id/tracking-provider",
+            "POST /api/assets/telematics/webhooks/:provider",
+            "POST /api/assets/compliance/alerts/sync",
+        ] {
+            assert!(
+                route_guide.contains(route),
+                "missing Asset sandbox route guide coverage {route}"
+            );
+            assert!(
+                route_docs.contains(route),
+                "missing Asset sandbox apiroutes coverage {route}"
             );
         }
     }
@@ -56260,7 +63310,7 @@ mod tests {
             "database_unconfigured",
             "where a.company_name = $1",
             "limit $20 offset $21",
-            "AssetListResponse { assets }",
+            "contract_version: asset_default_contract_version()",
             "sqlx::query_as::<_, AssetRecord>",
         ] {
             assert!(
@@ -56523,6 +63573,170 @@ mod tests {
         ] {
             assert!(source.contains(token), "missing {token}");
         }
+    }
+
+    #[test]
+    fn asset_notification_rules_contract_routes_dedupes_and_audits() {
+        let asset_id = uuid::Uuid::from_u128(904);
+        let asset = super::AssetRecord {
+            id: asset_id.to_string(),
+            unit_number: "TRK-904".to_string(),
+            asset_type: Some("tractor".to_string()),
+            terminal: Some("DFW".to_string()),
+            owner: Some("Fleet Ops".to_string()),
+            current_load: Some("LD-904".to_string()),
+            dispatch_hold: Some(true),
+            last_inspection: Some("failed".to_string()),
+            ..Default::default()
+        };
+        let maintenance = super::AssetMaintenanceSummaryRecord {
+            asset_id: asset_id.to_string(),
+            unit_number: "TRK-904".to_string(),
+            maintenance_due: Some(true),
+            maintenance_overdue: Some(true),
+            next_service_due: Some("2026-06-10".to_string()),
+            ..Default::default()
+        };
+        let compliance = super::AssetComplianceSummaryRecord {
+            asset_id: asset_id.to_string(),
+            unit_number: "TRK-904".to_string(),
+            expiring_items: Some(2),
+            compliance_due: Some(true),
+            ..Default::default()
+        };
+        let risk_summary = super::AssetRiskFlagsResponse {
+            asset_id,
+            unit_number: "TRK-904".to_string(),
+            risk_flags: vec![
+                super::asset_risk_flag(
+                    "assignment_conflict",
+                    "Assignment conflict",
+                    "high",
+                    "assignment",
+                    None,
+                    Some(format!("/assets/{asset_id}/assignments")),
+                ),
+                super::asset_risk_flag(
+                    "stale_tracking",
+                    "Tracking stale",
+                    "medium",
+                    "tracking",
+                    None,
+                    Some(format!("/tracking?asset={}", asset.unit_number)),
+                ),
+                super::asset_risk_flag(
+                    "failed_inspection",
+                    "Failed inspection",
+                    "high",
+                    "inspection",
+                    None,
+                    Some(format!("/assets/{asset_id}/inspections")),
+                ),
+            ],
+            risk_score: 8,
+            table_route: format!("/assets?selected_id={asset_id}"),
+            inspector_route: format!("/assets/{asset_id}"),
+        };
+        let damage = super::AssetDamageReportRecord {
+            id: "damage-904".to_string(),
+            asset_id: asset_id.to_string(),
+            unit_number: "TRK-904".to_string(),
+            severity: "high".to_string(),
+            damage_location: "left fairing".to_string(),
+            reporter: "Driver".to_string(),
+            reported_at: "2026-06-10T12:00:00Z".to_string(),
+            repair_required: true,
+            status: "open".to_string(),
+            active: true,
+            ..Default::default()
+        };
+        let theft = super::AssetSecurityTheftCaseView {
+            id: uuid::Uuid::from_u128(905),
+            asset_id,
+            unit_number: "TRK-904".to_string(),
+            theft_status: "suspected".to_string(),
+            suspected_theft: true,
+            owner: "Security".to_string(),
+            dispatch_blocked: true,
+            ..Default::default()
+        };
+        let hold = super::AssetMaintenanceHoldRecord {
+            id: uuid::Uuid::from_u128(906),
+            asset_id,
+            unit_number: "TRK-904".to_string(),
+            active: true,
+            source_type: "manual".to_string(),
+            reason: "Awaiting release".to_string(),
+            owner: "Maintenance".to_string(),
+            expected_release: Some("2026-06-10".to_string()),
+            ..Default::default()
+        };
+        let response = super::asset_notification_rules_response(
+            asset_id,
+            &asset,
+            Some(&maintenance),
+            Some(&compliance),
+            None,
+            None,
+            Some(&risk_summary),
+            &[damage],
+            &[],
+            Some(&theft),
+            &[hold],
+            &[],
+            None,
+            chrono::DateTime::parse_from_rfc3339("2026-06-11T12:00:00Z")
+                .unwrap()
+                .with_timezone(&chrono::Utc),
+        );
+
+        let rule_types = response
+            .rules
+            .iter()
+            .map(|rule| rule.event_type.as_str())
+            .collect::<Vec<_>>();
+        for event_type in [
+            "maintenance_due",
+            "compliance_expiring",
+            "assignment_conflict",
+            "telematics_failure",
+            "inspection_failure",
+            "damage_report",
+            "theft_status",
+            "hold_release",
+        ] {
+            assert!(rule_types.contains(&event_type));
+        }
+        assert!(response
+            .active_notifications
+            .iter()
+            .any(|notification| notification.event_type == "theft_status"));
+        assert!(response
+            .active_notifications
+            .iter()
+            .all(|notification| notification.route_target.contains("owner=")
+                && notification.route_target.contains("terminal=")
+                && notification.route_target.contains("asset_type=")
+                && notification.route_target.contains("severity=")));
+        assert_eq!(
+            response.audit.operation,
+            "asset_notification_generation_evaluated"
+        );
+        assert_eq!(response.audit.route, "GET /api/assets/:id");
+
+        let duplicate = super::asset_notification_candidate(
+            asset_id,
+            &asset,
+            "maintenance_due",
+            "critical",
+            Some("Maintenance"),
+            "GET /api/assets/:id/maintenance",
+            Some("maintenance-summary".to_string()),
+            "Maintenance duplicate".to_string(),
+        );
+        let (_, suppressed) =
+            super::asset_notification_deduped(vec![duplicate.clone(), duplicate], 10);
+        assert_eq!(suppressed, 1);
     }
 
     #[test]
@@ -57586,6 +64800,13 @@ mod tests {
         assert!(source.contains("availability_status"));
         assert!(source.contains("maintenance_due"));
         assert!(source.contains("maintenance_overdue"));
+        assert!(source.contains("sla_policy_key"));
+        assert!(source.contains("sla_due_at"));
+        assert!(source.contains("sla_state"));
+        assert!(source.contains("sla_due_soon"));
+        assert!(source.contains("sla_overdue"));
+        assert!(source.contains("sla_breached"));
+        assert!(source.contains("sla_task_route"));
 
         for field in [
             "pm_schedule",
@@ -57602,6 +64823,157 @@ mod tests {
             "available_now",
         ] {
             assert!(source.contains(field), "missing maintenance field {field}");
+        }
+    }
+
+    #[test]
+    fn asset_maintenance_sla_tracking_calculates_states_tasks_and_policy_scope() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-06-05T12:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+
+        let due = super::asset_maintenance_sla_for_issue(
+            Some("issue-due"),
+            "critical",
+            Some("tractor"),
+            Some("dallas"),
+            Some("Roadside Vendor"),
+            Some("2026-06-05T10:01:00Z"),
+            Some("open"),
+            now,
+        );
+        let due_soon = super::asset_maintenance_sla_for_issue(
+            Some("issue-soon"),
+            "critical",
+            Some("tractor"),
+            Some("dallas"),
+            Some("Roadside Vendor"),
+            Some("2026-06-05T08:30:00Z"),
+            Some("open"),
+            now,
+        );
+        let overdue = super::asset_maintenance_sla_for_issue(
+            Some("issue-overdue"),
+            "critical",
+            Some("tractor"),
+            Some("dallas"),
+            Some("Roadside Vendor"),
+            Some("2026-06-05T07:00:00Z"),
+            Some("open"),
+            now,
+        );
+        let breached = super::asset_maintenance_sla_for_issue(
+            Some("issue-breached"),
+            "critical",
+            Some("tractor"),
+            Some("dallas"),
+            Some("Roadside Vendor"),
+            Some("2026-06-05T06:30:00Z"),
+            Some("open"),
+            now,
+        );
+        let closed = super::asset_maintenance_sla_for_issue(
+            Some("issue-closed"),
+            "critical",
+            Some("tractor"),
+            Some("dallas"),
+            Some("Roadside Vendor"),
+            Some("2026-06-05T06:30:00Z"),
+            Some("closed"),
+            now,
+        );
+
+        assert_eq!(due.target_minutes, 240);
+        assert_eq!(due.state, "due");
+        assert_eq!(due_soon.state, "due_soon");
+        assert_eq!(overdue.state, "overdue");
+        assert_eq!(
+            overdue.task_route.as_deref(),
+            Some("/tasks?source=asset_maintenance_sla&issue_id=issue-overdue")
+        );
+        assert_eq!(breached.state, "breached");
+        assert!(breached.breached);
+        assert_eq!(closed.state, "satisfied");
+        assert!(closed.task_route.is_none());
+        assert!(due.policy_key.contains("critical"));
+        assert!(due.policy_key.contains("tractor"));
+        assert!(due.policy_key.contains("dallas"));
+        assert!(due.policy_key.contains("standard"));
+    }
+
+    #[test]
+    fn asset_maintenance_sla_tracking_contract_documents_routes_tasks_and_migration() {
+        let source = include_str!("assets.rs");
+        let frontend = include_str!("../../../frontend/src/pages/assets.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let route_matrix = include_str!("../../../docs/assets-route-documentation.md");
+        let criteria_docs = include_str!("../../../docs/assets-acceptance-criteria.md");
+        let docs = include_str!("../../../docs/assets-maintenance-sla-tracking.md");
+        let script = include_str!("../../../scripts/assets-maintenance-sla-tracking-check.ps1");
+        let migration =
+            include_str!("../../migrations/0403_asset_maintenance_sla_tracking.sql")
+                .to_ascii_lowercase();
+
+        for token in [
+            "sla_policy_key",
+            "sla_due_at",
+            "sla_state",
+            "sla_due_soon",
+            "sla_overdue",
+            "sla_breached",
+            "sla_task_route",
+        ] {
+            assert!(source.contains(token), "missing source SLA token {token}");
+            assert!(frontend.contains(token), "missing frontend SLA token {token}");
+            assert!(route_docs.contains(token), "missing apiroutes SLA token {token}");
+            assert!(route_matrix.contains(token), "missing route matrix SLA token {token}");
+            assert!(criteria_docs.contains(token), "missing criteria SLA token {token}");
+            assert!(docs.contains(token), "missing SLA docs token {token}");
+            assert!(script.contains(token), "missing SLA script token {token}");
+        }
+
+        for token in [
+            "maintenance SLA tracking",
+            "Define SLA by maintenance severity, asset type, terminal, and vendor",
+            "Track due, due soon, overdue, and breached states",
+            "Route overdue maintenance to Tasks",
+            "sla_target_minutes",
+            "asset_maintenance_sla_for_issue",
+            "asset_maintenance_sla_target_minutes",
+            "asset_maintenance_sla_task_route",
+            "create_asset_maintenance_sla_task",
+            "asset_maintenance_sla_task_create_failed",
+            "asset_maintenance_sla_tracking_contract_documents_routes_tasks_and_migration",
+            "/tasks?source=asset_maintenance_sla",
+        ] {
+            assert!(source.contains(token), "missing source SLA contract token {token}");
+            assert!(docs.contains(token), "missing SLA docs contract token {token}");
+            assert!(script.contains(token), "missing SLA script contract token {token}");
+        }
+
+        for token in [
+            "GET /api/assets/:id/maintenance",
+            "POST /api/assets/:id/maintenance",
+            "PATCH /api/assets/:id/maintenance/:maintenance_id",
+            "/assets/:asset_id/maintenance",
+        ] {
+            assert!(route_docs.contains(token), "missing apiroutes route token {token}");
+            assert!(route_matrix.contains(token), "missing route matrix token {token}");
+            assert!(criteria_docs.contains(token), "missing criteria route token {token}");
+            assert!(docs.contains(token), "missing SLA docs route token {token}");
+            assert!(script.contains(token), "missing SLA script route token {token}");
+        }
+
+        for token in [
+            "asset_maintenance_issues",
+            "asset_maintenance_summaries",
+            "asset_maintenance_issue_sla_target_positive",
+            "asset_maintenance_issue_sla_state_check",
+            "asset_maintenance_summary_sla_state_check",
+            "asset_maintenance_issues_company_sla_state_idx",
+            "asset_maintenance_summary_company_sla_idx",
+        ] {
+            assert!(migration.contains(token), "missing migration token {token}");
         }
     }
 
@@ -60742,6 +68114,12 @@ mod tests {
             vendor: Some("Dallas Fleet Shop".to_string()),
             estimated_return: Some("2026-06-06T18:00:00Z".to_string()),
             hold: Some(true),
+            sla_policy_key: Some("maintenance_sla:high:tractor:dallas:preferred".to_string()),
+            sla_target_minutes: Some(660),
+            sla_due_at: Some("2026-06-05T23:00:00Z".to_string()),
+            sla_state: Some("due_soon".to_string()),
+            sla_breached: Some(false),
+            sla_task_route: None,
             created_by: Some(actor.email.clone()),
             ..Default::default()
         };
@@ -60760,6 +68138,11 @@ mod tests {
         assert_eq!(event.operation, "asset_maintenance_issue_created");
         assert_eq!(event.filters["issue"]["issue_type"], "mechanical");
         assert_eq!(event.filters["issue"]["hold"], true);
+        assert_eq!(event.filters["issue"]["sla_state"], "due_soon");
+        assert_eq!(
+            event.filters["issue"]["sla_policy_key"],
+            "maintenance_sla:high:tractor:dallas:preferred"
+        );
         assert_eq!(event.filters["changes"]["maintenance_hold"]["after"], true);
         assert_eq!(event.filters["changes"]["available_now"]["after"], false);
     }
@@ -60882,12 +68265,19 @@ mod tests {
             status: Some("open".to_string()),
             description: "Oil pressure warning".to_string(),
             hold: Some(true),
+            sla_state: Some("overdue".to_string()),
+            sla_task_route: Some(
+                "/tasks?source=asset_maintenance_sla&issue_id=issue-2".to_string(),
+            ),
             ..Default::default()
         };
         let after_issue = super::AssetMaintenanceIssueRecord {
             status: Some("closed".to_string()),
             hold: Some(false),
             notes: Some("Repair complete and road-tested".to_string()),
+            sla_state: Some("satisfied".to_string()),
+            sla_breached: Some(false),
+            sla_task_route: None,
             closed_at: Some("2026-06-06 18:00:00+00".to_string()),
             updated_by: Some(actor.email.clone()),
             updated_at: Some("2026-06-06 18:05:00+00".to_string()),
@@ -60913,12 +68303,213 @@ mod tests {
         assert_eq!(event.operation, "asset_maintenance_issue_updated");
         assert_eq!(event.filters["reason"], "Repair complete");
         assert_eq!(event.filters["issue_before"]["hold"], true);
+        assert_eq!(event.filters["issue_before"]["sla_state"], "overdue");
+        assert_eq!(
+            event.filters["issue_before"]["sla_task_route"],
+            "/tasks?source=asset_maintenance_sla&issue_id=issue-2"
+        );
         assert_eq!(event.filters["issue_after"]["status"], "closed");
+        assert_eq!(event.filters["issue_after"]["sla_state"], "satisfied");
         assert_eq!(
             event.filters["issue_after"]["notes"],
             "Repair complete and road-tested"
         );
         assert_eq!(event.filters["changes"]["maintenance_hold"]["after"], false);
+    }
+
+    #[test]
+    fn asset_shop_appointment_workflow_validates_create_and_update_payloads() {
+        let create = super::AssetShopAppointmentCreateRequest {
+            appointment_at: Some("2026-06-18T09:00:00Z".to_string()),
+            vendor: Some("Dallas Fleet Shop".to_string()),
+            location: Some("Dallas Terminal Bay 3".to_string()),
+            status: Some("scheduled".to_string()),
+            owner: Some("Fleet Maintenance".to_string()),
+            required_work: Some("Replace brake chamber and road test".to_string()),
+            maintenance_issue_id: Some("550e8400-e29b-41d4-a716-446655440010".to_string()),
+            notes: Some("Parts staged".to_string()),
+        };
+
+        assert_eq!(
+            super::validate_asset_shop_appointment_create_request(&create),
+            Ok(())
+        );
+        assert_eq!(
+            super::normalize_asset_shop_appointment_status(Some("in shop")).as_deref(),
+            Some("in_shop")
+        );
+
+        let invalid_date = super::AssetShopAppointmentCreateRequest {
+            appointment_at: Some("tomorrow morning".to_string()),
+            ..create
+        };
+        assert_eq!(
+            super::validate_asset_shop_appointment_create_request(&invalid_date),
+            Err("asset_shop_appointment_date_invalid")
+        );
+
+        let update = super::AssetShopAppointmentUpdateRequest {
+            appointment_at: Some("2026-06-18T11:00:00Z".to_string()),
+            status: Some("rescheduled".to_string()),
+            reason: Some("Vendor shifted bay availability".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::validate_asset_shop_appointment_update_request(&update),
+            Ok(())
+        );
+
+        let empty = super::AssetShopAppointmentUpdateRequest::default();
+        assert_eq!(
+            super::validate_asset_shop_appointment_update_request(&empty),
+            Err("asset_shop_appointment_update_required")
+        );
+    }
+
+    #[test]
+    fn asset_shop_appointment_requires_reason_for_reschedule_or_terminal_status() {
+        let appointment = super::AssetShopAppointmentRecord {
+            id: "appointment-1".to_string(),
+            asset_id: "asset-1".to_string(),
+            unit_number: "TRK-100".to_string(),
+            appointment_at: "2026-06-18T09:00:00Z".to_string(),
+            vendor: "Dallas Fleet Shop".to_string(),
+            location: "Dallas Terminal Bay 3".to_string(),
+            status: "scheduled".to_string(),
+            owner: "Fleet Maintenance".to_string(),
+            required_work: "Replace brake chamber".to_string(),
+            availability_status: "available".to_string(),
+            availability_route: "/assets/asset-1#availability".to_string(),
+            ..Default::default()
+        };
+
+        let reschedule = super::AssetShopAppointmentUpdateRequest {
+            appointment_at: Some("2026-06-18T11:00:00Z".to_string()),
+            ..Default::default()
+        };
+        assert!(super::asset_shop_appointment_update_requires_reason(
+            &appointment,
+            &reschedule
+        ));
+
+        let complete = super::AssetShopAppointmentUpdateRequest {
+            status: Some("completed".to_string()),
+            ..Default::default()
+        };
+        assert!(super::asset_shop_appointment_update_requires_reason(
+            &appointment,
+            &complete
+        ));
+
+        let owner_update = super::AssetShopAppointmentUpdateRequest {
+            owner: Some("Shop Coordinator".to_string()),
+            ..Default::default()
+        };
+        assert!(!super::asset_shop_appointment_update_requires_reason(
+            &appointment,
+            &owner_update
+        ));
+    }
+
+    #[test]
+    fn asset_shop_appointment_audit_records_conflict_issue_and_availability() {
+        let actor = crate::api::auth::AuthUser {
+            id: uuid::Uuid::from_u128(65),
+            email: "maintenance@saber.test".to_string(),
+            display_name: "Maintenance".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: vec!["search.network".to_string()],
+        };
+        let asset = super::AssetRecord {
+            id: "asset-shop-1".to_string(),
+            unit_number: "SHOP-1".to_string(),
+            current_load: Some("LD-600".to_string()),
+            available_now: Some(false),
+            ..Default::default()
+        };
+        let before = super::AssetShopAppointmentRecord {
+            id: "appointment-65".to_string(),
+            asset_id: asset.id.clone(),
+            unit_number: asset.unit_number.clone(),
+            appointment_at: "2026-06-18T09:00:00Z".to_string(),
+            vendor: "Dallas Fleet Shop".to_string(),
+            location: "Dallas Terminal Bay 3".to_string(),
+            status: "scheduled".to_string(),
+            owner: "Fleet Maintenance".to_string(),
+            required_work: "Replace brake chamber".to_string(),
+            maintenance_issue_id: Some("issue-65".to_string()),
+            maintenance_issue_route: Some(
+                "/assets/asset-shop-1/maintenance?issue_id=issue-65".to_string(),
+            ),
+            availability_status: "assigned".to_string(),
+            availability_blocked: true,
+            availability_route: "/assets/asset-shop-1#availability".to_string(),
+            conflict: false,
+            ..Default::default()
+        };
+        let after = super::AssetShopAppointmentRecord {
+            appointment_at: "2026-06-18T10:30:00Z".to_string(),
+            status: "rescheduled".to_string(),
+            conflict: true,
+            conflict_reason: Some(
+                "Conflicts with Dallas Fleet Shop at Bay 4 on 2026-06-18 11:00:00+00"
+                    .to_string(),
+            ),
+            updated_by: Some(actor.email.clone()),
+            ..before.clone()
+        };
+
+        let event = super::asset_shop_appointment_update_audit_event(
+            &actor,
+            "Saber Logistics",
+            &asset,
+            &before,
+            &after,
+            Some("Vendor shifted bay availability"),
+            Some("corr-shop"),
+        );
+
+        assert_eq!(
+            event.route,
+            "PATCH /api/assets/:id/shop-appointments/:appointment_id"
+        );
+        assert_eq!(event.operation, "asset_shop_appointment_updated");
+        assert_eq!(event.filters["reason"], "Vendor shifted bay availability");
+        assert_eq!(event.filters["appointment_after"]["status"], "rescheduled");
+        assert_eq!(event.filters["appointment_after"]["conflict"], true);
+        assert_eq!(
+            event.filters["appointment_after"]["maintenance_issue_route"],
+            "/assets/asset-shop-1/maintenance?issue_id=issue-65"
+        );
+        assert_eq!(event.filters["appointment_after"]["availability_blocked"], true);
+    }
+
+    #[test]
+    fn asset_shop_appointment_route_and_migration_contracts_are_registered() {
+        let source = include_str!("assets.rs");
+        let migration = include_str!("../../migrations/0404_asset_shop_appointment_scheduling.sql")
+            .to_ascii_lowercase();
+
+        assert!(source.contains(r#""/:id/shop-appointments""#));
+        assert!(source.contains("get(list_asset_shop_appointments).post(create_asset_shop_appointment)"));
+        assert!(source.contains("patch(update_asset_shop_appointment)"));
+        assert!(source.contains("GET /api/assets/:id/shop-appointments"));
+        assert!(source.contains("POST /api/assets/:id/shop-appointments"));
+        assert!(source.contains("PATCH /api/assets/:id/shop-appointments/:appointment_id"));
+        assert!(source.contains("asset_shop_appointment_conflict_lookup_failed"));
+        assert!(source.contains("asset_shop_appointment_update_audit_failed"));
+        for token in [
+            "asset_shop_appointments",
+            "maintenance_issue_id",
+            "appointment_at",
+            "availability_status",
+            "availability_blocked",
+            "conflict_reason",
+            "asset_shop_appointments_company_asset_time_idx",
+            "asset_shop_appointments_company_conflict_idx",
+        ] {
+            assert!(migration.contains(token), "missing {token}");
+        }
     }
 
     #[test]
@@ -61613,6 +69204,189 @@ mod tests {
         });
         assert!(!view.stale_data_flag);
         assert_eq!(view.next_review_due_at, "2099-09-14T12:00:00Z");
+    }
+
+    #[test]
+    fn asset_data_ownership_labels_contract_routes_tasks_approvals_data_quality_and_audit() {
+        let request = super::AssetDataOwnershipLabelsMutationRequest {
+            labels: super::asset_data_ownership_required_sections()
+                .iter()
+                .map(|section| super::AssetDataOwnershipLabelInput {
+                    section_key: Some((*section).to_string()),
+                    accountable_owner_group: Some("Asset Operations".to_string()),
+                    task_owner_group: Some("Task Owners".to_string()),
+                    approval_owner_group: Some("Approval Owners".to_string()),
+                    data_quality_owner_group: Some("Data Quality Owners".to_string()),
+                    audit_owner_group: Some("Audit Owners".to_string()),
+                    ..Default::default()
+                })
+                .collect(),
+            reason: Some("Assign accountable section owners".to_string()),
+        };
+
+        let normalized = super::validate_asset_data_ownership_labels_request(&request).unwrap();
+        assert_eq!(
+            normalized.labels.len(),
+            super::asset_data_ownership_required_sections().len()
+        );
+        let profile = normalized
+            .labels
+            .iter()
+            .find(|label| label.section_key == "profile")
+            .unwrap();
+        assert_eq!(
+            profile.task_route,
+            "/tasks?source=assets&section=profile&owner=task-owners"
+        );
+        assert_eq!(
+            profile.approval_route,
+            "/approvals?source=assets&section=profile&owner=approval-owners"
+        );
+        assert_eq!(
+            profile.data_quality_route,
+            "/data-quality?source=assets&section=profile&owner=data-quality-owners"
+        );
+        assert_eq!(
+            profile.audit_scope,
+            "asset.data_ownership.profile.audit-owners"
+        );
+
+        let view = super::asset_data_ownership_label_view(super::AssetDataOwnershipLabelRecord {
+            id: super::Uuid::nil(),
+            asset_id: super::Uuid::nil(),
+            unit_number: "TRK-704".to_string(),
+            section_key: profile.section_key.clone(),
+            accountable_owner_group: profile.accountable_owner_group.clone(),
+            task_owner_group: profile.task_owner_group.clone(),
+            approval_owner_group: profile.approval_owner_group.clone(),
+            data_quality_owner_group: profile.data_quality_owner_group.clone(),
+            audit_owner_group: profile.audit_owner_group.clone(),
+            task_route: profile.task_route.clone(),
+            approval_route: profile.approval_route.clone(),
+            data_quality_route: profile.data_quality_route.clone(),
+            audit_scope: profile.audit_scope.clone(),
+            inspector_visible: true,
+            notes: None,
+            updated_by: None,
+            updated_at: None,
+        });
+        assert!(view.owner_routing_complete);
+        assert_eq!(view.accountable_owner_group, "Asset Operations");
+    }
+
+    #[test]
+    fn asset_legal_hold_contract_supports_release_approval_blocks_destructive_routes_and_audits() {
+        let docs = include_str!("../../../docs/assets-legal-hold.md");
+        let checker = include_str!("../../../scripts/assets-legal-hold-check.ps1");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let route_guide = include_str!("../../../docs/assets-route-documentation.md");
+        let frontend = include_str!("../../../frontend/src/pages/assets.rs");
+        let migration = include_str!("../../migrations/0401_asset_legal_holds.sql");
+        let source = include_str!("assets.rs");
+
+        let active = super::AssetLegalHoldMutationRequest {
+            hold_state: Some("active".to_string()),
+            hold_reason: Some("Litigation preservation".to_string()),
+            hold_owner: Some("Legal".to_string()),
+            effective_at: Some("2026-06-17T12:00:00Z".to_string()),
+            reason: Some("Place legal hold".to_string()),
+            ..Default::default()
+        };
+        let normalized = super::validate_asset_legal_hold_request(&active).unwrap();
+        assert_eq!(normalized.hold_state, "active");
+        assert!(normalized.destructive_actions_blocked);
+        assert!(normalized.purge_blocked);
+        assert_eq!(normalized.release_approval, "not_requested");
+
+        let release_missing_approval = super::AssetLegalHoldMutationRequest {
+            hold_state: Some("released".to_string()),
+            hold_reason: Some("Matter closed".to_string()),
+            hold_owner: Some("Legal".to_string()),
+            effective_at: Some("2026-06-17T12:00:00Z".to_string()),
+            reason: Some("Release legal hold".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::validate_asset_legal_hold_request(&release_missing_approval).unwrap_err(),
+            "asset_legal_hold_release_approval_required"
+        );
+
+        let released = super::AssetLegalHoldMutationRequest {
+            hold_state: Some("released".to_string()),
+            hold_reason: Some("Matter closed".to_string()),
+            hold_owner: Some("Legal".to_string()),
+            effective_at: Some("2026-06-17T12:00:00Z".to_string()),
+            release_approval: Some("approved".to_string()),
+            release_approved_by: Some("counsel@example.com".to_string()),
+            release_approved_at: Some("2026-06-18T12:00:00Z".to_string()),
+            release_reason: Some("Release approved by counsel".to_string()),
+            reason: Some("Release legal hold".to_string()),
+        };
+        let released = super::validate_asset_legal_hold_request(&released).unwrap();
+        assert_eq!(released.hold_state, "released");
+        assert!(!released.destructive_actions_blocked);
+        assert!(!released.purge_blocked);
+
+        for route in [
+            "PATCH /api/assets/:id",
+            "PUT /api/assets/:id/retirement",
+            "POST /api/assets/:id/retirement/restore",
+            "PUT /api/assets/:id/record-lock",
+            "PUT /api/assets/:id/lifecycle-state",
+            "PUT /api/assets/:id/tracking-provider",
+        ] {
+            assert!(
+                super::asset_legal_hold_blocks_route(route),
+                "legal hold should block destructive route {route}"
+            );
+        }
+        assert!(!super::asset_legal_hold_blocks_route(
+            "PUT /api/assets/:id/legal-hold"
+        ));
+        assert_eq!(
+            super::asset_id_from_asset_route_path(
+                "/api/assets/00000000-0000-0000-0000-000000000001/legal-hold"
+            ),
+            Some(super::Uuid::from_u128(1))
+        );
+
+        for required in [
+            "Asset legal hold is documented in `docs/assets-legal-hold.md`",
+            "scripts/assets-legal-hold-check.ps1",
+            "backend/migrations/0401_asset_legal_holds.sql",
+            "asset_legal_holds",
+            "AssetLegalHoldRecord",
+            "AssetLegalHoldView",
+            "AssetLegalHoldMutationRequest",
+            "validate_asset_legal_hold_request",
+            "asset_legal_hold_view",
+            "asset_legal_hold_blocks_route",
+            "ASSET_LEGAL_HOLD_BLOCKED_MUTATION_ROUTES",
+            "Support legal hold state, reason, owner, effective date, and release approval",
+            "Block purge and destructive edits while legal hold is active",
+            "Surface legal hold in the inspector",
+            "Audit legal hold changes",
+            "GET /api/assets/:id/legal-hold",
+            "PUT /api/assets/:id/legal-hold",
+            "Legal Hold",
+            "asset_legal_hold_placed",
+            "asset_legal_hold_released",
+            "asset_legal_hold_updated",
+            "asset_legal_hold_blocked_destructive_edit",
+            "asset_legal_hold_active_destructive_edit_blocked",
+            "Assets legal hold contract passed.",
+        ] {
+            assert!(
+                docs.contains(required)
+                    || checker.contains(required)
+                    || route_docs.contains(required)
+                    || route_guide.contains(required)
+                    || frontend.contains(required)
+                    || migration.contains(required)
+                    || source.contains(required),
+                "missing Asset legal hold contract term {required}"
+            );
+        }
     }
 
     #[test]

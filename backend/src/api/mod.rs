@@ -789,6 +789,25 @@ mod route_integration_tests {
                 ),
             ),
             (
+                Method::GET,
+                format!("/api/assets/{id}/shop-appointments"),
+                None,
+            ),
+            (
+                Method::POST,
+                format!("/api/assets/{id}/shop-appointments"),
+                Some(
+                    r#"{"appointment_at":"2026-06-18T09:00:00Z","vendor":"Dallas Fleet Shop","location":"Dallas Terminal Bay 3","status":"scheduled","owner":"Fleet Maintenance","required_work":"Replace brake chamber and road test","maintenance_issue_id":"00000000-0000-0000-0000-000000000002","notes":"Parts staged"}"#,
+                ),
+            ),
+            (
+                Method::PATCH,
+                format!("/api/assets/{id}/shop-appointments/00000000-0000-0000-0000-000000000003"),
+                Some(
+                    r#"{"appointment_at":"2026-06-18T11:00:00Z","status":"rescheduled","owner":"Shop Coordinator","reason":"Vendor shifted bay availability"}"#,
+                ),
+            ),
+            (
                 Method::PUT,
                 format!("/api/assets/{id}/maintenance-schedule"),
                 Some(
