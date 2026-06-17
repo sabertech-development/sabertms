@@ -29,7 +29,9 @@
     "test:documents:extended-governance": "powershell -ExecutionPolicy Bypass -File scripts/documents-extended-governance-check.ps1",
     "test:documents:type-gates": "powershell -ExecutionPolicy Bypass -File scripts/documents-type-gates-check.ps1",
     "test:document-templates:batch08": "powershell -ExecutionPolicy Bypass -File scripts/document-templates-batch08-check.ps1",
-    "test:document-templates:batch09": "powershell -ExecutionPolicy Bypass -File scripts/document-templates-batch09-check.ps1"
+    "test:document-templates:batch09": "powershell -ExecutionPolicy Bypass -File scripts/document-templates-batch09-check.ps1",
+    "test:document-templates:batch10": "powershell -ExecutionPolicy Bypass -File scripts/document-templates-batch10-check.ps1",
+    "test:document-templates:batch11": "powershell -ExecutionPolicy Bypass -File scripts/document-templates-batch11-check.ps1"
   },
   "devDependencies": {
     "@playwright/test": "^1.56.1"

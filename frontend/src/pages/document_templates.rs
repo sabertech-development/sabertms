@@ -1058,6 +1058,117 @@ fn document_template_impact_review_route(template_id: &str) -> String {
     )
 }
 
+fn document_template_clauses_route() -> &'static str {
+    "/api/document-templates/clauses"
+}
+
+fn document_template_clause_insert_route(template_id: &str) -> String {
+    format!(
+        "/api/document-templates/{}/clauses/insert",
+        template_id.trim()
+    )
+}
+
+fn document_template_condition_governance_route(template_id: &str) -> String {
+    format!(
+        "/api/document-templates/{}/conditions/validate",
+        template_id.trim()
+    )
+}
+
+fn document_template_signature_governance_route(template_id: &str) -> String {
+    format!(
+        "/api/document-templates/{}/signatures/validate",
+        template_id.trim()
+    )
+}
+
+fn document_template_preview_compare_route(template_id: &str) -> String {
+    format!(
+        "/api/document-templates/{}/preview/compare",
+        template_id.trim()
+    )
+}
+
+fn document_template_dependency_map_route(template_id: &str) -> String {
+    format!(
+        "/api/document-templates/{}/dependency-map",
+        template_id.trim()
+    )
+}
+
+fn document_template_deprecation_route(template_id: &str) -> String {
+    format!("/api/document-templates/{}/deprecation", template_id.trim())
+}
+
+fn document_template_migration_route(template_id: &str) -> String {
+    format!("/api/document-templates/{}/migration", template_id.trim())
+}
+
+fn document_template_render_performance_route(template_id: &str) -> String {
+    format!(
+        "/api/document-templates/{}/render-performance/validate",
+        template_id.trim()
+    )
+}
+
+fn document_template_data_quality_route() -> &'static str {
+    "/api/document-templates/data-quality"
+}
+
+fn document_template_data_quality_bulk_review_route() -> &'static str {
+    "/api/document-templates/data-quality/bulk-review"
+}
+
+fn document_template_type_gates_route() -> &'static str {
+    "/api/document-templates/type-gates"
+}
+
+fn document_template_type_gate_validate_route(template_type: &str) -> String {
+    format!(
+        "/api/document-templates/type-gates/{}/validate",
+        template_type.trim()
+    )
+}
+
+fn document_template_duplicate_candidates_route() -> &'static str {
+    "/api/document-templates/duplicate-candidates"
+}
+
+fn document_template_legal_brand_route(template_id: &str) -> String {
+    format!(
+        "/api/document-templates/{}/legal-brand/validate",
+        template_id.trim()
+    )
+}
+
+fn document_template_localization_route(template_id: &str) -> String {
+    format!(
+        "/api/document-templates/{}/localization/preview",
+        template_id.trim()
+    )
+}
+
+fn document_template_failure_matrix_route() -> &'static str {
+    "/api/document-templates/failure-matrix"
+}
+
+fn document_template_visual_contract_route() -> &'static str {
+    "/api/document-templates/visual-contract"
+}
+
+fn document_template_accessibility_route() -> &'static str {
+    "/api/document-templates/accessibility"
+}
+
+fn document_template_post_deploy_smoke_route() -> &'static str {
+    "/api/document-templates/post-deploy-smoke"
+}
+
+fn document_template_production_gate_route() -> &'static str {
+    "/api/document-templates/production-gate"
+}
+
 fn document_template_bulk_route() -> &'static str {
     "/api/document-templates/bulk"
 }
@@ -2528,6 +2639,76 @@ fn document_template_inspector_actions(
         "rollback",
         document_template_impact_review_route(&record.id),
     );
+    push_document_template_inspector_action(
+        &mut actions,
+        user_permissions,
+        "Clause Library",
+        "edit",
+        document_template_clauses_route().to_string(),
+    );
+    push_document_template_inspector_action(
+        &mut actions,
+        user_permissions,
+        "Preview Compare",
+        "view",
+        document_template_preview_compare_route(&record.id),
+    );
+    push_document_template_inspector_action(
+        &mut actions,
+        user_permissions,
+        "Deprecation",
+        "archive",
+        document_template_deprecation_route(&record.id),
+    );
+    push_document_template_inspector_action(
+        &mut actions,
+        user_permissions,
+        "Migration",
+        "rollback",
+        document_template_migration_route(&record.id),
+    );
+    push_document_template_inspector_action(
+        &mut actions,
+        user_permissions,
+        "Performance Guard",
+        "test_render",
+        document_template_render_performance_route(&record.id),
+    );
+    push_document_template_inspector_action(
+        &mut actions,
+        user_permissions,
+        "Data Quality",
+        "analytics",
+        document_template_data_quality_route().to_string(),
+    );
+    push_document_template_inspector_action(
+        &mut actions,
+        user_permissions,
+        "Type Gates",
+        "publish",
+        document_template_type_gates_route().to_string(),
+    );
+    push_document_template_inspector_action(
+        &mut actions,
+        user_permissions,
+        "Duplicate Review",
+        "edit",
+        document_template_duplicate_candidates_route().to_string(),
+    );
+    push_document_template_inspector_action(
+        &mut actions,
+        user_permissions,
+        "Legal Brand",
+        "publish",
+        document_template_legal_brand_route(&record.id),
+    );
+    push_document_template_inspector_action(
+        &mut actions,
+        user_permissions,
+        "Production Gate",
+        "publish",
+        document_template_production_gate_route().to_string(),
+    );
     if !record.status.trim().eq_ignore_ascii_case("active") {
         push_document_template_inspector_action(
             &mut actions,
@@ -2622,6 +2803,101 @@ fn document_template_inspector_state(
             "Rollback impact",
             "Generated documents, active flows, packets, customers, carriers, and scheduled jobs",
             Some(document_template_impact_review_route(&record.id)),
+        ),
+        document_template_inspector_section(
+            "Clause library",
+            "Reusable legal, operational, billing, claims, compliance, and signature clauses",
+            Some(document_template_clauses_route().to_string()),
+        ),
+        document_template_inspector_section(
+            "Clause insertion",
+            "Approved, compatible, current, and audited clause insertion",
+            Some(document_template_clause_insert_route(&record.id)),
+        ),
+        document_template_inspector_section(
+            "Conditional governance",
+            "Safe rules, sample data, selected records, fallback behavior, and render output",
+            Some(document_template_condition_governance_route(&record.id)),
+        ),
+        document_template_inspector_section(
+            "Signature governance",
+            "Signer roles, required signatures, optional signatures, order, date rules, and audit",
+            Some(document_template_signature_governance_route(&record.id)),
+        ),
+        document_template_inspector_section(
+            "Preview compare",
+            "Changed clauses, variables, redactions, page count, signatures, terms, layout, and risk",
+            Some(document_template_preview_compare_route(&record.id)),
+        ),
+        document_template_inspector_section(
+            "Dependency map",
+            "Packets, customers, carriers, lanes, document types, workflows, jobs, and rules",
+            Some(document_template_dependency_map_route(&record.id)),
+        ),
+        document_template_inspector_section(
+            "Deprecation workflow",
+            "Replacement, effective date, owner, affected workflows, migration, and lineage",
+            Some(document_template_deprecation_route(&record.id)),
+        ),
+        document_template_inspector_section(
+            "Migration tool",
+            "Preview, affected records, rollback plan, approval, audit history, and lineage",
+            Some(document_template_migration_route(&record.id)),
+        ),
+        document_template_inspector_section(
+            "Performance guard",
+            "Timeouts, payload limits, page limits, asset limits, and safe degraded states",
+            Some(document_template_render_performance_route(&record.id)),
+        ),
+        document_template_inspector_section(
+            "Data quality",
+            "Approvals, variables, legal terms, duplicates, render failures, rules, deprecation, and lineage",
+            Some(document_template_data_quality_route().to_string()),
+        ),
+        document_template_inspector_section(
+            "Type gates",
+            "BOL, labels, rate confirmation, invoice, claim, compliance, customer, carrier, LTL, and custom gates",
+            Some(document_template_type_gates_route().to_string()),
+        ),
+        document_template_inspector_section(
+            "Duplicate review",
+            "Names, scopes, variables, and selection rules",
+            Some(document_template_duplicate_candidates_route().to_string()),
+        ),
+        document_template_inspector_section(
+            "Legal brand",
+            "Logo, legal terms, footer, disclaimers, signatures, and customer language",
+            Some(document_template_legal_brand_route(&record.id)),
+        ),
+        document_template_inspector_section(
+            "Localization",
+            "Date, time, currency, unit, address, timezone, and phone formatting",
+            Some(document_template_localization_route(&record.id)),
+        ),
+        document_template_inspector_section(
+            "Failure matrix",
+            "Empty, loading, degraded, unauthorized, forbidden, conflict, render failure, unavailable, and stale-source states",
+            Some(document_template_failure_matrix_route().to_string()),
+        ),
+        document_template_inspector_section(
+            "Visual contract",
+            "List, editor, preview, validation, versions, approval, usage, and actions",
+            Some(document_template_visual_contract_route().to_string()),
+        ),
+        document_template_inspector_section(
+            "Accessibility",
+            "Keyboard, focus, contrast, labels, reduced motion, and validation announcements",
+            Some(document_template_accessibility_route().to_string()),
+        ),
+        document_template_inspector_section(
+            "Post-deploy smoke",
+            "Deployed route coverage and release evidence",
+            Some(document_template_post_deploy_smoke_route().to_string()),
+        ),
+        document_template_inspector_section(
+            "Production gate",
+            "Final production acceptance evidence",
+            Some(document_template_production_gate_route().to_string()),
         ),
         document_template_inspector_section(
             "Approvals",
@@ -4000,6 +4276,41 @@ mod tests {
                 && section.route == Some("/api/document-templates/tmpl-inspector/usage".to_string())
         }));
         assert!(inspector.sections.iter().any(|section| {
+            section.label == "Legal brand"
+                && section.route
+                    == Some(
+                        "/api/document-templates/tmpl-inspector/legal-brand/validate".to_string(),
+                    )
+        }));
+        assert!(inspector.sections.iter().any(|section| {
+            section.label == "Clause library"
+                && section.route == Some("/api/document-templates/clauses".to_string())
+        }));
+        assert!(inspector.sections.iter().any(|section| {
+            section.label == "Conditional governance"
+                && section.route
+                    == Some(
+                        "/api/document-templates/tmpl-inspector/conditions/validate".to_string(),
+                    )
+        }));
+        assert!(inspector.sections.iter().any(|section| {
+            section.label == "Dependency map"
+                && section.route
+                    == Some("/api/document-templates/tmpl-inspector/dependency-map".to_string())
+        }));
+        assert!(inspector.sections.iter().any(|section| {
+            section.label == "Type gates"
+                && section.route == Some("/api/document-templates/type-gates".to_string())
+        }));
+        assert!(inspector.sections.iter().any(|section| {
+            section.label == "Failure matrix"
+                && section.route == Some("/api/document-templates/failure-matrix".to_string())
+        }));
+        assert!(inspector.sections.iter().any(|section| {
+            section.label == "Production gate"
+                && section.route == Some("/api/document-templates/production-gate".to_string())
+        }));
+        assert!(inspector.sections.iter().any(|section| {
             section.label == "Approvals" && section.value.contains("Approver approver@saber.test")
         }));
         assert!(inspector.sections.iter().any(|section| {
@@ -4040,7 +4351,7 @@ mod tests {
                 .iter()
                 .map(|action| action.label.as_str())
                 .collect::<Vec<_>>(),
-            vec!["Preview"]
+            vec!["Detail", "Preview", "Preview Compare"]
         );
 
         let publisher = document_template_inspector_state(
@@ -4058,7 +4369,18 @@ mod tests {
                 .iter()
                 .map(|action| action.label.as_str())
                 .collect::<Vec<_>>(),
-            vec!["Preview", "Publish", "Archive", "Clone"]
+            vec![
+                "Detail",
+                "Preview",
+                "Preview Compare",
+                "Deprecation",
+                "Type Gates",
+                "Legal Brand",
+                "Production Gate",
+                "Publish",
+                "Archive",
+                "Clone"
+            ]
         );
 
         let operator = document_template_inspector_state(
@@ -4079,6 +4401,28 @@ mod tests {
             .iter()
             .any(|action| action.label == "Impact Review"
                 && action.route == "/api/document-templates/tmpl-actions/impact-review"));
+        assert!(operator.actions.iter().any(|action| {
+            action.label == "Migration"
+                && action.route == "/api/document-templates/tmpl-actions/migration"
+        }));
+        assert!(operator.actions.iter().any(|action| {
+            action.label == "Data Quality" && action.route == "/api/document-templates/data-quality"
+        }));
+
+        let editor = document_template_inspector_state(
+            Some(&record),
+            &[
+                "document_templates.view".to_string(),
+                "document_templates.edit".to_string(),
+            ],
+        );
+        assert!(editor.actions.iter().any(|action| {
+            action.label == "Duplicate Review"
+                && action.route == "/api/document-templates/duplicate-candidates"
+        }));
+        assert!(editor.actions.iter().any(|action| {
+            action.label == "Clause Library" && action.route == "/api/document-templates/clauses"
+        }));
     }
 
     #[test]
@@ -5429,6 +5773,90 @@ mod tests {
         assert_eq!(
             document_template_impact_review_route(" tmpl-123 "),
             "/api/document-templates/tmpl-123/impact-review"
+        );
+        assert_eq!(
+            document_template_clauses_route(),
+            "/api/document-templates/clauses"
+        );
+        assert_eq!(
+            document_template_clause_insert_route(" tmpl-123 "),
+            "/api/document-templates/tmpl-123/clauses/insert"
+        );
+        assert_eq!(
+            document_template_condition_governance_route(" tmpl-123 "),
+            "/api/document-templates/tmpl-123/conditions/validate"
+        );
+        assert_eq!(
+            document_template_signature_governance_route(" tmpl-123 "),
+            "/api/document-templates/tmpl-123/signatures/validate"
+        );
+        assert_eq!(
+            document_template_preview_compare_route(" tmpl-123 "),
+            "/api/document-templates/tmpl-123/preview/compare"
+        );
+        assert_eq!(
+            document_template_dependency_map_route(" tmpl-123 "),
+            "/api/document-templates/tmpl-123/dependency-map"
+        );
+        assert_eq!(
+            document_template_deprecation_route(" tmpl-123 "),
+            "/api/document-templates/tmpl-123/deprecation"
+        );
+        assert_eq!(
+            document_template_migration_route(" tmpl-123 "),
+            "/api/document-templates/tmpl-123/migration"
+        );
+        assert_eq!(
+            document_template_render_performance_route(" tmpl-123 "),
+            "/api/document-templates/tmpl-123/render-performance/validate"
+        );
+        assert_eq!(
+            document_template_data_quality_route(),
+            "/api/document-templates/data-quality"
+        );
+        assert_eq!(
+            document_template_data_quality_bulk_review_route(),
+            "/api/document-templates/data-quality/bulk-review"
+        );
+        assert_eq!(
+            document_template_type_gates_route(),
+            "/api/document-templates/type-gates"
+        );
+        assert_eq!(
+            document_template_type_gate_validate_route(" bol "),
+            "/api/document-templates/type-gates/bol/validate"
+        );
+        assert_eq!(
+            document_template_duplicate_candidates_route(),
+            "/api/document-templates/duplicate-candidates"
+        );
+        assert_eq!(
+            document_template_legal_brand_route(" tmpl-123 "),
+            "/api/document-templates/tmpl-123/legal-brand/validate"
+        );
+        assert_eq!(
+            document_template_localization_route(" tmpl-123 "),
+            "/api/document-templates/tmpl-123/localization/preview"
+        );
+        assert_eq!(
+            document_template_failure_matrix_route(),
+            "/api/document-templates/failure-matrix"
+        );
+        assert_eq!(
+            document_template_visual_contract_route(),
+            "/api/document-templates/visual-contract"
+        );
+        assert_eq!(
+            document_template_accessibility_route(),
+            "/api/document-templates/accessibility"
+        );
+        assert_eq!(
+            document_template_post_deploy_smoke_route(),
+            "/api/document-templates/post-deploy-smoke"
+        );
+        assert_eq!(
+            document_template_production_gate_route(),
+            "/api/document-templates/production-gate"
         );
 
         let request = document_template_usage_record_request(
