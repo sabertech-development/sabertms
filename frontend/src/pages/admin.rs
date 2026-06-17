@@ -1580,6 +1580,12 @@ pub fn SaberAdminPage() -> impl IntoView {
                                         </div>
                                         <div class="saber-admin-top-bar-actions">
                                             <span>{items.identity}</span>
+                                            <a
+                                                class="secondary-action"
+                                                href="/saber-admin/feature-library"
+                                            >
+                                                "Feature Library"
+                                            </a>
                                             <button
                                                 type="button"
                                                 class="secondary-action"
@@ -3105,6 +3111,15 @@ mod tests {
         assert!(SABER_ADMIN_API_ROUTES
             .iter()
             .any(|route| route.starts_with("PATCH ")));
+    }
+
+    #[test]
+    fn saber_admin_top_bar_links_feature_library_for_internal_build_testing() {
+        let source = include_str!("admin.rs");
+        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+
+        assert!(production_source.contains("/saber-admin/feature-library"));
+        assert!(production_source.contains("Feature Library"));
     }
 
     #[test]

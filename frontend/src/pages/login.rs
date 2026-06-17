@@ -23,7 +23,7 @@ fn auth_mode_from_path(path: &str) -> AuthMode {
 fn post_auth_destination(mode: AuthMode) -> &'static str {
     match mode {
         AuthMode::SaberAdmin => "/saber-admin",
-        AuthMode::Login | AuthMode::Signup => "/dashboard",
+        AuthMode::Login | AuthMode::Signup => "/tms",
     }
 }
 
@@ -125,8 +125,8 @@ mod tests {
 
     #[test]
     fn successful_auth_destinations_are_separate_for_operator_and_saber_admin() {
-        assert_eq!(post_auth_destination(AuthMode::Login), "/dashboard");
-        assert_eq!(post_auth_destination(AuthMode::Signup), "/dashboard");
+        assert_eq!(post_auth_destination(AuthMode::Login), "/tms");
+        assert_eq!(post_auth_destination(AuthMode::Signup), "/tms");
         assert_eq!(post_auth_destination(AuthMode::SaberAdmin), "/saber-admin");
     }
 

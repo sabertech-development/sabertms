@@ -12,16 +12,10 @@ Tasks scope is frozen as of 2026-06-16. The freeze evidence is `docs/tasks-scope
 
 Load Boards scope is frozen as of 2026-06-16. The freeze evidence is `docs/loadboards-scope-freeze.md`; Load Boards feature changes after this point require production-blocker, security, tenant-isolation, auth, permission, CSRF, idempotency, data-loss, audit, export, webhook, provider-boundary, compliance, migration-checksum, rollback, STLoads-safety, visual-regression, accessibility, or live-stability classification.
 
+Loads scope is frozen as of 2026-06-17. The freeze evidence is `docs/loads-scope-freeze.md`; Loads feature changes after this point require production-blocker, security, tenant-isolation, auth, permission, CSRF, idempotency, concurrency, data-loss, audit, export, import, document, tracking, accounting, STLoads-safety, compliance, migration-checksum, rollback, visual-regression, accessibility, performance, or live-stability classification.
+
 Loads planning coverage note:
 - Loads is complete at the planning level and should not receive more Loads planning tasks unless implementation exposes a concrete production gap.
 - Covered areas: real route-backed lifecycle, detail page, stops, carrier assignment, rate confirmation, accessorials, exceptions, appointments, generated documents, bulk operations, conflict handling, visibility/redaction, financial readiness, tracking readiness, STLoads readiness, audit timeline, filters/search, export review, route failure matrix, visual contract, templates, draft recovery, amendments, cancellation, closeout, reference governance, commodity/equipment validation, customer/facility rules, messaging/notifications, claims/OS&D, retention/legal hold, analytics, import quality, customer portal contract, tablet check, and final production gate.
 - Do not add duplicate Loads tasks for these items; continue by implementing existing Loads defects or adding only newly discovered defects.
-- Loads scope is not frozen by the Load Boards freeze. Freeze Loads only through a separate Loads freeze decision after confirming the broader Loads module has no remaining route-backed production gaps.
-
-Remaining completion batch plan: None.
-
-Batch completion rules:
-- Complete every task in a batch fully; do not leave partially implemented route contracts, placeholder UI, mocked-only behavior, or undocumented APIs.
-- Update `apiroutes.md` immediately after each task that adds, removes, or changes an API route, browser route, permission dependency, smoke route, or route contract.
-- Remove completed tasks from this file as they are completed, and update or delete the matching batch line when all tasks in that batch are gone.
-- Do not run full cargo build/check/test until all remaining batches are completed. Use focused non-cargo validation as needed while implementing, then run the final cargo sweep once the remainder of this file is complete.
+- Loads scope is now frozen by the separate Loads freeze decision. New Loads work must be classified under the freeze exception categories above before it is added.

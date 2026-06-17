@@ -18,9 +18,9 @@ Required evidence paths include:
 
 - `apiroutes.md`
 - `docs/loads-final-production-acceptance-gate.md`
-- `docs/loads-post-deploy-smoke.md`
+- `docs/loads-post-deploy-smoke-test.md`
 - `docs/loads-rollback-procedure.md`
-- `docs/loads-production-signoff.md`
+- `docs/loads-production-signoff-checklist.md`
 
 ## Route Inventory
 

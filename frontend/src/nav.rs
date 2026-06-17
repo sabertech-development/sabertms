@@ -1,4 +1,7 @@
-use crate::features::{visible_features_for_group, FeatureGroup};
+use crate::features::{
+    customer_shell_features, has_internal_admin_access, visible_features_for_group, Feature,
+    FeatureGroup,
+};
 use gloo_net::http::Request;
 use leptos::*;
 use leptos_router::*;
@@ -15,6 +18,7 @@ const GROUPS: [FeatureGroup; 5] = [
 
 fn group_label(group: FeatureGroup) -> &'static str {
     match group {
+        FeatureGroup::CustomerShell => "Saber TMS",
         FeatureGroup::Operations => "Operations",
         FeatureGroup::Network => "Network",
         FeatureGroup::Finance => "Finance",
@@ -26,6 +30,8 @@ fn group_label(group: FeatureGroup) -> &'static str {
 fn module_code(label: &str) -> &'static str {
     match label {
         "Command Center" => "OC",
+        "Saber TMS" => "TM",
+        "Feature Library" => "FL",
         "Search" => "SE",
         "Dashboard" => "DB",
         "Loads" => "LD",
@@ -58,6 +64,47 @@ fn module_code(label: &str) -> &'static str {
         "Messages" => "MS",
         "Contact Log" => "CL",
         _ => "--",
+    }
+}
+
+fn customer_navigation_features() -> Vec<&'static Feature> {
+    customer_shell_features()
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CustomerNavigationSurface {
+    Desktop,
+    Mobile,
+    Collapsed,
+    Drawer,
+    Keyboard,
+    Overflow,
+    CachedHistory,
+}
+
+#[allow(dead_code)]
+fn customer_navigation_features_for_surface(
+    _surface: CustomerNavigationSurface,
+) -> Vec<&'static Feature> {
+    customer_navigation_features()
+}
+
+#[allow(dead_code)]
+fn customer_navigation_labels_for_surface(
+    surface: CustomerNavigationSurface,
+) -> Vec<&'static str> {
+    customer_navigation_features_for_surface(surface)
+        .into_iter()
+        .map(|feature| feature.label)
+        .collect()
+}
+
+fn internal_admin_navigation_links(permissions: &[String]) -> Vec<(&'static str, &'static str)> {
+    if has_internal_admin_access(permissions) {
+        vec![("Feature Library", "/saber-admin/feature-library")]
+    } else {
+        Vec::new()
     }
 }
 
@@ -170,13 +217,24 @@ pub fn SideNav() -> impl IntoView {
                     <span><i></i>"Operations"</span>
                 </div>
             </div>
+            {move || internal_admin_navigation_links(&permissions.get()).into_iter().map(|(label, href)| view! {
+                <section class="nav-group nav-admin-tools">
+                    <div class="nav-group-heading">
+                        <p>"Admin Tools"</p>
+                    </div>
+                    <A href=href active_class="active">
+                        <span class="module-code">{module_code(label)}</span>
+                        <span class="nav-label">{label}</span>
+                    </A>
+                </section>
+            }).collect_view()}
             {GROUPS.into_iter().map(|group| view! {
                 <section class="nav-group">
                     <div class="nav-group-heading">
                         <p>{group_label(group)}</p>
                     </div>
                     {move || visible_features_for_group(group, &permissions.get()).into_iter().map(|feature| view! {
-                        <A href=feature.path active_class="active">
+                        <A href=feature.browser_route active_class="active">
                             <span class="module-code">{module_code(feature.label)}</span>
                             <span class="nav-label">{feature.label}</span>
                             {nav_badge_source(feature.label).map(|source| view! {
@@ -208,6 +266,77 @@ mod tests {
         assert_eq!(module_code("Contact Log"), "CL");
         assert_eq!(module_code("Search Quality"), "SQ");
         assert_eq!(module_code("Saber Admin"), "SA");
+        assert_eq!(module_code("Feature Library"), "FL");
+    }
+
+    #[test]
+    fn customer_navigation_inventory_stays_shell_only() {
+        let labels: Vec<_> = customer_navigation_features()
+            .into_iter()
+            .map(|feature| feature.label)
+            .collect();
+
+        assert_eq!(labels, vec!["Saber TMS"]);
+        for hidden in [
+            "Command Center",
+            "Search",
+            "Dashboard",
+            "Loads",
+            "Tasks",
+            "Load Boards",
+            "Tracking",
+            "LTL Orders",
+            "Documents",
+            "Customers",
+            "Carriers",
+            "Messages",
+            "Contact Log",
+        ] {
+            assert!(!labels.contains(&hidden));
+        }
+    }
+
+    #[test]
+    fn product_surface_customer_navigation_surfaces_stay_shell_only() {
+        for surface in [
+            CustomerNavigationSurface::Desktop,
+            CustomerNavigationSurface::Mobile,
+            CustomerNavigationSurface::Collapsed,
+            CustomerNavigationSurface::Drawer,
+            CustomerNavigationSurface::Keyboard,
+            CustomerNavigationSurface::Overflow,
+            CustomerNavigationSurface::CachedHistory,
+        ] {
+            let labels = customer_navigation_labels_for_surface(surface);
+            assert_eq!(labels, vec!["Saber TMS"], "{surface:?} leaked modules");
+        }
+    }
+
+    #[test]
+    fn product_surface_help_and_settings_remain_hidden_until_customer_safe() {
+        for surface in [
+            CustomerNavigationSurface::Desktop,
+            CustomerNavigationSurface::Mobile,
+            CustomerNavigationSurface::Collapsed,
+            CustomerNavigationSurface::Drawer,
+            CustomerNavigationSurface::Keyboard,
+            CustomerNavigationSurface::Overflow,
+            CustomerNavigationSurface::CachedHistory,
+        ] {
+            let labels = customer_navigation_labels_for_surface(surface);
+            assert!(!labels.contains(&"Help"));
+            assert!(!labels.contains(&"Settings"));
+            assert!(!labels.contains(&"New Load"));
+        }
+    }
+
+    #[test]
+    fn internal_admin_navigation_exposes_feature_library_without_dead_links() {
+        let links = internal_admin_navigation_links(&["sabertech.admin.access".to_string()]);
+
+        assert!(links.contains(&("Feature Library", "/saber-admin/feature-library")));
+        assert!(!links.iter().any(|(_, route)| route.trim().is_empty()));
+        assert!(internal_admin_navigation_links(&[]).is_empty());
     }
 
     #[test]

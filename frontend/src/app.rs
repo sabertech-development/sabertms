@@ -1,3 +1,6 @@
+use crate::features::{
+    feature_for_browser_path, has_internal_admin_access, is_customer_shell_route,
+};
 use crate::nav::SideNav;
 use crate::pages::*;
 use gloo_net::http::Request;
@@ -31,6 +34,14 @@ struct TopSearchResponse {
 #[derive(Clone, Debug, Deserialize)]
 struct AppSessionResponse {
     authenticated: bool,
+    #[serde(default)]
+    user: Option<AppSessionUser>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct AppSessionUser {
+    #[serde(default)]
+    permissions: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -129,6 +140,7 @@ fn group_preview_results(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::features::SABERTECH_ADMIN_ACCESS_PERMISSION;
 
     #[test]
     fn preview_caps_visible_results_at_eight() {
@@ -241,6 +253,219 @@ mod tests {
     }
 
     #[test]
+    fn saber_admin_feature_library_route_uses_standalone_admin_shell() {
+        let source = include_str!("app.rs");
+        let policy = browser_shell_policy("/saber-admin/feature-library");
+
+        assert_eq!(policy.kind, BrowserShellKind::SaberAdmin);
+        assert!(!policy.renders_side_nav);
+        assert!(!policy.renders_top_command);
+        assert_eq!(policy.auth_redirect, "/saber-admin/login");
+        assert!(source.contains("path=\"/saber-admin/feature-library\""));
+        assert!(source.contains("feature_library::FeatureLibraryPage"));
+    }
+
+    #[test]
+    fn clean_tms_shell_routes_do_not_render_feature_heavy_chrome() {
+        let tms_policy = browser_shell_policy("/tms");
+        assert_eq!(tms_policy.kind, BrowserShellKind::TmsApp);
+        assert!(!tms_policy.renders_side_nav);
+        assert!(!tms_policy.renders_top_command);
+        assert!(!tms_policy.renders_new_load_action);
+        assert_eq!(protected_auth_redirect_target("/tms"), "/login");
+
+        let home_policy = browser_shell_policy("/home");
+        assert_eq!(home_policy.kind, BrowserShellKind::TmsApp);
+        assert!(!home_policy.renders_side_nav);
+        assert!(!home_policy.renders_top_command);
+        assert!(!home_policy.renders_new_load_action);
+    }
+
+    #[test]
+    fn tms_route_guard_declares_customer_redirect_and_internal_feature_decisions() {
+        assert_eq!(tms_route_decision("/tms", &[]), TmsRouteDecision::CustomerShell);
+        assert_eq!(
+            tms_route_decision("/home?from=login", &[]),
+            TmsRouteDecision::CustomerShell
+        );
+        assert_eq!(
+            tms_route_decision("/dashboard", &[]),
+            TmsRouteDecision::RedirectToCustomerShell
+        );
+        assert_eq!(
+            tms_route_decision("/loads/LD-1001", &[]),
+            TmsRouteDecision::RedirectToCustomerShell
+        );
+        assert_eq!(
+            tms_route_decision("/loads", &[SABERTECH_ADMIN_ACCESS_PERMISSION.to_string()]),
+            TmsRouteDecision::InternalFeature
+        );
+        assert_eq!(
+            tms_route_decision("/loads/LD-1001", &[SABERTECH_ADMIN_ACCESS_PERMISSION.to_string()]),
+            TmsRouteDecision::InternalFeature
+        );
+    }
+
+    #[test]
+    fn current_non_bootstrap_admin_accounts_can_access_customer_shell() {
+        for (account, permissions) in current_non_bootstrap_admin_account_permissions() {
+            assert_eq!(
+                customer_shell_access_decision(true, &permissions),
+                CustomerShellAccessDecision::Allowed,
+                "{account} must be allowed into the customer shell"
+            );
+            assert_eq!(
+                tms_route_decision("/tms", &permissions),
+                TmsRouteDecision::CustomerShell,
+                "{account} must resolve /tms to the clean customer shell"
+            );
+            assert_eq!(
+                tms_route_decision("/home", &permissions),
+                TmsRouteDecision::CustomerShell,
+                "{account} must resolve /home to the clean customer shell"
+            );
+        }
+
+        assert_eq!(
+            customer_shell_access_decision(false, &[]),
+            CustomerShellAccessDecision::LoginRequired
+        );
+        assert_eq!(post_auth_redirect_target("/login"), "/tms");
+        assert_eq!(post_auth_redirect_target("/signup"), "/tms");
+        assert_eq!(
+            post_auth_redirect_target("/saber-admin/login"),
+            "/saber-admin"
+        );
+    }
+
+    #[test]
+    fn product_surface_boundary_preserves_admin_deep_links_for_all_internal_modules() {
+        let admin_permissions = [SABERTECH_ADMIN_ACCESS_PERMISSION.to_string()];
+
+        for route in [
+            "/operations",
+            "/search",
+            "/search-quality",
+            "/dashboard",
+            "/loads",
+            "/loads/LD-1001",
+            "/tasks",
+            "/tasks/TK-1001",
+            "/load-boards",
+            "/load-boards/LB-1001",
+            "/tracking",
+            "/ltl-orders",
+            "/ltl-orders/LTL-1001",
+            "/ltl-orders/new",
+            "/edi",
+            "/documents",
+            "/documents/DOC-1001",
+            "/document-templates",
+            "/customers",
+            "/customers/CUS-1001",
+            "/shippers",
+            "/carriers",
+            "/carriers/CAR-1001",
+            "/assets",
+            "/assets/AST-1001/maintenance",
+            "/locations",
+            "/locations/LOC-1001",
+            "/rates",
+            "/reporting",
+            "/accounting",
+            "/accounting/invoices/INV-1001",
+            "/factoring",
+            "/carrier-payments",
+            "/ifta",
+            "/fuel",
+            "/settings",
+            "/integrations",
+            "/compliance",
+            "/audit",
+            "/help",
+            "/messages",
+            "/messages/MSG-1001",
+            "/contact-log",
+            "/contact-log/CON-1001",
+        ] {
+            assert_eq!(
+                tms_route_decision(route, &admin_permissions),
+                TmsRouteDecision::InternalFeature,
+                "admin deep link {route} must stay available for build and test"
+            );
+            assert_eq!(
+                tms_route_decision(route, &[]),
+                TmsRouteDecision::RedirectToCustomerShell,
+                "normal users must not open hidden route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn product_surface_unknown_root_and_session_expiry_routes_are_customer_safe() {
+        assert_eq!(authenticated_root_redirect_target(true), Some("/tms"));
+        assert_eq!(authenticated_root_redirect_target(false), None);
+        assert_eq!(tms_session_failure_redirect("/tms"), "/login");
+        assert_eq!(tms_session_failure_redirect("/loads"), "/login");
+        assert_eq!(
+            tms_session_failure_redirect("/saber-admin/feature-library"),
+            "/saber-admin/login"
+        );
+
+        assert_eq!(
+            tms_route_decision("/unknown-route", &[]),
+            TmsRouteDecision::RedirectToCustomerShell
+        );
+        assert_eq!(
+            tms_route_decision(
+                "/unknown-route?next=/loads#hidden",
+                &[SABERTECH_ADMIN_ACCESS_PERMISSION.to_string()]
+            ),
+            TmsRouteDecision::RedirectToCustomerShell
+        );
+    }
+
+    #[test]
+    fn product_surface_loading_and_redirect_targets_do_not_leak_hidden_modules() {
+        let loading_copy = tms_route_gate_copy();
+        assert_eq!(loading_copy, "Opening Saber TMS");
+        for forbidden in [
+            "Operations",
+            "Network",
+            "Finance",
+            "Admin",
+            "New Load",
+            "Search",
+            "Dashboard",
+            "Loads",
+            "Tasks",
+            "/api/",
+            "sabertech.admin.access",
+        ] {
+            assert!(
+                !loading_copy.contains(forbidden),
+                "route gate copy leaked {forbidden}"
+            );
+        }
+
+        for requested in [
+            "/login?next=/loads",
+            "/login?redirect=https://evil.example",
+            "/signup?return_to=/dashboard#hidden",
+        ] {
+            assert_eq!(post_auth_redirect_target(requested), "/tms");
+        }
+        assert_eq!(
+            post_auth_redirect_target("/saber-admin/login"),
+            "/saber-admin"
+        );
+        assert_eq!(
+            post_auth_redirect_target("/saber-admin/login?next=/loads"),
+            "/saber-admin"
+        );
+    }
+
+    #[test]
     fn protected_browser_routes_redirect_to_login_without_open_redirects() {
         assert_eq!(protected_auth_redirect_target("/dashboard"), "/login");
         assert_eq!(protected_auth_redirect_target("/search?q=SBR"), "/login");
@@ -252,6 +477,60 @@ mod tests {
             protected_auth_redirect_target("//evil.example/login"),
             "/login"
         );
+    }
+
+    fn current_non_bootstrap_admin_account_permissions() -> Vec<(&'static str, Vec<String>)> {
+        vec![
+            ("plain customer account", vec![]),
+            (
+                "search operator account",
+                vec![
+                    "search.read".to_string(),
+                    "search.loads".to_string(),
+                    "search.network".to_string(),
+                    "search.documents".to_string(),
+                ],
+            ),
+            (
+                "search accounting account",
+                vec!["search.read".to_string(), "search.accounting".to_string()],
+            ),
+            (
+                "legacy search admin trial account",
+                vec![
+                    "search.read".to_string(),
+                    "search.loads".to_string(),
+                    "search.network".to_string(),
+                    "search.documents".to_string(),
+                    "search.accounting".to_string(),
+                    "search.admin".to_string(),
+                    "documents.admin".to_string(),
+                    "admin.settings.read".to_string(),
+                    "finance.accounting.read".to_string(),
+                    "sabertech.audit.read".to_string(),
+                ],
+            ),
+            (
+                "ltl admin account",
+                vec![
+                    "ltl.orders.view".to_string(),
+                    "ltl.orders.edit".to_string(),
+                    "ltl.orders.admin".to_string(),
+                ],
+            ),
+            (
+                "company admin account",
+                vec!["company.admin".to_string(), "admin.settings.read".to_string()],
+            ),
+            (
+                "finance admin-like account",
+                vec![
+                    "finance.rates.read".to_string(),
+                    "finance.accounting.read".to_string(),
+                    "finance.carrier_payments.read".to_string(),
+                ],
+            ),
+        ]
     }
 }
 
@@ -301,14 +580,17 @@ fn browser_shell_policy(path: &str) -> BrowserShellPolicy {
             accepts_tms_launch_link: true,
             auth_redirect: "/saber-admin/login",
         },
-        BrowserShellKind::TmsApp => BrowserShellPolicy {
-            kind: BrowserShellKind::TmsApp,
-            renders_side_nav: true,
-            renders_top_command: true,
-            renders_new_load_action: true,
-            accepts_tms_launch_link: false,
-            auth_redirect: "/login",
-        },
+        BrowserShellKind::TmsApp => {
+            let clean_customer_shell = is_customer_shell_route(path);
+            BrowserShellPolicy {
+                kind: BrowserShellKind::TmsApp,
+                renders_side_nav: !clean_customer_shell,
+                renders_top_command: !clean_customer_shell,
+                renders_new_load_action: !clean_customer_shell,
+                accepts_tms_launch_link: false,
+                auth_redirect: "/login",
+            }
+        }
     }
 }
 
@@ -318,6 +600,62 @@ fn is_public_route(path: &str) -> bool {
 
 fn protected_auth_redirect_target(path: &str) -> &'static str {
     browser_shell_policy(path).auth_redirect
+}
+
+fn tms_session_failure_redirect(path: &str) -> &'static str {
+    protected_auth_redirect_target(path)
+}
+
+fn authenticated_root_redirect_target(authenticated: bool) -> Option<&'static str> {
+    authenticated.then_some("/tms")
+}
+
+fn post_auth_redirect_target(path: &str) -> &'static str {
+    if path.split(['?', '#']).next().unwrap_or(path) == "/saber-admin/login" {
+        "/saber-admin"
+    } else {
+        "/tms"
+    }
+}
+
+fn tms_route_gate_copy() -> &'static str {
+    "Opening Saber TMS"
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CustomerShellAccessDecision {
+    Allowed,
+    LoginRequired,
+}
+
+fn customer_shell_access_decision(
+    authenticated: bool,
+    _permissions: &[String],
+) -> CustomerShellAccessDecision {
+    if authenticated {
+        CustomerShellAccessDecision::Allowed
+    } else {
+        CustomerShellAccessDecision::LoginRequired
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TmsRouteDecision {
+    CustomerShell,
+    InternalFeature,
+    RedirectToCustomerShell,
+}
+
+fn tms_route_decision(path: &str, permissions: &[String]) -> TmsRouteDecision {
+    if is_customer_shell_route(path) {
+        return TmsRouteDecision::CustomerShell;
+    }
+
+    if has_internal_admin_access(permissions) && feature_for_browser_path(path).is_some() {
+        return TmsRouteDecision::InternalFeature;
+    }
+
+    TmsRouteDecision::RedirectToCustomerShell
 }
 
 #[allow(dead_code)]
@@ -353,7 +691,7 @@ fn ShellRoutes() -> impl IntoView {
 
     create_effect(move |_| {
         let path = location.pathname.get();
-        if is_public_route(&path) {
+        if is_public_route(&path) && path != "/" {
             return;
         }
 
@@ -368,6 +706,13 @@ fn ShellRoutes() -> impl IntoView {
             let Ok(session) = response.json::<AppSessionResponse>().await else {
                 return;
             };
+            if path == "/" {
+                if let Some(target) = authenticated_root_redirect_target(session.authenticated) {
+                    navigate(target, Default::default());
+                }
+                return;
+            }
+
             if !session.authenticated {
                 navigate(protected_auth_redirect_target(&path), Default::default());
             }
@@ -395,6 +740,7 @@ fn ShellRoutes() -> impl IntoView {
                     <main class="saber-admin-standalone-shell">
                         <Routes>
                             <Route path="/saber-admin" view=admin::SaberAdminPage/>
+                            <Route path="/saber-admin/feature-library" view=feature_library::FeatureLibraryPage/>
                             <Route path="/saber-admin/*any" view=admin::SaberAdminPage/>
                         </Routes>
                     </main>
@@ -403,67 +749,183 @@ fn ShellRoutes() -> impl IntoView {
                 }
                 BrowserShellKind::TmsApp => {
                 view! {
-                    <main class="app-shell">
-                        <SideNav/>
-                        <section class="app-main">
-                            <TopCommand/>
-                            <Routes>
-                                <Route path="/dashboard" view=dashboard::DashboardPage/>
-                                <Route path="/operations" view=operations::OperationsPage/>
-                                <Route path="/search" view=search::SearchPage/>
-                                <Route path="/search-quality" view=search_quality::SearchQualityPage/>
-                                <Route path="/loads" view=loads::LoadsPage/>
-                                <Route path="/loads/new" view=loads::NewLoadPage/>
-                                <Route path="/loads/:load_id" view=loads::LoadDetailPage/>
-                                <Route path="/tasks" view=tasks::TasksPage/>
-                                <Route path="/tasks/:task_id" view=tasks::TaskDetailPage/>
-                                <Route path="/load-boards" view=load_boards::LoadBoardsPage/>
-                                <Route path="/load-boards/:post_id" view=load_boards::LoadBoardDetailPage/>
-                                <Route path="/tracking" view=tracking::TrackingPage/>
-                                <Route path="/ltl-orders" view=ltl_orders::LtlOrdersPage/>
-                                <Route path="/ltl-orders/:order_id" view=ltl_orders::LtlOrderDetailPage/>
-                                <Route path="/ltl-orders/new" view=ltl_orders::LtlOrderIntakePage/>
-                                <Route path="/edi" view=edi::EdiPage/>
-                                <Route path="/customers" view=customers::CustomersPage/>
-                                <Route path="/customers/:customer_id" view=customers::CustomerDetailPage/>
-                                <Route path="/shippers" view=shippers::ShippersPage/>
-                                <Route path="/assets" view=assets::AssetsPage/>
-                                <Route path="/assets/:asset_id/maintenance" view=assets::AssetMaintenancePage/>
-                                <Route path="/assets/:asset_id/shop-appointments" view=assets::AssetShopAppointmentsPage/>
-                                <Route path="/assets/:asset_id/assignments" view=assets::AssetAssignmentsPage/>
-                                <Route path="/carriers" view=carriers::CarriersPage/>
-                                <Route path="/carriers/:carrier_id/performance" view=carriers::CarrierPerformancePage/>
-                                <Route path="/carriers/:carrier_id" view=carriers::CarrierDetailPage/>
-                                <Route path="/locations" view=locations::LocationsPage/>
-                                <Route path="/locations/:location_id" view=locations::LocationDetailPage/>
-                                <Route path="/rates" view=rates::RatesPage/>
-                                <Route path="/documents" view=documents::DocumentsPage/>
-                                <Route path="/documents/:document_id" view=documents::DocumentDetailPage/>
-                                <Route path="/document-templates" view=document_templates::DocumentTemplatesPage/>
-                                <Route path="/reporting" view=reporting::ReportingPage/>
-                                <Route path="/accounting" view=accounting::AccountingPage/>
-                                <Route path="/accounting/invoices/:invoice_id" view=accounting::InvoiceDetailPage/>
-                                <Route path="/factoring" view=factoring::FactoringPage/>
-                                <Route path="/carrier-payments" view=carrier_payments::CarrierPaymentsPage/>
-                                <Route path="/ifta" view=ifta::IftaPage/>
-                                <Route path="/fuel" view=fuel::FuelPage/>
-                                <Route path="/settings" view=settings::SettingsPage/>
-                                <Route path="/integrations" view=integrations::IntegrationsPage/>
-                                <Route path="/compliance" view=compliance::CompliancePage/>
-                                <Route path="/audit" view=audit::AuditPage/>
-                                <Route path="/help" view=help::HelpPage/>
-                                <Route path="/messages" view=messages::MessagesPage/>
-                                <Route path="/messages/:message_id" view=messages::MessageDetailPage/>
-                                <Route path="/contact-log" view=contact_log::ContactLogPage/>
-                                <Route path="/contact-log/:contact_id" view=contact_log::ContactDetailPage/>
-                            </Routes>
-                        </section>
-                    </main>
+                    <TmsProtectedShell/>
                 }
                 .into_view()
                 }
             }
         }}
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TmsRouteSession {
+    path: String,
+    permissions: Vec<String>,
+}
+
+#[component]
+fn TmsProtectedShell() -> impl IntoView {
+    let location = use_location();
+    let navigate = use_navigate();
+    let route_session = create_rw_signal(None::<TmsRouteSession>);
+
+    create_effect(move |_| {
+        let requested_path = location.pathname.get();
+        route_session.set(None);
+        let navigate = navigate.clone();
+
+        spawn_local(async move {
+            let Ok(response) = Request::get("/api/auth/session").send().await else {
+                return;
+            };
+            if !response.ok() {
+                return;
+            }
+            let Ok(session) = response.json::<AppSessionResponse>().await else {
+                return;
+            };
+            if !session.authenticated {
+                navigate(
+                    protected_auth_redirect_target(&requested_path),
+                    Default::default(),
+                );
+                return;
+            }
+
+            let permissions = session.user.map(|user| user.permissions).unwrap_or_default();
+            if is_customer_shell_route(&requested_path) {
+                match customer_shell_access_decision(session.authenticated, &permissions) {
+                    CustomerShellAccessDecision::Allowed => {
+                        route_session.set(Some(TmsRouteSession {
+                            path: requested_path,
+                            permissions,
+                        }));
+                    }
+                    CustomerShellAccessDecision::LoginRequired => {
+                        navigate("/login", Default::default());
+                    }
+                }
+                return;
+            }
+
+            match tms_route_decision(&requested_path, &permissions) {
+                TmsRouteDecision::CustomerShell | TmsRouteDecision::InternalFeature => {
+                    route_session.set(Some(TmsRouteSession {
+                        path: requested_path,
+                        permissions,
+                    }));
+                }
+                TmsRouteDecision::RedirectToCustomerShell => {
+                    navigate("/tms", Default::default());
+                }
+            }
+        });
+    });
+
+    view! {
+        {move || {
+            let current_path = location.pathname.get();
+            let Some(session) = route_session.get() else {
+                return view! {
+                    <main class="tms-route-gate" aria-label=tms_route_gate_copy()>
+                        <span>{tms_route_gate_copy()}</span>
+                    </main>
+                }
+                .into_view();
+            };
+
+            if session.path != current_path {
+                return view! {
+                    <main class="tms-route-gate" aria-label=tms_route_gate_copy()>
+                        <span>{tms_route_gate_copy()}</span>
+                    </main>
+                }
+                .into_view();
+            }
+
+            match tms_route_decision(&current_path, &session.permissions) {
+                TmsRouteDecision::CustomerShell => view! {
+                    <Routes>
+                        <Route path="/tms" view=tms_shell::TmsShellPage/>
+                        <Route path="/home" view=tms_shell::TmsShellPage/>
+                    </Routes>
+                }
+                .into_view(),
+                TmsRouteDecision::InternalFeature => view! {
+                    <TmsInternalFeatureShell/>
+                }
+                .into_view(),
+                TmsRouteDecision::RedirectToCustomerShell => view! {
+                    <main class="tms-route-gate" aria-label=tms_route_gate_copy()>
+                        <span>{tms_route_gate_copy()}</span>
+                    </main>
+                }
+                .into_view(),
+            }
+        }}
+    }
+}
+
+#[component]
+fn TmsInternalFeatureShell() -> impl IntoView {
+    view! {
+        <main class="app-shell">
+            <SideNav/>
+            <section class="app-main">
+                <TopCommand/>
+                <Routes>
+                    <Route path="/dashboard" view=dashboard::DashboardPage/>
+                    <Route path="/operations" view=operations::OperationsPage/>
+                    <Route path="/search" view=search::SearchPage/>
+                    <Route path="/search-quality" view=search_quality::SearchQualityPage/>
+                    <Route path="/loads" view=loads::LoadsPage/>
+                    <Route path="/loads/new" view=loads::NewLoadPage/>
+                    <Route path="/loads/:load_id" view=loads::LoadDetailPage/>
+                    <Route path="/tasks" view=tasks::TasksPage/>
+                    <Route path="/tasks/:task_id" view=tasks::TaskDetailPage/>
+                    <Route path="/load-boards" view=load_boards::LoadBoardsPage/>
+                    <Route path="/load-boards/:post_id" view=load_boards::LoadBoardDetailPage/>
+                    <Route path="/tracking" view=tracking::TrackingPage/>
+                    <Route path="/ltl-orders" view=ltl_orders::LtlOrdersPage/>
+                    <Route path="/ltl-orders/:order_id" view=ltl_orders::LtlOrderDetailPage/>
+                    <Route path="/ltl-orders/new" view=ltl_orders::LtlOrderIntakePage/>
+                    <Route path="/edi" view=edi::EdiPage/>
+                    <Route path="/customers" view=customers::CustomersPage/>
+                    <Route path="/customers/:customer_id" view=customers::CustomerDetailPage/>
+                    <Route path="/shippers" view=shippers::ShippersPage/>
+                    <Route path="/assets" view=assets::AssetsPage/>
+                    <Route path="/assets/:asset_id/maintenance" view=assets::AssetMaintenancePage/>
+                    <Route path="/assets/:asset_id/shop-appointments" view=assets::AssetShopAppointmentsPage/>
+                    <Route path="/assets/:asset_id/assignments" view=assets::AssetAssignmentsPage/>
+                    <Route path="/carriers" view=carriers::CarriersPage/>
+                    <Route path="/carriers/:carrier_id/performance" view=carriers::CarrierPerformancePage/>
+                    <Route path="/carriers/:carrier_id" view=carriers::CarrierDetailPage/>
+                    <Route path="/locations" view=locations::LocationsPage/>
+                    <Route path="/locations/:location_id" view=locations::LocationDetailPage/>
+                    <Route path="/rates" view=rates::RatesPage/>
+                    <Route path="/documents" view=documents::DocumentsPage/>
+                    <Route path="/documents/:document_id" view=documents::DocumentDetailPage/>
+                    <Route path="/document-templates" view=document_templates::DocumentTemplatesPage/>
+                    <Route path="/reporting" view=reporting::ReportingPage/>
+                    <Route path="/accounting" view=accounting::AccountingPage/>
+                    <Route path="/accounting/invoices/:invoice_id" view=accounting::InvoiceDetailPage/>
+                    <Route path="/factoring" view=factoring::FactoringPage/>
+                    <Route path="/carrier-payments" view=carrier_payments::CarrierPaymentsPage/>
+                    <Route path="/ifta" view=ifta::IftaPage/>
+                    <Route path="/fuel" view=fuel::FuelPage/>
+                    <Route path="/settings" view=settings::SettingsPage/>
+                    <Route path="/integrations" view=integrations::IntegrationsPage/>
+                    <Route path="/compliance" view=compliance::CompliancePage/>
+                    <Route path="/audit" view=audit::AuditPage/>
+                    <Route path="/help" view=help::HelpPage/>
+                    <Route path="/messages" view=messages::MessagesPage/>
+                    <Route path="/messages/:message_id" view=messages::MessageDetailPage/>
+                    <Route path="/contact-log" view=contact_log::ContactLogPage/>
+                    <Route path="/contact-log/:contact_id" view=contact_log::ContactDetailPage/>
+                </Routes>
+            </section>
+        </main>
     }
 }
 

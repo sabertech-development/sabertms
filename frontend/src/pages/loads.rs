@@ -9239,9 +9239,9 @@ fn loads_final_production_acceptance_fixture(
             category,
             path: match category {
                 "route_docs" => "apiroutes.md",
-                "post_deploy_smoke" => "docs/loads-post-deploy-smoke.md",
+                "post_deploy_smoke" => "docs/loads-post-deploy-smoke-test.md",
                 "rollback" => "docs/loads-rollback-procedure.md",
-                "signoff" => "docs/loads-production-signoff.md",
+                "signoff" => "docs/loads-production-signoff-checklist.md",
                 _ => "docs/loads-final-production-acceptance-gate.md",
             },
             age_days,
@@ -23344,7 +23344,7 @@ mod tests {
         evidence.retain(|item| item.category != "route_docs");
         evidence.push(LoadsProductionAcceptanceEvidence {
             category: "post_deploy_smoke",
-            path: "docs/loads-post-deploy-smoke.md",
+            path: "docs/loads-post-deploy-smoke-test.md",
             age_days: 31,
             present: true,
         });
