@@ -16,9 +16,14 @@ const TMS_SHELL_LOGOUT_ROUTE: &str = "/api/auth/logout";
 const STARTER_TMS_ENTITLEMENT_ROUTE: &str = "/api/starter-tms/entitlement";
 const STARTER_TMS_CHECKOUT_ROUTE: &str = "/api/starter-tms/billing/checkout";
 const STARTER_TMS_BILLING_PORTAL_ROUTE: &str = "/api/starter-tms/billing/portal";
+const STARTER_HOME_SUMMARY_ROUTE: &str = "/api/starter-tms/home-summary";
 const STARTER_LOAD_SUMMARY_ROUTE: &str = "/api/starter-tms/load-summary";
 const STARTER_LOAD_STATUSES_ROUTE: &str = "/api/starter-tms/load-statuses";
 const STARTER_SETTINGS_ROUTE: &str = "/api/starter-tms/settings";
+const STARTER_TEAM_ROUTE: &str = "/api/starter-tms/team";
+const STARTER_SUPPORT_ROUTE: &str = "/api/starter-tms/support";
+const STARTER_TMS_USAGE_ROUTE: &str = "/api/starter-tms/usage";
+const STARTER_DOCUMENT_RETENTION_ROUTE: &str = "/api/starter-tms/document-retention";
 const STARTER_PLACE_AUTOCOMPLETE_ROUTE: &str = "/api/places/autocomplete";
 const STARTER_PLACE_DISTANCE_ROUTE: &str = "/api/places/distance";
 const STARTER_LOAD_CREATE_ROUTE: &str = "/api/loadboard/loads";
@@ -43,6 +48,8 @@ const STARTER_TMS_CREATED_LOAD_STATUS_ID: &str = "starter-tms-created-load-statu
 const STARTER_DOCUMENT_UPLOADS_ENABLED: bool = false;
 const STARTER_DOCUMENT_CHECKLIST_ONLY_COPY: &str =
     "Checklist only. File uploads are not enabled in Starter TMS yet.";
+const STARTER_DOCUMENT_RETENTION_WINDOW_FALLBACK: &str = "90 days";
+const STARTER_DOCUMENT_NO_STORED_FILES_COPY: &str = "No stored Starter files";
 
 #[derive(Clone, Debug, Deserialize)]
 struct TmsShellSessionResponse {
@@ -109,6 +116,33 @@ impl StarterTmsSection {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StarterTmsWorkspaceArea {
+    Build,
+    Home,
+    Loads,
+    Settings,
+    Team,
+    Support,
+    Plan,
+    Retention,
+}
+
+impl StarterTmsWorkspaceArea {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Build => "build",
+            Self::Home => "home",
+            Self::Loads => "loads",
+            Self::Settings => "settings",
+            Self::Team => "team",
+            Self::Support => "support",
+            Self::Plan => "plan",
+            Self::Retention => "retention",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum StarterAutocompleteKind {
     None,
     Place,
@@ -120,6 +154,14 @@ struct StarterTmsNavItem {
     label: &'static str,
     summary: &'static str,
     source_feature_id: &'static str,
+    customer_route: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct StarterShellAreaNavItem {
+    area: StarterTmsWorkspaceArea,
+    label: &'static str,
+    summary: &'static str,
     customer_route: &'static str,
 }
 
@@ -152,6 +194,15 @@ enum StarterLoadSummaryState {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StarterHomeSummaryState {
+    Loading,
+    Empty,
+    Ready,
+    Degraded,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum StarterLoadStatusesState {
     Loading,
     Empty,
@@ -165,6 +216,34 @@ enum StarterSettingsState {
     Ready,
     Saving,
     Saved,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StarterTeamState {
+    Loading,
+    Ready,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StarterSupportState {
+    Loading,
+    Ready,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StarterPlanUsageState {
+    Loading,
+    Ready,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StarterDocumentRetentionState {
+    Loading,
+    Ready,
     Failed,
 }
 
@@ -388,6 +467,72 @@ struct StarterLoadSummaryItem {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterHomeSummaryResponse {
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    customer_route: String,
+    #[serde(default)]
+    empty: bool,
+    #[serde(default)]
+    draft_count: i64,
+    #[serde(default)]
+    draft_state: String,
+    #[serde(default)]
+    created_load_count: usize,
+    #[serde(default)]
+    recent_loads: Vec<StarterLoadSummaryItem>,
+    #[serde(default)]
+    open_actions: Vec<StarterHomeActionItem>,
+    #[serde(default)]
+    account: StarterHomeAccountSummary,
+    #[serde(default)]
+    billing: StarterHomeReadiness,
+    #[serde(default)]
+    mileage: StarterHomeReadiness,
+    #[serde(default)]
+    documents: StarterHomeReadiness,
+    #[serde(default)]
+    partial_failure: bool,
+    #[serde(default)]
+    audit_evidence: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterHomeActionItem {
+    #[serde(default)]
+    key: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    detail: String,
+    #[serde(default)]
+    state: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterHomeAccountSummary {
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    state: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterHomeReadiness {
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    detail: String,
+    #[serde(default)]
+    available: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 struct StarterLoadStatusesResponse {
     #[serde(default)]
     source: String,
@@ -523,6 +668,244 @@ struct StarterBillingSettings {
     stripe_customer_visible: bool,
     #[serde(default)]
     plan_identifier_visible: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterTeamResponse {
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    customer_route: String,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    seat_limit: u8,
+    #[serde(default)]
+    active_user_count: u8,
+    #[serde(default)]
+    invite_enabled: bool,
+    #[serde(default)]
+    invite_state: String,
+    #[serde(default)]
+    user: StarterTeamUser,
+    #[serde(default)]
+    pending_invites: Vec<StarterTeamInvite>,
+    #[serde(default)]
+    disabled_users: Vec<StarterTeamDisabledUser>,
+    #[serde(default)]
+    audit_evidence: String,
+    #[serde(default)]
+    support_next_step: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterTeamUser {
+    #[serde(default)]
+    display_name: String,
+    #[serde(default)]
+    email: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    role_label: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterTeamInvite {
+    #[serde(default)]
+    email: String,
+    #[serde(default)]
+    status: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterTeamDisabledUser {
+    #[serde(default)]
+    display_name: String,
+    #[serde(default)]
+    email: String,
+    #[serde(default)]
+    status: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterSupportResponse {
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    customer_route: String,
+    #[serde(default)]
+    contact: StarterSupportContact,
+    #[serde(default)]
+    categories: Vec<StarterSupportCategory>,
+    #[serde(default)]
+    load_reference: StarterSupportLoadReference,
+    #[serde(default)]
+    storage_state: String,
+    #[serde(default)]
+    message_create_enabled: bool,
+    #[serde(default)]
+    validation_state: String,
+    #[serde(default)]
+    rate_limit_state: String,
+    #[serde(default)]
+    next_step: String,
+    #[serde(default)]
+    audit_evidence: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterSupportContact {
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    email: String,
+    #[serde(default)]
+    contact_method: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterSupportCategory {
+    #[serde(default)]
+    key: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    load_reference_recommended: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterSupportLoadReference {
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    hint: String,
+    #[serde(default)]
+    required: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterPlanUsageResponse {
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    customer_route: String,
+    #[serde(default)]
+    plan: Option<String>,
+    #[serde(default)]
+    entitlement_state: String,
+    #[serde(default)]
+    admin_build_access: bool,
+    #[serde(default)]
+    billing_available: bool,
+    #[serde(default)]
+    limits: Vec<StarterPlanLimit>,
+    #[serde(default)]
+    policies: Vec<StarterPlanPolicy>,
+    #[serde(default)]
+    audit_evidence: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterPlanLimit {
+    #[serde(default)]
+    key: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    limit: i64,
+    #[serde(default)]
+    used: i64,
+    #[serde(default)]
+    remaining: i64,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    server_enforced: bool,
+    #[serde(default)]
+    reset: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterPlanPolicy {
+    #[serde(default)]
+    key: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    value: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    server_enforced: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterDocumentRetentionResponse {
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    customer_route: String,
+    #[serde(default)]
+    mode: String,
+    #[serde(default)]
+    retention: StarterDocumentRetentionPolicy,
+    #[serde(default)]
+    uploads: StarterDocumentUploadPolicy,
+    #[serde(default)]
+    cleanup: StarterDocumentCleanupPolicy,
+    #[serde(default)]
+    stable_errors: Vec<String>,
+    #[serde(default)]
+    audit_evidence: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterDocumentRetentionPolicy {
+    #[serde(default)]
+    retention_days: i64,
+    #[serde(default)]
+    retention_window: String,
+    #[serde(default)]
+    retention_metadata_state: String,
+    #[serde(default)]
+    checklist_state: String,
+    #[serde(default)]
+    scope: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterDocumentUploadPolicy {
+    #[serde(default)]
+    uploads_enabled: bool,
+    #[serde(default)]
+    upload_state: String,
+    #[serde(default)]
+    file_records_created: bool,
+    #[serde(default)]
+    document_upload_required: bool,
+    #[serde(default)]
+    malware_scan_state: String,
+    #[serde(default)]
+    storage_state: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterDocumentCleanupPolicy {
+    #[serde(default)]
+    delete_enabled: bool,
+    #[serde(default)]
+    restore_enabled: bool,
+    #[serde(default)]
+    cleanup_job_enabled: bool,
+    #[serde(default)]
+    cleanup_state: String,
+    #[serde(default)]
+    legal_hold_state: String,
+    #[serde(default)]
+    cross_company_scope: String,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -778,6 +1161,67 @@ fn starter_nav_button_class(active: bool) -> &'static str {
         "starter-nav-button starter-nav-button-active"
     } else {
         "starter-nav-button"
+    }
+}
+
+fn starter_tms_shell_area_nav_items() -> Vec<StarterShellAreaNavItem> {
+    vec![
+        StarterShellAreaNavItem {
+            area: StarterTmsWorkspaceArea::Build,
+            label: "Build",
+            summary: "New load",
+            customer_route: TMS_CUSTOMER_ROUTE,
+        },
+        StarterShellAreaNavItem {
+            area: StarterTmsWorkspaceArea::Home,
+            label: "Home",
+            summary: "Summary",
+            customer_route: TMS_CUSTOMER_ROUTE,
+        },
+        StarterShellAreaNavItem {
+            area: StarterTmsWorkspaceArea::Loads,
+            label: "Loads",
+            summary: "Created loads",
+            customer_route: TMS_CUSTOMER_ROUTE,
+        },
+        StarterShellAreaNavItem {
+            area: StarterTmsWorkspaceArea::Settings,
+            label: "Settings",
+            summary: "Account",
+            customer_route: TMS_CUSTOMER_ROUTE,
+        },
+        StarterShellAreaNavItem {
+            area: StarterTmsWorkspaceArea::Team,
+            label: "Team",
+            summary: "Access",
+            customer_route: TMS_CUSTOMER_ROUTE,
+        },
+        StarterShellAreaNavItem {
+            area: StarterTmsWorkspaceArea::Support,
+            label: "Support",
+            summary: "Help",
+            customer_route: TMS_CUSTOMER_ROUTE,
+        },
+        StarterShellAreaNavItem {
+            area: StarterTmsWorkspaceArea::Plan,
+            label: "Plan",
+            summary: "Usage",
+            customer_route: TMS_CUSTOMER_ROUTE,
+        },
+        StarterShellAreaNavItem {
+            area: StarterTmsWorkspaceArea::Retention,
+            label: "Retention",
+            summary: "Docs",
+            customer_route: TMS_CUSTOMER_ROUTE,
+        },
+    ]
+}
+
+fn starter_shell_area_button_class(active: bool) -> &'static str {
+    if active {
+        "starter-shell-tab starter-shell-tab-active"
+    } else {
+        "starter-shell-tab"
     }
 }
 
@@ -2468,6 +2912,37 @@ fn starter_load_summary_state_for_response(
     }
 }
 
+fn starter_home_summary_state_for_response(
+    response: &StarterHomeSummaryResponse,
+) -> StarterHomeSummaryState {
+    if response.partial_failure {
+        StarterHomeSummaryState::Degraded
+    } else if response.empty && response.recent_loads.is_empty() && response.created_load_count == 0
+    {
+        StarterHomeSummaryState::Empty
+    } else {
+        StarterHomeSummaryState::Ready
+    }
+}
+
+fn starter_home_summary_state_label(state: StarterHomeSummaryState) -> &'static str {
+    match state {
+        StarterHomeSummaryState::Loading => "Checking",
+        StarterHomeSummaryState::Empty => "Empty",
+        StarterHomeSummaryState::Ready => "Ready",
+        StarterHomeSummaryState::Degraded => "Partial",
+        StarterHomeSummaryState::Failed => "Unavailable",
+    }
+}
+
+fn starter_home_summary_count_label(response: &StarterHomeSummaryResponse) -> String {
+    match response.created_load_count {
+        0 => "No created loads".to_string(),
+        1 => "1 created load".to_string(),
+        count => format!("{count} created loads"),
+    }
+}
+
 fn starter_load_summary_count_label(count: usize) -> String {
     match count {
         0 => "No created loads".to_string(),
@@ -2491,6 +2966,109 @@ fn starter_settings_state_label(state: StarterSettingsState) -> &'static str {
         StarterSettingsState::Saving => "Saving",
         StarterSettingsState::Saved => "Saved",
         StarterSettingsState::Failed => "Unavailable",
+    }
+}
+
+fn starter_team_state_label(state: StarterTeamState) -> &'static str {
+    match state {
+        StarterTeamState::Loading => "Checking",
+        StarterTeamState::Ready => "Ready",
+        StarterTeamState::Failed => "Unavailable",
+    }
+}
+
+fn starter_support_state_label(state: StarterSupportState) -> &'static str {
+    match state {
+        StarterSupportState::Loading => "Checking",
+        StarterSupportState::Ready => "Ready",
+        StarterSupportState::Failed => "Unavailable",
+    }
+}
+
+fn starter_plan_usage_state_label(state: StarterPlanUsageState) -> &'static str {
+    match state {
+        StarterPlanUsageState::Loading => "Checking",
+        StarterPlanUsageState::Ready => "Ready",
+        StarterPlanUsageState::Failed => "Unavailable",
+    }
+}
+
+fn starter_document_retention_state_label(state: StarterDocumentRetentionState) -> &'static str {
+    match state {
+        StarterDocumentRetentionState::Loading => "Checking",
+        StarterDocumentRetentionState::Ready => "Ready",
+        StarterDocumentRetentionState::Failed => "Unavailable",
+    }
+}
+
+fn starter_plan_limit_value(limit: &StarterPlanLimit) -> String {
+    if !limit.enabled {
+        return "Not enabled".to_string();
+    }
+    format!("{} of {}", limit.used.max(0), limit.limit.max(0))
+}
+
+fn starter_plan_limit_state_label(limit: &StarterPlanLimit) -> &'static str {
+    match limit.state.as_str() {
+        "ok" => "Available",
+        "near_limit" => "Near limit",
+        "at_limit" => "At limit",
+        "not_enabled" => "Not enabled",
+        _ if !limit.enabled => "Not enabled",
+        _ => "Managed",
+    }
+}
+
+fn starter_plan_usage_heading(usage: &StarterPlanUsageResponse) -> String {
+    if usage.admin_build_access {
+        return "Build access".to_string();
+    }
+    match usage
+        .plan
+        .as_deref()
+        .and_then(|plan| trimmed_or_none(Some(plan)))
+    {
+        Some(plan) => format!("{} plan", starter_title_case(&plan)),
+        None => "Starter plan".to_string(),
+    }
+}
+
+fn starter_title_case(value: &str) -> String {
+    let mut chars = value.trim().chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    format!(
+        "{}{}",
+        first.to_uppercase().collect::<String>(),
+        chars.as_str().to_lowercase()
+    )
+}
+
+fn starter_plan_policy_value(policy: &StarterPlanPolicy) -> String {
+    let value = policy.value.trim();
+    if value.is_empty() {
+        "Backend enforced".to_string()
+    } else {
+        value.to_string()
+    }
+}
+
+fn starter_document_retention_window(retention: &StarterDocumentRetentionResponse) -> String {
+    let value = retention.retention.retention_window.trim();
+    if value.is_empty() {
+        STARTER_DOCUMENT_RETENTION_WINDOW_FALLBACK.to_string()
+    } else {
+        value.to_string()
+    }
+}
+
+fn starter_document_policy_state(value: &str) -> String {
+    let value = value.trim();
+    if value.is_empty() {
+        "Not enabled".to_string()
+    } else {
+        starter_title_case(&value.replace('_', " "))
     }
 }
 
@@ -2876,6 +3454,36 @@ fn fetch_starter_load_summary(
     });
 }
 
+fn fetch_starter_home_summary(
+    home_summary: RwSignal<StarterHomeSummaryResponse>,
+    home_summary_state: RwSignal<StarterHomeSummaryState>,
+) {
+    home_summary_state.set(StarterHomeSummaryState::Loading);
+    spawn_local(async move {
+        let response = Request::get(STARTER_HOME_SUMMARY_ROUTE).send().await;
+        match response {
+            Ok(response) if response.ok() => {
+                match response.json::<StarterHomeSummaryResponse>().await {
+                    Ok(summary)
+                        if summary.source == "starter_tms"
+                            && summary.customer_route == TMS_CUSTOMER_ROUTE =>
+                    {
+                        let state = starter_home_summary_state_for_response(&summary);
+                        home_summary.set(summary);
+                        home_summary_state.set(state);
+                    }
+                    Ok(_) | Err(_) => home_summary_state.set(StarterHomeSummaryState::Failed),
+                }
+            }
+            Ok(response) if response.status() == 401 || response.status() == 403 => {
+                home_summary.set(StarterHomeSummaryResponse::default());
+                home_summary_state.set(StarterHomeSummaryState::Failed);
+            }
+            Ok(_) | Err(_) => home_summary_state.set(StarterHomeSummaryState::Failed),
+        }
+    });
+}
+
 fn fetch_starter_load_statuses(
     load_statuses: RwSignal<StarterLoadStatusesResponse>,
     load_statuses_state: RwSignal<StarterLoadStatusesState>,
@@ -2925,6 +3533,124 @@ fn fetch_starter_settings(
                 starter_settings_state.set(StarterSettingsState::Failed);
             }
             Ok(_) | Err(_) => starter_settings_state.set(StarterSettingsState::Failed),
+        }
+    });
+}
+
+fn fetch_starter_team(
+    starter_team: RwSignal<StarterTeamResponse>,
+    starter_team_state: RwSignal<StarterTeamState>,
+) {
+    starter_team_state.set(StarterTeamState::Loading);
+    spawn_local(async move {
+        let response = Request::get(STARTER_TEAM_ROUTE).send().await;
+        match response {
+            Ok(response) if response.ok() => match response.json::<StarterTeamResponse>().await {
+                Ok(team) if team.model == "single_user" && !team.invite_enabled => {
+                    starter_team.set(team);
+                    starter_team_state.set(StarterTeamState::Ready);
+                }
+                Ok(_) | Err(_) => starter_team_state.set(StarterTeamState::Failed),
+            },
+            Ok(response) if response.status() == 401 || response.status() == 403 => {
+                starter_team.set(StarterTeamResponse::default());
+                starter_team_state.set(StarterTeamState::Failed);
+            }
+            Ok(_) | Err(_) => starter_team_state.set(StarterTeamState::Failed),
+        }
+    });
+}
+
+fn fetch_starter_support(
+    starter_support: RwSignal<StarterSupportResponse>,
+    starter_support_state: RwSignal<StarterSupportState>,
+) {
+    starter_support_state.set(StarterSupportState::Loading);
+    spawn_local(async move {
+        let response = Request::get(STARTER_SUPPORT_ROUTE).send().await;
+        match response {
+            Ok(response) if response.ok() => {
+                match response.json::<StarterSupportResponse>().await {
+                    Ok(support)
+                        if support.storage_state == "contact_instructions_only"
+                            && !support.message_create_enabled =>
+                    {
+                        starter_support.set(support);
+                        starter_support_state.set(StarterSupportState::Ready);
+                    }
+                    Ok(_) | Err(_) => starter_support_state.set(StarterSupportState::Failed),
+                }
+            }
+            Ok(response) if response.status() == 401 || response.status() == 403 => {
+                starter_support.set(StarterSupportResponse::default());
+                starter_support_state.set(StarterSupportState::Failed);
+            }
+            Ok(_) | Err(_) => starter_support_state.set(StarterSupportState::Failed),
+        }
+    });
+}
+
+fn fetch_starter_plan_usage(
+    starter_plan_usage: RwSignal<StarterPlanUsageResponse>,
+    starter_plan_usage_state: RwSignal<StarterPlanUsageState>,
+) {
+    starter_plan_usage_state.set(StarterPlanUsageState::Loading);
+    spawn_local(async move {
+        let response = Request::get(STARTER_TMS_USAGE_ROUTE).send().await;
+        match response {
+            Ok(response) if response.ok() => {
+                match response.json::<StarterPlanUsageResponse>().await {
+                    Ok(usage)
+                        if usage.source == "starter_tms"
+                            && usage.customer_route == TMS_CUSTOMER_ROUTE =>
+                    {
+                        starter_plan_usage.set(usage);
+                        starter_plan_usage_state.set(StarterPlanUsageState::Ready);
+                    }
+                    Ok(_) | Err(_) => starter_plan_usage_state.set(StarterPlanUsageState::Failed),
+                }
+            }
+            Ok(response) if response.status() == 401 || response.status() == 403 => {
+                starter_plan_usage.set(StarterPlanUsageResponse::default());
+                starter_plan_usage_state.set(StarterPlanUsageState::Failed);
+            }
+            Ok(_) | Err(_) => starter_plan_usage_state.set(StarterPlanUsageState::Failed),
+        }
+    });
+}
+
+fn fetch_starter_document_retention(
+    starter_document_retention: RwSignal<StarterDocumentRetentionResponse>,
+    starter_document_retention_state: RwSignal<StarterDocumentRetentionState>,
+) {
+    starter_document_retention_state.set(StarterDocumentRetentionState::Loading);
+    spawn_local(async move {
+        let response = Request::get(STARTER_DOCUMENT_RETENTION_ROUTE).send().await;
+        match response {
+            Ok(response) if response.ok() => {
+                match response.json::<StarterDocumentRetentionResponse>().await {
+                    Ok(retention)
+                        if retention.source == "starter_tms"
+                            && retention.customer_route == TMS_CUSTOMER_ROUTE
+                            && retention.mode == "checklist_only"
+                            && !retention.uploads.uploads_enabled
+                            && !retention.cleanup.cleanup_job_enabled =>
+                    {
+                        starter_document_retention.set(retention);
+                        starter_document_retention_state.set(StarterDocumentRetentionState::Ready);
+                    }
+                    Ok(_) | Err(_) => {
+                        starter_document_retention_state.set(StarterDocumentRetentionState::Failed)
+                    }
+                }
+            }
+            Ok(response) if response.status() == 401 || response.status() == 403 => {
+                starter_document_retention.set(StarterDocumentRetentionResponse::default());
+                starter_document_retention_state.set(StarterDocumentRetentionState::Failed);
+            }
+            Ok(_) | Err(_) => {
+                starter_document_retention_state.set(StarterDocumentRetentionState::Failed)
+            }
         }
     });
 }
@@ -3020,6 +3746,8 @@ fn create_starter_tms_load(
     draft_notice: RwSignal<Option<StarterDraftNotice>>,
     create_state: RwSignal<StarterLoadCreateState>,
     created_load: RwSignal<Option<StarterCreatedLoad>>,
+    home_summary: RwSignal<StarterHomeSummaryResponse>,
+    home_summary_state: RwSignal<StarterHomeSummaryState>,
     load_summary: RwSignal<StarterLoadSummaryResponse>,
     load_summary_state: RwSignal<StarterLoadSummaryState>,
     load_statuses: RwSignal<StarterLoadStatusesResponse>,
@@ -3112,6 +3840,7 @@ fn create_starter_tms_load(
                         create_state.set(StarterLoadCreateState::Created);
                         created_load.set(Some(load.clone()));
                         draft_notice.set(Some(starter_load_create_success_notice(&load)));
+                        fetch_starter_home_summary(home_summary, home_summary_state);
                         fetch_starter_load_summary(load_summary, load_summary_state);
                         fetch_starter_load_statuses(load_statuses, load_statuses_state);
                         emit_starter_observability_event(starter_observability_payload(
@@ -3713,6 +4442,179 @@ fn starter_created_load_card_view(created_load: RwSignal<Option<StarterCreatedLo
     .into_view()
 }
 
+fn starter_home_text(value: &str, fallback: &str) -> String {
+    let value = value.trim();
+    if value.is_empty() {
+        fallback.to_string()
+    } else {
+        value.to_string()
+    }
+}
+
+fn starter_home_state_text(value: &str, fallback: &str) -> String {
+    let value = value.trim();
+    if value.is_empty() {
+        fallback.to_string()
+    } else {
+        starter_title_case(&value.replace('_', " "))
+    }
+}
+
+fn starter_home_summary_panel_view(
+    home_summary: RwSignal<StarterHomeSummaryResponse>,
+    home_summary_state: RwSignal<StarterHomeSummaryState>,
+) -> View {
+    view! {
+        <section
+            class="starter-home-summary"
+            aria-label="Starter TMS home summary"
+            aria-live="polite"
+            aria-busy=move || (home_summary_state.get() == StarterHomeSummaryState::Loading).to_string()
+        >
+            <div class="starter-home-summary-header">
+                <div>
+                    <span>"Starter home"</span>
+                    <strong>{move || starter_home_summary_count_label(&home_summary.get())}</strong>
+                </div>
+                <em>{move || starter_home_summary_state_label(home_summary_state.get())}</em>
+            </div>
+            {move || match home_summary_state.get() {
+                StarterHomeSummaryState::Loading => view! {
+                    <p class="starter-home-summary-message">"Checking Starter workspace summary."</p>
+                }.into_view(),
+                StarterHomeSummaryState::Failed => view! {
+                    <div class="starter-home-summary-message starter-home-summary-error" role="status">
+                        <p>"Starter home summary is temporarily unavailable."</p>
+                        <button
+                            type="button"
+                            on:click=move |_| fetch_starter_home_summary(home_summary, home_summary_state)
+                        >
+                            "Retry"
+                        </button>
+                    </div>
+                }.into_view(),
+                StarterHomeSummaryState::Empty => view! {
+                    <div class="starter-home-summary-empty">
+                        <p>"No Starter loads have been created in this workspace yet."</p>
+                        <strong>{move || {
+                            home_summary
+                                .get()
+                                .open_actions
+                                .first()
+                                .map(|action| starter_home_text(&action.label, "Build a new load"))
+                                .unwrap_or_else(|| "Build a new load".to_string())
+                        }}</strong>
+                    </div>
+                }.into_view(),
+                StarterHomeSummaryState::Ready | StarterHomeSummaryState::Degraded => view! {
+                    {move || if home_summary.get().partial_failure {
+                        view! {
+                            <p class="starter-home-summary-message starter-home-summary-warning">
+                                "Some summary details are temporarily unavailable; recent load data is still shown."
+                            </p>
+                        }.into_view()
+                    } else {
+                        view! {}.into_view()
+                    }}
+                    <div class="starter-home-summary-kpis">
+                        <div>
+                            <span>"Drafts"</span>
+                            <strong>{move || home_summary.get().draft_count.to_string()}</strong>
+                            <em>{move || starter_home_state_text(&home_summary.get().draft_state, "Browser local")}</em>
+                        </div>
+                        <div>
+                            <span>"Account"</span>
+                            <strong>{move || starter_home_text(&home_summary.get().account.label, "Signed in")}</strong>
+                            <em>{move || starter_home_state_text(&home_summary.get().account.model, "Single user")}</em>
+                        </div>
+                        <div>
+                            <span>{move || starter_home_text(&home_summary.get().billing.label, "Billing")}</span>
+                            <strong>{move || if home_summary.get().billing.available { "Available" } else { "Unavailable" }}</strong>
+                            <em>{move || starter_home_state_text(&home_summary.get().billing.state, "Managed")}</em>
+                        </div>
+                        <div>
+                            <span>{move || starter_home_text(&home_summary.get().mileage.label, "Mileage")}</span>
+                            <strong>{move || if home_summary.get().mileage.available { "Ready" } else { "Unavailable" }}</strong>
+                            <em>{move || starter_home_state_text(&home_summary.get().mileage.state, "Managed")}</em>
+                        </div>
+                        <div>
+                            <span>{move || starter_home_text(&home_summary.get().documents.label, "Docs")}</span>
+                            <strong>{move || if home_summary.get().documents.available { "Ready" } else { "Unavailable" }}</strong>
+                            <em>{move || starter_home_state_text(&home_summary.get().documents.state, "Managed")}</em>
+                        </div>
+                    </div>
+                    <div class="starter-home-summary-grid">
+                        <div class="starter-home-summary-block">
+                            <div class="starter-home-summary-subhead">
+                                <span>"Open actions"</span>
+                                <strong>{move || home_summary.get().open_actions.len().to_string()}</strong>
+                            </div>
+                            <div class="starter-home-action-list" role="list">
+                                {move || home_summary
+                                    .get()
+                                    .open_actions
+                                    .into_iter()
+                                    .map(|action| {
+                                        let label = starter_home_text(&action.label, "Starter action");
+                                        let detail = starter_home_text(&action.detail, "Continue from this Starter TMS shell.");
+                                        let state = starter_home_state_text(&action.state, "Open");
+                                        view! {
+                                            <article class="starter-home-action-row" role="listitem" data-state=action.state>
+                                                <div>
+                                                    <strong>{label}</strong>
+                                                    <em>{state}</em>
+                                                </div>
+                                                <p>{detail}</p>
+                                            </article>
+                                        }
+                                    })
+                                    .collect_view()}
+                            </div>
+                        </div>
+                        <div class="starter-home-summary-block">
+                            <div class="starter-home-summary-subhead">
+                                <span>"Recent loads"</span>
+                                <strong>{move || home_summary.get().recent_loads.len().to_string()}</strong>
+                            </div>
+                            {move || if home_summary.get().recent_loads.is_empty() {
+                                view! {
+                                    <p class="starter-home-summary-message">"Recent loads will appear after creation."</p>
+                                }.into_view()
+                            } else {
+                                view! {
+                                    <div class="starter-home-load-list" role="list">
+                                        {move || home_summary
+                                            .get()
+                                            .recent_loads
+                                            .into_iter()
+                                            .take(3)
+                                            .map(|load| {
+                                                let reference = starter_home_text(&load.customer_reference, "Created load");
+                                                let number = starter_home_text(&load.load_number, "Created load");
+                                                let status = starter_home_text(&load.status, "Created");
+                                                view! {
+                                                    <article class="starter-home-load-row" role="listitem">
+                                                        <div>
+                                                            <span>{reference}</span>
+                                                            <strong>{number}</strong>
+                                                        </div>
+                                                        <em>{status}</em>
+                                                    </article>
+                                                }
+                                            })
+                                            .collect_view()}
+                                    </div>
+                                }.into_view()
+                            }}
+                        </div>
+                    </div>
+                }.into_view(),
+            }}
+        </section>
+    }
+    .into_view()
+}
+
 fn starter_load_summary_view(
     load_summary: RwSignal<StarterLoadSummaryResponse>,
     load_summary_state: RwSignal<StarterLoadSummaryState>,
@@ -4278,6 +5180,533 @@ fn starter_settings_panel_view(
     .into_view()
 }
 
+fn starter_team_panel_view(
+    starter_team: RwSignal<StarterTeamResponse>,
+    starter_team_state: RwSignal<StarterTeamState>,
+) -> View {
+    view! {
+        <section
+            class="starter-settings-panel starter-team-panel"
+            aria-label="Starter account access"
+            aria-live="polite"
+            aria-busy=move || (starter_team_state.get() == StarterTeamState::Loading).to_string()
+        >
+            <div class="starter-settings-header">
+                <div>
+                    <span>"Account access"</span>
+                    <strong>{move || {
+                        let team = starter_team.get();
+                        if team.user.role_label.trim().is_empty() {
+                            "Single user".to_string()
+                        } else {
+                            team.user.role_label
+                        }
+                    }}</strong>
+                </div>
+                <em>{move || starter_team_state_label(starter_team_state.get())}</em>
+            </div>
+            {move || match starter_team_state.get() {
+                StarterTeamState::Loading => view! {
+                    <p class="starter-settings-message">"Checking account access."</p>
+                }.into_view(),
+                StarterTeamState::Failed => view! {
+                    <div class="starter-settings-message starter-settings-error" role="status">
+                        <p>"Account access is temporarily unavailable."</p>
+                        <button
+                            type="button"
+                            on:click=move |_| fetch_starter_team(starter_team, starter_team_state)
+                        >
+                            "Retry"
+                        </button>
+                    </div>
+                }.into_view(),
+                StarterTeamState::Ready => view! {
+                    <div class="starter-settings-boundary">
+                        <div>
+                            <span>"User"</span>
+                            <strong>{move || {
+                                let team = starter_team.get();
+                                if team.user.display_name.trim().is_empty() {
+                                    team.user.email
+                                } else {
+                                    team.user.display_name
+                                }
+                            }}</strong>
+                        </div>
+                        <div>
+                            <span>"Access"</span>
+                            <strong>{move || {
+                                let team = starter_team.get();
+                                format!("{} of {} seat", team.active_user_count, team.seat_limit)
+                            }}</strong>
+                        </div>
+                    </div>
+                    <div class="starter-settings-boundary">
+                        <div>
+                            <span>"Status"</span>
+                            <strong>{move || {
+                                let status = starter_team.get().user.status;
+                                if status.trim().is_empty() {
+                                    "Active".to_string()
+                                } else {
+                                    status
+                                }
+                            }}</strong>
+                        </div>
+                        <div>
+                            <span>"Plan"</span>
+                            <strong>{move || if starter_team.get().invite_enabled {
+                                "Expanded".to_string()
+                            } else {
+                                "Single user".to_string()
+                            }}</strong>
+                        </div>
+                    </div>
+                    <p class="starter-settings-message">{move || {
+                        let team = starter_team.get();
+                        if team.support_next_step.trim().is_empty() {
+                            "Use this account for Starter TMS access.".to_string()
+                        } else {
+                            team.support_next_step
+                        }
+                    }}</p>
+                }.into_view(),
+            }}
+        </section>
+    }
+    .into_view()
+}
+
+fn starter_support_text(value: &str, fallback: &str) -> String {
+    let value = value.trim();
+    if value.is_empty() {
+        fallback.to_string()
+    } else {
+        value.to_string()
+    }
+}
+
+fn starter_support_category_label(
+    support: &StarterSupportResponse,
+    selected_category: &str,
+) -> String {
+    support
+        .categories
+        .iter()
+        .find(|category| category.key == selected_category)
+        .or_else(|| support.categories.first())
+        .map(|category| starter_support_text(&category.label, "Support"))
+        .unwrap_or_else(|| "Support".to_string())
+}
+
+fn starter_support_reference_context(value: &str) -> String {
+    let value = value.trim();
+    if value.is_empty() {
+        "No load reference entered".to_string()
+    } else {
+        value.to_string()
+    }
+}
+
+fn starter_support_panel_view(
+    starter_support: RwSignal<StarterSupportResponse>,
+    starter_support_state: RwSignal<StarterSupportState>,
+    selected_category: RwSignal<String>,
+    load_reference: RwSignal<String>,
+) -> View {
+    view! {
+        <section
+            class="starter-settings-panel starter-support-panel"
+            aria-label="Starter help and support"
+            aria-live="polite"
+            aria-busy=move || (starter_support_state.get() == StarterSupportState::Loading).to_string()
+        >
+            <div class="starter-settings-header">
+                <div>
+                    <span>"Help"</span>
+                    <strong>{move || {
+                        starter_support_text(&starter_support.get().contact.label, "Starter TMS support")
+                    }}</strong>
+                </div>
+                <em>{move || starter_support_state_label(starter_support_state.get())}</em>
+            </div>
+            {move || match starter_support_state.get() {
+                StarterSupportState::Loading => view! {
+                    <p class="starter-settings-message">"Checking support contact."</p>
+                }.into_view(),
+                StarterSupportState::Failed => view! {
+                    <div class="starter-settings-message starter-settings-error" role="status">
+                        <p>"Support contact is temporarily unavailable."</p>
+                        <button
+                            type="button"
+                            on:click=move |_| fetch_starter_support(starter_support, starter_support_state)
+                        >
+                            "Retry"
+                        </button>
+                    </div>
+                }.into_view(),
+                StarterSupportState::Ready => view! {
+                    <div class="starter-settings-grid">
+                        <fieldset class="starter-settings-group">
+                            <legend>"Contact"</legend>
+                            <label>
+                                <span>"Email"</span>
+                                <input
+                                    type="email"
+                                    readonly=true
+                                    prop:value=move || {
+                                        starter_support_text(&starter_support.get().contact.email, "support@sabertms.com")
+                                    }
+                                />
+                            </label>
+                            <label>
+                                <span>"Category"</span>
+                                <select
+                                    prop:value=move || selected_category.get()
+                                    on:change=move |event| {
+                                        selected_category.set(event_target_value(&event));
+                                    }
+                                >
+                                    {move || starter_support
+                                        .get()
+                                        .categories
+                                        .into_iter()
+                                        .map(|category| {
+                                            view! {
+                                                <option value=category.key>{category.label}</option>
+                                            }
+                                        })
+                                        .collect_view()}
+                                </select>
+                            </label>
+                            <label>
+                                <span>{move || {
+                                    starter_support_text(
+                                        &starter_support.get().load_reference.label,
+                                        "Load reference",
+                                    )
+                                }}</span>
+                                <input
+                                    type="text"
+                                    prop:placeholder=move || {
+                                        starter_support_text(
+                                            &starter_support.get().load_reference.hint,
+                                            "Load number, customer reference, or draft reference",
+                                        )
+                                    }
+                                    prop:value=move || load_reference.get()
+                                    on:input=move |event| {
+                                        load_reference.set(event_target_value(&event));
+                                    }
+                                />
+                            </label>
+                        </fieldset>
+                        <fieldset class="starter-settings-group">
+                            <legend>"Next step"</legend>
+                            <p class="starter-settings-message">{move || {
+                                starter_support_text(
+                                    &starter_support.get().next_step,
+                                    "Email support with the category and load reference.",
+                                )
+                            }}</p>
+                            <p class="starter-settings-message">"Nothing is stored in this shell."</p>
+                        </fieldset>
+                    </div>
+                    <div class="starter-settings-boundary">
+                        <div>
+                            <span>"Prepared category"</span>
+                            <strong>{move || {
+                                let support = starter_support.get();
+                                starter_support_category_label(
+                                    &support,
+                                    &selected_category.get(),
+                                )
+                            }}</strong>
+                        </div>
+                        <div>
+                            <span>"Prepared reference"</span>
+                            <strong>{move || starter_support_reference_context(&load_reference.get())}</strong>
+                        </div>
+                    </div>
+                }.into_view(),
+            }}
+        </section>
+    }
+    .into_view()
+}
+
+fn starter_plan_usage_panel_view(
+    starter_plan_usage: RwSignal<StarterPlanUsageResponse>,
+    starter_plan_usage_state: RwSignal<StarterPlanUsageState>,
+) -> View {
+    view! {
+        <section
+            class="starter-settings-panel starter-plan-usage-panel"
+            aria-label="Starter plan usage"
+            aria-live="polite"
+            aria-busy=move || (starter_plan_usage_state.get() == StarterPlanUsageState::Loading).to_string()
+        >
+            <div class="starter-settings-header">
+                <div>
+                    <span>"Plan usage"</span>
+                    <strong>{move || starter_plan_usage_heading(&starter_plan_usage.get())}</strong>
+                </div>
+                <em>{move || starter_plan_usage_state_label(starter_plan_usage_state.get())}</em>
+            </div>
+            {move || match starter_plan_usage_state.get() {
+                StarterPlanUsageState::Loading => view! {
+                    <p class="starter-settings-message">"Checking plan usage."</p>
+                }.into_view(),
+                StarterPlanUsageState::Failed => view! {
+                    <div class="starter-settings-message starter-settings-error" role="status">
+                        <p>"Plan usage is temporarily unavailable."</p>
+                        <button
+                            type="button"
+                            on:click=move |_| fetch_starter_plan_usage(
+                                starter_plan_usage,
+                                starter_plan_usage_state,
+                            )
+                        >
+                            "Retry"
+                        </button>
+                    </div>
+                }.into_view(),
+                StarterPlanUsageState::Ready => view! {
+                    <div class="starter-settings-boundary">
+                        <div>
+                            <span>"Entitlement"</span>
+                            <strong>{move || {
+                                let usage = starter_plan_usage.get();
+                                if usage.admin_build_access {
+                                    "Admin build access".to_string()
+                                } else if usage.entitlement_state.trim().is_empty() {
+                                    "Backend confirmed".to_string()
+                                } else {
+                                    starter_title_case(&usage.entitlement_state)
+                                }
+                            }}</strong>
+                        </div>
+                        <div>
+                            <span>"Billing"</span>
+                            <strong>{move || if starter_plan_usage.get().billing_available {
+                                "Available"
+                            } else {
+                                "Contact support"
+                            }}</strong>
+                        </div>
+                    </div>
+                    <div class="starter-settings-grid">
+                        <fieldset class="starter-settings-group starter-plan-limit-list">
+                            <legend>"Limits"</legend>
+                            {move || {
+                                let usage = starter_plan_usage.get();
+                                if usage.limits.is_empty() {
+                                    view! {
+                                        <p class="starter-settings-message">"No plan limits are available yet."</p>
+                                    }.into_view()
+                                } else {
+                                    usage
+                                        .limits
+                                        .into_iter()
+                                        .map(|limit| {
+                                            let label = if limit.label.trim().is_empty() {
+                                                "Plan limit".to_string()
+                                            } else {
+                                                limit.label.clone()
+                                            };
+                                            let state = starter_plan_limit_state_label(&limit);
+                                            let value = starter_plan_limit_value(&limit);
+                                            let reset = if limit.reset.trim().is_empty() {
+                                                "Backend enforced".to_string()
+                                            } else {
+                                                starter_title_case(&limit.reset.replace('_', " "))
+                                            };
+                                            view! {
+                                                <div
+                                                    class="starter-plan-limit-row"
+                                                    data-limit=limit.key
+                                                    data-state=limit.state
+                                                >
+                                                    <div>
+                                                        <span>{label}</span>
+                                                        <strong>{value}</strong>
+                                                    </div>
+                                                    <em>{format!("{state} - {reset}")}</em>
+                                                </div>
+                                            }
+                                        })
+                                        .collect_view()
+                                        .into_view()
+                                }
+                            }}
+                        </fieldset>
+                        <fieldset class="starter-settings-group starter-plan-policy-list">
+                            <legend>"Policies"</legend>
+                            {move || {
+                                let usage = starter_plan_usage.get();
+                                if usage.policies.is_empty() {
+                                    view! {
+                                        <p class="starter-settings-message">"No policy details are available yet."</p>
+                                    }.into_view()
+                                } else {
+                                    usage
+                                        .policies
+                                        .into_iter()
+                                        .map(|policy| {
+                                            let label = if policy.label.trim().is_empty() {
+                                                "Plan policy".to_string()
+                                            } else {
+                                                policy.label.clone()
+                                            };
+                                            let value = starter_plan_policy_value(&policy);
+                                            let state = if policy.state.trim().is_empty() {
+                                                "Managed".to_string()
+                                            } else {
+                                                starter_title_case(&policy.state)
+                                            };
+                                            view! {
+                                                <div
+                                                    class="starter-plan-limit-row"
+                                                    data-policy=policy.key
+                                                    data-state=policy.state
+                                                >
+                                                    <div>
+                                                        <span>{label}</span>
+                                                        <strong>{value}</strong>
+                                                    </div>
+                                                    <em>{state}</em>
+                                                </div>
+                                            }
+                                        })
+                                        .collect_view()
+                                        .into_view()
+                                }
+                            }}
+                        </fieldset>
+                    </div>
+                    <p class="starter-settings-message">"Usage is backend-confirmed for this company."</p>
+                }.into_view(),
+            }}
+        </section>
+    }
+    .into_view()
+}
+
+fn starter_document_retention_panel_view(
+    starter_document_retention: RwSignal<StarterDocumentRetentionResponse>,
+    starter_document_retention_state: RwSignal<StarterDocumentRetentionState>,
+) -> View {
+    view! {
+        <section
+            class="starter-settings-panel starter-document-retention-panel"
+            aria-label="Starter document retention"
+            aria-live="polite"
+            aria-busy=move || (starter_document_retention_state.get() == StarterDocumentRetentionState::Loading).to_string()
+        >
+            <div class="starter-settings-header">
+                <div>
+                    <span>"Retention policy"</span>
+                    <strong>{move || {
+                        let retention = starter_document_retention.get();
+                        if retention.mode == "checklist_only" {
+                            "Checklist only".to_string()
+                        } else {
+                            "Backend confirmed".to_string()
+                        }
+                    }}</strong>
+                </div>
+                <em>{move || starter_document_retention_state_label(starter_document_retention_state.get())}</em>
+            </div>
+            {move || match starter_document_retention_state.get() {
+                StarterDocumentRetentionState::Loading => view! {
+                    <p class="starter-settings-message">"Checking document retention policy."</p>
+                }.into_view(),
+                StarterDocumentRetentionState::Failed => view! {
+                    <div class="starter-settings-message starter-settings-error" role="status">
+                        <p>"Document retention policy is temporarily unavailable."</p>
+                        <button
+                            type="button"
+                            on:click=move |_| fetch_starter_document_retention(
+                                starter_document_retention,
+                                starter_document_retention_state,
+                            )
+                        >
+                            "Retry"
+                        </button>
+                    </div>
+                }.into_view(),
+                StarterDocumentRetentionState::Ready => view! {
+                    <div class="starter-settings-boundary">
+                        <div>
+                            <span>"Retention"</span>
+                            <strong>{move || starter_document_retention_window(&starter_document_retention.get())}</strong>
+                        </div>
+                        <div>
+                            <span>"Storage"</span>
+                            <strong>{STARTER_DOCUMENT_NO_STORED_FILES_COPY}</strong>
+                        </div>
+                    </div>
+                    <div class="starter-settings-grid">
+                        <fieldset class="starter-settings-group">
+                            <legend>"Document storage"</legend>
+                            <p class="starter-settings-message">
+                                "Required document selections stay checklist-only in Starter TMS."
+                            </p>
+                            <p class="starter-settings-message">
+                                "No stored Starter files are created, scanned, deleted, restored, or cleaned up from this shell."
+                            </p>
+                        </fieldset>
+                        <fieldset class="starter-settings-group starter-plan-policy-list">
+                            <legend>"Policy states"</legend>
+                            <div class="starter-plan-limit-row" data-policy="document_uploads">
+                                <div>
+                                    <span>"Uploads"</span>
+                                    <strong>{move || if starter_document_retention.get().uploads.uploads_enabled {
+                                        "Enabled".to_string()
+                                    } else {
+                                        "Not enabled".to_string()
+                                    }}</strong>
+                                </div>
+                                <em>{move || starter_document_policy_state(
+                                    &starter_document_retention.get().uploads.upload_state,
+                                )}</em>
+                            </div>
+                            <div class="starter-plan-limit-row" data-policy="cleanup">
+                                <div>
+                                    <span>"Cleanup"</span>
+                                    <strong>{STARTER_DOCUMENT_NO_STORED_FILES_COPY}</strong>
+                                </div>
+                                <em>{move || starter_document_policy_state(
+                                    &starter_document_retention.get().cleanup.cleanup_state,
+                                )}</em>
+                            </div>
+                            <div class="starter-plan-limit-row" data-policy="legal_hold">
+                                <div>
+                                    <span>"Legal hold"</span>
+                                    <strong>{move || starter_document_policy_state(
+                                        &starter_document_retention.get().cleanup.legal_hold_state,
+                                    )}</strong>
+                                </div>
+                                <em>"No stored file records"</em>
+                            </div>
+                            <div class="starter-plan-limit-row" data-policy="malware_scan">
+                                <div>
+                                    <span>"Malware scan"</span>
+                                    <strong>{move || starter_document_policy_state(
+                                        &starter_document_retention.get().uploads.malware_scan_state,
+                                    )}</strong>
+                                </div>
+                                <em>"No upload provider in Starter"</em>
+                            </div>
+                        </fieldset>
+                    </div>
+                }.into_view(),
+            }}
+        </section>
+    }
+    .into_view()
+}
+
 fn starter_section_view(
     section: StarterTmsSection,
     draft: RwSignal<StarterTmsDraft>,
@@ -4287,12 +5716,12 @@ fn starter_section_view(
     draft_notice: RwSignal<Option<StarterDraftNotice>>,
     create_state: RwSignal<StarterLoadCreateState>,
     created_load: RwSignal<Option<StarterCreatedLoad>>,
+    home_summary: RwSignal<StarterHomeSummaryResponse>,
+    home_summary_state: RwSignal<StarterHomeSummaryState>,
     load_summary: RwSignal<StarterLoadSummaryResponse>,
     load_summary_state: RwSignal<StarterLoadSummaryState>,
     load_statuses: RwSignal<StarterLoadStatusesResponse>,
     load_statuses_state: RwSignal<StarterLoadStatusesState>,
-    starter_settings: RwSignal<StarterSettingsResponse>,
-    starter_settings_state: RwSignal<StarterSettingsState>,
     active_section: RwSignal<StarterTmsSection>,
 ) -> View {
     let fields = starter_fields_for_section(section);
@@ -4384,13 +5813,6 @@ fn starter_section_view(
                     .into_view()
                 }}
                 {starter_created_load_card_view(created_load)}
-                {starter_load_summary_view(load_summary, load_summary_state)}
-                {starter_load_status_lifecycle_view(load_statuses, load_statuses_state)}
-                {starter_settings_panel_view(
-                    starter_settings,
-                    starter_settings_state,
-                    draft_notice,
-                )}
                 <div class="starter-new-load-actions">
                     <button
                         type="button"
@@ -4426,6 +5848,8 @@ fn starter_section_view(
                                     draft_notice,
                                     create_state,
                                     created_load,
+                                    home_summary,
+                                    home_summary_state,
                                     load_summary,
                                     load_summary_state,
                                     load_statuses,
@@ -4460,24 +5884,146 @@ fn starter_section_view(
     .into_view()
 }
 
+fn starter_shell_area_view(
+    area: StarterTmsWorkspaceArea,
+    active_section: RwSignal<StarterTmsSection>,
+    draft: RwSignal<StarterTmsDraft>,
+    pickup_suggestions: RwSignal<Vec<StarterPlaceSuggestion>>,
+    dropoff_suggestions: RwSignal<Vec<StarterPlaceSuggestion>>,
+    draft_storage_key: RwSignal<Option<String>>,
+    draft_notice: RwSignal<Option<StarterDraftNotice>>,
+    create_state: RwSignal<StarterLoadCreateState>,
+    created_load: RwSignal<Option<StarterCreatedLoad>>,
+    home_summary: RwSignal<StarterHomeSummaryResponse>,
+    home_summary_state: RwSignal<StarterHomeSummaryState>,
+    load_summary: RwSignal<StarterLoadSummaryResponse>,
+    load_summary_state: RwSignal<StarterLoadSummaryState>,
+    load_statuses: RwSignal<StarterLoadStatusesResponse>,
+    load_statuses_state: RwSignal<StarterLoadStatusesState>,
+    starter_settings: RwSignal<StarterSettingsResponse>,
+    starter_settings_state: RwSignal<StarterSettingsState>,
+    starter_team: RwSignal<StarterTeamResponse>,
+    starter_team_state: RwSignal<StarterTeamState>,
+    starter_support: RwSignal<StarterSupportResponse>,
+    starter_support_state: RwSignal<StarterSupportState>,
+    starter_support_category: RwSignal<String>,
+    starter_support_load_reference: RwSignal<String>,
+    starter_plan_usage: RwSignal<StarterPlanUsageResponse>,
+    starter_plan_usage_state: RwSignal<StarterPlanUsageState>,
+    starter_document_retention: RwSignal<StarterDocumentRetentionResponse>,
+    starter_document_retention_state: RwSignal<StarterDocumentRetentionState>,
+) -> View {
+    match area {
+        StarterTmsWorkspaceArea::Build => starter_section_view(
+            active_section.get(),
+            draft,
+            pickup_suggestions,
+            dropoff_suggestions,
+            draft_storage_key,
+            draft_notice,
+            create_state,
+            created_load,
+            home_summary,
+            home_summary_state,
+            load_summary,
+            load_summary_state,
+            load_statuses,
+            load_statuses_state,
+            active_section,
+        ),
+        StarterTmsWorkspaceArea::Home => view! {
+            <div class="starter-shell-area-panel" data-area="home">
+                {starter_home_summary_panel_view(home_summary, home_summary_state)}
+            </div>
+        }
+        .into_view(),
+        StarterTmsWorkspaceArea::Loads => view! {
+            <div class="starter-shell-area-panel" data-area="loads">
+                {starter_created_load_card_view(created_load)}
+                {starter_load_summary_view(load_summary, load_summary_state)}
+                {starter_load_status_lifecycle_view(load_statuses, load_statuses_state)}
+            </div>
+        }
+        .into_view(),
+        StarterTmsWorkspaceArea::Settings => view! {
+            <div class="starter-shell-area-panel" data-area="settings">
+                {starter_settings_panel_view(
+                    starter_settings,
+                    starter_settings_state,
+                    draft_notice,
+                )}
+            </div>
+        }
+        .into_view(),
+        StarterTmsWorkspaceArea::Team => view! {
+            <div class="starter-shell-area-panel" data-area="team">
+                {starter_team_panel_view(starter_team, starter_team_state)}
+            </div>
+        }
+        .into_view(),
+        StarterTmsWorkspaceArea::Support => view! {
+            <div class="starter-shell-area-panel" data-area="support">
+                {starter_support_panel_view(
+                    starter_support,
+                    starter_support_state,
+                    starter_support_category,
+                    starter_support_load_reference,
+                )}
+            </div>
+        }
+        .into_view(),
+        StarterTmsWorkspaceArea::Plan => view! {
+            <div class="starter-shell-area-panel" data-area="plan">
+                {starter_plan_usage_panel_view(
+                    starter_plan_usage,
+                    starter_plan_usage_state,
+                )}
+            </div>
+        }
+        .into_view(),
+        StarterTmsWorkspaceArea::Retention => view! {
+            <div class="starter-shell-area-panel" data-area="retention">
+                {starter_document_retention_panel_view(
+                    starter_document_retention,
+                    starter_document_retention_state,
+                )}
+            </div>
+        }
+        .into_view(),
+    }
+}
+
 #[component]
 pub fn TmsShellPage() -> impl IntoView {
     let navigate = use_navigate();
     let company = create_rw_signal("Workspace".to_string());
     let account = create_rw_signal("Signed in".to_string());
     let loading = create_rw_signal(true);
+    let active_area = create_rw_signal(StarterTmsWorkspaceArea::Build);
     let active_section = create_rw_signal(StarterTmsSection::BuildLoad);
     let starter_draft = create_rw_signal(StarterTmsDraft::default());
     let starter_draft_storage_key = create_rw_signal(None::<String>);
     let starter_draft_notice = create_rw_signal(None::<StarterDraftNotice>);
     let starter_load_create_state = create_rw_signal(StarterLoadCreateState::Idle);
     let starter_created_load = create_rw_signal(None::<StarterCreatedLoad>);
+    let starter_home_summary = create_rw_signal(StarterHomeSummaryResponse::default());
+    let starter_home_summary_state = create_rw_signal(StarterHomeSummaryState::Loading);
     let starter_load_summary = create_rw_signal(StarterLoadSummaryResponse::default());
     let starter_load_summary_state = create_rw_signal(StarterLoadSummaryState::Loading);
     let starter_load_statuses = create_rw_signal(StarterLoadStatusesResponse::default());
     let starter_load_statuses_state = create_rw_signal(StarterLoadStatusesState::Loading);
     let starter_settings = create_rw_signal(StarterSettingsResponse::default());
     let starter_settings_state = create_rw_signal(StarterSettingsState::Loading);
+    let starter_team = create_rw_signal(StarterTeamResponse::default());
+    let starter_team_state = create_rw_signal(StarterTeamState::Loading);
+    let starter_support = create_rw_signal(StarterSupportResponse::default());
+    let starter_support_state = create_rw_signal(StarterSupportState::Loading);
+    let starter_support_category = create_rw_signal("load_question".to_string());
+    let starter_support_load_reference = create_rw_signal(String::new());
+    let starter_plan_usage = create_rw_signal(StarterPlanUsageResponse::default());
+    let starter_plan_usage_state = create_rw_signal(StarterPlanUsageState::Loading);
+    let starter_document_retention = create_rw_signal(StarterDocumentRetentionResponse::default());
+    let starter_document_retention_state = create_rw_signal(StarterDocumentRetentionState::Loading);
     let pickup_suggestions = create_rw_signal(Vec::<StarterPlaceSuggestion>::new());
     let dropoff_suggestions = create_rw_signal(Vec::<StarterPlaceSuggestion>::new());
     let session_navigate = navigate.clone();
@@ -4486,23 +6032,38 @@ pub fn TmsShellPage() -> impl IntoView {
         let navigate = session_navigate.clone();
         spawn_local(async move {
             let Ok(response) = Request::get(TMS_SHELL_SESSION_ROUTE).send().await else {
+                starter_home_summary_state.set(StarterHomeSummaryState::Failed);
                 starter_load_summary_state.set(StarterLoadSummaryState::Failed);
                 starter_load_statuses_state.set(StarterLoadStatusesState::Failed);
                 starter_settings_state.set(StarterSettingsState::Failed);
+                starter_team_state.set(StarterTeamState::Failed);
+                starter_support_state.set(StarterSupportState::Failed);
+                starter_plan_usage_state.set(StarterPlanUsageState::Failed);
+                starter_document_retention_state.set(StarterDocumentRetentionState::Failed);
                 loading.set(false);
                 return;
             };
             if !response.ok() {
+                starter_home_summary_state.set(StarterHomeSummaryState::Failed);
                 starter_load_summary_state.set(StarterLoadSummaryState::Failed);
                 starter_load_statuses_state.set(StarterLoadStatusesState::Failed);
                 starter_settings_state.set(StarterSettingsState::Failed);
+                starter_team_state.set(StarterTeamState::Failed);
+                starter_support_state.set(StarterSupportState::Failed);
+                starter_plan_usage_state.set(StarterPlanUsageState::Failed);
+                starter_document_retention_state.set(StarterDocumentRetentionState::Failed);
                 loading.set(false);
                 return;
             }
             let Ok(session) = response.json::<TmsShellSessionResponse>().await else {
+                starter_home_summary_state.set(StarterHomeSummaryState::Failed);
                 starter_load_summary_state.set(StarterLoadSummaryState::Failed);
                 starter_load_statuses_state.set(StarterLoadStatusesState::Failed);
                 starter_settings_state.set(StarterSettingsState::Failed);
+                starter_team_state.set(StarterTeamState::Failed);
+                starter_support_state.set(StarterSupportState::Failed);
+                starter_plan_usage_state.set(StarterPlanUsageState::Failed);
+                starter_document_retention_state.set(StarterDocumentRetentionState::Failed);
                 loading.set(false);
                 return;
             };
@@ -4532,9 +6093,17 @@ pub fn TmsShellPage() -> impl IntoView {
                     )));
                 }
             }
+            fetch_starter_home_summary(starter_home_summary, starter_home_summary_state);
             fetch_starter_load_summary(starter_load_summary, starter_load_summary_state);
             fetch_starter_load_statuses(starter_load_statuses, starter_load_statuses_state);
             fetch_starter_settings(starter_settings, starter_settings_state);
+            fetch_starter_team(starter_team, starter_team_state);
+            fetch_starter_support(starter_support, starter_support_state);
+            fetch_starter_plan_usage(starter_plan_usage, starter_plan_usage_state);
+            fetch_starter_document_retention(
+                starter_document_retention,
+                starter_document_retention_state,
+            );
             loading.set(false);
         });
     });
@@ -4584,7 +6153,10 @@ pub fn TmsShellPage() -> impl IntoView {
                                     aria-pressed=move || (active_section.get() == section).to_string()
                                     aria-current=move || if active_section.get() == section { "step" } else { "false" }
                                     data-section=section.id()
-                                    on:click=move |_| active_section.set(section)
+                                    on:click=move |_| {
+                                        active_section.set(section);
+                                        active_area.set(StarterTmsWorkspaceArea::Build);
+                                    }
                                 >
                                     <strong>{item.label}</strong>
                                     <span>{item.summary}</span>
@@ -4605,8 +6177,35 @@ pub fn TmsShellPage() -> impl IntoView {
                     aria-labelledby=STARTER_TMS_PANEL_HEADING_ID
                     aria-live="polite"
                 >
-                    {move || starter_section_view(
-                        active_section.get(),
+                    <nav
+                        class="starter-shell-tabs"
+                        aria-label="Starter TMS sections"
+                    >
+                        {starter_tms_shell_area_nav_items()
+                            .into_iter()
+                            .map(|item| {
+                                let area = item.area;
+                                view! {
+                                    <button
+                                        type="button"
+                                        class=move || starter_shell_area_button_class(active_area.get() == area)
+                                        aria-label=format!("{} section, {}", item.label, item.summary)
+                                        aria-pressed=move || (active_area.get() == area).to_string()
+                                        aria-current=move || if active_area.get() == area { "page" } else { "false" }
+                                        data-area=area.id()
+                                        data-route=item.customer_route
+                                        on:click=move |_| active_area.set(area)
+                                    >
+                                        <span>{item.label}</span>
+                                        <small>{item.summary}</small>
+                                    </button>
+                                }
+                            })
+                            .collect_view()}
+                    </nav>
+                    {move || starter_shell_area_view(
+                        active_area.get(),
+                        active_section,
                         starter_draft,
                         pickup_suggestions,
                         dropoff_suggestions,
@@ -4614,13 +6213,24 @@ pub fn TmsShellPage() -> impl IntoView {
                         starter_draft_notice,
                         starter_load_create_state,
                         starter_created_load,
+                        starter_home_summary,
+                        starter_home_summary_state,
                         starter_load_summary,
                         starter_load_summary_state,
                         starter_load_statuses,
                         starter_load_statuses_state,
                         starter_settings,
                         starter_settings_state,
-                        active_section,
+                        starter_team,
+                        starter_team_state,
+                        starter_support,
+                        starter_support_state,
+                        starter_support_category,
+                        starter_support_load_reference,
+                        starter_plan_usage,
+                        starter_plan_usage_state,
+                        starter_document_retention,
+                        starter_document_retention_state,
                     )}
                 </section>
             </section>
@@ -4724,6 +6334,70 @@ mod tests {
     }
 
     #[test]
+    fn starter_shell_areas_keep_support_settings_and_plan_out_of_build_flow() {
+        let source = include_str!("tms_shell.rs");
+        let build_flow_source = source
+            .split("fn starter_section_view")
+            .nth(1)
+            .expect("build flow renderer")
+            .split("fn starter_shell_area_view")
+            .next()
+            .expect("build flow renderer boundary");
+        let shell_area_source = source
+            .split("fn starter_shell_area_view")
+            .nth(1)
+            .expect("shell area renderer");
+
+        for panel in [
+            "starter_home_summary_panel_view",
+            "starter_load_summary_view",
+            "starter_load_status_lifecycle_view",
+            "starter_settings_panel_view",
+            "starter_team_panel_view",
+            "starter_support_panel_view",
+            "starter_plan_usage_panel_view",
+            "starter_document_retention_panel_view",
+        ] {
+            assert!(
+                !build_flow_source.contains(panel),
+                "{panel} must not be appended to the build-flow screen"
+            );
+            assert!(
+                shell_area_source.contains(panel),
+                "{panel} must be rendered from the compact shell area tabs"
+            );
+        }
+    }
+
+    #[test]
+    fn starter_shell_area_tabs_cover_non_draft_panels_without_hidden_routes() {
+        let items = starter_tms_shell_area_nav_items();
+        let labels: Vec<_> = items.iter().map(|item| item.label).collect();
+
+        assert_eq!(
+            labels,
+            vec![
+                "Build",
+                "Home",
+                "Loads",
+                "Settings",
+                "Team",
+                "Support",
+                "Plan",
+                "Retention"
+            ]
+        );
+        assert!(items
+            .iter()
+            .all(|item| item.customer_route == TMS_CUSTOMER_ROUTE));
+        assert_eq!(starter_shell_area_button_class(false), "starter-shell-tab");
+        assert_eq!(
+            starter_shell_area_button_class(true),
+            "starter-shell-tab starter-shell-tab-active"
+        );
+    }
+
+    #[test]
     fn starter_route_fields_use_places_autocomplete_proxy_without_browser_key() {
         let route = starter_place_autocomplete_route(" Dallas yard ").unwrap();
 
@@ -4813,7 +6487,7 @@ mod tests {
             meters: 321_934,
             distance_text: "200 mi".to_string(),
             duration_text: Some("3 hours 8 mins".to_string()),
-            provider: "google_distance_matrix".to_string(),
+            provider: "google_routes".to_string(),
         };
         let mileage = starter_mileage_success_draft(&response).expect("valid mileage");
 
@@ -4831,7 +6505,7 @@ mod tests {
             meters: 0,
             distance_text: String::new(),
             duration_text: None,
-            provider: "google_distance_matrix".to_string(),
+            provider: "google_routes".to_string(),
         };
         let unavailable = starter_mileage_unavailable_draft();
 
@@ -5082,7 +6756,7 @@ mod tests {
             meters: 321_869,
             distance_text: "200 mi".to_string(),
             duration_text: Some("3 hours 5 mins".to_string()),
-            provider: "google_distance_matrix".to_string(),
+            provider: "google_routes".to_string(),
         })
         .expect("valid mileage");
 
@@ -5669,6 +7343,338 @@ mod tests {
     }
 
     #[test]
+    fn starter_team_contract_is_single_user_without_invite_promises() {
+        let source = include_str!("tms_shell.rs");
+        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let routes = include_str!("../../../apiroutes.md");
+        let response = StarterTeamResponse {
+            source: "starter_tms".to_string(),
+            customer_route: "/tms".to_string(),
+            model: "single_user".to_string(),
+            seat_limit: 1,
+            active_user_count: 1,
+            invite_enabled: false,
+            invite_state: "not_available".to_string(),
+            user: StarterTeamUser {
+                display_name: "Ops Lead".to_string(),
+                email: "ops@saber.example".to_string(),
+                status: "active".to_string(),
+                role_label: "Account owner".to_string(),
+            },
+            pending_invites: Vec::new(),
+            disabled_users: Vec::new(),
+            audit_evidence: "session_company_scoped_single_user_access".to_string(),
+            support_next_step: "Use this account for Starter TMS access.".to_string(),
+        };
+        let payload = serde_json::to_string(&response).expect("team payload");
+
+        assert_eq!(STARTER_TEAM_ROUTE, "/api/starter-tms/team");
+        assert_eq!(starter_team_state_label(StarterTeamState::Ready), "Ready");
+        assert_eq!(response.model, "single_user");
+        assert!(!response.invite_enabled);
+        assert_eq!(response.user.role_label, "Account owner");
+        assert!(production_source.contains("fetch_starter_team"));
+        assert!(production_source.contains("starter_team_panel_view"));
+        assert!(routes.contains("Starter TMS Batch 12 route contract"));
+        assert!(routes.contains("GET /api/starter-tms/team"));
+
+        for forbidden in [
+            "Invite teammate",
+            "Send invite",
+            "Resend invite",
+            "Pending invite",
+            "/api/starter-tms/team/invites",
+            "hidden module",
+        ] {
+            assert!(
+                !production_source.contains(forbidden),
+                "Starter team surface exposed {forbidden}"
+            );
+        }
+
+        for forbidden in [
+            "sabertech.admin.access",
+            "permission",
+            "Feature Library",
+            "stripe_customer_id",
+            "price_",
+            "company_name",
+            "role_id",
+            "/api/starter-tms/team/invites",
+        ] {
+            assert!(
+                !payload.contains(forbidden),
+                "Starter team payload leaked {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn starter_support_contract_is_contact_instructions_only() {
+        let source = include_str!("tms_shell.rs");
+        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let routes = include_str!("../../../apiroutes.md");
+        let response = StarterSupportResponse {
+            source: "starter_tms".to_string(),
+            customer_route: "/tms".to_string(),
+            contact: StarterSupportContact {
+                label: "Starter TMS support".to_string(),
+                email: "support@sabertms.com".to_string(),
+                contact_method: "email".to_string(),
+            },
+            categories: vec![StarterSupportCategory {
+                key: "load_question".to_string(),
+                label: "Load question".to_string(),
+                load_reference_recommended: true,
+            }],
+            load_reference: StarterSupportLoadReference {
+                label: "Load reference".to_string(),
+                hint: "Load number, customer reference, or draft reference".to_string(),
+                required: false,
+            },
+            storage_state: "contact_instructions_only".to_string(),
+            message_create_enabled: false,
+            validation_state: "local_contact_instructions".to_string(),
+            rate_limit_state: "not_applicable".to_string(),
+            next_step: "Email support with the category and load reference.".to_string(),
+            audit_evidence: "session_company_scoped_support_instructions".to_string(),
+        };
+        let payload = serde_json::to_string(&response).expect("support payload");
+
+        assert_eq!(STARTER_SUPPORT_ROUTE, "/api/starter-tms/support");
+        assert_eq!(
+            starter_support_state_label(StarterSupportState::Ready),
+            "Ready"
+        );
+        assert_eq!(
+            starter_support_category_label(&response, "load_question"),
+            "Load question"
+        );
+        assert_eq!(
+            starter_support_reference_context("  REF-123  "),
+            "REF-123".to_string()
+        );
+        assert!(!response.message_create_enabled);
+        assert_eq!(response.storage_state, "contact_instructions_only");
+        assert!(production_source.contains("fetch_starter_support"));
+        assert!(production_source.contains("starter_support_panel_view"));
+        assert!(routes.contains("Starter TMS Batch 13 route contract"));
+        assert!(routes.contains("GET /api/starter-tms/support"));
+
+        for forbidden in [
+            "Create ticket",
+            "Submit support request",
+            "Support queue",
+            "/api/starter-tms/support/messages",
+            "/api/starter-tms/support/tickets",
+        ] {
+            assert!(
+                !production_source.contains(forbidden),
+                "Starter support surface exposed {forbidden}"
+            );
+        }
+
+        for forbidden in [
+            "ticket",
+            "queue",
+            "private_note",
+            "provider_payload",
+            "diagnostic",
+            "Feature Library",
+            "permission",
+            "sabertech.admin.access",
+            "/api/admin",
+            "raw_payload",
+            "company_name",
+        ] {
+            assert!(
+                !payload.contains(forbidden),
+                "Starter support payload leaked {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn starter_plan_usage_contract_is_backend_confirmed_and_secret_safe() {
+        let source = include_str!("tms_shell.rs");
+        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let routes = include_str!("../../../apiroutes.md");
+        let response = StarterPlanUsageResponse {
+            source: "starter_tms".to_string(),
+            customer_route: "/tms".to_string(),
+            plan: Some("starter".to_string()),
+            entitlement_state: "active".to_string(),
+            admin_build_access: false,
+            billing_available: true,
+            limits: vec![
+                StarterPlanLimit {
+                    key: "monthly_load_creation".to_string(),
+                    label: "Monthly loads".to_string(),
+                    limit: 25,
+                    used: 24,
+                    remaining: 1,
+                    state: "near_limit".to_string(),
+                    enabled: true,
+                    server_enforced: true,
+                    reset: "monthly".to_string(),
+                },
+                StarterPlanLimit {
+                    key: "document_uploads".to_string(),
+                    label: "Document uploads".to_string(),
+                    limit: 0,
+                    used: 0,
+                    remaining: 0,
+                    state: "not_enabled".to_string(),
+                    enabled: false,
+                    server_enforced: true,
+                    reset: "not_applicable".to_string(),
+                },
+            ],
+            policies: vec![StarterPlanPolicy {
+                key: "support_level".to_string(),
+                label: "Support".to_string(),
+                value: "Starter support".to_string(),
+                state: "included".to_string(),
+                server_enforced: true,
+            }],
+            audit_evidence: "company_scoped_starter_usage_snapshot".to_string(),
+        };
+        let payload = serde_json::to_string(&response).expect("usage payload");
+
+        assert_eq!(STARTER_TMS_USAGE_ROUTE, "/api/starter-tms/usage");
+        assert_eq!(
+            starter_plan_usage_state_label(StarterPlanUsageState::Ready),
+            "Ready"
+        );
+        assert_eq!(
+            starter_plan_limit_value(&response.limits[0]),
+            "24 of 25".to_string()
+        );
+        assert_eq!(
+            starter_plan_limit_value(&response.limits[1]),
+            "Not enabled".to_string()
+        );
+        assert!(production_source.contains("fetch_starter_plan_usage"));
+        assert!(production_source.contains("starter_plan_usage_panel_view"));
+        assert!(routes.contains("Starter TMS Batch 14 route contract"));
+        assert!(routes.contains("GET /api/starter-tms/usage"));
+
+        for forbidden in [
+            "stripe_customer_id",
+            "stripe_subscription_id",
+            "price_",
+            "sk_",
+            "STRIPE",
+            "provider_payload",
+            "database",
+            "SABERTECH_ADMIN_ACCESS",
+        ] {
+            assert!(
+                !payload.contains(forbidden),
+                "Starter usage payload leaked {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn starter_home_summary_contract_is_route_backed_and_customer_safe() {
+        let source = include_str!("tms_shell.rs");
+        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let routes = include_str!("../../../apiroutes.md");
+        let response = StarterHomeSummaryResponse {
+            source: "starter_tms".to_string(),
+            customer_route: "/tms".to_string(),
+            empty: false,
+            draft_count: 0,
+            draft_state: "server_drafts_not_enabled".to_string(),
+            created_load_count: 1,
+            recent_loads: vec![StarterLoadSummaryItem {
+                id: "load-1".to_string(),
+                load_number: "PO-42".to_string(),
+                status: "Created".to_string(),
+                draft_status: "created".to_string(),
+                pickup_summary: "Dallas, TX".to_string(),
+                dropoff_summary: "Austin, TX".to_string(),
+                customer_reference: "REF-42".to_string(),
+                created_at: "2026-06-18T14:15:00Z".to_string(),
+                next_action: "Continue from this Starter TMS shell.".to_string(),
+            }],
+            open_actions: vec![StarterHomeActionItem {
+                key: "load_status_0".to_string(),
+                label: "Booked".to_string(),
+                detail: "Coverage is being coordinated for the shipment.".to_string(),
+                state: "open".to_string(),
+            }],
+            account: StarterHomeAccountSummary {
+                model: "single_user".to_string(),
+                label: "Operator One".to_string(),
+                state: "active".to_string(),
+            },
+            billing: StarterHomeReadiness {
+                state: "plan_usage_available".to_string(),
+                label: "Plan usage".to_string(),
+                detail: "Plan usage is available in this shell.".to_string(),
+                available: true,
+            },
+            mileage: StarterHomeReadiness {
+                state: "available".to_string(),
+                label: "Mileage".to_string(),
+                detail: "Mileage estimates are available from the Route step.".to_string(),
+                available: true,
+            },
+            documents: StarterHomeReadiness {
+                state: "checklist_only".to_string(),
+                label: "Documents".to_string(),
+                detail: "Starter documents are checklist-only.".to_string(),
+                available: true,
+            },
+            partial_failure: false,
+            audit_evidence: "company_scoped_starter_home_summary".to_string(),
+        };
+        let payload = serde_json::to_string(&response).expect("home summary payload");
+
+        assert_eq!(STARTER_HOME_SUMMARY_ROUTE, "/api/starter-tms/home-summary");
+        assert_eq!(
+            starter_home_summary_state_for_response(&response),
+            StarterHomeSummaryState::Ready
+        );
+        assert_eq!(
+            starter_home_summary_state_label(StarterHomeSummaryState::Degraded),
+            "Partial"
+        );
+        assert_eq!(
+            starter_home_summary_count_label(&response),
+            "1 created load"
+        );
+        assert!(production_source.contains("fetch_starter_home_summary"));
+        assert!(production_source.contains("starter_home_summary_panel_view"));
+        assert!(routes.contains("Starter TMS Batch 15 route contract"));
+        assert!(routes.contains("GET /api/starter-tms/home-summary"));
+        assert!(routes.contains("browser routes `/tms` and `/home`"));
+
+        for forbidden in [
+            "/dashboard",
+            "/loads",
+            "demo",
+            "sample",
+            "margin",
+            "cost",
+            "carrier-only",
+            "admin_exception",
+            "provider_payload",
+            "Feature Library",
+            "company_name",
+            "source_label",
+            "SABERTECH_ADMIN_ACCESS",
+        ] {
+            assert!(
+                !payload.contains(forbidden),
+                "Starter home summary payload leaked {forbidden}"
+            );
+        }
+    }
+
+    #[test]
     fn starter_validation_reports_required_blockers_and_first_invalid_target() {
         let draft = StarterTmsDraft::default();
         let issues = starter_validation_issues(&draft);
@@ -5872,6 +7878,35 @@ mod tests {
         assert!(routes.contains("browser routes `/tms` and `/home`"));
         assert!(routes.contains("checklist-only"));
         assert!(routes.contains("No document upload, attachment staging"));
+    }
+
+    #[test]
+    fn starter_docs_retention_policy_is_visible_without_storage_mutations() {
+        let source = include_str!("tms_shell.rs");
+        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let routes = include_str!("../../../apiroutes.md");
+
+        assert!(production_source.contains("/api/starter-tms/document-retention"));
+        assert!(production_source.contains("Retention policy"));
+        assert!(production_source.contains("90 days"));
+        assert!(production_source.contains("No stored Starter files"));
+        assert!(routes.contains("Starter TMS Batch 16 route contract"));
+        assert!(routes.contains("GET /api/starter-tms/document-retention"));
+
+        for forbidden in [
+            "Request::post(STARTER_DOCUMENT",
+            "Request::delete(STARTER_DOCUMENT",
+            "/api/starter-tms/documents",
+            "/api/starter-tms/document-retention/cleanup",
+            "/api/starter-tms/document-retention/delete",
+            "provider_payload",
+            "malware_scan_payload",
+        ] {
+            assert!(
+                !production_source.contains(forbidden),
+                "Starter docs retention surface exposed {forbidden}"
+            );
+        }
     }
 
     #[test]

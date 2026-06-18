@@ -22,6 +22,9 @@ const STARTER_TMS_NEXT_ACTION: &str =
     "Continue from this Starter TMS shell while your load workspace is prepared.";
 const STARTER_TMS_STATUS_MUTATION_STATE: &str = "read_only_deferred";
 const STARTER_TMS_STATUS_AUDIT_EVIDENCE: &str = "company_scoped_starter_load_created_event";
+const STARTER_TMS_HOME_SUMMARY_AUDIT_EVIDENCE: &str = "company_scoped_starter_home_summary";
+const STARTER_TMS_HOME_SUMMARY_RECENT_LIMIT: i64 = 5;
+const STARTER_TMS_HOME_SUMMARY_ACTION_LIMIT: i64 = 3;
 const STARTER_TMS_LOAD_SUMMARY_DEFAULT_LIMIT: i64 = 10;
 const STARTER_TMS_LOAD_SUMMARY_MAX_LIMIT: i64 = 25;
 
@@ -134,6 +137,7 @@ const STARTER_LOAD_STATUS_SQL: &str = r#"
 
 pub fn starter_load_summary_routes() -> Router<AppState> {
     Router::new()
+        .route("/home-summary", get(get_starter_home_summary))
         .route("/load-summary", get(get_starter_load_summary))
         .route("/load-statuses", get(get_starter_load_statuses))
 }
@@ -188,6 +192,47 @@ struct StarterLoadStatusesResponse {
     mutation_state: &'static str,
     empty: bool,
     statuses: Vec<StarterLoadStatusItem>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+struct StarterHomeSummaryResponse {
+    source: &'static str,
+    customer_route: &'static str,
+    empty: bool,
+    draft_count: i64,
+    draft_state: &'static str,
+    created_load_count: usize,
+    recent_loads: Vec<StarterLoadSummaryItem>,
+    open_actions: Vec<StarterHomeActionItem>,
+    account: StarterHomeAccountSummary,
+    billing: StarterHomeReadiness,
+    mileage: StarterHomeReadiness,
+    documents: StarterHomeReadiness,
+    partial_failure: bool,
+    audit_evidence: &'static str,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+struct StarterHomeActionItem {
+    key: String,
+    label: String,
+    detail: String,
+    state: &'static str,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+struct StarterHomeAccountSummary {
+    model: &'static str,
+    label: String,
+    state: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+struct StarterHomeReadiness {
+    state: &'static str,
+    label: &'static str,
+    detail: &'static str,
+    available: bool,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -247,6 +292,54 @@ async fn get_starter_load_summary(
     };
 
     Json(starter_load_summary_response(loads)).into_response()
+}
+
+async fn get_starter_home_summary(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Some(company_name) = starter_company_scope(&user) else {
+        return api_error(StatusCode::FORBIDDEN, "starter_tms_company_scope_required");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let recent_loads = match starter_load_summary_for_company(
+        db,
+        &company_name,
+        STARTER_TMS_HOME_SUMMARY_RECENT_LIMIT,
+    )
+    .await
+    {
+        Ok(loads) => loads,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "starter_tms_home_summary_query_failed",
+            )
+        }
+    };
+
+    let (statuses, partial_failure) = match starter_load_statuses_for_company(
+        db,
+        &company_name,
+        STARTER_TMS_HOME_SUMMARY_ACTION_LIMIT,
+    )
+    .await
+    {
+        Ok(statuses) => (statuses, false),
+        Err(_) => (Vec::new(), true),
+    };
+
+    Json(starter_home_summary_response(
+        recent_loads,
+        statuses,
+        starter_home_account_label(&user),
+        partial_failure,
+    ))
+    .into_response()
 }
 
 async fn get_starter_load_statuses(
@@ -329,6 +422,106 @@ fn starter_load_statuses_response(
         empty: statuses.is_empty(),
         statuses,
     }
+}
+
+fn starter_home_summary_response(
+    recent_loads: Vec<StarterLoadSummaryItem>,
+    statuses: Vec<StarterLoadStatusItem>,
+    account_label: String,
+    partial_failure: bool,
+) -> StarterHomeSummaryResponse {
+    let created_load_count = recent_loads.len();
+    StarterHomeSummaryResponse {
+        source: STARTER_TMS_SUMMARY_SOURCE,
+        customer_route: STARTER_TMS_CUSTOMER_ROUTE,
+        empty: recent_loads.is_empty(),
+        draft_count: 0,
+        draft_state: "server_drafts_not_enabled",
+        created_load_count,
+        open_actions: starter_home_open_actions(&recent_loads, statuses, partial_failure),
+        recent_loads,
+        account: StarterHomeAccountSummary {
+            model: "single_user",
+            label: safe_summary_text(Some(account_label.as_str()), "Signed in"),
+            state: "active",
+        },
+        billing: StarterHomeReadiness {
+            state: "plan_usage_available",
+            label: "Plan usage",
+            detail: "Plan usage is available in this shell.",
+            available: true,
+        },
+        mileage: StarterHomeReadiness {
+            state: "available",
+            label: "Mileage",
+            detail: "Mileage estimates are available from the Route step.",
+            available: true,
+        },
+        documents: StarterHomeReadiness {
+            state: "checklist_only",
+            label: "Documents",
+            detail:
+                "Required document checklist is available; file uploads are not enabled in Starter.",
+            available: true,
+        },
+        partial_failure,
+        audit_evidence: STARTER_TMS_HOME_SUMMARY_AUDIT_EVIDENCE,
+    }
+}
+
+fn starter_home_open_actions(
+    recent_loads: &[StarterLoadSummaryItem],
+    statuses: Vec<StarterLoadStatusItem>,
+    partial_failure: bool,
+) -> Vec<StarterHomeActionItem> {
+    if partial_failure {
+        return vec![StarterHomeActionItem {
+            key: "summary_degraded".to_string(),
+            label: "Some actions are unavailable".to_string(),
+            detail: "Recent loads are visible, but the action summary is temporarily unavailable."
+                .to_string(),
+            state: "degraded",
+        }];
+    }
+
+    let actions: Vec<StarterHomeActionItem> = statuses
+        .into_iter()
+        .enumerate()
+        .map(|(index, status)| StarterHomeActionItem {
+            key: format!("load_status_{index}"),
+            label: safe_summary_text(Some(status.status), "Load update"),
+            detail: safe_summary_text(Some(status.next_action), STARTER_TMS_NEXT_ACTION),
+            state: match status.lifecycle_state {
+                "delivered" | "canceled" => "closed",
+                _ => "open",
+            },
+        })
+        .collect();
+
+    if !actions.is_empty() {
+        return actions;
+    }
+
+    if recent_loads.is_empty() {
+        return vec![StarterHomeActionItem {
+            key: "build_load".to_string(),
+            label: "Build a new load".to_string(),
+            detail: "Start a customer-safe load draft from this Starter TMS shell.".to_string(),
+            state: "available",
+        }];
+    }
+
+    recent_loads
+        .iter()
+        .take(3)
+        .enumerate()
+        .map(|(index, load)| StarterHomeActionItem {
+            key: format!("recent_load_{index}"),
+            label: safe_summary_text(Some(load.status.as_str()), "Created"),
+            detail: safe_summary_text(Some(load.next_action), STARTER_TMS_NEXT_ACTION),
+            state: "open",
+        })
+        .collect()
 }
 
 fn starter_load_summary_item(row: StarterLoadSummaryRow) -> StarterLoadSummaryItem {
@@ -466,6 +659,15 @@ fn starter_company_scope(user: &AuthUser) -> Option<String> {
         .map(str::trim)
         .filter(|company_name| !company_name.is_empty())
         .map(str::to_string)
+}
+
+fn starter_home_account_label(user: &AuthUser) -> String {
+    let display_name = user.display_name.trim();
+    if display_name.is_empty() {
+        safe_summary_text(Some(user.email.as_str()), "Signed in")
+    } else {
+        display_name.to_string()
+    }
 }
 
 #[cfg(test)]
@@ -635,6 +837,85 @@ mod tests {
     }
 
     #[test]
+    fn starter_home_summary_uses_real_starter_rows_and_customer_safe_readiness() {
+        let routes = include_str!("../../../apiroutes.md");
+        let recent_load = starter_load_summary_item(sample_row("entered"));
+        let status = starter_load_status_item(sample_status_row("booked"));
+        let response = starter_home_summary_response(
+            vec![recent_load.clone()],
+            vec![status],
+            "Operator One".to_string(),
+            false,
+        );
+        let payload = serde_json::to_string(&response).expect("home summary json");
+
+        assert_eq!(response.source, "starter_tms");
+        assert_eq!(response.customer_route, "/tms");
+        assert!(!response.empty);
+        assert_eq!(response.draft_count, 0);
+        assert_eq!(response.draft_state, "server_drafts_not_enabled");
+        assert_eq!(response.created_load_count, 1);
+        assert_eq!(response.recent_loads, vec![recent_load]);
+        assert_eq!(response.account.model, "single_user");
+        assert_eq!(response.account.label, "Operator One");
+        assert_eq!(response.billing.state, "plan_usage_available");
+        assert_eq!(response.mileage.state, "available");
+        assert_eq!(response.documents.state, "checklist_only");
+        assert!(!response.partial_failure);
+        assert!(!response.open_actions.is_empty());
+        assert_eq!(
+            response.audit_evidence,
+            "company_scoped_starter_home_summary"
+        );
+        assert!(routes.contains("Starter TMS Batch 15 route contract"));
+        assert!(routes.contains("GET /api/starter-tms/home-summary"));
+
+        for forbidden in [
+            "/dashboard",
+            "/loads",
+            "demo",
+            "sample",
+            "margin",
+            "cost",
+            "carrier",
+            "admin_exception",
+            "provider_payload",
+            "Feature Library",
+            "company_name",
+            "source_label",
+            "SABERTECH_ADMIN_ACCESS",
+        ] {
+            assert!(
+                !payload.contains(forbidden),
+                "Starter home summary leaked {forbidden}: {payload}"
+            );
+        }
+    }
+
+    #[test]
+    fn starter_home_summary_empty_and_partial_states_are_explicit() {
+        let empty = starter_home_summary_response(Vec::new(), Vec::new(), String::new(), false);
+        let partial = starter_home_summary_response(
+            vec![starter_load_summary_item(sample_row("entered"))],
+            Vec::new(),
+            "Operator One".to_string(),
+            true,
+        );
+
+        assert!(empty.empty);
+        assert_eq!(empty.created_load_count, 0);
+        assert_eq!(empty.open_actions[0].key, "build_load");
+        assert_eq!(empty.open_actions[0].state, "available");
+        assert!(!empty.partial_failure);
+        assert!(!serde_json::to_string(&empty).unwrap().contains("fake"));
+
+        assert!(!partial.empty);
+        assert!(partial.partial_failure);
+        assert_eq!(partial.open_actions[0].key, "summary_degraded");
+        assert_eq!(partial.open_actions[0].state, "degraded");
+    }
+
+    #[test]
     fn starter_load_summary_sql_is_company_and_starter_source_scoped() {
         assert!(STARTER_LOAD_SUMMARY_SQL.contains("where lower(loads.company_name) = lower($1)"));
         assert!(STARTER_LOAD_SUMMARY_SQL.contains("load_events.event_type = 'load_created'"));
@@ -671,6 +952,22 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/load-statuses")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn starter_home_summary_requires_authenticated_session() {
+        let app = starter_load_summary_routes().with_state(test_state());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/home-summary")
                     .body(Body::empty())
                     .unwrap(),
             )

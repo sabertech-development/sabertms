@@ -29,6 +29,15 @@ type HmacSha256 = Hmac<Sha256>;
 
 const STARTER_TMS_PLAN_CODE: &str = "starter";
 const STARTER_TMS_ADMIN_BUILD_STATE: &str = "admin_build_access";
+const STARTER_TMS_SOURCE: &str = "starter_tms";
+const STARTER_TMS_CUSTOMER_ROUTE: &str = "/tms";
+const STARTER_TMS_USAGE_ROUTE: &str = "GET /api/starter-tms/usage";
+const STARTER_TMS_LOAD_SOURCE_LABEL: &str = "Starter TMS /tms";
+const STARTER_TMS_MONTHLY_LOAD_LIMIT: i64 = 25;
+const STARTER_TMS_MONTHLY_MILEAGE_LIMIT: i64 = 100;
+const STARTER_TMS_USER_SEAT_LIMIT: i64 = 1;
+const STARTER_TMS_RETENTION_DAYS: i64 = 90;
+const STARTER_TMS_USAGE_AUDIT_EVIDENCE: &str = "company_scoped_starter_usage_snapshot";
 const STRIPE_SECRET_KEY_ENV: &str = "STRIPE_SECRET_KEY";
 const STRIPE_WEBHOOK_SECRET_ENV: &str = "STRIPE_WEBHOOK_SECRET";
 const STRIPE_STARTER_PRICE_ID_ENV: &str = "STRIPE_STARTER_PRICE_ID";
@@ -44,6 +53,7 @@ const STRIPE_SIGNATURE_TOLERANCE_SECONDS: i64 = 300;
 pub fn starter_billing_routes() -> Router<AppState> {
     Router::new()
         .route("/entitlement", get(starter_tms_entitlement))
+        .route("/usage", get(starter_tms_usage))
         .route("/billing/checkout", post(create_starter_checkout))
         .route("/billing/portal", post(create_starter_billing_portal))
         .route("/billing/webhook", post(stripe_starter_webhook))
@@ -112,6 +122,47 @@ struct StarterTmsEntitlementResponse {
     admin_build_access: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct StarterTmsUsageCounts {
+    monthly_loads_created: i64,
+    monthly_mileage_estimates: i64,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+struct StarterTmsUsageResponse {
+    source: &'static str,
+    customer_route: &'static str,
+    plan: Option<&'static str>,
+    entitlement_state: &'static str,
+    admin_build_access: bool,
+    billing_available: bool,
+    limits: Vec<StarterTmsPlanLimit>,
+    policies: Vec<StarterTmsPlanPolicy>,
+    audit_evidence: &'static str,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+struct StarterTmsPlanLimit {
+    key: &'static str,
+    label: &'static str,
+    limit: i64,
+    used: i64,
+    remaining: i64,
+    state: &'static str,
+    enabled: bool,
+    server_enforced: bool,
+    reset: &'static str,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+struct StarterTmsPlanPolicy {
+    key: &'static str,
+    label: &'static str,
+    value: &'static str,
+    state: &'static str,
+    server_enforced: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -229,50 +280,41 @@ pub async fn require_starter_tms_entitlement(
         Err(response) => return Err(response),
     };
 
-    if decision.allowed {
-        return Ok(decision);
+    if !decision.allowed {
+        return Err(starter_tms_denial_response(state, user, action, &decision).await);
     }
 
-    if let (Some(db), Some(company_name)) = (&state.db, starter_company_scope(user)) {
-        let failure = decision
-            .reason
-            .unwrap_or("starter_tms_subscription_required");
-        let _ = write_starter_billing_event(
-            db,
-            Some(user.id),
-            Some(&company_name),
-            "starter_tms_subscription_denial",
-            action.as_str(),
-            failure,
-            None,
-            None,
-            None,
-        )
-        .await;
-        let _ = write_starter_observability_event_internal(
-            db,
-            Some(user.id),
-            Some(&company_name),
-            "subscription_denial",
-            action.as_str(),
-            Some(failure),
-            None,
-            Some(&format!("starter-observability-denial:{}", action.as_str())),
-            serde_json::json!({
-                "action": action.as_str(),
-                "state": decision.state,
-                "failure_category": failure
-            }),
-        )
-        .await;
+    let counts = if decision.admin_build_access {
+        StarterTmsUsageCounts::default()
+    } else {
+        let Some(company_name) = starter_company_scope(user) else {
+            return Err(api_error(
+                StatusCode::FORBIDDEN,
+                "starter_tms_company_scope_required",
+            ));
+        };
+        let Some(db) = &state.db else {
+            return Err(api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "database_unconfigured",
+            ));
+        };
+        match starter_tms_usage_counts_for_company(db, &company_name).await {
+            Ok(counts) => counts,
+            Err(_) => {
+                return Err(api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "starter_tms_usage_query_failed",
+                ))
+            }
+        }
+    };
+
+    if let Err(limit_decision) = starter_tms_plan_limit_decision(&decision, action, &counts) {
+        return Err(starter_tms_denial_response(state, user, action, &limit_decision).await);
     }
 
-    Err(api_error(
-        StatusCode::PAYMENT_REQUIRED,
-        decision
-            .reason
-            .unwrap_or("starter_tms_subscription_required"),
-    ))
+    Ok(decision)
 }
 
 async fn starter_tms_entitlement(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -287,6 +329,40 @@ async fn starter_tms_entitlement(State(state): State<AppState>, headers: HeaderM
     };
 
     Json(decision.to_response(stripe_billing_available(&state))).into_response()
+}
+
+async fn starter_tms_usage(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Some(company_name) = starter_company_scope(&user) else {
+        return api_error(StatusCode::FORBIDDEN, "starter_tms_company_scope_required");
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let decision = match starter_tms_entitlement_decision_for_user(&state, &user).await {
+        Ok(decision) => decision,
+        Err(response) => return response,
+    };
+    let counts = match starter_tms_usage_counts_for_company(db, &company_name).await {
+        Ok(counts) => counts,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "starter_tms_usage_query_failed",
+            )
+        }
+    };
+
+    Json(starter_tms_usage_response_from_counts(
+        &decision,
+        counts,
+        stripe_billing_available(&state),
+    ))
+    .into_response()
 }
 
 async fn create_starter_checkout(
@@ -724,6 +800,278 @@ pub fn starter_tms_entitlement_decision_from_subscription(
     }
 
     StarterTmsEntitlementDecision::allowed_active()
+}
+
+fn starter_tms_plan_limit_decision(
+    decision: &StarterTmsEntitlementDecision,
+    action: StarterTmsPremiumAction,
+    counts: &StarterTmsUsageCounts,
+) -> Result<(), StarterTmsEntitlementDecision> {
+    if !decision.allowed {
+        return Err(decision.clone());
+    }
+    if decision.admin_build_access {
+        return Ok(());
+    }
+
+    match action {
+        StarterTmsPremiumAction::CreateLoad
+            if counts.monthly_loads_created >= STARTER_TMS_MONTHLY_LOAD_LIMIT =>
+        {
+            Err(StarterTmsEntitlementDecision::denied(
+                "limit_reached",
+                "starter_tms_monthly_load_limit_reached",
+            ))
+        }
+        StarterTmsPremiumAction::Mileage
+            if counts.monthly_mileage_estimates >= STARTER_TMS_MONTHLY_MILEAGE_LIMIT =>
+        {
+            Err(StarterTmsEntitlementDecision::denied(
+                "limit_reached",
+                "starter_tms_monthly_mileage_limit_reached",
+            ))
+        }
+        StarterTmsPremiumAction::DraftPersistence => Err(StarterTmsEntitlementDecision::denied(
+            "not_enabled",
+            "starter_tms_server_drafts_not_enabled",
+        )),
+        StarterTmsPremiumAction::DocumentUpload => Err(StarterTmsEntitlementDecision::denied(
+            "not_enabled",
+            "starter_tms_document_upload_not_enabled",
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn starter_tms_usage_response_from_counts(
+    decision: &StarterTmsEntitlementDecision,
+    counts: StarterTmsUsageCounts,
+    billing_available: bool,
+) -> StarterTmsUsageResponse {
+    let monthly_loads = starter_tms_plan_limit(
+        "monthly_load_creation",
+        "Monthly loads",
+        STARTER_TMS_MONTHLY_LOAD_LIMIT,
+        counts.monthly_loads_created,
+        true,
+        "monthly",
+    );
+    let mileage = starter_tms_plan_limit(
+        "monthly_mileage_estimates",
+        "Mileage estimates",
+        STARTER_TMS_MONTHLY_MILEAGE_LIMIT,
+        counts.monthly_mileage_estimates,
+        true,
+        "monthly",
+    );
+    let seats = starter_tms_plan_limit(
+        "user_seats",
+        "Users",
+        STARTER_TMS_USER_SEAT_LIMIT,
+        1,
+        true,
+        "subscription_period",
+    );
+    let server_drafts = starter_tms_plan_limit(
+        "server_drafts",
+        "Server drafts",
+        0,
+        0,
+        false,
+        "not_applicable",
+    );
+    let document_uploads = starter_tms_plan_limit(
+        "document_uploads",
+        "Document uploads",
+        0,
+        0,
+        false,
+        "not_applicable",
+    );
+
+    StarterTmsUsageResponse {
+        source: STARTER_TMS_SOURCE,
+        customer_route: STARTER_TMS_CUSTOMER_ROUTE,
+        plan: decision.plan_code,
+        entitlement_state: decision.state,
+        admin_build_access: decision.admin_build_access,
+        billing_available,
+        limits: vec![
+            monthly_loads,
+            mileage,
+            seats,
+            server_drafts,
+            document_uploads,
+        ],
+        policies: starter_tms_plan_policies(),
+        audit_evidence: STARTER_TMS_USAGE_AUDIT_EVIDENCE,
+    }
+}
+
+fn starter_tms_plan_limit(
+    key: &'static str,
+    label: &'static str,
+    limit: i64,
+    used: i64,
+    enabled: bool,
+    reset: &'static str,
+) -> StarterTmsPlanLimit {
+    let safe_used = used.max(0);
+    let remaining = if enabled {
+        limit.saturating_sub(safe_used).max(0)
+    } else {
+        0
+    };
+    StarterTmsPlanLimit {
+        key,
+        label,
+        limit,
+        used: safe_used,
+        remaining,
+        state: starter_tms_plan_limit_state(enabled, safe_used, limit),
+        enabled,
+        server_enforced: true,
+        reset,
+    }
+}
+
+fn starter_tms_plan_limit_state(enabled: bool, used: i64, limit: i64) -> &'static str {
+    if !enabled {
+        return "not_enabled";
+    }
+    if limit <= 0 || used >= limit {
+        return "at_limit";
+    }
+    let remaining = limit - used;
+    if remaining <= 1 || used.saturating_mul(100) >= limit.saturating_mul(80) {
+        "near_limit"
+    } else {
+        "available"
+    }
+}
+
+fn starter_tms_plan_policies() -> Vec<StarterTmsPlanPolicy> {
+    vec![
+        StarterTmsPlanPolicy {
+            key: "support_level",
+            label: "Support",
+            value: "Starter support",
+            state: "included",
+            server_enforced: true,
+        },
+        StarterTmsPlanPolicy {
+            key: "retention_period",
+            label: "Retention",
+            value: "90 days",
+            state: "included",
+            server_enforced: true,
+        },
+        StarterTmsPlanPolicy {
+            key: "document_storage",
+            label: "Documents",
+            value: "Checklist only",
+            state: "not_enabled",
+            server_enforced: true,
+        },
+        StarterTmsPlanPolicy {
+            key: "premium_boundaries",
+            label: "Included",
+            value: "Build load, mileage, summaries, status, settings",
+            state: "starter_scope",
+            server_enforced: true,
+        },
+    ]
+}
+
+async fn starter_tms_usage_counts_for_company(
+    db: &PgPool,
+    company_name: &str,
+) -> Result<StarterTmsUsageCounts, sqlx::Error> {
+    let monthly_loads_created = sqlx::query_scalar::<_, i64>(
+        r#"
+        select count(distinct loads.id)::bigint
+        from loads
+        join load_events on load_events.load_id = loads.id
+        where lower(loads.company_name) = lower($1)
+          and load_events.event_type = 'load_created'
+          and lower(coalesce(
+              load_events.event_data->'after'->>'source_label',
+              load_events.event_data->>'source_label',
+              ''
+          )) = lower($2)
+          and load_events.created_at >= date_trunc('month', now())
+        "#,
+    )
+    .bind(company_name)
+    .bind(STARTER_TMS_LOAD_SOURCE_LABEL)
+    .fetch_one(db)
+    .await?;
+
+    let monthly_mileage_estimates = sqlx::query_scalar::<_, i64>(
+        r#"
+        select count(*)::bigint
+        from starter_tms_observability_events
+        where lower(company_name) = lower($1)
+          and event_name = 'mileage_estimate_success'
+          and created_at >= date_trunc('month', now())
+        "#,
+    )
+    .bind(company_name)
+    .fetch_one(db)
+    .await?;
+
+    Ok(StarterTmsUsageCounts {
+        monthly_loads_created,
+        monthly_mileage_estimates,
+    })
+}
+
+async fn starter_tms_denial_response(
+    state: &AppState,
+    user: &AuthUser,
+    action: StarterTmsPremiumAction,
+    decision: &StarterTmsEntitlementDecision,
+) -> Response {
+    if let (Some(db), Some(company_name)) = (&state.db, starter_company_scope(user)) {
+        let failure = decision
+            .reason
+            .unwrap_or("starter_tms_subscription_required");
+        let _ = write_starter_billing_event(
+            db,
+            Some(user.id),
+            Some(&company_name),
+            "starter_tms_subscription_denial",
+            action.as_str(),
+            failure,
+            None,
+            None,
+            None,
+        )
+        .await;
+        let _ = write_starter_observability_event_internal(
+            db,
+            Some(user.id),
+            Some(&company_name),
+            "subscription_denial",
+            action.as_str(),
+            Some(failure),
+            None,
+            Some(&format!("starter-observability-denial:{}", action.as_str())),
+            serde_json::json!({
+                "action": action.as_str(),
+                "state": decision.state,
+                "failure_category": failure
+            }),
+        )
+        .await;
+    }
+
+    api_error(
+        StatusCode::PAYMENT_REQUIRED,
+        decision
+            .reason
+            .unwrap_or("starter_tms_subscription_required"),
+    )
 }
 
 async fn starter_tms_subscription_for_company(
@@ -1206,6 +1554,147 @@ mod tests {
     }
 
     #[test]
+    fn starter_plan_usage_response_covers_limits_and_redacts_billing_internals() {
+        let routes = include_str!("../../../apiroutes.md");
+        let counts = StarterTmsUsageCounts {
+            monthly_loads_created: 24,
+            monthly_mileage_estimates: 100,
+        };
+        let response = starter_tms_usage_response_from_counts(
+            &StarterTmsEntitlementDecision::allowed_active(),
+            counts,
+            true,
+        );
+        let body = serde_json::to_string(&response).expect("usage json");
+
+        assert_eq!(STARTER_TMS_USAGE_ROUTE, "GET /api/starter-tms/usage");
+        assert_eq!(response.source, "starter_tms");
+        assert_eq!(response.customer_route, "/tms");
+        assert_eq!(response.plan, Some("starter"));
+        assert_eq!(
+            response.audit_evidence,
+            "company_scoped_starter_usage_snapshot"
+        );
+        assert!(response.billing_available);
+        assert!(response.limits.iter().any(|limit| {
+            limit.key == "monthly_load_creation"
+                && limit.limit == STARTER_TMS_MONTHLY_LOAD_LIMIT
+                && limit.used == 24
+                && limit.remaining == 1
+                && limit.state == "near_limit"
+        }));
+        assert!(response.limits.iter().any(|limit| {
+            limit.key == "monthly_mileage_estimates"
+                && limit.limit == STARTER_TMS_MONTHLY_MILEAGE_LIMIT
+                && limit.used == 100
+                && limit.remaining == 0
+                && limit.state == "at_limit"
+        }));
+        assert!(response.limits.iter().any(|limit| {
+            limit.key == "user_seats"
+                && limit.limit == STARTER_TMS_USER_SEAT_LIMIT
+                && limit.used == 1
+                && limit.server_enforced
+        }));
+        assert!(response.limits.iter().any(|limit| {
+            limit.key == "document_uploads"
+                && !limit.enabled
+                && limit.state == "not_enabled"
+                && limit.server_enforced
+        }));
+        assert!(response
+            .policies
+            .iter()
+            .any(|policy| { policy.key == "support_level" && policy.value == "Starter support" }));
+        assert!(response
+            .policies
+            .iter()
+            .any(|policy| { policy.key == "retention_period" && policy.value == "90 days" }));
+        assert!(routes.contains("Starter TMS Batch 14 route contract"));
+        assert!(routes.contains("GET /api/starter-tms/usage"));
+
+        for forbidden in [
+            "stripe_customer_id",
+            "stripe_subscription_id",
+            "price_",
+            "sk_",
+            "STRIPE",
+            "provider_payload",
+            "database",
+            "permission",
+            "SABERTECH_ADMIN_ACCESS",
+        ] {
+            assert!(
+                !body.contains(forbidden),
+                "Starter usage response leaked {forbidden}: {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn starter_plan_limit_decision_blocks_usage_limits_and_disabled_premium_boundaries() {
+        let active = StarterTmsEntitlementDecision::allowed_active();
+        let admin = StarterTmsEntitlementDecision::allowed_admin_build();
+        let under_limit = StarterTmsUsageCounts {
+            monthly_loads_created: STARTER_TMS_MONTHLY_LOAD_LIMIT - 1,
+            monthly_mileage_estimates: STARTER_TMS_MONTHLY_MILEAGE_LIMIT - 1,
+        };
+        let at_limit = StarterTmsUsageCounts {
+            monthly_loads_created: STARTER_TMS_MONTHLY_LOAD_LIMIT,
+            monthly_mileage_estimates: STARTER_TMS_MONTHLY_MILEAGE_LIMIT,
+        };
+
+        assert!(starter_tms_plan_limit_decision(
+            &active,
+            StarterTmsPremiumAction::CreateLoad,
+            &under_limit,
+        )
+        .is_ok());
+        assert_eq!(
+            starter_tms_plan_limit_decision(
+                &active,
+                StarterTmsPremiumAction::CreateLoad,
+                &at_limit,
+            )
+            .unwrap_err()
+            .reason,
+            Some("starter_tms_monthly_load_limit_reached")
+        );
+        assert_eq!(
+            starter_tms_plan_limit_decision(&active, StarterTmsPremiumAction::Mileage, &at_limit,)
+                .unwrap_err()
+                .reason,
+            Some("starter_tms_monthly_mileage_limit_reached")
+        );
+        assert_eq!(
+            starter_tms_plan_limit_decision(
+                &active,
+                StarterTmsPremiumAction::DocumentUpload,
+                &under_limit,
+            )
+            .unwrap_err()
+            .reason,
+            Some("starter_tms_document_upload_not_enabled")
+        );
+        assert_eq!(
+            starter_tms_plan_limit_decision(
+                &active,
+                StarterTmsPremiumAction::DraftPersistence,
+                &under_limit,
+            )
+            .unwrap_err()
+            .reason,
+            Some("starter_tms_server_drafts_not_enabled")
+        );
+        assert!(starter_tms_plan_limit_decision(
+            &admin,
+            StarterTmsPremiumAction::CreateLoad,
+            &at_limit,
+        )
+        .is_ok());
+    }
+
+    #[test]
     fn stripe_webhook_signature_validation_accepts_only_current_matching_signatures() {
         let payload = br#"{"id":"evt_1","type":"checkout.session.completed","data":{"object":{}}}"#;
         let secret = "whsec_test_secret";
@@ -1318,6 +1807,7 @@ mod tests {
         let app = starter_billing_routes().with_state(test_state());
         let cases = [
             (Method::GET, "/entitlement"),
+            (Method::GET, "/usage"),
             (Method::POST, "/billing/checkout"),
             (Method::POST, "/billing/portal"),
         ];
@@ -1351,6 +1841,7 @@ mod tests {
 
         for route in [
             "GET /api/starter-tms/entitlement",
+            "GET /api/starter-tms/usage",
             "POST /api/starter-tms/billing/checkout",
             "POST /api/starter-tms/billing/portal",
             "POST /api/starter-tms/billing/webhook",

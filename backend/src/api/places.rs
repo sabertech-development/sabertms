@@ -18,7 +18,9 @@ use crate::{
 
 const GOOGLE_PLACES_AUTOCOMPLETE_URL: &str =
     "https://maps.googleapis.com/maps/api/place/autocomplete/json";
-const GOOGLE_DISTANCE_MATRIX_URL: &str = "https://maps.googleapis.com/maps/api/distancematrix/json";
+const GOOGLE_ROUTES_COMPUTE_URL: &str = "https://routes.googleapis.com/directions/v2:computeRoutes";
+const GOOGLE_ROUTES_FIELD_MASK: &str =
+    "routes.distanceMeters,routes.duration,routes.localizedValues.distance,routes.localizedValues.duration";
 const PLACES_PROVIDER_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn place_routes() -> Router<AppState> {
@@ -90,30 +92,47 @@ struct GooglePlacesStructuredFormatting {
     secondary_text: Option<String>,
 }
 
+#[derive(Debug, Serialize)]
+struct GoogleRoutesRequest {
+    origin: GoogleRoutesWaypoint,
+    destination: GoogleRoutesWaypoint,
+    #[serde(rename = "travelMode")]
+    travel_mode: &'static str,
+    units: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+struct GoogleRoutesWaypoint {
+    #[serde(rename = "placeId", skip_serializing_if = "Option::is_none")]
+    place_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    address: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
-struct GoogleDistanceMatrixResponse {
+struct GoogleRoutesResponse {
     #[serde(default)]
-    rows: Vec<GoogleDistanceRow>,
-    status: Option<String>,
+    routes: Vec<GoogleRoute>,
 }
 
 #[derive(Debug, Deserialize)]
-struct GoogleDistanceRow {
-    #[serde(default)]
-    elements: Vec<GoogleDistanceElement>,
+struct GoogleRoute {
+    #[serde(rename = "distanceMeters")]
+    distance_meters: Option<u64>,
+    duration: Option<String>,
+    #[serde(rename = "localizedValues")]
+    localized_values: Option<GoogleRouteLocalizedValues>,
 }
 
 #[derive(Debug, Deserialize)]
-struct GoogleDistanceElement {
-    status: Option<String>,
-    distance: Option<GoogleDistanceValue>,
-    duration: Option<GoogleDistanceValue>,
+struct GoogleRouteLocalizedValues {
+    distance: Option<GoogleRouteLocalizedText>,
+    duration: Option<GoogleRouteLocalizedText>,
 }
 
 #[derive(Debug, Deserialize)]
-struct GoogleDistanceValue {
+struct GoogleRouteLocalizedText {
     text: Option<String>,
-    value: Option<u64>,
 }
 
 async fn autocomplete_places(
@@ -224,7 +243,7 @@ async fn distance_places_for_user(
         return response;
     }
 
-    let url = google_distance_matrix_url(&origin, &destination, api_key);
+    let request_body = google_routes_request(&origin, &destination);
     let client = match reqwest::Client::builder()
         .timeout(PLACES_PROVIDER_TIMEOUT)
         .build()
@@ -232,7 +251,14 @@ async fn distance_places_for_user(
         Ok(client) => client,
         Err(_) => return api_error(StatusCode::BAD_GATEWAY, "places_distance_unavailable"),
     };
-    let response = match client.get(url).send().await {
+    let response = match client
+        .post(GOOGLE_ROUTES_COMPUTE_URL)
+        .header("X-Goog-Api-Key", api_key)
+        .header("X-Goog-FieldMask", GOOGLE_ROUTES_FIELD_MASK)
+        .json(&request_body)
+        .send()
+        .await
+    {
         Ok(response) => response,
         Err(_) => return api_error(StatusCode::BAD_GATEWAY, "places_distance_unavailable"),
     };
@@ -241,10 +267,10 @@ async fn distance_places_for_user(
         return api_error(StatusCode::BAD_GATEWAY, "places_distance_unavailable");
     }
 
-    let Ok(body) = response.json::<GoogleDistanceMatrixResponse>().await else {
+    let Ok(body) = response.json::<GoogleRoutesResponse>().await else {
         return api_error(StatusCode::BAD_GATEWAY, "places_distance_unavailable");
     };
-    let Some(distance) = google_distance_response_to_place_distance(body) else {
+    let Some(distance) = google_routes_response_to_place_distance(body) else {
         return api_error(StatusCode::BAD_GATEWAY, "places_distance_unavailable");
     };
 
@@ -304,25 +330,29 @@ fn google_places_autocomplete_url(input: &str, api_key: &str) -> String {
     )
 }
 
-fn google_distance_matrix_url(
+fn google_routes_request(
     origin: &PlaceDistanceEndpoint,
     destination: &PlaceDistanceEndpoint,
-    api_key: &str,
-) -> String {
-    format!(
-        "{GOOGLE_DISTANCE_MATRIX_URL}?origins={}&destinations={}&units=imperial&key={}",
-        urlencoding::encode(&google_distance_matrix_location(origin)),
-        urlencoding::encode(&google_distance_matrix_location(destination)),
-        urlencoding::encode(api_key)
-    )
+) -> GoogleRoutesRequest {
+    GoogleRoutesRequest {
+        origin: google_routes_waypoint(origin),
+        destination: google_routes_waypoint(destination),
+        travel_mode: "DRIVE",
+        units: "IMPERIAL",
+    }
 }
 
-fn google_distance_matrix_location(endpoint: &PlaceDistanceEndpoint) -> String {
-    endpoint
-        .place_id
-        .as_deref()
-        .map(|place_id| format!("place_id:{place_id}"))
-        .unwrap_or_else(|| endpoint.description.clone())
+fn google_routes_waypoint(endpoint: &PlaceDistanceEndpoint) -> GoogleRoutesWaypoint {
+    match endpoint.place_id.as_deref() {
+        Some(place_id) => GoogleRoutesWaypoint {
+            place_id: Some(place_id.to_string()),
+            address: None,
+        },
+        None => GoogleRoutesWaypoint {
+            place_id: None,
+            address: Some(endpoint.description.clone()),
+        },
+    }
 }
 
 fn google_place_suggestions(body: GooglePlacesAutocompleteResponse) -> Vec<PlaceSuggestion> {
@@ -355,28 +385,43 @@ fn google_place_suggestions(body: GooglePlacesAutocompleteResponse) -> Vec<Place
         .collect()
 }
 
-fn google_distance_response_to_place_distance(
-    body: GoogleDistanceMatrixResponse,
+fn google_routes_response_to_place_distance(
+    body: GoogleRoutesResponse,
 ) -> Option<PlaceDistanceResponse> {
-    if !matches!(body.status.as_deref(), None | Some("OK")) {
-        return None;
-    }
-    let element = body.rows.into_iter().next()?.elements.into_iter().next()?;
-    if element.status.as_deref() != Some("OK") {
-        return None;
-    }
-    let distance = element.distance?;
-    let meters = distance.value?;
+    let route = body.routes.into_iter().next()?;
+    let meters = route.distance_meters?;
     if meters == 0 {
         return None;
     }
     let miles = ((meters as f64 / 1609.344) * 10.0).round() / 10.0;
+    let localized = route.localized_values;
+    let distance_text = localized
+        .as_ref()
+        .and_then(|values| values.distance.as_ref())
+        .and_then(|distance| distance.text.as_deref())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{miles:.1} mi"));
+    let duration_text = localized
+        .and_then(|values| values.duration)
+        .and_then(|duration| duration.text)
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            route
+                .duration
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        });
     Some(PlaceDistanceResponse {
         miles,
         meters,
-        distance_text: distance.text.unwrap_or_else(|| format!("{miles:.1} mi")),
-        duration_text: element.duration.and_then(|duration| duration.text),
-        provider: "google_distance_matrix",
+        distance_text,
+        duration_text,
+        provider: "google_routes",
     })
 }
 
@@ -482,19 +527,35 @@ mod tests {
     }
 
     #[test]
-    fn place_distance_url_encodes_place_ids_and_server_key() {
+    fn place_distance_routes_request_uses_place_ids_and_imperial_units_without_key_in_body() {
         let origin = normalize_distance_endpoint(Some("Dallas, TX, USA"), Some("ChIJdallas_123"))
             .expect("valid origin");
         let destination =
             normalize_distance_endpoint(Some("Austin, TX, USA"), Some("ChIJaustin-456"))
                 .expect("valid destination");
 
-        let url = google_distance_matrix_url(&origin, &destination, "key with spaces");
+        let request = google_routes_request(&origin, &destination);
+        let request = serde_json::to_value(request).expect("routes request json");
 
-        assert!(url.contains("origins=place_id%3AChIJdallas_123"));
-        assert!(url.contains("destinations=place_id%3AChIJaustin-456"));
-        assert!(url.contains("units=imperial"));
-        assert!(url.contains("key=key%20with%20spaces"));
+        assert_eq!(request["origin"]["placeId"], "ChIJdallas_123");
+        assert_eq!(request["destination"]["placeId"], "ChIJaustin-456");
+        assert_eq!(request["travelMode"], "DRIVE");
+        assert_eq!(request["units"], "IMPERIAL");
+        assert!(!request.to_string().contains("key with spaces"));
+    }
+
+    #[test]
+    fn place_distance_routes_request_falls_back_to_safe_addresses() {
+        let origin =
+            normalize_distance_endpoint(Some("Dallas, TX, USA"), None).expect("valid origin");
+        let destination =
+            normalize_distance_endpoint(Some("Austin, TX, USA"), None).expect("valid destination");
+
+        let request = google_routes_request(&origin, &destination);
+        let request = serde_json::to_value(request).expect("routes request json");
+
+        assert_eq!(request["origin"]["address"], "Dallas, TX, USA");
+        assert_eq!(request["destination"]["address"], "Austin, TX, USA");
     }
 
     #[test]
@@ -513,68 +574,56 @@ mod tests {
 
     #[test]
     fn place_distance_provider_mapping_rejects_invalid_and_zero_distance() {
-        let zero = GoogleDistanceMatrixResponse {
-            status: Some("OK".to_string()),
-            rows: vec![GoogleDistanceRow {
-                elements: vec![GoogleDistanceElement {
-                    status: Some("OK".to_string()),
-                    distance: Some(GoogleDistanceValue {
+        let zero = GoogleRoutesResponse {
+            routes: vec![GoogleRoute {
+                distance_meters: Some(0),
+                duration: Some("0s".to_string()),
+                localized_values: Some(GoogleRouteLocalizedValues {
+                    distance: Some(GoogleRouteLocalizedText {
                         text: Some("0 mi".to_string()),
-                        value: Some(0),
                     }),
                     duration: None,
-                }],
+                }),
             }],
         };
-        let denied = GoogleDistanceMatrixResponse {
-            status: Some("REQUEST_DENIED".to_string()),
-            rows: Vec::new(),
-        };
-        let not_found = GoogleDistanceMatrixResponse {
-            status: Some("OK".to_string()),
-            rows: vec![GoogleDistanceRow {
-                elements: vec![GoogleDistanceElement {
-                    status: Some("NOT_FOUND".to_string()),
-                    distance: Some(GoogleDistanceValue {
-                        text: Some("200 mi".to_string()),
-                        value: Some(321_869),
-                    }),
-                    duration: None,
-                }],
+        let denied = GoogleRoutesResponse { routes: Vec::new() };
+        let missing_distance = GoogleRoutesResponse {
+            routes: vec![GoogleRoute {
+                distance_meters: None,
+                duration: Some("11100s".to_string()),
+                localized_values: None,
             }],
         };
 
-        assert!(google_distance_response_to_place_distance(zero).is_none());
-        assert!(google_distance_response_to_place_distance(denied).is_none());
-        assert!(google_distance_response_to_place_distance(not_found).is_none());
+        assert!(google_routes_response_to_place_distance(zero).is_none());
+        assert!(google_routes_response_to_place_distance(denied).is_none());
+        assert!(google_routes_response_to_place_distance(missing_distance).is_none());
     }
 
     #[test]
     fn place_distance_provider_mapping_returns_safe_miles_without_secret() {
-        let body = GoogleDistanceMatrixResponse {
-            status: Some("OK".to_string()),
-            rows: vec![GoogleDistanceRow {
-                elements: vec![GoogleDistanceElement {
-                    status: Some("OK".to_string()),
-                    distance: Some(GoogleDistanceValue {
+        let body = GoogleRoutesResponse {
+            routes: vec![GoogleRoute {
+                distance_meters: Some(321_869),
+                duration: Some("11100s".to_string()),
+                localized_values: Some(GoogleRouteLocalizedValues {
+                    distance: Some(GoogleRouteLocalizedText {
                         text: Some("200 mi".to_string()),
-                        value: Some(321_869),
                     }),
-                    duration: Some(GoogleDistanceValue {
+                    duration: Some(GoogleRouteLocalizedText {
                         text: Some("3 hours 5 mins".to_string()),
-                        value: Some(11_100),
                     }),
-                }],
+                }),
             }],
         };
 
-        let response = google_distance_response_to_place_distance(body).expect("distance response");
+        let response = google_routes_response_to_place_distance(body).expect("distance response");
 
         assert_eq!(response.miles, 200.0);
         assert_eq!(response.meters, 321_869);
         assert_eq!(response.distance_text, "200 mi");
         assert_eq!(response.duration_text.as_deref(), Some("3 hours 5 mins"));
-        assert_eq!(response.provider, "google_distance_matrix");
+        assert_eq!(response.provider, "google_routes");
     }
 
     #[test]
@@ -612,8 +661,7 @@ mod tests {
         assert!(section.contains("require_starter_tms_entitlement"));
         assert!(section.contains("StarterTmsPremiumAction::Mileage"));
         assert!(
-            section.find("require_starter_tms_entitlement")
-                < section.find("google_distance_matrix_url")
+            section.find("require_starter_tms_entitlement") < section.find("google_routes_request")
         );
     }
 

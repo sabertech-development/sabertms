@@ -19,9 +19,11 @@ use crate::{
         search::search_routes, search_alerts::search_alert_routes,
         search_quality::search_quality_routes, search_views::search_view_routes,
         shippers::shipper_routes, starter_billing::starter_billing_routes,
+        starter_document_retention::starter_document_retention_routes,
         starter_load_summary::starter_load_summary_routes,
         starter_observability::starter_observability_routes,
-        starter_settings::starter_settings_routes, tasks::task_routes,
+        starter_settings::starter_settings_routes, starter_support::starter_support_routes,
+        starter_team::starter_team_routes, tasks::task_routes,
     },
     state::AppState,
 };
@@ -65,9 +67,12 @@ pub mod search_types;
 pub mod search_views;
 pub mod shippers;
 pub mod starter_billing;
+pub mod starter_document_retention;
 pub mod starter_load_summary;
 pub mod starter_observability;
 pub mod starter_settings;
+pub mod starter_support;
+pub mod starter_team;
 pub mod tasks;
 
 pub fn api_routes(state: AppState) -> Router<AppState> {
@@ -90,8 +95,11 @@ pub fn api_routes(state: AppState) -> Router<AppState> {
             "/starter-tms",
             starter_billing_routes()
                 .merge(starter_observability_routes())
+                .merge(starter_document_retention_routes())
                 .merge(starter_load_summary_routes())
-                .merge(starter_settings_routes()),
+                .merge(starter_settings_routes())
+                .merge(starter_support_routes())
+                .merge(starter_team_routes()),
         )
         .nest("/saber-admin", saber_admin_routes())
         .nest("/admin/audit", admin_audit_routes())
@@ -1528,6 +1536,30 @@ mod route_integration_tests {
                 serde_json::from_slice(&body).expect("dashboard auth json body");
             assert_eq!(json["error"], "authentication_required", "{uri}");
         }
+    }
+
+    #[tokio::test]
+    async fn starter_document_retention_route_requires_authentication_before_policy_access() {
+        let response = test_api_app(120)
+            .oneshot(route_request(
+                Method::GET,
+                "/api/starter-tms/document-retention",
+                None,
+            ))
+            .await
+            .expect("starter document retention auth response");
+
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response.headers().get(header::CONTENT_TYPE),
+            Some(&header::HeaderValue::from_static("application/json"))
+        );
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("starter document retention auth body");
+        let json: serde_json::Value =
+            serde_json::from_slice(&body).expect("starter document retention auth json");
+        assert_eq!(json["error"], "authentication_required");
     }
 
     #[tokio::test]

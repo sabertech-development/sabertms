@@ -85,9 +85,7 @@ impl AppConfig {
                     )
                 })
                 .unwrap_or(false),
-            google_maps_api_key: env::var("GOOGLE_MAPS_API_KEY")
-                .ok()
-                .and_then(optional_env_value),
+            google_maps_api_key: google_maps_api_key_from_env(),
             code_engine_app_name: env::var("CODE_ENGINE_APP_NAME")
                 .ok()
                 .and_then(optional_env_value),
@@ -328,6 +326,12 @@ fn optional_env_value(value: String) -> Option<String> {
     }
 }
 
+fn google_maps_api_key_from_env() -> Option<String> {
+    ["GOOGLE_MAPS_API_KEY", "GOOGLE_MAPS_SECRET"]
+        .into_iter()
+        .find_map(|key| env::var(key).ok().and_then(optional_env_value))
+}
+
 fn is_valid_dashboard_url(value: &str) -> bool {
     let trimmed = value.trim();
     (trimmed.starts_with("https://") || trimmed.starts_with("http://"))
@@ -477,6 +481,35 @@ mod tests {
         env::remove_var("GOOGLE_MAPS_API_KEY");
 
         assert_eq!(config.google_maps_api_key.as_deref(), Some("test-key"));
+    }
+
+    #[test]
+    fn reads_google_maps_secret_alias_without_accepting_sync_marker_as_key() {
+        let _env_lock = ENV_LOCK.lock().unwrap();
+        env::remove_var("GOOGLE_MAPS_API_KEY");
+        env::set_var("GOOGLE_MAPS_SECRET", "alias-key");
+        env::set_var("GOOGLE_MAPS_SECRET_SYNCED_AT", "2026-06-17T23:44:49Z");
+
+        let config = AppConfig::from_env();
+
+        env::remove_var("GOOGLE_MAPS_SECRET");
+        env::remove_var("GOOGLE_MAPS_SECRET_SYNCED_AT");
+
+        assert_eq!(config.google_maps_api_key.as_deref(), Some("alias-key"));
+    }
+
+    #[test]
+    fn ignores_google_maps_secret_sync_marker_without_real_key() {
+        let _env_lock = ENV_LOCK.lock().unwrap();
+        env::remove_var("GOOGLE_MAPS_API_KEY");
+        env::remove_var("GOOGLE_MAPS_SECRET");
+        env::set_var("GOOGLE_MAPS_SECRET_SYNCED_AT", "2026-06-17T23:44:49Z");
+
+        let config = AppConfig::from_env();
+
+        env::remove_var("GOOGLE_MAPS_SECRET_SYNCED_AT");
+
+        assert_eq!(config.google_maps_api_key, None);
     }
 
     #[test]
