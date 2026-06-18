@@ -25,6 +25,7 @@ use crate::{
         has_permission, SEARCH_ACCOUNTING, SEARCH_DOCUMENTS, SEARCH_LOADS, SEARCH_READ,
     },
     api::search_types::{SearchResponse, SearchWarning},
+    api::starter_billing::{require_starter_tms_entitlement, StarterTmsPremiumAction},
     middleware::rate_limit::RateLimitTier,
     search::audit::{
         audit_filters, correlation_id_from_headers, write_search_audit, SearchAuditEvent,
@@ -110,6 +111,7 @@ const LOADS_TENDER_RULES: &str = "loads.tenders.rules";
 const LOADS_TENDER_PARTNER_ADMIN: &str = "loads.tenders.partner_admin";
 const LOADS_TENDER_EXPORT: &str = "loads.tenders.export";
 const LOADS_TENDER_ADMIN: &str = "loads.tenders.admin";
+const STARTER_TMS_LOAD_SOURCE_LABEL: &str = "Starter TMS /tms";
 const EDI_TENDERS_INCIDENT_MODE_ENV: &str = "EDI_TENDERS_INCIDENT_MODE";
 const LOADS_TRACKING_READ: &str = "loads.tracking.read";
 const LOADS_TRACKING_UPDATE: &str = "loads.tracking";
@@ -33557,6 +33559,14 @@ async fn create_load(
     if let Some(error) = validate_create_load_source_metadata(&request).first() {
         return api_error(StatusCode::BAD_REQUEST, error);
     }
+    if create_load_is_starter_tms_request(&request) {
+        if let Err(response) =
+            require_starter_tms_entitlement(&state, &user, StarterTmsPremiumAction::CreateLoad)
+                .await
+        {
+            return response;
+        }
+    }
     if let Err(response) =
         validate_create_load_references_for_company(db, company_name, &request).await
     {
@@ -35342,6 +35352,16 @@ fn validate_create_load_source_metadata(request: &CreateLoadRequest) -> Vec<&'st
         errors.push("duplicate_tender_source");
     }
     errors
+}
+
+fn create_load_is_starter_tms_request(request: &CreateLoadRequest) -> bool {
+    request
+        .source_label
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|label| label.eq_ignore_ascii_case(STARTER_TMS_LOAD_SOURCE_LABEL))
+        && normalize_create_load_source_mode(request.source_mode.as_deref()) == "blank"
+        && request.source_already_created == Some(false)
 }
 
 fn create_load_payload_has_company_override(payload: &serde_json::Value) -> bool {
@@ -54836,6 +54856,7 @@ async fn write_load_appointment_audit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Duration;
 
     fn user(permissions: Vec<&str>) -> AuthUser {
         AuthUser {
@@ -56069,6 +56090,17 @@ mod tests {
             create_load_source_event_data(&request),
             serde_json::json!({ "source_mode": "blank", "source_label": "Acme Dallas tender" })
         );
+        assert!(!create_load_is_starter_tms_request(&request));
+
+        request.source_label = Some(STARTER_TMS_LOAD_SOURCE_LABEL.to_string());
+        request.source_already_created = Some(false);
+        assert!(create_load_is_starter_tms_request(&request));
+
+        request.source_already_created = Some(true);
+        assert!(!create_load_is_starter_tms_request(&request));
+        request.source_already_created = Some(false);
+        request.source_mode = Some("template".to_string());
+        assert!(!create_load_is_starter_tms_request(&request));
     }
 
     #[test]
@@ -75727,7 +75759,7 @@ mod tests {
             "mutate_load_document",
         ] {
             let section = source
-                .split(&format!("async fn {function}"))
+                .split(&format!("async fn {function}("))
                 .nth(1)
                 .unwrap_or_else(|| panic!("missing {function}"));
             let section = section

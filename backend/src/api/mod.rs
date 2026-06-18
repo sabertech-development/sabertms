@@ -18,7 +18,10 @@ use crate::{
         recent_searches::recent_search_routes, saber_admin::saber_admin_routes,
         search::search_routes, search_alerts::search_alert_routes,
         search_quality::search_quality_routes, search_views::search_view_routes,
-        shippers::shipper_routes, tasks::task_routes,
+        shippers::shipper_routes, starter_billing::starter_billing_routes,
+        starter_load_summary::starter_load_summary_routes,
+        starter_observability::starter_observability_routes,
+        starter_settings::starter_settings_routes, tasks::task_routes,
     },
     state::AppState,
 };
@@ -61,6 +64,10 @@ pub mod search_quality;
 pub mod search_types;
 pub mod search_views;
 pub mod shippers;
+pub mod starter_billing;
+pub mod starter_load_summary;
+pub mod starter_observability;
+pub mod starter_settings;
 pub mod tasks;
 
 pub fn api_routes(state: AppState) -> Router<AppState> {
@@ -79,6 +86,13 @@ pub fn api_routes(state: AppState) -> Router<AppState> {
         .nest("/messages", message_routes())
         .nest("/operations", operations_routes())
         .nest("/places", place_routes())
+        .nest(
+            "/starter-tms",
+            starter_billing_routes()
+                .merge(starter_observability_routes())
+                .merge(starter_load_summary_routes())
+                .merge(starter_settings_routes()),
+        )
         .nest("/saber-admin", saber_admin_routes())
         .nest("/admin/audit", admin_audit_routes())
         .nest("/admin/compliance", admin_compliance_routes())

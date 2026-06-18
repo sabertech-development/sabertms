@@ -3464,9 +3464,7 @@ fn asset_idempotency_route(method: &Method, path: &str) -> Option<&'static str> 
             Some("PUT /api/assets/:id/environmental-compliance")
         }
         (&Method::PUT, [_, "stale-data-review"]) => Some("PUT /api/assets/:id/stale-data-review"),
-        (&Method::PUT, [_, "ownership-labels"]) => {
-            Some("PUT /api/assets/:id/ownership-labels")
-        }
+        (&Method::PUT, [_, "ownership-labels"]) => Some("PUT /api/assets/:id/ownership-labels"),
         (&Method::PUT, [_, "legal-hold"]) => Some("PUT /api/assets/:id/legal-hold"),
         (&Method::PUT, [_, "record-lock"]) => Some("PUT /api/assets/:id/record-lock"),
         (&Method::PUT, [_, "lifecycle-state"]) => Some("PUT /api/assets/:id/lifecycle-state"),
@@ -13618,25 +13616,19 @@ async fn create_asset_maintenance_issue(
         }
     };
 
-    let issue = match insert_asset_maintenance_issue(
-        &mut tx,
-        company_name,
-        id,
-        &before,
-        &request,
-        &user,
-    )
-    .await
-    {
-        Ok(issue) => issue,
-        Err(_) => {
-            return asset_api_error(
-                &headers,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "asset_maintenance_issue_create_failed",
-            )
-        }
-    };
+    let issue =
+        match insert_asset_maintenance_issue(&mut tx, company_name, id, &before, &request, &user)
+            .await
+        {
+            Ok(issue) => issue,
+            Err(_) => {
+                return asset_api_error(
+                    &headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "asset_maintenance_issue_create_failed",
+                )
+            }
+        };
 
     if refresh_asset_maintenance_summary_from_issues(&mut tx, company_name, id, &issue)
         .await
@@ -14052,13 +14044,12 @@ async fn create_asset_shop_appointment(
         return asset_api_error(&headers, StatusCode::BAD_REQUEST, error);
     }
 
-    let maintenance_issue_id =
-        match normalize_asset_shop_appointment_maintenance_issue_id(
-            request.maintenance_issue_id.as_deref(),
-        ) {
-            Ok(issue_id) => issue_id,
-            Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
-        };
+    let maintenance_issue_id = match normalize_asset_shop_appointment_maintenance_issue_id(
+        request.maintenance_issue_id.as_deref(),
+    ) {
+        Ok(issue_id) => issue_id,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
 
     let before_asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
@@ -14073,7 +14064,8 @@ async fn create_asset_shop_appointment(
     };
 
     if let Some(issue_id) = maintenance_issue_id {
-        match asset_shop_appointment_maintenance_issue_exists(db, company_name, id, issue_id).await {
+        match asset_shop_appointment_maintenance_issue_exists(db, company_name, id, issue_id).await
+        {
             Ok(true) => {}
             Ok(false) => {
                 return asset_api_error(
@@ -14243,13 +14235,12 @@ async fn update_asset_shop_appointment(
         return asset_api_error(&headers, StatusCode::BAD_REQUEST, error);
     }
 
-    let requested_maintenance_issue_id =
-        match normalize_asset_shop_appointment_maintenance_issue_id(
-            request.maintenance_issue_id.as_deref(),
-        ) {
-            Ok(issue_id) => issue_id,
-            Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
-        };
+    let requested_maintenance_issue_id = match normalize_asset_shop_appointment_maintenance_issue_id(
+        request.maintenance_issue_id.as_deref(),
+    ) {
+        Ok(issue_id) => issue_id,
+        Err(error) => return asset_api_error(&headers, StatusCode::BAD_REQUEST, error),
+    };
 
     let before_asset = match fetch_asset_record(db, company_name, id).await {
         Ok(Some(asset)) => asset,
@@ -14293,7 +14284,8 @@ async fn update_asset_shop_appointment(
             .and_then(parse_uuid)
     });
     if let Some(issue_id) = maintenance_issue_id {
-        match asset_shop_appointment_maintenance_issue_exists(db, company_name, id, issue_id).await {
+        match asset_shop_appointment_maintenance_issue_exists(db, company_name, id, issue_id).await
+        {
             Ok(true) => {}
             Ok(false) => {
                 return asset_api_error(
@@ -19976,7 +19968,10 @@ fn asset_legal_hold_audit_operation(
     before: Option<&AssetLegalHoldRecord>,
     after: &AssetLegalHoldRecord,
 ) -> &'static str {
-    match (before.map(|record| record.hold_state.as_str()), after.hold_state.as_str()) {
+    match (
+        before.map(|record| record.hold_state.as_str()),
+        after.hold_state.as_str(),
+    ) {
         (_, "released") => "asset_legal_hold_released",
         (None, "active") => "asset_legal_hold_placed",
         _ => "asset_legal_hold_updated",
@@ -29375,7 +29370,12 @@ fn asset_shop_appointment_availability_status(asset: &AssetRecord) -> String {
         "compliance_hold".to_string()
     } else if asset.dispatch_hold.unwrap_or(false) {
         "dispatch_hold".to_string()
-    } else if asset.current_load.as_deref().map(str::trim).is_some_and(|value| !value.is_empty()) {
+    } else if asset
+        .current_load
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty())
+    {
         "assigned".to_string()
     } else if asset.available_now.unwrap_or(false) {
         "available".to_string()
@@ -29478,7 +29478,9 @@ fn asset_maintenance_sla_target_minutes(
         _ => 1_440,
     };
 
-    let asset_scope = normalize_asset_text(asset_type).unwrap_or_default().to_ascii_lowercase();
+    let asset_scope = normalize_asset_text(asset_type)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     if asset_scope.contains("reefer")
         || asset_scope.contains("temperature")
         || asset_scope.contains("hazmat")
@@ -29491,14 +29493,18 @@ fn asset_maintenance_sla_target_minutes(
         target += 60;
     }
 
-    let terminal_scope = normalize_asset_text(terminal).unwrap_or_default().to_ascii_lowercase();
+    let terminal_scope = normalize_asset_text(terminal)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     if terminal_scope.contains("remote") || terminal_scope.contains("outstation") {
         target += 240;
     } else if terminal_scope.contains("hub") || terminal_scope.contains("main") {
         target -= 30;
     }
 
-    let vendor_scope = normalize_asset_text(vendor).unwrap_or_default().to_ascii_lowercase();
+    let vendor_scope = normalize_asset_text(vendor)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     if vendor_scope.contains("preferred")
         || vendor_scope.contains("fleet shop")
         || vendor_scope.contains("dedicated")
@@ -29527,7 +29533,9 @@ fn asset_maintenance_sla_scope_token(value: Option<&str>) -> String {
 }
 
 fn asset_maintenance_sla_vendor_tier(value: Option<&str>) -> &'static str {
-    let vendor = normalize_asset_text(value).unwrap_or_default().to_ascii_lowercase();
+    let vendor = normalize_asset_text(value)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     if vendor.contains("preferred") || vendor.contains("fleet shop") || vendor.contains("dedicated")
     {
         "preferred"
@@ -32738,11 +32746,9 @@ fn validate_asset_vendor_shop_update_request(
         if !(0..=1000).contains(&invoice_dispute_count) {
             return Err("asset_vendor_performance_invoice_dispute_invalid");
         }
-        let compliance_document_quality_score = validate_asset_vendor_scorecard_metric(
-            vendor.compliance_document_quality_score,
-            100.0,
-        )
-        .map_err(|_| "asset_vendor_performance_compliance_quality_invalid")?;
+        let compliance_document_quality_score =
+            validate_asset_vendor_scorecard_metric(vendor.compliance_document_quality_score, 100.0)
+                .map_err(|_| "asset_vendor_performance_compliance_quality_invalid")?;
         let service_availability_percent =
             validate_asset_vendor_scorecard_metric(vendor.service_availability_percent, 100.0)
                 .map_err(|_| "asset_vendor_performance_service_availability_invalid")?;
@@ -32759,10 +32765,7 @@ fn validate_asset_vendor_shop_update_request(
             normalize_asset_text(vendor.vendor_review_task_route.as_deref())
                 .map(|value| value.chars().take(200).collect::<String>());
         if let Some(route) = vendor_review_task_route.as_deref() {
-            if route != "/tasks"
-                && !route.starts_with("/tasks?")
-                && !route.starts_with("/tasks/")
-            {
+            if route != "/tasks" && !route.starts_with("/tasks?") && !route.starts_with("/tasks/") {
                 return Err("asset_vendor_performance_review_task_invalid");
             }
         }
@@ -34708,8 +34711,7 @@ fn validate_asset_data_ownership_labels_request(
 
     let mut labels = Vec::new();
     for input in &request.labels {
-        let section_key =
-            normalize_asset_data_ownership_section(input.section_key.as_deref())?;
+        let section_key = normalize_asset_data_ownership_section(input.section_key.as_deref())?;
         if labels
             .iter()
             .any(|label: &NormalizedAssetDataOwnershipLabel| label.section_key == section_key)
@@ -34727,8 +34729,9 @@ fn validate_asset_data_ownership_labels_request(
         let data_quality_owner_group =
             normalize_asset_data_owner_group(input.data_quality_owner_group.as_deref())
                 .unwrap_or_else(|| accountable_owner_group.clone());
-        let audit_owner_group = normalize_asset_data_owner_group(input.audit_owner_group.as_deref())
-            .unwrap_or_else(|| accountable_owner_group.clone());
+        let audit_owner_group =
+            normalize_asset_data_owner_group(input.audit_owner_group.as_deref())
+                .unwrap_or_else(|| accountable_owner_group.clone());
         let task_route = normalize_asset_text(input.task_route.as_deref())
             .map(|value| value.chars().take(240).collect())
             .unwrap_or_else(|| {
@@ -34742,11 +34745,7 @@ fn validate_asset_data_ownership_labels_request(
         let data_quality_route = normalize_asset_text(input.data_quality_route.as_deref())
             .map(|value| value.chars().take(240).collect())
             .unwrap_or_else(|| {
-                asset_data_ownership_route(
-                    "data-quality",
-                    &section_key,
-                    &data_quality_owner_group,
-                )
+                asset_data_ownership_route("data-quality", &section_key, &data_quality_owner_group)
             });
         let audit_scope = normalize_asset_text(input.audit_scope.as_deref())
             .map(|value| value.replace([' ', '-'], "_").to_ascii_lowercase())
@@ -35907,7 +35906,8 @@ async fn asset_detail_response(
 
     let maintenance = fetch_asset_maintenance_summary(db, company_name, asset_id).await?;
     let compliance = fetch_asset_compliance_summary(db, company_name, asset_id).await?;
-    let maintenance_holds = fetch_active_asset_maintenance_holds(db, company_name, asset_id).await?;
+    let maintenance_holds =
+        fetch_active_asset_maintenance_holds(db, company_name, asset_id).await?;
     let compliance_holds = fetch_active_asset_compliance_holds(db, company_name, asset_id).await?;
     let dispatch_hold = fetch_active_asset_dispatch_hold(db, company_name, asset_id).await?;
 
@@ -36227,7 +36227,12 @@ fn asset_notification_rules_response(
 
 fn asset_notification_rules(asset_id: Uuid, asset: &AssetRecord) -> Vec<AssetNotificationRule> {
     [
-        ("maintenance_due", "Maintenance", "high", "GET /api/assets/:id/maintenance"),
+        (
+            "maintenance_due",
+            "Maintenance",
+            "high",
+            "GET /api/assets/:id/maintenance",
+        ),
         (
             "compliance_expiring",
             "Compliance",
@@ -36663,7 +36668,10 @@ fn asset_notification_assignment_conflict(
     risk_summary: Option<&AssetRiskFlagsResponse>,
 ) -> bool {
     asset_notification_has_risk_code(risk_summary, "assignment_conflict")
-        || (asset.current_load.as_deref().is_some_and(|load| !load.trim().is_empty())
+        || (asset
+            .current_load
+            .as_deref()
+            .is_some_and(|load| !load.trim().is_empty())
             && (asset.maintenance_hold.unwrap_or(false)
                 || asset.compliance_hold.unwrap_or(false)
                 || asset.dispatch_hold.unwrap_or(false)
@@ -36679,7 +36687,9 @@ fn asset_notification_telematics_failure(
         || tracking_provider
             .map(|response| {
                 asset_notification_status_unhealthy(Some(response.profile.provider_status.as_str()))
-                    || asset_notification_status_unhealthy(Some(response.profile.signal_health.as_str()))
+                    || asset_notification_status_unhealthy(Some(
+                        response.profile.signal_health.as_str(),
+                    ))
                     || asset_notification_status_unhealthy(
                         response.profile.provider_health_status.as_deref(),
                     )
@@ -36737,7 +36747,10 @@ fn asset_notification_theft_active(theft: &AssetSecurityTheftCaseView) -> bool {
         )
 }
 
-fn asset_notification_hold_release_severity(expected_release: &str, now: DateTime<Utc>) -> &'static str {
+fn asset_notification_hold_release_severity(
+    expected_release: &str,
+    now: DateTime<Utc>,
+) -> &'static str {
     if let Ok(expected_at) = DateTime::parse_from_rfc3339(expected_release) {
         if expected_at.with_timezone(&Utc) <= now {
             return "high";
@@ -36825,7 +36838,8 @@ fn asset_notification_option_has_any(value: Option<&str>, tokens: &[&str]) -> bo
 }
 
 fn asset_notification_owner_group(asset: &AssetRecord, fallback: &str) -> String {
-    asset.owner
+    asset
+        .owner
         .as_deref()
         .and_then(asset_notification_trimmed)
         .unwrap_or(fallback)
@@ -42131,31 +42145,50 @@ fn asset_event_stream_query_categories(
 }
 
 fn asset_event_stream_normalize_category(value: &str) -> Option<&'static str> {
-    let token = value
-        .trim()
-        .replace([' ', '-'], "_")
-        .to_ascii_lowercase();
+    let token = value.trim().replace([' ', '-'], "_").to_ascii_lowercase();
     match token.as_str() {
         "all" => Some("all"),
         "assignment" | "assignments" => Some("assignment"),
-        "status" | "state" | "profile" | "lifecycle" | "lifecycle_state" | "record_lock"
-        | "approval" | "approval_workflow" | "command_event_boundary" | "downtime_reason"
-        | "hierarchy" | "yard" | "compatibility" => Some("status"),
-        "maintenance" | "parts_inventory" | "vendor_shop" | "warranty" | "tire_component"
-        | "brake_component" | "lease_lifecycle" | "lease_buyout_return"
-        | "depreciation" | "replacement_planning" => Some("maintenance"),
-        "compliance" | "regulatory_jurisdiction" | "permit_routing"
+        "status"
+        | "state"
+        | "profile"
+        | "lifecycle"
+        | "lifecycle_state"
+        | "record_lock"
+        | "approval"
+        | "approval_workflow"
+        | "command_event_boundary"
+        | "downtime_reason"
+        | "hierarchy"
+        | "yard"
+        | "compatibility" => Some("status"),
+        "maintenance"
+        | "parts_inventory"
+        | "vendor_shop"
+        | "warranty"
+        | "tire_component"
+        | "brake_component"
+        | "lease_lifecycle"
+        | "lease_buyout_return"
+        | "depreciation"
+        | "replacement_planning" => Some("maintenance"),
+        "compliance"
+        | "regulatory_jurisdiction"
+        | "permit_routing"
         | "environmental_compliance" => Some("compliance"),
-        "inspection" | "inspections" | "dvir" | "pre_trip_inspection"
-        | "post_trip_inspection" | "driver_reported_defect" | "mobile_inspection" => {
-            Some("inspection")
-        }
+        "inspection"
+        | "inspections"
+        | "dvir"
+        | "pre_trip_inspection"
+        | "post_trip_inspection"
+        | "driver_reported_defect"
+        | "mobile_inspection" => Some("inspection"),
         "telematics" | "tracking" | "location" | "location_history" | "geofence_event"
         | "geofence_events" | "reefer_controls" | "reefer_temperature" | "reefer_alarm"
         | "reefer_calibration" | "fuel_energy" => Some("telematics"),
         "document" | "documents" => Some("document"),
-        "hold" | "dispatch_hold" | "maintenance_hold" | "compliance_hold"
-        | "out_of_service" | "retirement" | "restore" => Some("hold"),
+        "hold" | "dispatch_hold" | "maintenance_hold" | "compliance_hold" | "out_of_service"
+        | "retirement" | "restore" => Some("hold"),
         "reservation" | "reservations" => Some("reservation"),
         "damage" => Some("damage"),
         "accident" | "incident" | "incidents" | "security_theft" | "insurance_claim" => {
@@ -42250,7 +42283,9 @@ async fn fetch_asset_event_stream(
     categories: &[String],
     limit: i64,
 ) -> Result<Vec<AssetEventStreamRow>, sqlx::Error> {
-    let fetch_limit = limit.saturating_mul(4).clamp(limit, ASSET_EVENT_STREAM_MAX_LIMIT * 4);
+    let fetch_limit = limit
+        .saturating_mul(4)
+        .clamp(limit, ASSET_EVENT_STREAM_MAX_LIMIT * 4);
     let rows = sqlx::query_as::<_, AssetEventStreamRow>(
         r#"
         select id,
@@ -43477,8 +43512,8 @@ async fn update_asset_maintenance_issue_row(
     let next_status = normalize_asset_maintenance_issue_status(request.status.as_deref())
         .or_else(|| before_issue.status.clone())
         .unwrap_or_else(|| "open".to_string());
-    let next_vendor = normalize_asset_text(request.vendor.as_deref())
-        .or_else(|| before_issue.vendor.clone());
+    let next_vendor =
+        normalize_asset_text(request.vendor.as_deref()).or_else(|| before_issue.vendor.clone());
     let sla = asset_maintenance_sla_for_issue(
         Some(&before_issue.id),
         &before_issue.severity,
@@ -43678,11 +43713,10 @@ async fn create_asset_maintenance_sla_task(
     issue: &AssetMaintenanceIssueRecord,
     user: &AuthUser,
 ) -> Result<(), sqlx::Error> {
-    if !matches!(issue.sla_state.as_deref(), Some("overdue") | Some("breached"))
-        || matches!(
-            issue.status.as_deref(),
-            Some("closed") | Some("cancelled")
-        )
+    if !matches!(
+        issue.sla_state.as_deref(),
+        Some("overdue") | Some("breached")
+    ) || matches!(issue.status.as_deref(), Some("closed") | Some("cancelled"))
     {
         return Ok(());
     }
@@ -51080,13 +51114,7 @@ async fn write_asset_shop_appointment_audit(
 ) -> Result<(), sqlx::Error> {
     write_asset_mutation_audit(
         db,
-        asset_shop_appointment_audit_event(
-            actor,
-            company_name,
-            asset,
-            appointment,
-            correlation_id,
-        ),
+        asset_shop_appointment_audit_event(actor, company_name, asset, appointment, correlation_id),
     )
     .await
 }
@@ -54985,6 +55013,7 @@ mod tests {
         ASSETS_DOCUMENT, ASSETS_EXPORT, ASSETS_MAINTENANCE, ASSETS_READ, ASSETS_RETIRE,
         ASSETS_TELEMATICS, ASSETS_UPDATE, SEARCH_ACCOUNTING, SEARCH_DOCUMENTS, SEARCH_NETWORK,
     };
+    use uuid::Uuid;
 
     #[test]
     fn asset_shell_route_is_auth_scoped_and_empty_until_storage_exists() {
@@ -59566,6 +59595,13 @@ mod tests {
                 estimate_amount: Some(1250.0),
                 invoice_number: Some("INV-7788".to_string()),
                 performance_score: Some(96.5),
+                repair_turnaround_days: Some(1.5),
+                estimate_accuracy_percent: Some(98.0),
+                repeat_repair_count: Some(0),
+                invoice_dispute_count: Some(0),
+                compliance_document_quality_score: Some(100.0),
+                service_availability_percent: Some(99.0),
+                vendor_review_task_route: None,
                 preferred: Some(true),
                 notes: Some("Preferred tractor shop".to_string()),
             }],
@@ -59686,7 +59722,8 @@ mod tests {
             include_str!("../../../scripts/assets-vendor-performance-scorecards-check.ps1");
         let route_guide = include_str!("../../../docs/assets-route-documentation.md");
         let criteria = include_str!("../../../docs/assets-acceptance-criteria.md");
-        let migration = include_str!("../../migrations/0402_asset_vendor_performance_scorecards.sql");
+        let migration =
+            include_str!("../../migrations/0402_asset_vendor_performance_scorecards.sql");
 
         for expected in [
             "Asset vendor performance scorecards are documented in `docs/assets-vendor-performance-scorecards.md`",
@@ -61805,7 +61842,8 @@ mod tests {
     }
 
     #[test]
-    fn asset_incident_response_runbook_contract_covers_required_scenarios_alerts_and_release_blocker() {
+    fn asset_incident_response_runbook_contract_covers_required_scenarios_alerts_and_release_blocker(
+    ) {
         let source = include_str!("assets.rs");
         let route_docs = include_str!("../../../apiroutes.md");
         let docs = include_str!("../../../docs/assets-incident-response-runbook.md");
@@ -62416,7 +62454,9 @@ mod tests {
             assert!(!contract.backward_compatibility.trim().is_empty());
             assert!(
                 contract.backward_compatibility.contains("contract_version")
-                    || contract.backward_compatibility.contains("active integrations"),
+                    || contract
+                        .backward_compatibility
+                        .contains("active integrations"),
                 "Asset API contract {} must document legacy compatibility",
                 contract.contract_key
             );
@@ -62425,7 +62465,9 @@ mod tests {
 
         for key in contract_keys {
             assert!(
-                contracts.iter().any(|contract| contract.contract_key == key),
+                contracts
+                    .iter()
+                    .any(|contract| contract.contract_key == key),
                 "missing Asset API version contract key {key}"
             );
             for artifact in [source, route_docs, docs, checker] {
@@ -62606,9 +62648,15 @@ mod tests {
 
         assert!(super::asset_is_sandbox_record(true, false));
         assert!(super::asset_is_sandbox_record(false, true));
-        assert!(super::asset_default_production_view_allows_record(false, false));
-        assert!(!super::asset_default_production_view_allows_record(true, false));
-        assert!(!super::asset_default_production_view_allows_record(false, true));
+        assert!(super::asset_default_production_view_allows_record(
+            false, false
+        ));
+        assert!(!super::asset_default_production_view_allows_record(
+            true, false
+        ));
+        assert!(!super::asset_default_production_view_allows_record(
+            false, true
+        ));
 
         let sandbox_summary = super::AssetSandboxSummary {
             sandbox_record: true,
@@ -64910,9 +64958,8 @@ mod tests {
         let criteria_docs = include_str!("../../../docs/assets-acceptance-criteria.md");
         let docs = include_str!("../../../docs/assets-maintenance-sla-tracking.md");
         let script = include_str!("../../../scripts/assets-maintenance-sla-tracking-check.ps1");
-        let migration =
-            include_str!("../../migrations/0403_asset_maintenance_sla_tracking.sql")
-                .to_ascii_lowercase();
+        let migration = include_str!("../../migrations/0403_asset_maintenance_sla_tracking.sql")
+            .to_ascii_lowercase();
 
         for token in [
             "sla_policy_key",
@@ -64924,10 +64971,22 @@ mod tests {
             "sla_task_route",
         ] {
             assert!(source.contains(token), "missing source SLA token {token}");
-            assert!(frontend.contains(token), "missing frontend SLA token {token}");
-            assert!(route_docs.contains(token), "missing apiroutes SLA token {token}");
-            assert!(route_matrix.contains(token), "missing route matrix SLA token {token}");
-            assert!(criteria_docs.contains(token), "missing criteria SLA token {token}");
+            assert!(
+                frontend.contains(token),
+                "missing frontend SLA token {token}"
+            );
+            assert!(
+                route_docs.contains(token),
+                "missing apiroutes SLA token {token}"
+            );
+            assert!(
+                route_matrix.contains(token),
+                "missing route matrix SLA token {token}"
+            );
+            assert!(
+                criteria_docs.contains(token),
+                "missing criteria SLA token {token}"
+            );
             assert!(docs.contains(token), "missing SLA docs token {token}");
             assert!(script.contains(token), "missing SLA script token {token}");
         }
@@ -64946,9 +65005,18 @@ mod tests {
             "asset_maintenance_sla_tracking_contract_documents_routes_tasks_and_migration",
             "/tasks?source=asset_maintenance_sla",
         ] {
-            assert!(source.contains(token), "missing source SLA contract token {token}");
-            assert!(docs.contains(token), "missing SLA docs contract token {token}");
-            assert!(script.contains(token), "missing SLA script contract token {token}");
+            assert!(
+                source.contains(token),
+                "missing source SLA contract token {token}"
+            );
+            assert!(
+                docs.contains(token),
+                "missing SLA docs contract token {token}"
+            );
+            assert!(
+                script.contains(token),
+                "missing SLA script contract token {token}"
+            );
         }
 
         for token in [
@@ -64957,11 +65025,23 @@ mod tests {
             "PATCH /api/assets/:id/maintenance/:maintenance_id",
             "/assets/:asset_id/maintenance",
         ] {
-            assert!(route_docs.contains(token), "missing apiroutes route token {token}");
-            assert!(route_matrix.contains(token), "missing route matrix token {token}");
-            assert!(criteria_docs.contains(token), "missing criteria route token {token}");
+            assert!(
+                route_docs.contains(token),
+                "missing apiroutes route token {token}"
+            );
+            assert!(
+                route_matrix.contains(token),
+                "missing route matrix token {token}"
+            );
+            assert!(
+                criteria_docs.contains(token),
+                "missing criteria route token {token}"
+            );
             assert!(docs.contains(token), "missing SLA docs route token {token}");
-            assert!(script.contains(token), "missing SLA script route token {token}");
+            assert!(
+                script.contains(token),
+                "missing SLA script route token {token}"
+            );
         }
 
         for token in [
@@ -68452,8 +68532,7 @@ mod tests {
             status: "rescheduled".to_string(),
             conflict: true,
             conflict_reason: Some(
-                "Conflicts with Dallas Fleet Shop at Bay 4 on 2026-06-18 11:00:00+00"
-                    .to_string(),
+                "Conflicts with Dallas Fleet Shop at Bay 4 on 2026-06-18 11:00:00+00".to_string(),
             ),
             updated_by: Some(actor.email.clone()),
             ..before.clone()
@@ -68481,7 +68560,10 @@ mod tests {
             event.filters["appointment_after"]["maintenance_issue_route"],
             "/assets/asset-shop-1/maintenance?issue_id=issue-65"
         );
-        assert_eq!(event.filters["appointment_after"]["availability_blocked"], true);
+        assert_eq!(
+            event.filters["appointment_after"]["availability_blocked"],
+            true
+        );
     }
 
     #[test]
@@ -68491,7 +68573,8 @@ mod tests {
             .to_ascii_lowercase();
 
         assert!(source.contains(r#""/:id/shop-appointments""#));
-        assert!(source.contains("get(list_asset_shop_appointments).post(create_asset_shop_appointment)"));
+        assert!(source
+            .contains("get(list_asset_shop_appointments).post(create_asset_shop_appointment)"));
         assert!(source.contains("patch(update_asset_shop_appointment)"));
         assert!(source.contains("GET /api/assets/:id/shop-appointments"));
         assert!(source.contains("POST /api/assets/:id/shop-appointments"));

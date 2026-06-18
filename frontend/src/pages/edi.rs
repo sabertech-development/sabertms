@@ -5181,10 +5181,7 @@ fn edi_tender_bulk_action(
     confirmed: bool,
 ) -> EdiTenderBulkAction {
     let action = edi_tender_bulk_action_token(action).unwrap_or("invalid");
-    let submitted_count = tender_ids
-        .iter()
-        .filter(|id| !id.trim().is_empty())
-        .count();
+    let submitted_count = tender_ids.iter().filter(|id| !id.trim().is_empty()).count();
     let tender_ids = edi_unique_tender_ids(tender_ids);
     let duplicate_count = submitted_count.saturating_sub(tender_ids.len());
     let disabled_reason = if action == "invalid" {
@@ -5224,7 +5221,12 @@ fn edi_tender_bulk_action(
 }
 
 fn edi_tender_bulk_action_token(action: &str) -> Option<&'static str> {
-    match action.trim().to_ascii_lowercase().replace([' ', '-'], "_").as_str() {
+    match action
+        .trim()
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_")
+        .as_str()
+    {
         "accept" | "bulk_accept" => Some("accept"),
         "reject" | "bulk_reject" => Some("reject"),
         "assign" | "assign_owner" | "owner" => Some("assign_owner"),
@@ -5253,15 +5255,19 @@ fn edi_can_apply_tender_bulk_action(permissions: &[String], action: &str) -> boo
         "accept" => edi_can_accept_tender(permissions),
         "reject" => edi_can_reject_tender(permissions),
         "assign_owner" => edi_can_assign_tender_owner(permissions),
-        "reprocess_request" | "archive" => edi_has_permission(permissions, "loads.tenders.admin")
-            || edi_has_permission(permissions, "loads.admin")
-            || edi_has_permission(permissions, "search.admin"),
+        "reprocess_request" | "archive" => {
+            edi_has_permission(permissions, "loads.tenders.admin")
+                || edi_has_permission(permissions, "loads.admin")
+                || edi_has_permission(permissions, "search.admin")
+        }
         "export" => edi_command_permissions(permissions).can_export,
         "create_task" => edi_can_create_tender_task(permissions),
         "retry_outbound" => edi_can_retry_failed_response(permissions),
-        "mark_reviewed" => edi_has_permission(permissions, "loads.tenders.validation_correction")
-            || edi_has_permission(permissions, "loads.update")
-            || edi_has_permission(permissions, "loads.tenders.admin"),
+        "mark_reviewed" => {
+            edi_has_permission(permissions, "loads.tenders.validation_correction")
+                || edi_has_permission(permissions, "loads.update")
+                || edi_has_permission(permissions, "loads.tenders.admin")
+        }
         _ => false,
     }
 }
@@ -12915,13 +12921,12 @@ mod tests {
             "edi-tender:bulk:mark_reviewed:t-300:confirmed"
         );
 
-        let no_permission =
-            edi_tender_bulk_action(
-                "reject",
-                &["T-400".to_string()],
-                &["documents.read".to_string()],
-                false,
-            );
+        let no_permission = edi_tender_bulk_action(
+            "reject",
+            &["T-400".to_string()],
+            &["documents.read".to_string()],
+            false,
+        );
         assert_eq!(
             no_permission.disabled_reason,
             Some("Bulk review requires permission")
@@ -12938,12 +12943,8 @@ mod tests {
             Some("Bulk action requires permission")
         );
 
-        let empty = edi_tender_bulk_action(
-            "export",
-            &[],
-            &["loads.tenders.export".to_string()],
-            false,
-        );
+        let empty =
+            edi_tender_bulk_action("export", &[], &["loads.tenders.export".to_string()], false);
         assert_eq!(empty.disabled_reason, Some("No tender selected"));
     }
 

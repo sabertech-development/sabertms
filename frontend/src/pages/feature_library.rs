@@ -1,6 +1,5 @@
 use crate::features::{
-    feature_library_features, has_internal_admin_access, Feature, FeatureLibraryGroup,
-    FeatureStatus,
+    has_internal_admin_access, Feature, FeatureLibraryGroup, FeatureStatus, FEATURES,
 };
 use gloo_net::http::Request;
 use leptos::*;
@@ -110,8 +109,11 @@ fn feature_library_item(feature: &'static Feature) -> FeatureLibraryItem {
     }
 }
 
-fn feature_library_groups(permissions: &[String]) -> Vec<FeatureLibraryGroupView> {
-    let features = feature_library_features(permissions);
+fn feature_library_groups() -> Vec<FeatureLibraryGroupView> {
+    let features = FEATURES
+        .iter()
+        .filter(|feature| feature.feature_library_visible)
+        .collect::<Vec<_>>();
 
     feature_library_group_order()
         .iter()
@@ -186,7 +188,7 @@ pub fn FeatureLibraryPage() -> impl IntoView {
                     </div>
                 }.into_view(),
                 FeatureLibraryAccessState::Allowed => {
-                    let groups = feature_library_groups(&permissions.get());
+                    let groups = feature_library_groups();
                     view! {
                         <>
                             <header class="feature-library-header">
@@ -271,8 +273,23 @@ mod tests {
     }
 
     #[test]
+    fn feature_library_inventory_is_ungated_after_admin_access_gate() {
+        let groups = feature_library_groups();
+        let labels: Vec<_> = groups
+            .iter()
+            .flat_map(|group| group.items.iter().map(|item| item.label))
+            .collect();
+
+        assert!(labels.contains(&"Command Center"));
+        assert!(labels.contains(&"Loads"));
+        assert!(labels.contains(&"LTL Orders"));
+        assert!(labels.contains(&"Accounting"));
+        assert!(labels.contains(&"Contact Log"));
+    }
+
+    #[test]
     fn feature_library_groups_are_complete_for_admin_build_testing() {
-        let groups = feature_library_groups(&[SABERTECH_ADMIN_ACCESS_PERMISSION.to_string()]);
+        let groups = feature_library_groups();
         let headings: Vec<_> = groups.iter().map(|group| group.heading).collect();
 
         assert_eq!(
@@ -329,25 +346,28 @@ mod tests {
 
     #[test]
     fn feature_library_links_open_only_authorized_mounted_routes() {
-        let groups = feature_library_groups(&[SABERTECH_ADMIN_ACCESS_PERMISSION.to_string()]);
-        let items: Vec<_> = groups
-            .iter()
-            .flat_map(|group| group.items.iter())
-            .collect();
+        let groups = feature_library_groups();
+        let items: Vec<_> = groups.iter().flat_map(|group| group.items.iter()).collect();
 
         assert!(items.iter().all(|item| item.open_href.is_some()));
         assert!(items.iter().all(|item| item.admin_only));
         assert!(items.iter().all(|item| !item.customer_enabled));
         assert!(items.iter().any(|item| item.open_href == Some("/loads")));
-        assert!(items.iter().any(|item| item.read_api_route == Some("/api/search")));
+        assert!(items
+            .iter()
+            .any(|item| item.read_api_route == Some("/api/search")));
 
-        assert!(feature_library_groups(&[]).is_empty());
+        assert_eq!(
+            feature_library_access_state(true, &[]),
+            FeatureLibraryAccessState::Denied
+        );
+        assert!(!feature_library_groups().is_empty());
     }
 
     #[test]
     fn product_surface_feature_library_inventory_matches_mounted_internal_routes() {
         let app_routes = include_str!("../app.rs");
-        let groups = feature_library_groups(&[SABERTECH_ADMIN_ACCESS_PERMISSION.to_string()]);
+        let groups = feature_library_groups();
 
         for item in groups.iter().flat_map(|group| group.items.iter()) {
             let href = item.open_href.expect("feature library item has href");
@@ -367,8 +387,8 @@ mod tests {
             .expect("read tms shell docs");
         let library_docs = std::fs::read_to_string(repo_root.join("docs/feature-library.md"))
             .expect("read feature library docs");
-        let routes = std::fs::read_to_string(repo_root.join("apiroutes.md"))
-            .expect("read api routes");
+        let routes =
+            std::fs::read_to_string(repo_root.join("apiroutes.md")).expect("read api routes");
         let combined = format!("{tms_docs}\n{library_docs}\n{routes}").to_ascii_lowercase();
 
         for required_route_doc in [
@@ -419,7 +439,10 @@ mod tests {
             "stripe checkout",
             "paid tier",
         ] {
-            assert!(!combined.contains(forbidden), "forbidden docs phrase {forbidden}");
+            assert!(
+                !combined.contains(forbidden),
+                "forbidden docs phrase {forbidden}"
+            );
         }
     }
 
@@ -467,10 +490,19 @@ mod tests {
             "no secrets",
             "environment variables",
         ] {
-            assert!(combined.contains(required), "missing smoke phrase {required}");
+            assert!(
+                combined.contains(required),
+                "missing smoke phrase {required}"
+            );
         }
 
-        for forbidden in ["password = ", "token = ", "ibmcloud", "docker build", "git push"] {
+        for forbidden in [
+            "password = ",
+            "token = ",
+            "ibmcloud",
+            "docker build",
+            "git push",
+        ] {
             assert!(
                 !combined.to_ascii_lowercase().contains(forbidden),
                 "smoke script must not contain {forbidden}"

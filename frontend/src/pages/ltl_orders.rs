@@ -382,7 +382,14 @@ const LTL_ROLE_PERMISSION_PROFILES: &[LtlRolePermissionProfile] = &[
             "ltl.orders.provider_operations",
             "ltl.orders.audit",
         ],
-        hidden_actions: &["create", "edit", "cancel", "approve_billing", "manage_claims", "admin"],
+        hidden_actions: &[
+            "create",
+            "edit",
+            "cancel",
+            "approve_billing",
+            "manage_claims",
+            "admin",
+        ],
     },
     LtlRolePermissionProfile {
         role: "ltl_admin",
@@ -4522,7 +4529,10 @@ fn ltl_order_provider_credentials_route(order_id: &str) -> String {
 }
 
 fn ltl_order_provider_credentials_validate_route(order_id: &str) -> String {
-    format!("{}/validate", ltl_order_provider_credentials_route(order_id))
+    format!(
+        "{}/validate",
+        ltl_order_provider_credentials_route(order_id)
+    )
 }
 
 fn ltl_order_provider_capabilities_route(order_id: &str) -> String {
@@ -4942,15 +4952,24 @@ fn ltl_order_customer_billing_rules_route(order_id: &str) -> String {
 }
 
 fn ltl_order_customer_billing_tax_surcharge_route(order_id: &str) -> String {
-    format!("{}/tax-surcharge", ltl_order_customer_billing_rules_route(order_id))
+    format!(
+        "{}/tax-surcharge",
+        ltl_order_customer_billing_rules_route(order_id)
+    )
 }
 
 fn ltl_order_customer_billing_currency_route(order_id: &str) -> String {
-    format!("{}/currency", ltl_order_customer_billing_rules_route(order_id))
+    format!(
+        "{}/currency",
+        ltl_order_customer_billing_rules_route(order_id)
+    )
 }
 
 fn ltl_order_customer_billing_contact_route(order_id: &str) -> String {
-    format!("{}/contact", ltl_order_customer_billing_rules_route(order_id))
+    format!(
+        "{}/contact",
+        ltl_order_customer_billing_rules_route(order_id)
+    )
 }
 
 fn ltl_order_carrier_invoice_audit_route(order_id: &str) -> String {
@@ -5040,10 +5059,7 @@ fn ltl_order_overcharge_dispute_submit_route(order_id: &str, dispute_id: &str) -
     ltl_order_overcharge_dispute_action_route(order_id, dispute_id, "submit")
 }
 
-fn ltl_order_overcharge_dispute_carrier_response_route(
-    order_id: &str,
-    dispute_id: &str,
-) -> String {
+fn ltl_order_overcharge_dispute_carrier_response_route(order_id: &str, dispute_id: &str) -> String {
     ltl_order_overcharge_dispute_action_route(order_id, dispute_id, "carrier-response")
 }
 
@@ -5087,7 +5103,11 @@ fn ltl_order_customer_rebill_action_route(order_id: &str, rebill_id: &str, actio
     format!(
         "{}/{}",
         ltl_order_customer_rebills_route(order_id),
-        format!("{}/{}", rebill_id.trim_matches('/'), action.trim_matches('/'))
+        format!(
+            "{}/{}",
+            rebill_id.trim_matches('/'),
+            action.trim_matches('/')
+        )
     )
 }
 
@@ -24264,7 +24284,8 @@ mod tests {
 
         let routes = ltl_batch15a_route_coverage();
         assert_eq!(routes.len(), 18);
-        assert!(routes.contains(&"/api/ltl/orders/:order_id/accessorials/:accessorial_id/customer-visible"));
+        assert!(routes
+            .contains(&"/api/ltl/orders/:order_id/accessorials/:accessorial_id/customer-visible"));
         assert!(routes.contains(&"/api/ltl/orders/:order_id/third-party-billing/account-approval"));
         assert!(routes.contains(&"/api/ltl/orders/:order_id/customer-billing-rules/contact"));
 
@@ -24282,7 +24303,8 @@ mod tests {
     }
 
     #[test]
-    fn ltl_batch16_enterprise_controls_cover_liability_notification_margin_quality_closeout_and_freeze_routes() {
+    fn ltl_batch16_enterprise_controls_cover_liability_notification_margin_quality_closeout_and_freeze_routes(
+    ) {
         assert_eq!(
             ltl_order_declared_value_route(":order_id"),
             "/api/ltl/orders/:order_id/insurance-liability/declared-value"
@@ -27010,10 +27032,7 @@ mod tests {
             "/api/ltl/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/match"
         );
         assert_eq!(
-            ltl_order_carrier_invoice_audit_variance_review_route(
-                ":order_id",
-                ":invoice_audit_id"
-            ),
+            ltl_order_carrier_invoice_audit_variance_review_route(":order_id", ":invoice_audit_id"),
             "/api/ltl/orders/:order_id/carrier-invoice-audit/:invoice_audit_id/variance-review"
         );
         assert_eq!(
@@ -28279,9 +28298,7 @@ mod tests {
 
         for action in &actions {
             assert!(
-                action
-                    .route
-                    .starts_with("/api/ltl/orders"),
+                action.route.starts_with("/api/ltl/orders"),
                 "operator action must target a mounted LTL orders route: {}",
                 action.route
             );
@@ -28475,7 +28492,8 @@ mod tests {
 
     #[test]
     fn ltl_role_permission_profiles_hide_unsafe_actions_and_cover_batch13_routes() {
-        let migration = include_str!("../../../backend/migrations/0393_ltl_role_permission_provisioning.sql");
+        let migration =
+            include_str!("../../../backend/migrations/0393_ltl_role_permission_provisioning.sql");
         let route_docs = include_str!("../../../apiroutes.md");
         let profiles = ltl_role_permission_profiles();
         let roles = profiles
@@ -28536,9 +28554,15 @@ mod tests {
         }
 
         assert!(ltl_role_has_permission("ltl_readonly", "ltl.orders.view"));
-        assert!(!ltl_role_has_permission("ltl_readonly", "ltl.orders.create"));
+        assert!(!ltl_role_has_permission(
+            "ltl_readonly",
+            "ltl.orders.create"
+        ));
         assert!(!ltl_role_has_permission("ltl_readonly", "ltl.orders.edit"));
-        assert!(!ltl_role_has_permission("ltl_readonly", "ltl.orders.tender"));
+        assert!(!ltl_role_has_permission(
+            "ltl_readonly",
+            "ltl.orders.tender"
+        ));
         assert!(ltl_role_hides_action("ltl_readonly", "create"));
         assert!(ltl_role_hides_action("ltl_readonly", "tender"));
         assert!(!ltl_action_allowed("rate", &["search.loads"]));
@@ -28555,7 +28579,10 @@ mod tests {
             "ltl_accounting",
             "ltl.orders.dispute_management"
         ));
-        assert!(ltl_role_has_permission("ltl_accounting", "ltl.orders.closeout"));
+        assert!(ltl_role_has_permission(
+            "ltl_accounting",
+            "ltl.orders.closeout"
+        ));
 
         for route in [
             ltl_order_quote_request_route(":order_id"),
@@ -28952,9 +28979,8 @@ mod tests {
         assert!(route_docs.contains("GET/POST /api/ltl/orders/:order_id/reweigh-reclass"));
         assert!(route_docs.contains("GET/POST /api/ltl/orders/:order_id/osd-details"));
         assert!(route_docs.contains("POST /api/ltl/orders/:order_id/pod/upload"));
-        assert!(route_docs.contains(
-            "POST /api/ltl/orders/:order_id/reweigh-reclass/:change_id/billing-impact"
-        ));
+        assert!(route_docs
+            .contains("POST /api/ltl/orders/:order_id/reweigh-reclass/:change_id/billing-impact"));
         assert!(route_docs.contains("GET /api/ltl/orders/export"));
         assert!(route_docs.contains("GET /api/ltl/orders/:order_id/audit"));
         assert!(route_docs.contains("GET /api/ltl/orders/saved-views"));

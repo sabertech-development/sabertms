@@ -6392,10 +6392,7 @@ fn asset_vendor_shop_preference_label(
 
 fn asset_shop_appointment_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
     if detail.shop_appointments.is_empty() {
-        return vec![(
-            "Shop Appointments".to_string(),
-            "Not scheduled".to_string(),
-        )];
+        return vec![("Shop Appointments".to_string(), "Not scheduled".to_string())];
     }
     let conflict_count = detail
         .shop_appointments
@@ -6407,7 +6404,10 @@ fn asset_shop_appointment_detail_rows(detail: &AssetDetailResponse) -> Vec<(Stri
             "Shop Appointments".to_string(),
             format!("{} scheduled", detail.shop_appointments.len()),
         ),
-        ("Appointment conflicts".to_string(), conflict_count.to_string()),
+        (
+            "Appointment conflicts".to_string(),
+            conflict_count.to_string(),
+        ),
     ];
     rows.extend(detail.shop_appointments.iter().map(|appointment| {
         let mut value = vec![
@@ -6444,7 +6444,10 @@ fn asset_shop_appointment_detail_rows(detail: &AssetDetailResponse) -> Vec<(Stri
 
 fn asset_shop_appointment_rows(appointment: &AssetShopAppointmentRow) -> Vec<(String, String)> {
     let mut rows = vec![
-        ("Unit".to_string(), asset_cell(Some(appointment.unit_number.clone()))),
+        (
+            "Unit".to_string(),
+            asset_cell(Some(appointment.unit_number.clone())),
+        ),
         ("Date".to_string(), appointment.appointment_at.clone()),
         ("Vendor".to_string(), appointment.vendor.clone()),
         ("Location".to_string(), appointment.location.clone()),
@@ -6453,7 +6456,10 @@ fn asset_shop_appointment_rows(appointment: &AssetShopAppointmentRow) -> Vec<(St
             asset_shop_appointment_status_label(&appointment.status),
         ),
         ("Owner".to_string(), appointment.owner.clone()),
-        ("Required work".to_string(), appointment.required_work.clone()),
+        (
+            "Required work".to_string(),
+            appointment.required_work.clone(),
+        ),
         (
             "Availability".to_string(),
             format!(
@@ -7290,9 +7296,7 @@ fn asset_stale_data_review_detail_rows(detail: &AssetDetailResponse) -> Vec<(Str
     ]
 }
 
-fn asset_data_ownership_label_detail_rows(
-    detail: &AssetDetailResponse,
-) -> Vec<(String, String)> {
+fn asset_data_ownership_label_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, String)> {
     if detail.ownership_labels.is_empty() {
         return vec![("Ownership Labels".to_string(), "Not configured".to_string())];
     }
@@ -8463,8 +8467,7 @@ fn asset_activity_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, Stri
         ),
         (
             "Activity source".to_string(),
-            "asset_audit_events via GET /api/assets/:id and GET /api/assets/:id/events"
-                .to_string(),
+            "asset_audit_events via GET /api/assets/:id and GET /api/assets/:id/events".to_string(),
         ),
     ];
 
@@ -8538,7 +8541,8 @@ fn asset_activity_action_label(operation: &str) -> String {
 }
 
 fn asset_activity_actor(event: &AssetEventStreamRecord) -> String {
-    event.actor_email
+    event
+        .actor_email
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -8596,7 +8600,10 @@ fn asset_event_stream_detail_rows(detail: &AssetDetailResponse) -> Vec<(String, 
         rows.push(("Latest".to_string(), "No events".to_string()));
     } else {
         rows.extend(stream.events.iter().take(5).map(|event| {
-            let actor = event.actor_email.clone().unwrap_or_else(|| "system".to_string());
+            let actor = event
+                .actor_email
+                .clone()
+                .unwrap_or_else(|| "system".to_string());
             let linked_record = match (&event.linked_record_type, &event.linked_record_id) {
                 (Some(record_type), Some(record_id)) => format!(" / {record_type}:{record_id}"),
                 (Some(record_type), None) => format!(" / {record_type}"),
@@ -9616,7 +9623,10 @@ mod tests {
         );
         assert!(detail.risk_summary.unwrap().risk_flags.is_empty());
         assert!(detail.event_stream.events.is_empty());
-        assert_eq!(detail.event_stream.event_route, "/api/assets/asset-100/events");
+        assert_eq!(
+            detail.event_stream.event_route,
+            "/api/assets/asset-100/events"
+        );
         assert_eq!(detail.section_limits.event_stream, 10);
         assert!(detail.notifications.rules.is_empty());
         assert_eq!(detail.notifications.bounded_by, 10);
@@ -10304,8 +10314,7 @@ mod tests {
             approval_route: "/approvals?source=assets&section=profile&owner=approval-owners"
                 .to_string(),
             data_quality_route:
-                "/data-quality?source=assets&section=profile&owner=data-quality-owners"
-                    .to_string(),
+                "/data-quality?source=assets&section=profile&owner=data-quality-owners".to_string(),
             audit_scope: "asset.data_ownership.profile.audit-owners".to_string(),
             inspector_visible: true,
             owner_routing_complete: true,
@@ -10410,10 +10419,7 @@ mod tests {
             .unwrap()
             .1;
         assert!(legal_hold_rows.contains(&("Legal Hold".to_string(), "Active".to_string())));
-        assert!(legal_hold_rows.contains(&(
-            "Destructive edits".to_string(),
-            "Blocked".to_string()
-        )));
+        assert!(legal_hold_rows.contains(&("Destructive edits".to_string(), "Blocked".to_string())));
         assert!(legal_hold_rows.contains(&("Purge".to_string(), "Blocked".to_string())));
         assert!(damage_rows.iter().any(|(label, value)| {
             label.contains("left side panel")
@@ -10603,14 +10609,9 @@ mod tests {
             .find(|(section, _)| *section == "Shop Appointments")
             .unwrap()
             .1;
-        assert!(appointment_rows.contains(&(
-            "Shop Appointments".to_string(),
-            "1 scheduled".to_string()
-        )));
-        assert!(appointment_rows.contains(&(
-            "Appointment conflicts".to_string(),
-            "1".to_string()
-        )));
+        assert!(appointment_rows
+            .contains(&("Shop Appointments".to_string(), "1 scheduled".to_string())));
+        assert!(appointment_rows.contains(&("Appointment conflicts".to_string(), "1".to_string())));
         assert_eq!(
             asset_shop_appointment_status_label("in_shop"),
             "In shop".to_string()
@@ -10858,10 +10859,8 @@ mod tests {
             .unwrap()
             .1;
         assert!(event_stream_rows.contains(&("Events shown".to_string(), "1 of 10".to_string())));
-        assert!(event_stream_rows.contains(&(
-            "Redacted fields".to_string(),
-            "provider_token".to_string()
-        )));
+        assert!(event_stream_rows
+            .contains(&("Redacted fields".to_string(), "provider_token".to_string())));
         assert!(event_stream_rows.iter().any(|(label, value)| {
             label.contains("assignment 2026-06-09T12:00:00Z")
                 && value.contains("POST /api/assets/:id/assignments")
@@ -10885,10 +10884,7 @@ mod tests {
             .find(|(section, _)| *section == "Notifications")
             .unwrap()
             .1;
-        assert!(notification_rows.contains(&(
-            "Duplicate suppression".to_string(),
-            "1".to_string()
-        )));
+        assert!(notification_rows.contains(&("Duplicate suppression".to_string(), "1".to_string())));
         assert!(notification_rows.iter().any(|(label, value)| {
             label == "maintenance_due / high"
                 && value.contains("owner: Maintenance")
@@ -11830,7 +11826,9 @@ mod tests {
             sla_due_soon: Some(true),
             sla_overdue: Some(false),
             sla_breached: Some(false),
-            sla_task_route: Some("/tasks?source=asset_maintenance_sla&issue_id=issue-1".to_string()),
+            sla_task_route: Some(
+                "/tasks?source=asset_maintenance_sla&issue_id=issue-1".to_string(),
+            ),
             availability_status: Some("maintenance_hold".to_string()),
             available_now: Some(false),
             maintenance_hold: Some(true),

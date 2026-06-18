@@ -65,8 +65,8 @@ pub const FEATURES: [Feature; 33] = [
         internal_admin_only: false,
         required_permission: None,
         required_admin_permission: None,
-        status: FeatureStatus::Production,
-        is_frozen: false,
+        status: FeatureStatus::Frozen,
+        is_frozen: true,
         is_customer_tms_candidate: true,
         dependencies: &[],
         read_api_route: Some("/api/auth/session"),
@@ -128,7 +128,8 @@ pub const FEATURES: [Feature; 33] = [
     Feature {
         id: "loads",
         label: "Loads",
-        description: "Route-backed load workspace, detail, documents, tracking, and STLoads readiness.",
+        description:
+            "Route-backed load workspace, detail, documents, tracking, and STLoads readiness.",
         browser_route: "/loads",
         group: FeatureGroup::Operations,
         library_group: FeatureLibraryGroup::CoreOperations,
@@ -140,7 +141,13 @@ pub const FEATURES: [Feature; 33] = [
         status: FeatureStatus::Frozen,
         is_frozen: true,
         is_customer_tms_candidate: true,
-        dependencies: &["customers", "carriers", "locations", "documents", "tracking"],
+        dependencies: &[
+            "customers",
+            "carriers",
+            "locations",
+            "documents",
+            "tracking",
+        ],
         read_api_route: Some("/api/loadboard/loads"),
     },
     Feature {
@@ -200,7 +207,8 @@ pub const FEATURES: [Feature; 33] = [
     Feature {
         id: "ltl_orders",
         label: "LTL Orders",
-        description: "LTL order workflow, rating, claims, exceptions, billing, and closeout controls.",
+        description:
+            "LTL order workflow, rating, claims, exceptions, billing, and closeout controls.",
         browser_route: "/ltl-orders",
         group: FeatureGroup::Operations,
         library_group: FeatureLibraryGroup::FreightExpansion,
@@ -218,7 +226,8 @@ pub const FEATURES: [Feature; 33] = [
     Feature {
         id: "edi_tenders",
         label: "EDI / Tenders",
-        description: "EDI tender intake, mapping, acknowledgments, reprocessing, and partner controls.",
+        description:
+            "EDI tender intake, mapping, acknowledgments, reprocessing, and partner controls.",
         browser_route: "/edi",
         group: FeatureGroup::Operations,
         library_group: FeatureLibraryGroup::FreightExpansion,
@@ -236,7 +245,8 @@ pub const FEATURES: [Feature; 33] = [
     Feature {
         id: "documents",
         label: "Documents",
-        description: "Document workspace, packet controls, scan state, and generated document workflows.",
+        description:
+            "Document workspace, packet controls, scan state, and generated document workflows.",
         browser_route: "/documents",
         group: FeatureGroup::Operations,
         library_group: FeatureLibraryGroup::FreightExpansion,
@@ -272,7 +282,8 @@ pub const FEATURES: [Feature; 33] = [
     Feature {
         id: "customers",
         label: "Customers",
-        description: "Customer master data, preferences, controls, contacts, and operational rules.",
+        description:
+            "Customer master data, preferences, controls, contacts, and operational rules.",
         browser_route: "/customers",
         group: FeatureGroup::Network,
         library_group: FeatureLibraryGroup::Network,
@@ -308,7 +319,8 @@ pub const FEATURES: [Feature; 33] = [
     Feature {
         id: "carriers",
         label: "Carriers",
-        description: "Carrier profile, compliance, remittance, restrictions, and performance controls.",
+        description:
+            "Carrier profile, compliance, remittance, restrictions, and performance controls.",
         browser_route: "/carriers",
         group: FeatureGroup::Network,
         library_group: FeatureLibraryGroup::Network,
@@ -326,7 +338,8 @@ pub const FEATURES: [Feature; 33] = [
     Feature {
         id: "assets",
         label: "Assets",
-        description: "Asset lifecycle, maintenance, assignments, telematics, and compliance controls.",
+        description:
+            "Asset lifecycle, maintenance, assignments, telematics, and compliance controls.",
         browser_route: "/assets",
         group: FeatureGroup::Network,
         library_group: FeatureLibraryGroup::Network,
@@ -578,7 +591,8 @@ pub const FEATURES: [Feature; 33] = [
     Feature {
         id: "help",
         label: "Help",
-        description: "Help and support surface preserved for internal review before customer exposure.",
+        description:
+            "Help and support surface preserved for internal review before customer exposure.",
         browser_route: "/help",
         group: FeatureGroup::Support,
         library_group: FeatureLibraryGroup::Support,
@@ -818,6 +832,8 @@ mod tests {
         assert!(!tms_shell.feature_library_visible);
         assert!(!tms_shell.internal_admin_only);
         assert_eq!(tms_shell.required_admin_permission, None);
+        assert_eq!(tms_shell.status, FeatureStatus::Frozen);
+        assert!(tms_shell.is_frozen);
         assert!(tms_shell.is_customer_tms_candidate);
         assert_eq!(tms_shell.dependencies, &[] as &[&str]);
     }
@@ -885,7 +901,10 @@ mod tests {
 
     #[test]
     fn includes_core_paths() {
-        let paths: Vec<_> = FEATURES.iter().map(|feature| feature.browser_route).collect();
+        let paths: Vec<_> = FEATURES
+            .iter()
+            .map(|feature| feature.browser_route)
+            .collect();
         assert!(paths.contains(&"/loads"));
         assert!(paths.contains(&"/dashboard"));
         assert!(paths.contains(&"/operations"));
@@ -932,8 +951,9 @@ mod tests {
             assert!(feature_library_features(&[permission.to_string()]).is_empty());
         }
 
-        assert!(!feature_library_features(&[SABERTECH_ADMIN_ACCESS_PERMISSION.to_string()])
-            .is_empty());
+        assert!(
+            !feature_library_features(&[SABERTECH_ADMIN_ACCESS_PERMISSION.to_string()]).is_empty()
+        );
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 The broad module set is preserved as the Saber Feature Library at `/saber-admin/feature-library`. The customer-facing Saber TMS starts as a clean shell, and features will be enabled one at a time later through the product surface registry.
 
-Feature Library access is internal/admin only and requires `sabertech.admin.access`. The optional future permission `sabertech.feature_library.access` is documented only as a possible later boundary; it is not required in this pass. Backend permissions remain authoritative for every API. No Feature Library module is customer-visible unless explicitly enabled through the registry later. Normal users should not see feature-heavy navigation.
+Feature Library access is internal/admin only and requires `sabertech.admin.access`. Once that admin gate passes, the Feature Library inventory is fully ungated for internal build and QA: every `feature_library_visible` registry entry renders regardless of route-specific module permissions so admins can continue building while Starter TMS is finalized. The optional future permission `sabertech.feature_library.access` is documented only as a possible later boundary; it is not required in this pass. Backend permissions remain authoritative for every API. No Feature Library module is customer-visible unless explicitly enabled through the registry later. Normal users should not see feature-heavy navigation.
 
 No subscription gating exists in this pass. No plan tiers exist in this pass. This pass does not add Stripe, checkout, paid-tier, price, entitlement, upgrade, billing-portal, or subscription middleware behavior.
 

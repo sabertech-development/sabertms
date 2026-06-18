@@ -283,7 +283,10 @@ mod tests {
 
     #[test]
     fn tms_route_guard_declares_customer_redirect_and_internal_feature_decisions() {
-        assert_eq!(tms_route_decision("/tms", &[]), TmsRouteDecision::CustomerShell);
+        assert_eq!(
+            tms_route_decision("/tms", &[]),
+            TmsRouteDecision::CustomerShell
+        );
         assert_eq!(
             tms_route_decision("/home?from=login", &[]),
             TmsRouteDecision::CustomerShell
@@ -301,7 +304,10 @@ mod tests {
             TmsRouteDecision::InternalFeature
         );
         assert_eq!(
-            tms_route_decision("/loads/LD-1001", &[SABERTECH_ADMIN_ACCESS_PERMISSION.to_string()]),
+            tms_route_decision(
+                "/loads/LD-1001",
+                &[SABERTECH_ADMIN_ACCESS_PERMISSION.to_string()]
+            ),
             TmsRouteDecision::InternalFeature
         );
     }
@@ -520,7 +526,10 @@ mod tests {
             ),
             (
                 "company admin account",
-                vec!["company.admin".to_string(), "admin.settings.read".to_string()],
+                vec![
+                    "company.admin".to_string(),
+                    "admin.settings.read".to_string(),
+                ],
             ),
             (
                 "finance admin-like account",
@@ -793,7 +802,10 @@ fn TmsProtectedShell() -> impl IntoView {
                 return;
             }
 
-            let permissions = session.user.map(|user| user.permissions).unwrap_or_default();
+            let permissions = session
+                .user
+                .map(|user| user.permissions)
+                .unwrap_or_default();
             if is_customer_shell_route(&requested_path) {
                 match customer_shell_access_decision(session.authenticated, &permissions) {
                     CustomerShellAccessDecision::Allowed => {

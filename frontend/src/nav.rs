@@ -91,9 +91,7 @@ fn customer_navigation_features_for_surface(
 }
 
 #[allow(dead_code)]
-fn customer_navigation_labels_for_surface(
-    surface: CustomerNavigationSurface,
-) -> Vec<&'static str> {
+fn customer_navigation_labels_for_surface(surface: CustomerNavigationSurface) -> Vec<&'static str> {
     customer_navigation_features_for_surface(surface)
         .into_iter()
         .map(|feature| feature.label)

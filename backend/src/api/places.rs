@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use axum::{
     extract::{Query, State},
     http::{HeaderMap, StatusCode},
@@ -8,21 +10,35 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    api::auth::{api_error, require_user},
+    api::auth::{api_error, require_user, AuthUser},
+    api::starter_billing::{require_starter_tms_entitlement, StarterTmsPremiumAction},
+    middleware::rate_limit::RateLimitTier,
     state::AppState,
 };
 
 const GOOGLE_PLACES_AUTOCOMPLETE_URL: &str =
     "https://maps.googleapis.com/maps/api/place/autocomplete/json";
+const GOOGLE_DISTANCE_MATRIX_URL: &str = "https://maps.googleapis.com/maps/api/distancematrix/json";
+const PLACES_PROVIDER_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn place_routes() -> Router<AppState> {
-    Router::new().route("/autocomplete", get(autocomplete_places))
+    Router::new()
+        .route("/autocomplete", get(autocomplete_places))
+        .route("/distance", get(distance_places))
 }
 
 #[derive(Debug, Deserialize)]
 pub struct PlaceAutocompleteQuery {
     pub input: Option<String>,
     pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PlaceDistanceQuery {
+    pub origin: Option<String>,
+    pub destination: Option<String>,
+    pub origin_place_id: Option<String>,
+    pub destination_place_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -37,6 +53,21 @@ pub struct PlaceSuggestion {
 pub struct PlaceAutocompleteResponse {
     pub suggestions: Vec<PlaceSuggestion>,
     pub provider: &'static str,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct PlaceDistanceResponse {
+    pub miles: f64,
+    pub meters: u64,
+    pub distance_text: String,
+    pub duration_text: Option<String>,
+    pub provider: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PlaceDistanceEndpoint {
+    description: String,
+    place_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -57,6 +88,32 @@ struct GooglePlacesPrediction {
 struct GooglePlacesStructuredFormatting {
     main_text: Option<String>,
     secondary_text: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GoogleDistanceMatrixResponse {
+    #[serde(default)]
+    rows: Vec<GoogleDistanceRow>,
+    status: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GoogleDistanceRow {
+    #[serde(default)]
+    elements: Vec<GoogleDistanceElement>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GoogleDistanceElement {
+    status: Option<String>,
+    distance: Option<GoogleDistanceValue>,
+    duration: Option<GoogleDistanceValue>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GoogleDistanceValue {
+    text: Option<String>,
+    value: Option<u64>,
 }
 
 async fn autocomplete_places(
@@ -113,6 +170,87 @@ async fn autocomplete_places(
     .into_response()
 }
 
+async fn distance_places(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<PlaceDistanceQuery>,
+) -> Response {
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    distance_places_for_user(&state, query, &user).await
+}
+
+async fn distance_places_for_user(
+    state: &AppState,
+    query: PlaceDistanceQuery,
+    user: &AuthUser,
+) -> Response {
+    let Some(company_name) = place_company_scope(user) else {
+        return api_error(StatusCode::FORBIDDEN, "company_scope_required");
+    };
+    if !state
+        .search_rate_limiter
+        .check_company_tier(RateLimitTier::LoadsRead, Some(&company_name))
+    {
+        return api_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "places_distance_rate_limited",
+        );
+    }
+
+    let Some(origin) =
+        normalize_distance_endpoint(query.origin.as_deref(), query.origin_place_id.as_deref())
+    else {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_places_distance_request");
+    };
+    let Some(destination) = normalize_distance_endpoint(
+        query.destination.as_deref(),
+        query.destination_place_id.as_deref(),
+    ) else {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_places_distance_request");
+    };
+    let Some(api_key) = state.config.google_maps_api_key.as_deref() else {
+        return api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "places_api_key_unconfigured",
+        );
+    };
+    if let Err(response) =
+        require_starter_tms_entitlement(state, user, StarterTmsPremiumAction::Mileage).await
+    {
+        return response;
+    }
+
+    let url = google_distance_matrix_url(&origin, &destination, api_key);
+    let client = match reqwest::Client::builder()
+        .timeout(PLACES_PROVIDER_TIMEOUT)
+        .build()
+    {
+        Ok(client) => client,
+        Err(_) => return api_error(StatusCode::BAD_GATEWAY, "places_distance_unavailable"),
+    };
+    let response = match client.get(url).send().await {
+        Ok(response) => response,
+        Err(_) => return api_error(StatusCode::BAD_GATEWAY, "places_distance_unavailable"),
+    };
+
+    if !response.status().is_success() {
+        return api_error(StatusCode::BAD_GATEWAY, "places_distance_unavailable");
+    }
+
+    let Ok(body) = response.json::<GoogleDistanceMatrixResponse>().await else {
+        return api_error(StatusCode::BAD_GATEWAY, "places_distance_unavailable");
+    };
+    let Some(distance) = google_distance_response_to_place_distance(body) else {
+        return api_error(StatusCode::BAD_GATEWAY, "places_distance_unavailable");
+    };
+
+    Json(distance).into_response()
+}
+
 fn normalize_place_input(input: Option<&str>) -> Option<String> {
     let input = input?.trim();
     if input.chars().count() < 2 || input.chars().count() > 120 {
@@ -121,12 +259,70 @@ fn normalize_place_input(input: Option<&str>) -> Option<String> {
     Some(input.to_string())
 }
 
+fn normalize_distance_endpoint(
+    description: Option<&str>,
+    place_id: Option<&str>,
+) -> Option<PlaceDistanceEndpoint> {
+    let description = description?.trim();
+    if description.chars().count() < 2 || description.chars().count() > 160 {
+        return None;
+    }
+    if !description.chars().all(|character| !character.is_control()) {
+        return None;
+    }
+    let place_id = match place_id.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(value) if normalize_google_place_id(value).is_none() => return None,
+        Some(value) => Some(value.to_string()),
+        None => None,
+    };
+
+    Some(PlaceDistanceEndpoint {
+        description: description.to_string(),
+        place_id,
+    })
+}
+
+fn normalize_google_place_id(place_id: &str) -> Option<String> {
+    let place_id = place_id.trim();
+    if place_id.chars().count() < 4 || place_id.chars().count() > 180 {
+        return None;
+    }
+    if !place_id
+        .chars()
+        .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+    {
+        return None;
+    }
+    Some(place_id.to_string())
+}
+
 fn google_places_autocomplete_url(input: &str, api_key: &str) -> String {
     format!(
         "{GOOGLE_PLACES_AUTOCOMPLETE_URL}?input={}&components=country:us&key={}",
         urlencoding::encode(input),
         urlencoding::encode(api_key)
     )
+}
+
+fn google_distance_matrix_url(
+    origin: &PlaceDistanceEndpoint,
+    destination: &PlaceDistanceEndpoint,
+    api_key: &str,
+) -> String {
+    format!(
+        "{GOOGLE_DISTANCE_MATRIX_URL}?origins={}&destinations={}&units=imperial&key={}",
+        urlencoding::encode(&google_distance_matrix_location(origin)),
+        urlencoding::encode(&google_distance_matrix_location(destination)),
+        urlencoding::encode(api_key)
+    )
+}
+
+fn google_distance_matrix_location(endpoint: &PlaceDistanceEndpoint) -> String {
+    endpoint
+        .place_id
+        .as_deref()
+        .map(|place_id| format!("place_id:{place_id}"))
+        .unwrap_or_else(|| endpoint.description.clone())
 }
 
 fn google_place_suggestions(body: GooglePlacesAutocompleteResponse) -> Vec<PlaceSuggestion> {
@@ -159,9 +355,83 @@ fn google_place_suggestions(body: GooglePlacesAutocompleteResponse) -> Vec<Place
         .collect()
 }
 
+fn google_distance_response_to_place_distance(
+    body: GoogleDistanceMatrixResponse,
+) -> Option<PlaceDistanceResponse> {
+    if !matches!(body.status.as_deref(), None | Some("OK")) {
+        return None;
+    }
+    let element = body.rows.into_iter().next()?.elements.into_iter().next()?;
+    if element.status.as_deref() != Some("OK") {
+        return None;
+    }
+    let distance = element.distance?;
+    let meters = distance.value?;
+    if meters == 0 {
+        return None;
+    }
+    let miles = ((meters as f64 / 1609.344) * 10.0).round() / 10.0;
+    Some(PlaceDistanceResponse {
+        miles,
+        meters,
+        distance_text: distance.text.unwrap_or_else(|| format!("{miles:.1} mi")),
+        duration_text: element.duration.and_then(|duration| duration.text),
+        provider: "google_distance_matrix",
+    })
+}
+
+fn place_company_scope(user: &AuthUser) -> Option<String> {
+    user.company_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{
+        body::{to_bytes, Body},
+        http::Request,
+    };
+    use std::net::SocketAddr;
+    use tower::ServiceExt;
+    use uuid::Uuid;
+
+    use crate::{
+        config::{AppConfig, DEFAULT_LOADBOARD_BASE_URL},
+        loadboard::client::LoadboardClient,
+        middleware::rate_limit::RateLimiter,
+    };
+
+    fn test_state(google_maps_api_key: Option<String>) -> AppState {
+        AppState {
+            config: AppConfig {
+                bind_addr: SocketAddr::from(([127, 0, 0, 1], 3000)),
+                database_url: None,
+                database_schema: None,
+                run_migrations: false,
+                cookie_secure: false,
+                loadboard_base_url: DEFAULT_LOADBOARD_BASE_URL.to_string(),
+                public_base_url: None,
+                database_secret_ref: None,
+                session_secret_ref: None,
+                stloads_secret_ref: None,
+                stloads_provider_enabled: true,
+                operations_freeze_mode: false,
+                google_maps_api_key,
+                code_engine_app_name: None,
+                code_engine_project: None,
+                code_engine_region: None,
+                sabertech_admin_password: None,
+                dev_admin_password: None,
+            },
+            db: None,
+            search_rate_limiter: RateLimiter::default(),
+            loadboard_client: LoadboardClient::new(DEFAULT_LOADBOARD_BASE_URL, None),
+        }
+    }
 
     #[test]
     fn place_autocomplete_url_encodes_query_and_key_without_logging_secret() {
@@ -209,5 +479,193 @@ mod tests {
             Some("Dallas".to_string())
         );
         assert_eq!(normalize_place_input(Some(&"x".repeat(121))), None);
+    }
+
+    #[test]
+    fn place_distance_url_encodes_place_ids_and_server_key() {
+        let origin = normalize_distance_endpoint(Some("Dallas, TX, USA"), Some("ChIJdallas_123"))
+            .expect("valid origin");
+        let destination =
+            normalize_distance_endpoint(Some("Austin, TX, USA"), Some("ChIJaustin-456"))
+                .expect("valid destination");
+
+        let url = google_distance_matrix_url(&origin, &destination, "key with spaces");
+
+        assert!(url.contains("origins=place_id%3AChIJdallas_123"));
+        assert!(url.contains("destinations=place_id%3AChIJaustin-456"));
+        assert!(url.contains("units=imperial"));
+        assert!(url.contains("key=key%20with%20spaces"));
+    }
+
+    #[test]
+    fn place_distance_endpoint_requires_safe_description_and_place_id_shape() {
+        assert!(normalize_distance_endpoint(Some("D"), None).is_none());
+        assert!(normalize_distance_endpoint(Some(&"x".repeat(161)), None).is_none());
+        assert!(normalize_distance_endpoint(Some("Dallas\nTX"), None).is_none());
+        assert!(normalize_distance_endpoint(Some("Dallas, TX"), Some("bad/id")).is_none());
+
+        let endpoint = normalize_distance_endpoint(Some(" Dallas, TX "), Some("ChIJ123_ok"))
+            .expect("valid endpoint");
+
+        assert_eq!(endpoint.description, "Dallas, TX");
+        assert_eq!(endpoint.place_id.as_deref(), Some("ChIJ123_ok"));
+    }
+
+    #[test]
+    fn place_distance_provider_mapping_rejects_invalid_and_zero_distance() {
+        let zero = GoogleDistanceMatrixResponse {
+            status: Some("OK".to_string()),
+            rows: vec![GoogleDistanceRow {
+                elements: vec![GoogleDistanceElement {
+                    status: Some("OK".to_string()),
+                    distance: Some(GoogleDistanceValue {
+                        text: Some("0 mi".to_string()),
+                        value: Some(0),
+                    }),
+                    duration: None,
+                }],
+            }],
+        };
+        let denied = GoogleDistanceMatrixResponse {
+            status: Some("REQUEST_DENIED".to_string()),
+            rows: Vec::new(),
+        };
+        let not_found = GoogleDistanceMatrixResponse {
+            status: Some("OK".to_string()),
+            rows: vec![GoogleDistanceRow {
+                elements: vec![GoogleDistanceElement {
+                    status: Some("NOT_FOUND".to_string()),
+                    distance: Some(GoogleDistanceValue {
+                        text: Some("200 mi".to_string()),
+                        value: Some(321_869),
+                    }),
+                    duration: None,
+                }],
+            }],
+        };
+
+        assert!(google_distance_response_to_place_distance(zero).is_none());
+        assert!(google_distance_response_to_place_distance(denied).is_none());
+        assert!(google_distance_response_to_place_distance(not_found).is_none());
+    }
+
+    #[test]
+    fn place_distance_provider_mapping_returns_safe_miles_without_secret() {
+        let body = GoogleDistanceMatrixResponse {
+            status: Some("OK".to_string()),
+            rows: vec![GoogleDistanceRow {
+                elements: vec![GoogleDistanceElement {
+                    status: Some("OK".to_string()),
+                    distance: Some(GoogleDistanceValue {
+                        text: Some("200 mi".to_string()),
+                        value: Some(321_869),
+                    }),
+                    duration: Some(GoogleDistanceValue {
+                        text: Some("3 hours 5 mins".to_string()),
+                        value: Some(11_100),
+                    }),
+                }],
+            }],
+        };
+
+        let response = google_distance_response_to_place_distance(body).expect("distance response");
+
+        assert_eq!(response.miles, 200.0);
+        assert_eq!(response.meters, 321_869);
+        assert_eq!(response.distance_text, "200 mi");
+        assert_eq!(response.duration_text.as_deref(), Some("3 hours 5 mins"));
+        assert_eq!(response.provider, "google_distance_matrix");
+    }
+
+    #[test]
+    fn place_distance_company_scope_requires_non_empty_company() {
+        let user = AuthUser {
+            id: Uuid::new_v4(),
+            email: "operator@saber.example".to_string(),
+            display_name: "Operator".to_string(),
+            company_name: Some(" Saber Logistics ".to_string()),
+            permissions: Vec::new(),
+        };
+        let missing = AuthUser {
+            company_name: Some(" ".to_string()),
+            ..user.clone()
+        };
+
+        assert_eq!(
+            place_company_scope(&user).as_deref(),
+            Some("Saber Logistics")
+        );
+        assert!(place_company_scope(&missing).is_none());
+    }
+
+    #[test]
+    fn place_distance_checks_starter_entitlement_before_provider_call() {
+        let source = include_str!("places.rs");
+        let section = source
+            .split("async fn distance_places_for_user")
+            .nth(1)
+            .expect("distance helper")
+            .split("fn normalize_place_input")
+            .next()
+            .expect("distance helper section");
+
+        assert!(section.contains("require_starter_tms_entitlement"));
+        assert!(section.contains("StarterTmsPremiumAction::Mileage"));
+        assert!(
+            section.find("require_starter_tms_entitlement")
+                < section.find("google_distance_matrix_url")
+        );
+    }
+
+    #[tokio::test]
+    async fn place_distance_reports_missing_key_without_provider_or_secret_leakage() {
+        let state = test_state(None);
+        let user = AuthUser {
+            id: Uuid::new_v4(),
+            email: "operator@saber.example".to_string(),
+            display_name: "Operator".to_string(),
+            company_name: Some("Saber Logistics".to_string()),
+            permissions: Vec::new(),
+        };
+
+        let response = distance_places_for_user(
+            &state,
+            PlaceDistanceQuery {
+                origin: Some("Dallas, TX".to_string()),
+                destination: Some("Austin, TX".to_string()),
+                origin_place_id: Some("ChIJdallas_123".to_string()),
+                destination_place_id: Some("ChIJaustin_456".to_string()),
+            },
+            &user,
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body = std::str::from_utf8(&body).unwrap();
+        assert!(body.contains("places_api_key_unconfigured"));
+        assert!(!body.contains("Dallas"));
+        assert!(!body.contains("Austin"));
+        assert!(!body.contains("ChIJ"));
+    }
+
+    #[tokio::test]
+    async fn place_distance_route_denies_unauthenticated_requests() {
+        let app = place_routes().with_state(test_state(Some("test-key".to_string())));
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/distance?origin=Dallas%2C%20TX&destination=Austin%2C%20TX")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body = std::str::from_utf8(&body).unwrap();
+        assert!(body.contains("authentication_required"));
+        assert!(!body.contains("test-key"));
     }
 }
