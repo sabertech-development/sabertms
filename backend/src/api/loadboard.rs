@@ -29,6 +29,7 @@ use crate::{
         starter_billing::{require_starter_tms_entitlement, StarterTmsPremiumAction},
         starter_settings::require_starter_tms_broker_readiness,
     },
+    config::validate_required_stloads_code_engine_target,
     middleware::rate_limit::RateLimitTier,
     search::audit::{
         audit_filters, correlation_id_from_headers, write_search_audit, SearchAuditEvent,
@@ -115,6 +116,18 @@ const LOADS_TENDER_PARTNER_ADMIN: &str = "loads.tenders.partner_admin";
 const LOADS_TENDER_EXPORT: &str = "loads.tenders.export";
 const LOADS_TENDER_ADMIN: &str = "loads.tenders.admin";
 const STARTER_TMS_LOAD_SOURCE_LABEL: &str = "Starter TMS /tms";
+const STARTER_TMS_SOURCE: &str = "starter_tms";
+const STARTER_TMS_CUSTOMER_ROUTE: &str = "/tms";
+const STARTER_STLOADS_CSRF_TOKEN: &str = "starter-tms.v1";
+const STARTER_STLOADS_ROUTE: &str = "GET /api/starter-tms/stloads";
+const STARTER_STLOADS_PUSH_ROUTE: &str = "POST /api/starter-tms/stloads/push";
+const STARTER_STLOADS_QUEUE_ROUTE: &str = "POST /api/starter-tms/stloads/queue";
+const STARTER_STLOADS_REQUEUE_ROUTE: &str = "POST /api/starter-tms/stloads/requeue";
+const STARTER_STLOADS_WITHDRAW_ROUTE: &str = "POST /api/starter-tms/stloads/withdraw";
+const STARTER_STLOADS_CLOSE_ROUTE: &str = "POST /api/starter-tms/stloads/close";
+const STARTER_STLOADS_AUDIT_EVIDENCE: &str = "company_scoped_starter_stloads_snapshot";
+const STARTER_STLOADS_ACTION_AUDIT_EVIDENCE: &str = "company_scoped_starter_stloads_action";
+const STARTER_STLOADS_TARGET_ERROR: &str = "starter_tms_stloads_target_invalid";
 const EDI_TENDERS_INCIDENT_MODE_ENV: &str = "EDI_TENDERS_INCIDENT_MODE";
 const LOADS_TRACKING_READ: &str = "loads.tracking.read";
 const LOADS_TRACKING_UPDATE: &str = "loads.tracking";
@@ -3481,6 +3494,16 @@ pub fn loadboard_routes() -> Router<AppState> {
         .route("/loads/:id/status", patch(update_load_status))
 }
 
+pub fn starter_stloads_routes() -> Router<AppState> {
+    Router::new()
+        .route("/stloads", get(get_starter_stloads_snapshot))
+        .route("/stloads/push", post(push_starter_stloads_load))
+        .route("/stloads/queue", post(queue_starter_stloads_load))
+        .route("/stloads/requeue", post(requeue_starter_stloads_load))
+        .route("/stloads/withdraw", post(withdraw_starter_stloads_load))
+        .route("/stloads/close", post(close_starter_stloads_load))
+}
+
 #[derive(Debug, Serialize, FromRow)]
 pub struct LoadRecord {
     #[serde(default = "loads_contract_version_string")]
@@ -6330,6 +6353,119 @@ pub struct StloadsLoadActionResponse {
     pub route: &'static str,
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+struct StarterStloadsActionRequest {
+    load_id: Uuid,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+struct StarterStloadsSnapshotResponse {
+    source: &'static str,
+    customer_route: &'static str,
+    target_state: &'static str,
+    empty: bool,
+    loads: Vec<StarterStloadsLoadItem>,
+    stable_errors: Vec<String>,
+    audit_evidence: &'static str,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+struct StarterStloadsLoadItem {
+    load_id: Uuid,
+    load_number: String,
+    customer_reference: String,
+    pickup_summary: String,
+    dropoff_summary: String,
+    posting_state: String,
+    posting_label: String,
+    next_action: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bid_number: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    broker_contact: Option<StloadsBrokerContact>,
+    actions: Vec<&'static str>,
+    stable_errors: Vec<String>,
+    audit_evidence: &'static str,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+struct StarterStloadsActionResponse {
+    source: &'static str,
+    customer_route: &'static str,
+    load_id: Uuid,
+    status: &'static str,
+    label: &'static str,
+    message: &'static str,
+    audit_evidence: &'static str,
+}
+
+#[derive(Debug, FromRow)]
+struct StarterStloadsLoadRow {
+    load_id: Uuid,
+    load_number: String,
+    pickup_summary: Option<String>,
+    dropoff_summary: Option<String>,
+    customer_reference: Option<String>,
+}
+
+const STARTER_STLOADS_LOADS_SQL: &str = r#"
+    select
+        loads.id as load_id,
+        loads.load_number,
+        nullif(
+            coalesce(
+                create_event.event_data->'after'->>'origin',
+                create_event.event_data->>'origin'
+            ),
+            ''
+        ) as pickup_summary,
+        nullif(
+            coalesce(
+                create_event.event_data->'after'->>'destination',
+                create_event.event_data->>'destination'
+            ),
+            ''
+        ) as dropoff_summary,
+        coalesce(reference_event.customer_reference, nullif(loads.load_number, '')) as customer_reference
+    from loads
+    join lateral (
+        select load_events.event_data
+        from load_events
+        where load_events.load_id = loads.id
+          and load_events.event_type = 'load_created'
+          and lower(coalesce(
+              load_events.event_data->'after'->>'source_label',
+              load_events.event_data->>'source_label',
+              ''
+          )) = lower($2)
+        order by load_events.created_at asc, load_events.id asc
+        limit 1
+    ) create_event on true
+    left join lateral (
+        select nullif(reference_value, '') as customer_reference
+        from jsonb_array_elements_text(
+            case
+                when jsonb_typeof(coalesce(
+                    create_event.event_data->'after'->'references',
+                    create_event.event_data->'references',
+                    '[]'::jsonb
+                )) = 'array'
+                then coalesce(
+                    create_event.event_data->'after'->'references',
+                    create_event.event_data->'references',
+                    '[]'::jsonb
+                )
+                else '[]'::jsonb
+            end
+        ) as reference_values(reference_value)
+        where nullif(reference_value, '') is not null
+        limit 1
+    ) reference_event on true
+    where lower(loads.company_name) = lower($1)
+    order by loads.created_at desc, loads.id desc
+    limit 25
+"#;
+
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum StloadsSyncErrorAction {
@@ -7501,6 +7637,719 @@ fn stloads_unavailable_search_response() -> SearchResponse {
         source: "stloads".to_string(),
         message: "STLoads is unavailable; showing Saber TMS data only.".to_string(),
     }])
+}
+
+async fn get_starter_stloads_snapshot(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = starter_stloads_target_guard(&state) {
+        return response;
+    }
+
+    if let Err(response) =
+        require_starter_tms_entitlement(&state, &user, StarterTmsPremiumAction::StloadsPush).await
+    {
+        return response;
+    }
+
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+
+    let rows = match sqlx::query_as::<_, StarterStloadsLoadRow>(STARTER_STLOADS_LOADS_SQL)
+        .bind(company_name)
+        .bind(STARTER_TMS_LOAD_SOURCE_LABEL)
+        .fetch_all(db)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "starter_tms_stloads_snapshot_query_failed",
+            )
+        }
+    };
+
+    let mut loads = Vec::with_capacity(rows.len());
+    for row in rows {
+        let evidence =
+            match load_stloads_handoff_readiness_evidence(db, row.load_id, company_name).await {
+                Ok(Some(evidence)) => evidence,
+                Ok(None) => continue,
+                Err(_) => {
+                    return api_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "starter_tms_stloads_readiness_query_failed",
+                    )
+                }
+            };
+        let readiness =
+            load_stloads_handoff_readiness_from_evidence_with_actor(&evidence, Some(&user));
+        let metadata = stloads_public_posting_metadata_from_evidence(&evidence, Some(&user));
+        loads.push(starter_stloads_load_item(row, &readiness, metadata));
+    }
+
+    let response = StarterStloadsSnapshotResponse {
+        source: STARTER_TMS_SOURCE,
+        customer_route: STARTER_TMS_CUSTOMER_ROUTE,
+        target_state: "configured",
+        empty: loads.is_empty(),
+        loads,
+        stable_errors: Vec::new(),
+        audit_evidence: STARTER_STLOADS_AUDIT_EVIDENCE,
+    };
+
+    let _ = write_search_audit(
+        db,
+        load_read_audit_event(
+            &user,
+            &headers,
+            STARTER_STLOADS_ROUTE,
+            "starter_tms_stloads_snapshot",
+            None,
+            response.loads.len(),
+            started,
+            true,
+            serde_json::json!({
+                "source": STARTER_TMS_SOURCE,
+                "customer_route": STARTER_TMS_CUSTOMER_ROUTE,
+                "target_state": "configured",
+                "redacted": true,
+                "starter_created_only": true
+            }),
+        ),
+    )
+    .await;
+
+    Json(response).into_response()
+}
+
+async fn push_starter_stloads_load(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<StarterStloadsActionRequest>,
+) -> Response {
+    enqueue_starter_stloads_load(state, headers, request, StloadsQueueAction::Push).await
+}
+
+async fn queue_starter_stloads_load(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<StarterStloadsActionRequest>,
+) -> Response {
+    enqueue_starter_stloads_load(state, headers, request, StloadsQueueAction::Queue).await
+}
+
+async fn requeue_starter_stloads_load(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<StarterStloadsActionRequest>,
+) -> Response {
+    mutate_starter_stloads_load_action(state, headers, request, StloadsLoadAction::Requeue).await
+}
+
+async fn withdraw_starter_stloads_load(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<StarterStloadsActionRequest>,
+) -> Response {
+    mutate_starter_stloads_load_action(state, headers, request, StloadsLoadAction::Withdraw).await
+}
+
+async fn close_starter_stloads_load(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<StarterStloadsActionRequest>,
+) -> Response {
+    mutate_starter_stloads_load_action(state, headers, request, StloadsLoadAction::Close).await
+}
+
+async fn enqueue_starter_stloads_load(
+    state: AppState,
+    headers: HeaderMap,
+    request: StarterStloadsActionRequest,
+    action: StloadsQueueAction,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = starter_stloads_target_guard(&state) {
+        return response;
+    }
+    if let Err(response) = starter_stloads_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) =
+        require_starter_tms_entitlement(&state, &user, StarterTmsPremiumAction::StloadsPush).await
+    {
+        return response;
+    }
+    if let Err(response) = require_starter_tms_broker_readiness(&state, &user).await {
+        return response;
+    }
+
+    let route = starter_stloads_queue_route(action);
+    if let Err(response) = operations_freeze_mode_guard(&state, route) {
+        return response;
+    }
+    if let Err(response) = load_board_emergency_stop_guard(route) {
+        return response;
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let idempotency = match loads_idempotency_claim(db, &user, &headers, route, &request).await {
+        Ok(LoadsIdempotencyClaim::Replay(response)) => return response,
+        Ok(LoadsIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Stloads).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    match starter_stloads_load_exists_for_company(db, request.load_id, company_name).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
+    }
+
+    let active_post_state = match stloads_active_post_state_for_load(db, request.load_id).await {
+        Ok(state) => state,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "stloads_duplicate_post_check_failed",
+            )
+        }
+    };
+    let duplicate_decision = stloads_duplicate_posting_decision(
+        active_post_state.as_deref(),
+        match action {
+            StloadsQueueAction::Push => StloadsDuplicatePostingAction::Push,
+            StloadsQueueAction::Queue => StloadsDuplicatePostingAction::Queue,
+        },
+        false,
+        None,
+    );
+    if duplicate_decision == StloadsDuplicatePostingDecision::Blocked {
+        return api_error(
+            StatusCode::CONFLICT,
+            "starter_tms_stloads_duplicate_post_blocked",
+        );
+    }
+
+    let (readiness_evidence, readiness) =
+        match load_stloads_handoff_readiness_evidence(db, request.load_id, company_name).await {
+            Ok(Some(evidence)) => {
+                let readiness =
+                    load_stloads_handoff_readiness_from_evidence_with_actor(&evidence, Some(&user));
+                (evidence, readiness)
+            }
+            Ok(None) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "starter_tms_stloads_readiness_query_failed",
+                )
+            }
+        };
+    let ready_for_action = match action {
+        StloadsQueueAction::Push => readiness.can_push,
+        StloadsQueueAction::Queue => readiness.can_queue,
+    };
+    if !ready_for_action {
+        let _ = write_search_audit(
+            db,
+            load_route_audit_event(
+                &user,
+                &headers,
+                route,
+                action.operation(),
+                Some(request.load_id),
+                1,
+                started,
+                false,
+                serde_json::json!({
+                    "readiness_state": readiness.readiness_state,
+                    "blockers": readiness.blockers,
+                    "customer_route": STARTER_TMS_CUSTOMER_ROUTE,
+                    "redacted": true
+                }),
+            ),
+        )
+        .await;
+        return api_error(StatusCode::CONFLICT, "stloads_handoff_not_ready");
+    }
+    let Some(posting_metadata) =
+        stloads_public_posting_metadata_from_evidence(&readiness_evidence, Some(&user))
+    else {
+        return api_error(StatusCode::CONFLICT, "stloads_handoff_not_ready");
+    };
+
+    if insert_load_event_for_pool(
+        db,
+        request.load_id,
+        "stloads_push_queued",
+        user.id,
+        load_mutation_audit_data(
+            company_name,
+            route,
+            action.operation(),
+            correlation_id_from_headers(&headers).as_deref(),
+            serde_json::json!({ "push_status": "not_queued" }),
+            serde_json::json!({
+                "push_status": "queued",
+                "stloads_state": "queued",
+                "loadboard_source_id": "stloads",
+                "starter_tms": true,
+                "customer_route": STARTER_TMS_CUSTOMER_ROUTE,
+                "bid_number": posting_metadata.bid_number.clone(),
+                "posting_reference": posting_metadata.bid_number,
+                "broker_contact": posting_metadata.broker_contact,
+                "carrier_workflow_state": "broker_review_required",
+                "broker_acceptance_required": true,
+                "carrier_verification_required": true,
+                "factoring_setup_required": true,
+                "auto_award_allowed": false,
+                "target": "approved_stloads_code_engine_target"
+            }),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "loadboard_push_event_failed",
+        );
+    }
+
+    let _ = write_search_audit(
+        db,
+        load_route_audit_event(
+            &user,
+            &headers,
+            route,
+            action.operation(),
+            Some(request.load_id),
+            1,
+            started,
+            true,
+            serde_json::json!({
+                "target": "approved_stloads_code_engine_target",
+                "customer_route": STARTER_TMS_CUSTOMER_ROUTE,
+                "status": "queued",
+                "redacted": true
+            }),
+        ),
+    )
+    .await;
+
+    let response = StarterStloadsActionResponse {
+        source: STARTER_TMS_SOURCE,
+        customer_route: STARTER_TMS_CUSTOMER_ROUTE,
+        load_id: request.load_id,
+        status: "queued",
+        label: "Queue to STLoads",
+        message: "Queue to STLoads",
+        audit_evidence: STARTER_STLOADS_ACTION_AUDIT_EVIDENCE,
+    };
+
+    if loads_store_idempotency_json(db, &idempotency, StatusCode::ACCEPTED, &response)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "loads_idempotency_store_failed",
+        );
+    }
+
+    (StatusCode::ACCEPTED, Json(response)).into_response()
+}
+
+async fn mutate_starter_stloads_load_action(
+    state: AppState,
+    headers: HeaderMap,
+    request: StarterStloadsActionRequest,
+    action: StloadsLoadAction,
+) -> Response {
+    let started = Instant::now();
+    let user = match require_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+
+    if let Err(response) = starter_stloads_target_guard(&state) {
+        return response;
+    }
+    if let Err(response) = starter_stloads_require_csrf(&headers) {
+        return response;
+    }
+    if let Err(response) =
+        require_starter_tms_entitlement(&state, &user, StarterTmsPremiumAction::StloadsPush).await
+    {
+        return response;
+    }
+    if let Err(response) = require_starter_tms_broker_readiness(&state, &user).await {
+        return response;
+    }
+
+    let route = starter_stloads_lifecycle_route(action);
+    if let Err(response) = operations_freeze_mode_guard(&state, route) {
+        return response;
+    }
+    if let Err(response) = load_board_emergency_stop_guard(route) {
+        return response;
+    }
+
+    let Some(db) = &state.db else {
+        return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let company_name = match required_company_scope(&user) {
+        Ok(company_name) => company_name,
+        Err(response) => return response,
+    };
+
+    let idempotency = match loads_idempotency_claim(db, &user, &headers, route, &request).await {
+        Ok(LoadsIdempotencyClaim::Replay(response)) => return response,
+        Ok(LoadsIdempotencyClaim::Reserved(reservation)) => reservation,
+        Err(response) => return response,
+    };
+
+    if !loads_check_rate_limit(&state, &user, LoadsRateLimitBucket::Stloads).await {
+        return loads_rate_limited(correlation_id_from_headers(&headers).as_deref());
+    }
+
+    match starter_stloads_load_exists_for_company(db, request.load_id, company_name).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
+    }
+
+    let readiness =
+        match load_stloads_handoff_readiness_evidence(db, request.load_id, company_name).await {
+            Ok(Some(evidence)) => {
+                load_stloads_handoff_readiness_from_evidence_with_actor(&evidence, Some(&user))
+            }
+            Ok(None) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "starter_tms_stloads_readiness_query_failed",
+                )
+            }
+        };
+    let ready_for_action = match action {
+        StloadsLoadAction::Withdraw => readiness.can_withdraw,
+        StloadsLoadAction::Close => readiness.can_close,
+        StloadsLoadAction::Requeue => readiness.can_requeue,
+    };
+    if !ready_for_action {
+        let _ = write_search_audit(
+            db,
+            load_route_audit_event(
+                &user,
+                &headers,
+                route,
+                action.operation(),
+                Some(request.load_id),
+                1,
+                started,
+                false,
+                serde_json::json!({
+                    "readiness_state": readiness.readiness_state,
+                    "blockers": readiness.blockers,
+                    "customer_route": STARTER_TMS_CUSTOMER_ROUTE,
+                    "redacted": true
+                }),
+            ),
+        )
+        .await;
+        return api_error(StatusCode::CONFLICT, "stloads_handoff_not_ready");
+    }
+
+    if insert_load_event_for_pool(
+        db,
+        request.load_id,
+        action.event_type(),
+        user.id,
+        load_mutation_audit_data(
+            company_name,
+            route,
+            action.operation(),
+            correlation_id_from_headers(&headers).as_deref(),
+            serde_json::json!({ "stloads_action": "not_requested" }),
+            serde_json::json!({
+                "stloads_action": action.action(),
+                "push_status": action.status(),
+                "loadboard_source_id": "stloads",
+                "starter_tms": true,
+                "customer_route": STARTER_TMS_CUSTOMER_ROUTE,
+                "target": "approved_stloads_code_engine_target"
+            }),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "stloads_action_event_failed",
+        );
+    }
+
+    let _ = write_search_audit(
+        db,
+        load_route_audit_event(
+            &user,
+            &headers,
+            route,
+            action.operation(),
+            Some(request.load_id),
+            1,
+            started,
+            true,
+            serde_json::json!({
+                "target": "approved_stloads_code_engine_target",
+                "customer_route": STARTER_TMS_CUSTOMER_ROUTE,
+                "status": action.status(),
+                "redacted": true
+            }),
+        ),
+    )
+    .await;
+
+    let response = StarterStloadsActionResponse {
+        source: STARTER_TMS_SOURCE,
+        customer_route: STARTER_TMS_CUSTOMER_ROUTE,
+        load_id: request.load_id,
+        status: action.status(),
+        label: starter_stloads_lifecycle_label(action),
+        message: starter_stloads_lifecycle_label(action),
+        audit_evidence: STARTER_STLOADS_ACTION_AUDIT_EVIDENCE,
+    };
+
+    if loads_store_idempotency_json(db, &idempotency, StatusCode::ACCEPTED, &response)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "loads_idempotency_store_failed",
+        );
+    }
+
+    (StatusCode::ACCEPTED, Json(response)).into_response()
+}
+
+fn starter_stloads_target_guard(state: &AppState) -> Result<(), Response> {
+    if validate_required_stloads_code_engine_target(&state.config.loadboard_base_url) {
+        Ok(())
+    } else {
+        Err(api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            STARTER_STLOADS_TARGET_ERROR,
+        ))
+    }
+}
+
+fn starter_stloads_require_csrf(headers: &HeaderMap) -> Result<(), Response> {
+    headers
+        .get(LOADS_CSRF_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| *value == STARTER_STLOADS_CSRF_TOKEN)
+        .map(|_| ())
+        .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "starter_tms_csrf_required"))
+}
+
+fn starter_stloads_queue_route(action: StloadsQueueAction) -> &'static str {
+    match action {
+        StloadsQueueAction::Push => STARTER_STLOADS_PUSH_ROUTE,
+        StloadsQueueAction::Queue => STARTER_STLOADS_QUEUE_ROUTE,
+    }
+}
+
+fn starter_stloads_lifecycle_route(action: StloadsLoadAction) -> &'static str {
+    match action {
+        StloadsLoadAction::Withdraw => STARTER_STLOADS_WITHDRAW_ROUTE,
+        StloadsLoadAction::Close => STARTER_STLOADS_CLOSE_ROUTE,
+        StloadsLoadAction::Requeue => STARTER_STLOADS_REQUEUE_ROUTE,
+    }
+}
+
+fn starter_stloads_lifecycle_label(action: StloadsLoadAction) -> &'static str {
+    match action {
+        StloadsLoadAction::Withdraw => "Withdraw",
+        StloadsLoadAction::Close => "Close",
+        StloadsLoadAction::Requeue => "Retry/requeue",
+    }
+}
+
+async fn starter_stloads_load_exists_for_company(
+    db: &PgPool,
+    load_id: Uuid,
+    company_name: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, bool>(
+        r#"
+        select exists(
+            select 1
+            from loads
+            join lateral (
+                select 1
+                from load_events
+                where load_events.load_id = loads.id
+                  and load_events.event_type = 'load_created'
+                  and lower(coalesce(
+                      load_events.event_data->'after'->>'source_label',
+                      load_events.event_data->>'source_label',
+                      ''
+                  )) = lower($3)
+                limit 1
+            ) create_event on true
+            where loads.id = $1
+              and lower(loads.company_name) = lower($2)
+        )
+        "#,
+    )
+    .bind(load_id)
+    .bind(company_name)
+    .bind(STARTER_TMS_LOAD_SOURCE_LABEL)
+    .fetch_one(db)
+    .await
+}
+
+fn starter_stloads_load_item(
+    row: StarterStloadsLoadRow,
+    readiness: &LoadStloadsHandoffReadiness,
+    metadata: Option<StloadsPublicPostingMetadata>,
+) -> StarterStloadsLoadItem {
+    let actions = starter_stloads_actions(readiness);
+    let posting_label = starter_stloads_posting_label(readiness);
+    let next_action = actions
+        .first()
+        .copied()
+        .unwrap_or(posting_label)
+        .to_string();
+    let stable_errors = starter_stloads_safe_errors(readiness);
+    let (bid_number, broker_contact) = metadata
+        .map(|metadata| (Some(metadata.bid_number), Some(metadata.broker_contact)))
+        .unwrap_or((None, None));
+
+    StarterStloadsLoadItem {
+        load_id: row.load_id,
+        load_number: clean_stloads_public_text(Some(&row.load_number), 80)
+            .unwrap_or_else(|| "Load pending".to_string()),
+        customer_reference: clean_stloads_public_text(row.customer_reference.as_deref(), 80)
+            .unwrap_or_else(|| "Reference pending".to_string()),
+        pickup_summary: clean_stloads_public_text(row.pickup_summary.as_deref(), 120)
+            .unwrap_or_else(|| "Pickup pending".to_string()),
+        dropoff_summary: clean_stloads_public_text(row.dropoff_summary.as_deref(), 120)
+            .unwrap_or_else(|| "Drop-off pending".to_string()),
+        posting_state: starter_stloads_posting_state(posting_label).to_string(),
+        posting_label: posting_label.to_string(),
+        next_action,
+        bid_number,
+        broker_contact,
+        actions,
+        stable_errors,
+        audit_evidence: STARTER_STLOADS_AUDIT_EVIDENCE,
+    }
+}
+
+fn starter_stloads_posting_label(readiness: &LoadStloadsHandoffReadiness) -> &'static str {
+    if readiness.missing_broker_contact {
+        "Missing broker contact"
+    } else if readiness.missing_bid_number {
+        "Missing bid number"
+    } else if readiness.can_requeue {
+        "Push failed"
+    } else if readiness.can_withdraw
+        || readiness.can_close
+        || readiness.readiness_state == "stloads_posted"
+    {
+        "Posted"
+    } else if readiness.can_push || readiness.can_queue {
+        "Ready to post"
+    } else {
+        "Needs update"
+    }
+}
+
+fn starter_stloads_posting_state(label: &str) -> &'static str {
+    match label {
+        "Ready to post" => "ready_to_post",
+        "Missing broker contact" => "missing_broker_contact",
+        "Missing bid number" => "missing_bid_number",
+        "Push failed" => "push_failed",
+        "Posted" => "posted",
+        _ => "needs_update",
+    }
+}
+
+fn starter_stloads_actions(readiness: &LoadStloadsHandoffReadiness) -> Vec<&'static str> {
+    let mut actions = Vec::new();
+    if readiness.can_push {
+        actions.push("Push to STLoads");
+    }
+    if readiness.can_queue {
+        actions.push("Queue to STLoads");
+    }
+    if readiness.can_requeue {
+        actions.push("Retry/requeue");
+    }
+    if readiness.can_withdraw {
+        actions.push("Withdraw");
+    }
+    if readiness.can_close {
+        actions.push("Close");
+    }
+    actions
+}
+
+fn starter_stloads_safe_errors(readiness: &LoadStloadsHandoffReadiness) -> Vec<String> {
+    let mut errors = Vec::new();
+    if readiness.missing_broker_contact {
+        errors.push("missing_broker_contact".to_string());
+    }
+    if readiness.missing_bid_number {
+        errors.push("missing_bid_number".to_string());
+    }
+    if readiness.bad_equipment
+        || readiness.blocked_customer
+        || readiness.incomplete_lane
+        || readiness.expired_appointment
+        || readiness.restricted_lane
+        || readiness.document_blocker
+        || readiness.compliance_blocker
+    {
+        errors.push("needs_update".to_string());
+    }
+    errors
 }
 
 async fn push_stloads_load(
@@ -84033,5 +84882,134 @@ mod tests {
         ] {
             assert!(source.contains(field), "missing {field}");
         }
+    }
+
+    #[test]
+    fn starter_stloads_routes_gate_pushes_without_exposing_enterprise_surfaces() {
+        let source = include_str!("loadboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "pub fn starter_stloads_routes()",
+            "STARTER_STLOADS_PUSH_ROUTE",
+            "STARTER_STLOADS_QUEUE_ROUTE",
+            "STARTER_STLOADS_REQUEUE_ROUTE",
+            "STARTER_STLOADS_WITHDRAW_ROUTE",
+            "STARTER_STLOADS_CLOSE_ROUTE",
+            "validate_required_stloads_code_engine_target",
+            "starter_tms_stloads_target_invalid",
+            "starter_stloads_require_csrf",
+            "starter-tms.v1",
+            "loads_idempotency_claim",
+            "require_starter_tms_entitlement",
+            "StarterTmsPremiumAction::StloadsPush",
+            "require_starter_tms_broker_readiness",
+            "starter_stloads_load_exists_for_company",
+            "STARTER_TMS_LOAD_SOURCE_LABEL",
+            "stloads_duplicate_posting_decision",
+            "stloads_handoff_not_ready",
+            "approved_stloads_code_engine_target",
+        ] {
+            assert!(source.contains(required), "missing {required}");
+        }
+
+        for forbidden in [
+            "carrier_assignment_route",
+            "rate_confirmation_route",
+            "stloads_provider_record_id",
+            "provider_payload",
+            "raw_payload",
+        ] {
+            let starter_section = source
+                .split("async fn get_starter_stloads_snapshot")
+                .nth(1)
+                .expect("starter stloads section");
+            assert!(
+                !starter_section
+                    .split("async fn push_stloads_load")
+                    .next()
+                    .unwrap_or(starter_section)
+                    .contains(forbidden),
+                "Starter STLoads surface leaked {forbidden}"
+            );
+        }
+
+        for documented in [
+            "GET /api/starter-tms/stloads",
+            "POST /api/starter-tms/stloads/push",
+            "POST /api/starter-tms/stloads/queue",
+            "POST /api/starter-tms/stloads/requeue",
+            "POST /api/starter-tms/stloads/withdraw",
+            "POST /api/starter-tms/stloads/close",
+            "starter_tms_stloads_target_invalid",
+            "company_scoped_starter_stloads_action",
+        ] {
+            assert!(route_docs.contains(documented), "missing docs {documented}");
+        }
+    }
+
+    #[test]
+    fn starter_stloads_safe_labels_cover_readiness_and_actions() {
+        let mut readiness = LoadStloadsHandoffReadiness {
+            readiness_state: "stloads_ready".to_string(),
+            missing_carrier: false,
+            missing_bid_number: false,
+            missing_broker_contact: false,
+            bad_equipment: false,
+            blocked_customer: false,
+            incomplete_lane: false,
+            expired_appointment: false,
+            restricted_lane: false,
+            document_blocker: false,
+            compliance_blocker: false,
+            can_push: true,
+            can_queue: true,
+            can_withdraw: false,
+            can_close: false,
+            can_requeue: false,
+            load_boards_state: "stloads_ready".to_string(),
+            command_center_state: "stloads_ready".to_string(),
+            dashboard_state: "stloads_ready".to_string(),
+            search_state: "stloads_ready".to_string(),
+            task_state: "no_task_required".to_string(),
+            blockers: Vec::new(),
+        };
+
+        assert_eq!(starter_stloads_posting_label(&readiness), "Ready to post");
+        assert_eq!(
+            starter_stloads_actions(&readiness),
+            vec!["Push to STLoads", "Queue to STLoads"]
+        );
+
+        readiness.can_push = false;
+        readiness.can_queue = false;
+        readiness.can_requeue = true;
+        assert_eq!(starter_stloads_posting_label(&readiness), "Push failed");
+        assert_eq!(starter_stloads_actions(&readiness), vec!["Retry/requeue"]);
+
+        readiness.can_requeue = false;
+        readiness.can_withdraw = true;
+        readiness.can_close = true;
+        readiness.readiness_state = "stloads_posted".to_string();
+        assert_eq!(starter_stloads_posting_label(&readiness), "Posted");
+        assert_eq!(
+            starter_stloads_actions(&readiness),
+            vec!["Withdraw", "Close"]
+        );
+
+        readiness.can_withdraw = false;
+        readiness.can_close = false;
+        readiness.missing_broker_contact = true;
+        assert_eq!(
+            starter_stloads_posting_label(&readiness),
+            "Missing broker contact"
+        );
+
+        readiness.missing_broker_contact = false;
+        readiness.missing_bid_number = true;
+        assert_eq!(
+            starter_stloads_posting_label(&readiness),
+            "Missing bid number"
+        );
     }
 }

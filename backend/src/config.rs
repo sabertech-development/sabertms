@@ -246,10 +246,10 @@ impl AppConfig {
             });
         }
 
-        if !is_valid_https_url(&self.loadboard_base_url) {
+        if !validate_required_stloads_code_engine_target(&self.loadboard_base_url) {
             errors.push(ConfigValidationError {
                 key: "LOADBOARD_BASE_URL",
-                message: "STLoads portal URL must be HTTPS in production",
+                message: "STLoads target must be exactly the approved Code Engine URL",
             });
         }
 
@@ -316,8 +316,13 @@ impl AppConfig {
     }
 }
 
-pub const DEFAULT_LOADBOARD_BASE_URL: &str =
-    "https://stloads-rust-frontend.28hm0zrfwqqw.us-south.codeengine.appdomain.cloud";
+pub const REQUIRED_STLOADS_CODE_ENGINE_TARGET: &str =
+    "https://stloads-rust-frontend.28hm0zrfwqqw.us-south.codeengine.appdomain.cloud/";
+pub const DEFAULT_LOADBOARD_BASE_URL: &str = REQUIRED_STLOADS_CODE_ENGINE_TARGET;
+
+pub fn validate_required_stloads_code_engine_target(value: &str) -> bool {
+    value.trim() == REQUIRED_STLOADS_CODE_ENGINE_TARGET
+}
 
 fn optional_env_value(value: String) -> Option<String> {
     let trimmed = value.trim().trim_matches('"').to_string();
@@ -431,6 +436,13 @@ mod tests {
         let config = AppConfig::from_env();
 
         assert_eq!(config.loadboard_base_url, DEFAULT_LOADBOARD_BASE_URL);
+        assert_eq!(
+            DEFAULT_LOADBOARD_BASE_URL,
+            REQUIRED_STLOADS_CODE_ENGINE_TARGET
+        );
+        assert!(validate_required_stloads_code_engine_target(
+            DEFAULT_LOADBOARD_BASE_URL
+        ));
     }
 
     #[test]
@@ -647,6 +659,51 @@ mod tests {
         };
 
         assert_eq!(config.validate_operations_production_startup(), Ok(()));
+    }
+
+    #[test]
+    fn operations_production_validation_fails_closed_for_wrong_stloads_target() {
+        let mut config = AppConfig {
+            bind_addr: SocketAddr::from(([0, 0, 0, 0], 8080)),
+            database_url: Some("postgres://user:pass@db.example.com:5432/loadboard".to_string()),
+            database_schema: Some("saber_tms".to_string()),
+            run_migrations: true,
+            cookie_secure: true,
+            loadboard_base_url:
+                "https://stloads-preview.28hm0zrfwqqw.us-south.codeengine.appdomain.cloud/"
+                    .to_string(),
+            public_base_url: Some("https://sabertms.example.com".to_string()),
+            database_secret_ref: Some("sabertms-database-url".to_string()),
+            session_secret_ref: Some("sabertms-session-key".to_string()),
+            stloads_secret_ref: Some("sabertms-stloads-api-key".to_string()),
+            stloads_provider_enabled: true,
+            operations_freeze_mode: false,
+            google_maps_api_key: None,
+            safer_web_api_key: None,
+            code_engine_app_name: Some("sabertms".to_string()),
+            code_engine_project: Some("atmp-os".to_string()),
+            code_engine_region: Some("us-south".to_string()),
+            sabertech_admin_password: Some("strong-admin-password".to_string()),
+            dev_admin_password: None,
+        };
+
+        let errors = config.validate_operations_production_startup().unwrap_err();
+        assert!(errors.iter().any(|error| {
+            error.key == "LOADBOARD_BASE_URL"
+                && error.message == "STLoads target must be exactly the approved Code Engine URL"
+        }));
+
+        config.loadboard_base_url =
+            "https://stloads-rust-frontend.28hm0zrfwqqw.us-south.codeengine.appdomain.cloud"
+                .to_string();
+        assert!(!validate_required_stloads_code_engine_target(
+            &config.loadboard_base_url
+        ));
+        assert!(config
+            .validate_operations_production_startup()
+            .unwrap_err()
+            .iter()
+            .any(|error| error.key == "LOADBOARD_BASE_URL"));
     }
 
     #[test]

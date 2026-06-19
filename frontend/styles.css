@@ -3234,9 +3234,10 @@ h2 {
   position: relative;
   isolation: isolate;
   display: grid;
+  gap: 4px;
   place-items: center;
   justify-self: center;
-  min-height: 62px;
+  min-height: 70px;
   width: min(100%, 360px);
   overflow: hidden;
   border: 1px solid #2e5e7d;
@@ -3283,6 +3284,19 @@ h2 {
 
 .tms-shell-brand-wash span:last-child {
   color: #2d8ed0;
+}
+
+.tms-shell-product-tier {
+  position: relative;
+  z-index: 1;
+  color: #8fc3df;
+  font-size: 0.68rem;
+  font-style: normal;
+  font-weight: 820;
+  letter-spacing: 0;
+  line-height: 1;
+  text-transform: uppercase;
+  white-space: nowrap;
 }
 
 @keyframes saber-tms-blue-wash {
@@ -4877,6 +4891,167 @@ h2 {
   font-weight: 820;
 }
 
+.starter-launch-blocker-panel {
+  border-color: #365a68;
+}
+
+.starter-launch-blocker-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 14px;
+  align-items: center;
+  border: 1px solid #3c6574;
+  border-radius: 8px;
+  background: #0d1821;
+  padding: 14px;
+}
+
+.starter-launch-blocker-card div {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.starter-launch-blocker-card span {
+  color: #9ed4e7;
+  font-size: 0.72rem;
+  font-weight: 840;
+  text-transform: uppercase;
+}
+
+.starter-launch-blocker-card strong {
+  color: #f4fbff;
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.starter-launch-blocker-card p,
+.starter-launch-gate-grid p {
+  margin: 0;
+  color: #bfd0da;
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+.starter-launch-blocker-card button {
+  min-height: 40px;
+  border: 1px solid #69d0e4;
+  border-radius: 6px;
+  background: #125675;
+  color: #f5fffb;
+  padding: 0 14px;
+  font-weight: 820;
+  white-space: nowrap;
+}
+
+.starter-stloads-list,
+.starter-tracking-lite-list {
+  display: grid;
+  gap: 12px;
+}
+
+.starter-stloads-card,
+.starter-tracking-lite-card {
+  display: grid;
+  gap: 12px;
+  border: 1px solid #315466;
+  border-radius: 8px;
+  background: #0f1b24;
+  padding: 14px;
+}
+
+.starter-stloads-card-main,
+.starter-tracking-lite-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 10px;
+  align-items: center;
+}
+
+.starter-stloads-card-main span,
+.starter-tracking-lite-main span {
+  color: #94cce0;
+  font-size: 0.74rem;
+  font-weight: 820;
+  text-transform: uppercase;
+}
+
+.starter-stloads-card-main strong,
+.starter-tracking-lite-main strong {
+  color: #f7fbff;
+  font-size: 1.05rem;
+  overflow-wrap: anywhere;
+}
+
+.starter-stloads-card-main em,
+.starter-tracking-lite-main em {
+  border: 1px solid #548099;
+  border-radius: 999px;
+  color: #dff6ff;
+  font-size: 0.74rem;
+  font-style: normal;
+  font-weight: 840;
+  padding: 5px 9px;
+  white-space: nowrap;
+}
+
+.starter-stloads-card dl,
+.starter-tracking-lite-card dl {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.starter-stloads-card dl div,
+.starter-tracking-lite-card dl div {
+  border: 1px solid #294554;
+  border-radius: 6px;
+  background: #0a141c;
+  padding: 10px;
+  min-width: 0;
+}
+
+.starter-stloads-card dt,
+.starter-tracking-lite-card dt {
+  color: #89c4d8;
+  font-size: 0.68rem;
+  font-weight: 840;
+  text-transform: uppercase;
+}
+
+.starter-stloads-card dd,
+.starter-tracking-lite-card dd {
+  margin: 4px 0 0;
+  color: #edf8ff;
+  font-size: 0.82rem;
+  font-weight: 760;
+  overflow-wrap: anywhere;
+}
+
+.starter-stloads-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.starter-stloads-actions button {
+  min-height: 38px;
+  border-radius: 6px;
+  padding: 0 12px;
+  font-weight: 840;
+}
+
+.starter-secondary-action {
+  border: 1px solid #496778;
+  background: #142431;
+  color: #e9f7ff;
+}
+
+.starter-launch-gate-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 .starter-readiness-checklist {
   display: flex;
   flex-wrap: wrap;
@@ -5337,6 +5512,25 @@ h2 {
   }
 
   .starter-plan-upgrade-card button {
+    width: 100%;
+  }
+
+  .starter-launch-blocker-card {
+    grid-template-columns: 1fr;
+  }
+
+  .starter-launch-blocker-card button {
+    width: 100%;
+  }
+
+  .starter-stloads-card-main,
+  .starter-stloads-card dl,
+  .starter-tracking-lite-main,
+  .starter-tracking-lite-card dl {
+    grid-template-columns: 1fr;
+  }
+
+  .starter-stloads-actions button {
     width: 100%;
   }
 

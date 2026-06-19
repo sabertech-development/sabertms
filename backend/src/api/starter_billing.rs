@@ -69,6 +69,8 @@ pub enum StarterTmsPremiumAction {
     Mileage,
     DraftPersistence,
     DocumentUpload,
+    StloadsPush,
+    TrackingLite,
 }
 
 impl StarterTmsPremiumAction {
@@ -78,6 +80,8 @@ impl StarterTmsPremiumAction {
             Self::Mileage => "mileage",
             Self::DraftPersistence => "draft_persistence",
             Self::DocumentUpload => "document_upload",
+            Self::StloadsPush => "stloads_push",
+            Self::TrackingLite => "tracking_lite",
         }
     }
 }
@@ -977,6 +981,8 @@ fn starter_tms_plan_limit_decision(
             "not_enabled",
             "starter_tms_document_upload_not_enabled",
         )),
+        StarterTmsPremiumAction::StloadsPush => Ok(()),
+        StarterTmsPremiumAction::TrackingLite => Ok(()),
         _ => Ok(()),
     }
 }

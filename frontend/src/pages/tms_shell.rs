@@ -9,8 +9,9 @@ use wasm_bindgen_futures::spawn_local;
 pub const TMS_SHELL_READY_MESSAGE: &str =
     "Start a customer-safe load draft from the Saber Launch shell.";
 pub const STARTER_BUILD_LOAD_TITLE: &str = "Build Load / New Load";
-const SABER_LAUNCH_PRODUCT_NAME: &str = "Saber Launch TMS";
+const SABER_LAUNCH_PRODUCT_NAME: &str = "Saber Launch Starter v1";
 const SABER_LAUNCH_TIER_LABEL: &str = "Saber Launch";
+const STARTER_SUPPORT_PRODUCTION_EMAIL: &str = "development@sabertechlogistics.com";
 const TMS_CUSTOMER_ROUTE: &str = "/tms";
 const STARTER_BUILD_LOAD_FEATURE_ID: &str = "loads";
 const STARTER_RATES_FEATURE_ID: &str = "rates";
@@ -23,12 +24,22 @@ const STARTER_TMS_BILLING_IDEMPOTENCY_HEADER: &str = "idempotency-key";
 const STARTER_HOME_SUMMARY_ROUTE: &str = "/api/starter-tms/home-summary";
 const STARTER_LOAD_SUMMARY_ROUTE: &str = "/api/starter-tms/load-summary";
 const STARTER_LOAD_STATUSES_ROUTE: &str = "/api/starter-tms/load-statuses";
+const STARTER_TRACKING_ROUTE: &str = "/api/starter-tms/tracking";
 const STARTER_SETTINGS_ROUTE: &str = "/api/starter-tms/settings";
 const STARTER_RATES_ROUTE: &str = "/api/starter-tms/rates";
 const STARTER_TEAM_ROUTE: &str = "/api/starter-tms/team";
 const STARTER_SUPPORT_ROUTE: &str = "/api/starter-tms/support";
 const STARTER_TMS_USAGE_ROUTE: &str = "/api/starter-tms/usage";
 const STARTER_DOCUMENT_RETENTION_ROUTE: &str = "/api/starter-tms/document-retention";
+const STARTER_STLOADS_ROUTE: &str = "/api/starter-tms/stloads";
+const STARTER_STLOADS_PUSH_ROUTE: &str = "/api/starter-tms/stloads/push";
+const STARTER_STLOADS_QUEUE_ROUTE: &str = "/api/starter-tms/stloads/queue";
+const STARTER_STLOADS_REQUEUE_ROUTE: &str = "/api/starter-tms/stloads/requeue";
+const STARTER_STLOADS_WITHDRAW_ROUTE: &str = "/api/starter-tms/stloads/withdraw";
+const STARTER_STLOADS_CLOSE_ROUTE: &str = "/api/starter-tms/stloads/close";
+const STARTER_STLOADS_CSRF_HEADER: &str = "x-sabertms-csrf";
+const STARTER_STLOADS_CSRF_TOKEN: &str = "starter-tms.v1";
+const STARTER_STLOADS_IDEMPOTENCY_HEADER: &str = "idempotency-key";
 const STARTER_PLACE_AUTOCOMPLETE_ROUTE: &str = "/api/places/autocomplete";
 const STARTER_PLACE_DISTANCE_ROUTE: &str = "/api/places/distance";
 const STARTER_LOAD_CREATE_ROUTE: &str = "/api/loadboard/loads";
@@ -55,7 +66,7 @@ const STARTER_TMS_MILEAGE_STATUS_ID: &str = "starter-tms-mileage-status";
 const STARTER_TMS_CREATED_LOAD_STATUS_ID: &str = "starter-tms-created-load-status";
 const STARTER_DOCUMENT_UPLOADS_ENABLED: bool = false;
 const STARTER_DOCUMENT_CHECKLIST_ONLY_COPY: &str =
-    "Checklist only. File uploads are not enabled in Saber Launch yet.";
+    "Checklist only: required paperwork is checklist, packet, and retention only in Saber Launch Starter v1.";
 const STARTER_DOCUMENT_RETENTION_WINDOW_FALLBACK: &str = "90 days";
 const STARTER_DOCUMENT_NO_STORED_FILES_COPY: &str = "No stored Saber Launch files";
 
@@ -160,6 +171,9 @@ enum StarterTmsWorkspaceArea {
     Build,
     Home,
     Loads,
+    Tracking,
+    Push,
+    FollowUps,
     Rates,
     Settings,
     Team,
@@ -174,6 +188,9 @@ impl StarterTmsWorkspaceArea {
             Self::Build => "build",
             Self::Home => "home",
             Self::Loads => "loads",
+            Self::Tracking => "tracking",
+            Self::Push => "push",
+            Self::FollowUps => "follow-ups",
             Self::Rates => "rates",
             Self::Settings => "settings",
             Self::Team => "team",
@@ -253,6 +270,14 @@ enum StarterLoadStatusesState {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StarterTrackingState {
+    Loading,
+    Empty,
+    Ready,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum StarterSettingsState {
     Loading,
     Ready,
@@ -302,6 +327,22 @@ enum StarterBillingCheckoutState {
 enum StarterDocumentRetentionState {
     Loading,
     Ready,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StarterStloadsState {
+    Loading,
+    Empty,
+    Ready,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StarterStloadsActionState {
+    Idle,
+    Running,
+    Succeeded,
     Failed,
 }
 
@@ -530,6 +571,125 @@ struct StarterLoadSummaryItem {
     created_at: String,
     #[serde(default)]
     next_action: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterTrackingResponse {
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    customer_route: String,
+    #[serde(default)]
+    empty: bool,
+    #[serde(default)]
+    tracking: Vec<StarterTrackingItem>,
+    #[serde(default)]
+    stable_errors: Vec<String>,
+    #[serde(default)]
+    audit_evidence: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterTrackingItem {
+    #[serde(default)]
+    load_id: String,
+    #[serde(default)]
+    load_number: String,
+    #[serde(default)]
+    customer_reference: String,
+    #[serde(default)]
+    lifecycle_label: String,
+    #[serde(default)]
+    eta: String,
+    #[serde(default)]
+    check_call_note: String,
+    #[serde(default)]
+    customer_safe_next_action: String,
+    #[serde(default)]
+    evidence_state: String,
+    #[serde(default)]
+    audit_evidence: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterStloadsResponse {
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    customer_route: String,
+    #[serde(default)]
+    target_state: String,
+    #[serde(default)]
+    empty: bool,
+    #[serde(default)]
+    loads: Vec<StarterStloadsLoadItem>,
+    #[serde(default)]
+    stable_errors: Vec<String>,
+    #[serde(default)]
+    audit_evidence: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterStloadsLoadItem {
+    #[serde(default)]
+    load_id: String,
+    #[serde(default)]
+    load_number: String,
+    #[serde(default)]
+    customer_reference: String,
+    #[serde(default)]
+    pickup_summary: String,
+    #[serde(default)]
+    dropoff_summary: String,
+    #[serde(default)]
+    posting_state: String,
+    #[serde(default)]
+    posting_label: String,
+    #[serde(default)]
+    next_action: String,
+    #[serde(default)]
+    bid_number: Option<String>,
+    #[serde(default)]
+    broker_contact: Option<StarterStloadsBrokerContact>,
+    #[serde(default)]
+    actions: Vec<String>,
+    #[serde(default)]
+    stable_errors: Vec<String>,
+    #[serde(default)]
+    audit_evidence: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterStloadsBrokerContact {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    email: String,
+    #[serde(default)]
+    phone: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+struct StarterStloadsActionRequest {
+    load_id: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterStloadsActionResponse {
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    customer_route: String,
+    #[serde(default)]
+    load_id: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    audit_evidence: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -1348,14 +1508,14 @@ fn starter_tms_feature_library_source() -> &'static Feature {
     FEATURES
         .iter()
         .find(|feature| feature.id == STARTER_BUILD_LOAD_FEATURE_ID)
-        .expect("starter TMS Build Load must be backed by the Loads Feature Library entry")
+        .expect("starter TMS Build Load must be backed by the Loads registry entry")
 }
 
 fn starter_rates_feature_library_source() -> &'static Feature {
     FEATURES
         .iter()
         .find(|feature| feature.id == STARTER_RATES_FEATURE_ID)
-        .expect("starter TMS Rates must be backed by the Rates Feature Library entry")
+        .expect("starter TMS Rates must be backed by the Rates registry entry")
 }
 
 fn starter_tms_nav_items() -> Vec<StarterTmsNavItem> {
@@ -1426,6 +1586,24 @@ fn starter_tms_shell_area_nav_items() -> Vec<StarterShellAreaNavItem> {
             area: StarterTmsWorkspaceArea::Loads,
             label: "Loads",
             summary: "Created loads",
+            customer_route: TMS_CUSTOMER_ROUTE,
+        },
+        StarterShellAreaNavItem {
+            area: StarterTmsWorkspaceArea::Tracking,
+            label: "Tracking",
+            summary: "Lite",
+            customer_route: TMS_CUSTOMER_ROUTE,
+        },
+        StarterShellAreaNavItem {
+            area: StarterTmsWorkspaceArea::Push,
+            label: "Push",
+            summary: "STLoads",
+            customer_route: TMS_CUSTOMER_ROUTE,
+        },
+        StarterShellAreaNavItem {
+            area: StarterTmsWorkspaceArea::FollowUps,
+            label: "Follow-ups",
+            summary: "Open items",
             customer_route: TMS_CUSTOMER_ROUTE,
         },
         StarterShellAreaNavItem {
@@ -1612,7 +1790,9 @@ fn starter_section_summary(section: StarterTmsSection) -> &'static str {
         StarterTmsSection::BuildLoad => TMS_SHELL_READY_MESSAGE,
         StarterTmsSection::Route => "Add pickup and drop-off details with place lookup.",
         StarterTmsSection::Freight => "Capture the equipment and freight basics.",
-        StarterTmsSection::Docs => "Select the paperwork this load needs.",
+        StarterTmsSection::Docs => {
+            "Select checklist paperwork and build a basic packet. Uploads are not enabled."
+        }
         StarterTmsSection::Review => "Check the draft before the load workspace is enabled.",
     }
 }
@@ -1651,8 +1831,14 @@ fn starter_section_cards(section: StarterTmsSection) -> Vec<StarterSectionCard> 
         ],
         StarterTmsSection::Docs => vec![
             card("Required docs", "Choose from a controlled checklist."),
-            card("Checklist only", "No Starter file storage in this batch."),
-            card("Create ready", "Selected docs move with the load request."),
+            card(
+                "Checklist only",
+                "Saber Launch Starter v1 keeps documents to checklist, packet, and retention only.",
+            ),
+            card(
+                "Packet ready",
+                "Selected docs build the browser-exportable freight packet.",
+            ),
         ],
         StarterTmsSection::Review => vec![card(
             "Final check",
@@ -4260,6 +4446,152 @@ fn fetch_starter_load_statuses(
     });
 }
 
+fn fetch_starter_tracking(
+    starter_tracking: RwSignal<StarterTrackingResponse>,
+    starter_tracking_state: RwSignal<StarterTrackingState>,
+) {
+    starter_tracking_state.set(StarterTrackingState::Loading);
+    spawn_local(async move {
+        let response = Request::get(STARTER_TRACKING_ROUTE).send().await;
+        match response {
+            Ok(response) if response.ok() => match response.json::<StarterTrackingResponse>().await
+            {
+                Ok(tracking)
+                    if tracking.source == "starter_tms"
+                        && tracking.customer_route == TMS_CUSTOMER_ROUTE =>
+                {
+                    let state = starter_tracking_state_for_response(&tracking);
+                    starter_tracking.set(tracking);
+                    starter_tracking_state.set(state);
+                }
+                Ok(_) | Err(_) => starter_tracking_state.set(StarterTrackingState::Failed),
+            },
+            Ok(response) if response.status() == 401 || response.status() == 403 => {
+                starter_tracking.set(StarterTrackingResponse::default());
+                starter_tracking_state.set(StarterTrackingState::Failed);
+            }
+            Ok(_) | Err(_) => starter_tracking_state.set(StarterTrackingState::Failed),
+        }
+    });
+}
+
+fn starter_tracking_state_for_response(response: &StarterTrackingResponse) -> StarterTrackingState {
+    if response.tracking.is_empty() || response.empty {
+        StarterTrackingState::Empty
+    } else {
+        StarterTrackingState::Ready
+    }
+}
+
+fn fetch_starter_stloads(
+    starter_stloads: RwSignal<StarterStloadsResponse>,
+    starter_stloads_state: RwSignal<StarterStloadsState>,
+) {
+    starter_stloads_state.set(StarterStloadsState::Loading);
+    spawn_local(async move {
+        let response = Request::get(STARTER_STLOADS_ROUTE).send().await;
+        match response {
+            Ok(response) if response.ok() => {
+                match response.json::<StarterStloadsResponse>().await {
+                    Ok(snapshot)
+                        if snapshot.source == "starter_tms"
+                            && snapshot.customer_route == TMS_CUSTOMER_ROUTE =>
+                    {
+                        let state = starter_stloads_state_for_response(&snapshot);
+                        starter_stloads.set(snapshot);
+                        starter_stloads_state.set(state);
+                    }
+                    Ok(_) | Err(_) => starter_stloads_state.set(StarterStloadsState::Failed),
+                }
+            }
+            Ok(response) if response.status() == 401 || response.status() == 403 => {
+                starter_stloads.set(StarterStloadsResponse::default());
+                starter_stloads_state.set(StarterStloadsState::Failed);
+            }
+            Ok(_) | Err(_) => starter_stloads_state.set(StarterStloadsState::Failed),
+        }
+    });
+}
+
+fn submit_starter_stloads_action(
+    route: &'static str,
+    load_id: String,
+    starter_stloads: RwSignal<StarterStloadsResponse>,
+    starter_stloads_state: RwSignal<StarterStloadsState>,
+    action_state: RwSignal<StarterStloadsActionState>,
+    action_notice: RwSignal<Option<String>>,
+) {
+    let load_id = load_id.trim().to_string();
+    if load_id.is_empty() || action_state.get_untracked() == StarterStloadsActionState::Running {
+        return;
+    }
+    let payload = StarterStloadsActionRequest {
+        load_id: load_id.clone(),
+    };
+    let idempotency_key = starter_stloads_idempotency_key(route, &load_id);
+
+    action_state.set(StarterStloadsActionState::Running);
+    action_notice.set(Some("Sending STLoads action.".to_string()));
+    spawn_local(async move {
+        let request = Request::post(route)
+            .header(STARTER_STLOADS_CSRF_HEADER, STARTER_STLOADS_CSRF_TOKEN)
+            .header(STARTER_STLOADS_IDEMPOTENCY_HEADER, &idempotency_key)
+            .json(&payload);
+        let Ok(request) = request else {
+            action_state.set(StarterStloadsActionState::Failed);
+            action_notice.set(Some("Push failed".to_string()));
+            return;
+        };
+
+        match request.send().await {
+            Ok(response) if response.ok() || response.status() == 202 => {
+                match response.json::<StarterStloadsActionResponse>().await {
+                    Ok(action)
+                        if action.source == "starter_tms"
+                            && action.customer_route == TMS_CUSTOMER_ROUTE =>
+                    {
+                        action_state.set(StarterStloadsActionState::Succeeded);
+                        let message = trimmed_or_none(Some(&action.message))
+                            .or_else(|| trimmed_or_none(Some(&action.label)))
+                            .unwrap_or_else(|| "Queue to STLoads".to_string());
+                        action_notice.set(Some(message));
+                        fetch_starter_stloads(starter_stloads, starter_stloads_state);
+                    }
+                    Ok(_) | Err(_) => {
+                        action_state.set(StarterStloadsActionState::Failed);
+                        action_notice.set(Some("Push failed".to_string()));
+                    }
+                }
+            }
+            Ok(response) if response.status() == 409 => {
+                action_state.set(StarterStloadsActionState::Failed);
+                action_notice.set(Some("Needs update".to_string()));
+                fetch_starter_stloads(starter_stloads, starter_stloads_state);
+            }
+            Ok(_) | Err(_) => {
+                action_state.set(StarterStloadsActionState::Failed);
+                action_notice.set(Some("Push failed".to_string()));
+            }
+        }
+    });
+}
+
+fn starter_stloads_state_for_response(response: &StarterStloadsResponse) -> StarterStloadsState {
+    if response.loads.is_empty() || response.empty {
+        StarterStloadsState::Empty
+    } else {
+        StarterStloadsState::Ready
+    }
+}
+
+fn starter_stloads_idempotency_key(route: &str, load_id: &str) -> String {
+    format!(
+        "starter-stloads:{:016x}:{}",
+        starter_hash_token(&format!("{route}:{load_id}")),
+        starter_checkout_timestamp()
+    )
+}
+
 fn fetch_starter_settings(
     starter_settings: RwSignal<StarterSettingsResponse>,
     starter_settings_state: RwSignal<StarterSettingsState>,
@@ -5923,13 +6255,13 @@ fn starter_load_status_lifecycle_view(
         >
             <div class="starter-status-lifecycle-header">
                 <div>
-                    <span>"Status lifecycle"</span>
+                    <span>"Read-only lifecycle"</span>
                     <strong>{move || starter_load_statuses_count_label(load_statuses.get().statuses.len())}</strong>
                 </div>
                 <em>{move || starter_status_lifecycle_state_label(load_statuses_state.get())}</em>
             </div>
             <p class="starter-status-lifecycle-copy">
-                "Saber TMS support manages status changes for Starter. This shell keeps the customer view simple and current."
+                "This is a read-only lifecycle preview for Saber Launch Starter v1. ETA, check-call notes, and customer updates stay support-managed until the customer-safe status workflow is verified."
             </p>
             {move || match load_statuses_state.get() {
                 StarterLoadStatusesState::Loading => view! {
@@ -5939,13 +6271,13 @@ fn starter_load_status_lifecycle_view(
                 }.into_view(),
                 StarterLoadStatusesState::Failed => view! {
                     <p class="starter-status-lifecycle-message starter-status-lifecycle-error" role="status">
-                        "Status lifecycle is temporarily unavailable. Created loads remain visible above."
+                        "Read-only lifecycle is temporarily unavailable. Created loads remain visible above."
                     </p>
                 }.into_view(),
                 StarterLoadStatusesState::Empty => view! {
                     <div class="starter-status-lifecycle-message starter-empty-state">
                         <strong>"No statuses yet"</strong>
-                        <p>"Status updates appear here after a Saber Launch load has been created."</p>
+                        <p>"Read-only lifecycle updates appear here after a Saber Launch load has been created."</p>
                         <button
                             type="button"
                             class="starter-empty-state-action"
@@ -6034,6 +6366,432 @@ fn starter_load_status_lifecycle_view(
                     </div>
                 }.into_view(),
             }}
+        </section>
+    }
+    .into_view()
+}
+
+fn starter_tracking_lite_panel_view(
+    starter_tracking: RwSignal<StarterTrackingResponse>,
+    starter_tracking_state: RwSignal<StarterTrackingState>,
+    active_area: RwSignal<StarterTmsWorkspaceArea>,
+    active_section: RwSignal<StarterTmsSection>,
+) -> View {
+    view! {
+        <section
+            class="starter-settings-panel starter-tracking-lite-panel"
+            data-panel="tracking-lite"
+            aria-label="Starter Tracking Lite"
+        >
+            <div class="starter-settings-header">
+                <div>
+                    <span>"Tracking Lite"</span>
+                    <strong>"Customer-safe tracking"</strong>
+                </div>
+                <em>{move || starter_tracking_status_badge(starter_tracking_state.get())}</em>
+            </div>
+            {move || match starter_tracking_state.get() {
+                StarterTrackingState::Loading => view! {
+                    <div class="starter-launch-blocker-card">
+                        <div>
+                            <span>"Loading"</span>
+                            <strong>"Checking tracking updates"</strong>
+                            <p>"Tracking Lite shows customer-safe status only."</p>
+                        </div>
+                    </div>
+                }.into_view(),
+                StarterTrackingState::Failed => view! {
+                    <div class="starter-launch-blocker-card">
+                        <div>
+                            <span>"Needs update"</span>
+                            <strong>"Tracking is temporarily unavailable"</strong>
+                            <p>"Try again or contact support with the load reference."</p>
+                        </div>
+                        <button type="button" on:click=move |_| {
+                            fetch_starter_tracking(starter_tracking, starter_tracking_state);
+                        }>
+                            "Retry"
+                        </button>
+                    </div>
+                }.into_view(),
+                StarterTrackingState::Empty => view! {
+                    <div class="starter-launch-blocker-card">
+                        <div>
+                            <span>"No tracking yet"</span>
+                            <strong>"No Starter tracking updates"</strong>
+                            <p>"Build a load first, then customer-safe tracking updates will appear here."</p>
+                        </div>
+                        <button
+                            type="button"
+                            on:click=move |_| {
+                                active_section.set(StarterTmsSection::BuildLoad);
+                                active_area.set(StarterTmsWorkspaceArea::Build);
+                            }
+                        >
+                            "Build load"
+                        </button>
+                    </div>
+                }.into_view(),
+                StarterTrackingState::Ready => view! {
+                    <div class="starter-tracking-lite-list" role="list" aria-label="Starter Tracking Lite updates">
+                        {starter_tracking.get()
+                            .tracking
+                            .into_iter()
+                            .map(|item| {
+                                let lifecycle = starter_tracking_safe_lifecycle(&item.lifecycle_label).to_string();
+                                let eta = starter_tracking_safe_value(&item.eta);
+                                let check_call = starter_tracking_safe_value(&item.check_call_note);
+                                let next_action = starter_tracking_safe_value(&item.customer_safe_next_action);
+                                let reference = starter_tracking_safe_value(&item.customer_reference);
+                                let load_number = starter_tracking_safe_value(&item.load_number);
+                                view! {
+                                    <article class="starter-tracking-lite-card" role="listitem">
+                                        <div class="starter-tracking-lite-main">
+                                            <span>{reference}</span>
+                                            <strong>{load_number}</strong>
+                                            <em>{lifecycle}</em>
+                                        </div>
+                                        <dl>
+                                            <div>
+                                                <dt>"ETA"</dt>
+                                                <dd>{eta}</dd>
+                                            </div>
+                                            <div>
+                                                <dt>"Check call note"</dt>
+                                                <dd>{check_call}</dd>
+                                            </div>
+                                            <div>
+                                                <dt>"Customer-safe next action"</dt>
+                                                <dd>{next_action}</dd>
+                                            </div>
+                                        </dl>
+                                    </article>
+                                }
+                            })
+                            .collect_view()}
+                    </div>
+                }.into_view(),
+            }}
+            <ul class="starter-readiness-checklist" aria-label="Tracking Lite safe labels">
+                <li>"Created"</li>
+                <li>"Submitted"</li>
+                <li>"Booked"</li>
+                <li>"In progress"</li>
+                <li>"Delivered"</li>
+                <li>"Needs update"</li>
+            </ul>
+        </section>
+    }
+    .into_view()
+}
+
+fn starter_tracking_status_badge(state: StarterTrackingState) -> &'static str {
+    match state {
+        StarterTrackingState::Loading => "Loading",
+        StarterTrackingState::Empty => "Ready",
+        StarterTrackingState::Ready => "Ready",
+        StarterTrackingState::Failed => "Needs update",
+    }
+}
+
+fn starter_tracking_safe_lifecycle(label: &str) -> &'static str {
+    match label.trim() {
+        "Created" => "Created",
+        "Submitted" => "Submitted",
+        "Booked" => "Booked",
+        "In progress" => "In progress",
+        "Delivered" => "Delivered",
+        _ => "Needs update",
+    }
+}
+
+fn starter_tracking_safe_value(value: &str) -> String {
+    trimmed_or_none(Some(value)).unwrap_or_else(|| "Needs update".to_string())
+}
+
+fn starter_push_panel_view(
+    starter_stloads: RwSignal<StarterStloadsResponse>,
+    starter_stloads_state: RwSignal<StarterStloadsState>,
+    starter_stloads_action_state: RwSignal<StarterStloadsActionState>,
+    starter_stloads_action_notice: RwSignal<Option<String>>,
+    active_area: RwSignal<StarterTmsWorkspaceArea>,
+    active_section: RwSignal<StarterTmsSection>,
+) -> View {
+    view! {
+        <section
+            class="starter-settings-panel starter-launch-blocker-panel"
+            data-panel="push"
+            aria-label="Saber Launch STLoads push status"
+        >
+            <div class="starter-settings-header">
+                <div>
+                    <span>"Push status"</span>
+                    <strong>"Push to STLoads"</strong>
+                </div>
+                <em>{move || starter_stloads_status_badge(starter_stloads_state.get())}</em>
+            </div>
+            {move || starter_stloads_action_notice.get().map(|notice| view! {
+                <p class=move || starter_stloads_notice_class(starter_stloads_action_state.get())>
+                    {notice}
+                </p>
+            })}
+            {move || match starter_stloads_state.get() {
+                StarterStloadsState::Loading => view! {
+                    <div class="starter-launch-blocker-card">
+                        <div>
+                            <span>"Loading"</span>
+                            <strong>"Checking Starter loads"</strong>
+                            <p>"STLoads actions are loaded through the Saber backend."</p>
+                        </div>
+                    </div>
+                }.into_view(),
+                StarterStloadsState::Failed => view! {
+                    <div class="starter-launch-blocker-card">
+                        <div>
+                            <span>"Push failed"</span>
+                            <strong>"STLoads is temporarily unavailable"</strong>
+                            <p>"Try again or contact support with the load reference."</p>
+                        </div>
+                        <button type="button" on:click=move |_| {
+                            fetch_starter_stloads(starter_stloads, starter_stloads_state);
+                        }>
+                            "Retry/requeue"
+                        </button>
+                    </div>
+                }.into_view(),
+                StarterStloadsState::Empty => view! {
+                    <div class="starter-launch-blocker-card">
+                        <div>
+                            <span>"Ready for your first load"</span>
+                            <strong>"No Starter loads ready for STLoads yet"</strong>
+                            <p>"Build a load first, then return here to push or queue it for the Saber load board."</p>
+                        </div>
+                        <button
+                            type="button"
+                            on:click=move |_| {
+                                active_section.set(StarterTmsSection::BuildLoad);
+                                active_area.set(StarterTmsWorkspaceArea::Build);
+                            }
+                        >
+                            "Build load"
+                        </button>
+                    </div>
+                }.into_view(),
+                StarterStloadsState::Ready => view! {
+                    <div class="starter-stloads-list" role="list" aria-label="Starter STLoads posting actions">
+                        {starter_stloads.get()
+                            .loads
+                            .into_iter()
+                            .map(|load| {
+                                let load_id = load.load_id.clone();
+                                let action_load_id = load_id.clone();
+                                let actions = load.actions.clone();
+                                let broker_contact = starter_stloads_broker_contact_label(load.broker_contact.as_ref());
+                                let bid_number = load.bid_number.clone().unwrap_or_else(|| "Missing bid number".to_string());
+                                let lane = starter_stloads_lane_label(&load);
+                                let next_action = starter_stloads_next_action(&load);
+                                let customer_reference = load.customer_reference.clone();
+                                let load_number = load.load_number.clone();
+                                let posting_label = if load.posting_label.trim().is_empty() {
+                                    "Needs update".to_string()
+                                } else {
+                                    load.posting_label.clone()
+                                };
+                                view! {
+                                    <article class="starter-stloads-card" role="listitem">
+                                        <div class="starter-stloads-card-main">
+                                            <span>{customer_reference}</span>
+                                            <strong>{load_number}</strong>
+                                            <em>{posting_label}</em>
+                                        </div>
+                                        <dl>
+                                            <div>
+                                                <dt>"Bid"</dt>
+                                                <dd>{bid_number}</dd>
+                                            </div>
+                                            <div>
+                                                <dt>"Broker contact"</dt>
+                                                <dd>{broker_contact}</dd>
+                                            </div>
+                                            <div>
+                                                <dt>"Lane"</dt>
+                                                <dd>{lane}</dd>
+                                            </div>
+                                            <div>
+                                                <dt>"Next"</dt>
+                                                <dd>{next_action}</dd>
+                                            </div>
+                                        </dl>
+                                        <div class="starter-stloads-actions">
+                                            {actions.into_iter()
+                                                .filter_map(|label| starter_stloads_route_for_action(&label).map(|route| (label, route)))
+                                                .map(|(label, route)| {
+                                                    let button_load_id = action_load_id.clone();
+                                                    view! {
+                                                        <button
+                                                            type="button"
+                                                            class=starter_stloads_action_button_class(&label)
+                                                            prop:disabled=move || starter_stloads_action_state.get() == StarterStloadsActionState::Running
+                                                            on:click=move |_| submit_starter_stloads_action(
+                                                                route,
+                                                                button_load_id.clone(),
+                                                                starter_stloads,
+                                                                starter_stloads_state,
+                                                                starter_stloads_action_state,
+                                                                starter_stloads_action_notice,
+                                                            )
+                                                        >
+                                                            {label}
+                                                        </button>
+                                                    }
+                                                })
+                                                .collect_view()}
+                                        </div>
+                                    </article>
+                                }
+                            })
+                            .collect_view()}
+                    </div>
+                }.into_view(),
+            }}
+            <div class="starter-settings-boundary starter-launch-gate-grid">
+                <div>
+                    <span>"Safe posting states"</span>
+                    <strong>"Ready to post, Queue to STLoads, Posted"</strong>
+                    <p>"Posted appears only after Saber receives durable STLoads evidence."</p>
+                </div>
+                <div>
+                    <span>"Support"</span>
+                    <strong>"Broker review stays in Saber"</strong>
+                    <p>{format!(
+                        "Use {STARTER_SUPPORT_PRODUCTION_EMAIL} if a push needs help."
+                    )}</p>
+                </div>
+            </div>
+            <ul class="starter-readiness-checklist" aria-label="Starter STLoads safety rules">
+                <li>"No direct load board route"</li>
+                <li>"Provider details stay hidden"</li>
+                <li>"No optimistic posted state"</li>
+            </ul>
+        </section>
+    }
+    .into_view()
+}
+
+fn starter_stloads_status_badge(state: StarterStloadsState) -> &'static str {
+    match state {
+        StarterStloadsState::Loading => "Loading",
+        StarterStloadsState::Empty => "Ready",
+        StarterStloadsState::Ready => "Ready",
+        StarterStloadsState::Failed => "Push failed",
+    }
+}
+
+fn starter_stloads_notice_class(state: StarterStloadsActionState) -> &'static str {
+    match state {
+        StarterStloadsActionState::Failed => "starter-draft-notice starter-draft-notice-error",
+        StarterStloadsActionState::Succeeded => "starter-draft-notice starter-draft-notice-success",
+        StarterStloadsActionState::Running => "starter-draft-notice starter-draft-notice-info",
+        StarterStloadsActionState::Idle => "starter-draft-notice starter-draft-notice-info",
+    }
+}
+
+fn starter_stloads_route_for_action(label: &str) -> Option<&'static str> {
+    match label.trim() {
+        "Push to STLoads" => Some(STARTER_STLOADS_PUSH_ROUTE),
+        "Queue to STLoads" => Some(STARTER_STLOADS_QUEUE_ROUTE),
+        "Retry/requeue" | "Retry" => Some(STARTER_STLOADS_REQUEUE_ROUTE),
+        "Withdraw" => Some(STARTER_STLOADS_WITHDRAW_ROUTE),
+        "Close" => Some(STARTER_STLOADS_CLOSE_ROUTE),
+        _ => None,
+    }
+}
+
+fn starter_stloads_action_button_class(label: &str) -> &'static str {
+    match label {
+        "Push to STLoads" | "Queue to STLoads" => "starter-submit-action",
+        _ => "starter-secondary-action",
+    }
+}
+
+fn starter_stloads_broker_contact_label(contact: Option<&StarterStloadsBrokerContact>) -> String {
+    contact
+        .and_then(|contact| {
+            let name = trimmed_or_none(Some(&contact.name))?;
+            let email = trimmed_or_none(Some(&contact.email));
+            Some(match email {
+                Some(email) => format!("{name} ({email})"),
+                None => name,
+            })
+        })
+        .unwrap_or_else(|| "Missing broker contact".to_string())
+}
+
+fn starter_stloads_lane_label(load: &StarterStloadsLoadItem) -> String {
+    let pickup =
+        trimmed_or_none(Some(&load.pickup_summary)).unwrap_or_else(|| "Pickup pending".to_string());
+    let dropoff = trimmed_or_none(Some(&load.dropoff_summary))
+        .unwrap_or_else(|| "Drop-off pending".to_string());
+    format!("{pickup} to {dropoff}")
+}
+
+fn starter_stloads_next_action(load: &StarterStloadsLoadItem) -> String {
+    trimmed_or_none(Some(&load.next_action)).unwrap_or_else(|| {
+        load.actions
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "Needs update".to_string())
+    })
+}
+
+fn starter_followups_launch_blocker_panel_view(
+    active_area: RwSignal<StarterTmsWorkspaceArea>,
+) -> View {
+    view! {
+        <section
+            class="starter-settings-panel starter-launch-blocker-panel"
+            data-panel="follow-ups"
+            aria-label="Saber Launch open follow-ups"
+        >
+            <div class="starter-settings-header">
+                <div>
+                    <span>"Open follow-ups"</span>
+                    <strong>"Support-managed for Starter v1"</strong>
+                </div>
+                <em>"Starter v1"</em>
+            </div>
+            <div class="starter-launch-blocker-card">
+                <div>
+                    <span>"Production-safe status"</span>
+                    <strong>"No customer task queue is enabled"</strong>
+                    <p>
+                        "Saber Launch Starter v1 keeps follow-ups simple: create the load, review read-only lifecycle, and contact support for missing documents, status questions, or posting help."
+                    </p>
+                </div>
+                <button
+                    type="button"
+                    on:click=move |_| active_area.set(StarterTmsWorkspaceArea::Support)
+                >
+                    "Contact support"
+                </button>
+            </div>
+            <div class="starter-settings-boundary starter-launch-gate-grid">
+                <div>
+                    <span>"Handled safely"</span>
+                    <strong>"Missing document"</strong>
+                    <p>"Use the checklist packet and support contact while document uploads are not enabled."</p>
+                </div>
+                <div>
+                    <span>"Handled safely"</span>
+                    <strong>"Customer update"</strong>
+                    <p>"Use created-load summary and read-only lifecycle as the customer-safe reference."</p>
+                </div>
+            </div>
+            <ul class="starter-readiness-checklist" aria-label="Follow-up unavailable reasons">
+                <li>"No enterprise task queue"</li>
+                <li>"No automation payloads"</li>
+                <li>"No carrier-private notes"</li>
+            </ul>
         </section>
     }
     .into_view()
@@ -7127,7 +7885,7 @@ fn starter_support_panel_view(
                                     type="email"
                                     readonly=true
                                     prop:value=move || {
-                                        starter_support_text(&starter_support.get().contact.email, "support@sabertms.com")
+                                        starter_support_text(&starter_support.get().contact.email, STARTER_SUPPORT_PRODUCTION_EMAIL)
                                     }
                                 />
                             </label>
@@ -7786,6 +8544,8 @@ fn starter_shell_area_view(
     load_summary_state: RwSignal<StarterLoadSummaryState>,
     load_statuses: RwSignal<StarterLoadStatusesResponse>,
     load_statuses_state: RwSignal<StarterLoadStatusesState>,
+    starter_tracking: RwSignal<StarterTrackingResponse>,
+    starter_tracking_state: RwSignal<StarterTrackingState>,
     starter_settings: RwSignal<StarterSettingsResponse>,
     starter_settings_state: RwSignal<StarterSettingsState>,
     starter_rates: RwSignal<StarterRatesResponse>,
@@ -7800,6 +8560,10 @@ fn starter_shell_area_view(
     starter_plan_usage_state: RwSignal<StarterPlanUsageState>,
     starter_document_retention: RwSignal<StarterDocumentRetentionResponse>,
     starter_document_retention_state: RwSignal<StarterDocumentRetentionState>,
+    starter_stloads: RwSignal<StarterStloadsResponse>,
+    starter_stloads_state: RwSignal<StarterStloadsState>,
+    starter_stloads_action_state: RwSignal<StarterStloadsActionState>,
+    starter_stloads_action_notice: RwSignal<Option<String>>,
 ) -> View {
     match area {
         StarterTmsWorkspaceArea::Build => starter_section_view(
@@ -7851,6 +8615,36 @@ fn starter_shell_area_view(
                     active_area,
                     active_section,
                 )}
+            </div>
+        }
+        .into_view(),
+        StarterTmsWorkspaceArea::Tracking => view! {
+            <div class="starter-shell-area-panel" data-area="tracking">
+                {starter_tracking_lite_panel_view(
+                    starter_tracking,
+                    starter_tracking_state,
+                    active_area,
+                    active_section,
+                )}
+            </div>
+        }
+        .into_view(),
+        StarterTmsWorkspaceArea::Push => view! {
+            <div class="starter-shell-area-panel" data-area="push">
+                {starter_push_panel_view(
+                    starter_stloads,
+                    starter_stloads_state,
+                    starter_stloads_action_state,
+                    starter_stloads_action_notice,
+                    active_area,
+                    active_section,
+                )}
+            </div>
+        }
+        .into_view(),
+        StarterTmsWorkspaceArea::FollowUps => view! {
+            <div class="starter-shell-area-panel" data-area="follow-ups">
+                {starter_followups_launch_blocker_panel_view(active_area)}
             </div>
         }
         .into_view(),
@@ -7932,6 +8726,8 @@ pub fn TmsShellPage() -> impl IntoView {
     let starter_load_summary_state = create_rw_signal(StarterLoadSummaryState::Loading);
     let starter_load_statuses = create_rw_signal(StarterLoadStatusesResponse::default());
     let starter_load_statuses_state = create_rw_signal(StarterLoadStatusesState::Loading);
+    let starter_tracking = create_rw_signal(StarterTrackingResponse::default());
+    let starter_tracking_state = create_rw_signal(StarterTrackingState::Loading);
     let starter_settings = create_rw_signal(StarterSettingsResponse::default());
     let starter_settings_state = create_rw_signal(StarterSettingsState::Loading);
     let starter_rates = create_rw_signal(StarterRatesResponse::default());
@@ -7946,6 +8742,10 @@ pub fn TmsShellPage() -> impl IntoView {
     let starter_plan_usage_state = create_rw_signal(StarterPlanUsageState::Loading);
     let starter_document_retention = create_rw_signal(StarterDocumentRetentionResponse::default());
     let starter_document_retention_state = create_rw_signal(StarterDocumentRetentionState::Loading);
+    let starter_stloads = create_rw_signal(StarterStloadsResponse::default());
+    let starter_stloads_state = create_rw_signal(StarterStloadsState::Loading);
+    let starter_stloads_action_state = create_rw_signal(StarterStloadsActionState::Idle);
+    let starter_stloads_action_notice = create_rw_signal(None::<String>);
     let pickup_suggestions = create_rw_signal(Vec::<StarterPlaceSuggestion>::new());
     let dropoff_suggestions = create_rw_signal(Vec::<StarterPlaceSuggestion>::new());
     let session_navigate = navigate.clone();
@@ -7957,12 +8757,14 @@ pub fn TmsShellPage() -> impl IntoView {
                 starter_home_summary_state.set(StarterHomeSummaryState::Failed);
                 starter_load_summary_state.set(StarterLoadSummaryState::Failed);
                 starter_load_statuses_state.set(StarterLoadStatusesState::Failed);
+                starter_tracking_state.set(StarterTrackingState::Failed);
                 starter_settings_state.set(StarterSettingsState::Failed);
                 starter_rates_state.set(StarterRatesState::Failed);
                 starter_team_state.set(StarterTeamState::Failed);
                 starter_support_state.set(StarterSupportState::Failed);
                 starter_plan_usage_state.set(StarterPlanUsageState::Failed);
                 starter_document_retention_state.set(StarterDocumentRetentionState::Failed);
+                starter_stloads_state.set(StarterStloadsState::Failed);
                 loading.set(false);
                 return;
             };
@@ -7970,12 +8772,14 @@ pub fn TmsShellPage() -> impl IntoView {
                 starter_home_summary_state.set(StarterHomeSummaryState::Failed);
                 starter_load_summary_state.set(StarterLoadSummaryState::Failed);
                 starter_load_statuses_state.set(StarterLoadStatusesState::Failed);
+                starter_tracking_state.set(StarterTrackingState::Failed);
                 starter_settings_state.set(StarterSettingsState::Failed);
                 starter_rates_state.set(StarterRatesState::Failed);
                 starter_team_state.set(StarterTeamState::Failed);
                 starter_support_state.set(StarterSupportState::Failed);
                 starter_plan_usage_state.set(StarterPlanUsageState::Failed);
                 starter_document_retention_state.set(StarterDocumentRetentionState::Failed);
+                starter_stloads_state.set(StarterStloadsState::Failed);
                 loading.set(false);
                 return;
             }
@@ -7983,12 +8787,14 @@ pub fn TmsShellPage() -> impl IntoView {
                 starter_home_summary_state.set(StarterHomeSummaryState::Failed);
                 starter_load_summary_state.set(StarterLoadSummaryState::Failed);
                 starter_load_statuses_state.set(StarterLoadStatusesState::Failed);
+                starter_tracking_state.set(StarterTrackingState::Failed);
                 starter_settings_state.set(StarterSettingsState::Failed);
                 starter_rates_state.set(StarterRatesState::Failed);
                 starter_team_state.set(StarterTeamState::Failed);
                 starter_support_state.set(StarterSupportState::Failed);
                 starter_plan_usage_state.set(StarterPlanUsageState::Failed);
                 starter_document_retention_state.set(StarterDocumentRetentionState::Failed);
+                starter_stloads_state.set(StarterStloadsState::Failed);
                 loading.set(false);
                 return;
             };
@@ -8021,6 +8827,7 @@ pub fn TmsShellPage() -> impl IntoView {
             fetch_starter_home_summary(starter_home_summary, starter_home_summary_state);
             fetch_starter_load_summary(starter_load_summary, starter_load_summary_state);
             fetch_starter_load_statuses(starter_load_statuses, starter_load_statuses_state);
+            fetch_starter_tracking(starter_tracking, starter_tracking_state);
             fetch_starter_settings(starter_settings, starter_settings_state);
             fetch_starter_rates(starter_rates, starter_rates_state);
             fetch_starter_team(starter_team, starter_team_state);
@@ -8030,8 +8837,21 @@ pub fn TmsShellPage() -> impl IntoView {
                 starter_document_retention,
                 starter_document_retention_state,
             );
+            fetch_starter_stloads(starter_stloads, starter_stloads_state);
             loading.set(false);
         });
+    });
+
+    create_effect(move |_| {
+        if active_area.get() == StarterTmsWorkspaceArea::Push {
+            fetch_starter_stloads(starter_stloads, starter_stloads_state);
+        }
+    });
+
+    create_effect(move |_| {
+        if active_area.get() == StarterTmsWorkspaceArea::Tracking {
+            fetch_starter_tracking(starter_tracking, starter_tracking_state);
+        }
     });
 
     let sign_out = move |_| {
@@ -8054,6 +8874,7 @@ pub fn TmsShellPage() -> impl IntoView {
                         <span>"SABER"</span>
                         <span>"TMS"</span>
                     </strong>
+                    <em class="tms-shell-product-tier">{SABER_LAUNCH_PRODUCT_NAME}</em>
                 </div>
                 <div class="tms-shell-account">
                     <span>{move || if loading.get() { "Opening".to_string() } else { account.get() }}</span>
@@ -8147,6 +8968,8 @@ pub fn TmsShellPage() -> impl IntoView {
                         starter_load_summary_state,
                         starter_load_statuses,
                         starter_load_statuses_state,
+                        starter_tracking,
+                        starter_tracking_state,
                         starter_settings,
                         starter_settings_state,
                         starter_rates,
@@ -8161,6 +8984,10 @@ pub fn TmsShellPage() -> impl IntoView {
                         starter_plan_usage_state,
                         starter_document_retention,
                         starter_document_retention_state,
+                        starter_stloads,
+                        starter_stloads_state,
+                        starter_stloads_action_state,
+                        starter_stloads_action_notice,
                     )}
                 </section>
             </section>
@@ -8303,6 +9130,9 @@ mod tests {
             "starter_home_summary_panel_view",
             "starter_load_summary_view",
             "starter_load_status_lifecycle_view",
+            "starter_tracking_lite_panel_view",
+            "starter_push_panel_view",
+            "starter_followups_launch_blocker_panel_view",
             "starter_settings_panel_view",
             "starter_rates_panel_view",
             "starter_team_panel_view",
@@ -8332,6 +9162,9 @@ mod tests {
                 "Build",
                 "Home",
                 "Loads",
+                "Tracking",
+                "Push",
+                "Follow-ups",
                 "Rates",
                 "Settings",
                 "Team",
@@ -9890,7 +10723,7 @@ mod tests {
             customer_route: "/tms".to_string(),
             contact: StarterSupportContact {
                 label: "Saber Launch support".to_string(),
-                email: "support@sabertms.com".to_string(),
+                email: STARTER_SUPPORT_PRODUCTION_EMAIL.to_string(),
                 contact_method: "email".to_string(),
             },
             categories: vec![StarterSupportCategory {
@@ -10416,6 +11249,146 @@ mod tests {
                 "Starter docs retention surface exposed {forbidden}"
             );
         }
+    }
+
+    #[test]
+    fn starter_two_hour_gate_renders_safe_v1_blockers_without_internal_surfaces() {
+        let source = include_str!("tms_shell.rs");
+        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let routes = include_str!("../../../apiroutes.md");
+        let area_items = starter_tms_shell_area_nav_items();
+        let area_labels: Vec<_> = area_items.iter().map(|item| item.label).collect();
+
+        assert_eq!(SABER_LAUNCH_PRODUCT_NAME, "Saber Launch Starter v1");
+        assert!(area_labels.contains(&"Push"));
+        assert!(area_labels.contains(&"Tracking"));
+        assert!(area_labels.contains(&"Follow-ups"));
+        assert!(area_items.iter().all(|item| item.customer_route == "/tms"));
+        assert!(production_source.contains("starter_push_panel_view"));
+        assert!(production_source.contains("starter_tracking_lite_panel_view"));
+        assert!(production_source.contains(STARTER_TRACKING_ROUTE));
+        assert!(production_source.contains("starter_followups_launch_blocker_panel_view"));
+        assert!(production_source.contains(STARTER_STLOADS_ROUTE));
+        assert!(production_source.contains(STARTER_STLOADS_PUSH_ROUTE));
+        assert!(production_source.contains(STARTER_STLOADS_QUEUE_ROUTE));
+        assert!(production_source.contains("Read-only lifecycle"));
+        assert!(production_source.contains("checklist, packet, and retention only"));
+        assert!(production_source.contains("development@sabertechlogistics.com"));
+        assert!(routes.contains("Two-Hour Starter Production Gate route contract"));
+        assert!(routes.contains("Saber Launch Starter v1"));
+
+        for forbidden in [
+            "href=\"/loads\"",
+            "href=\"/load-boards\"",
+            "href=\"/documents\"",
+            "href=\"/tasks\"",
+            "href=\"/dashboard\"",
+            "https://stloads-rust-frontend.28hm0zrfwqqw.us-south.codeengine.appdomain.cloud/",
+            "raw STLoads",
+            "provider payload",
+            "webhook",
+            "SQL",
+            "stack trace",
+            "margin",
+            "cost",
+            "Feature Library",
+            "Docker",
+            "deploy",
+            "git push",
+        ] {
+            assert!(
+                !production_source.contains(forbidden),
+                "two-hour gate leaked {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn starter_push_panel_uses_backend_stloads_routes_without_direct_navigation() {
+        let source = include_str!("tms_shell.rs");
+        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let panel_source = production_source
+            .split("fn starter_push_panel_view")
+            .nth(1)
+            .expect("Starter Push panel renderer")
+            .split("fn starter_followups_launch_blocker_panel_view")
+            .next()
+            .expect("Starter Push panel boundary");
+
+        for required in [
+            "STARTER_STLOADS_ROUTE",
+            "STARTER_STLOADS_PUSH_ROUTE",
+            "STARTER_STLOADS_QUEUE_ROUTE",
+            "STARTER_STLOADS_REQUEUE_ROUTE",
+            "STARTER_STLOADS_WITHDRAW_ROUTE",
+            "STARTER_STLOADS_CLOSE_ROUTE",
+            "Push to STLoads",
+            "Queue to STLoads",
+            "Retry/requeue",
+            "Posted",
+            "Withdraw",
+            "Close",
+            "x-sabertms-csrf",
+            "idempotency-key",
+        ] {
+            assert!(
+                panel_source.contains(required) || production_source.contains(required),
+                "Starter Push panel must include {required}"
+            );
+        }
+
+        assert!(!panel_source.contains("window.location"));
+        assert!(!panel_source.contains("href="));
+        assert!(!panel_source.contains(
+            "https://stloads-rust-frontend.28hm0zrfwqqw.us-south.codeengine.appdomain.cloud/"
+        ));
+    }
+
+    #[test]
+    fn starter_tracking_lite_panel_uses_safe_labels_and_backend_route_only() {
+        let source = include_str!("tms_shell.rs");
+        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let panel_source = production_source
+            .split("fn starter_tracking_lite_panel_view")
+            .nth(1)
+            .expect("Tracking Lite panel renderer")
+            .split("fn starter_tracking_status_badge")
+            .next()
+            .expect("Tracking Lite panel boundary");
+
+        assert_eq!(STARTER_TRACKING_ROUTE, "/api/starter-tms/tracking");
+        for label in [
+            "Created",
+            "Submitted",
+            "Booked",
+            "In progress",
+            "Delivered",
+            "Needs update",
+            "ETA",
+            "Check call note",
+            "Customer-safe next action",
+        ] {
+            assert!(panel_source.contains(label), "missing {label}");
+        }
+        for unsafe_text in [
+            "provider payload",
+            "webhook",
+            "tracking_provider_id",
+            "driver_contact",
+            "carrier-private",
+            "href=\"/tracking\"",
+            "href=\"/loads\"",
+        ] {
+            assert!(
+                !panel_source.contains(unsafe_text),
+                "Tracking Lite leaked {unsafe_text}"
+            );
+        }
+        assert_eq!(
+            starter_tracking_safe_lifecycle("dispatched"),
+            "Needs update"
+        );
+        assert_eq!(starter_tracking_safe_lifecycle("Delivered"), "Delivered");
     }
 
     #[test]

@@ -2,28 +2,50 @@ use axum::{routing::get, Router};
 
 use crate::{
     api::{
-        admin_audit::admin_audit_routes, admin_compliance::admin_compliance_routes,
+        admin_audit::admin_audit_routes,
+        admin_compliance::admin_compliance_routes,
         admin_integrations::admin_integrations_routes,
-        admin_search_quality::admin_search_quality_routes, admin_settings::admin_settings_routes,
-        assets::asset_routes, auth::auth_routes, carriers::carrier_routes,
-        contacts::contact_routes, customers::customer_routes, dashboard::dashboard_routes,
-        document_templates::document_template_routes, documents::document_routes,
+        admin_search_quality::admin_search_quality_routes,
+        admin_settings::admin_settings_routes,
+        assets::asset_routes,
+        auth::auth_routes,
+        carriers::carrier_routes,
+        contacts::contact_routes,
+        customers::customer_routes,
+        dashboard::dashboard_routes,
+        document_templates::document_template_routes,
+        documents::document_routes,
         finance_accounting::finance_accounting_routes,
         finance_carrier_payments::finance_carrier_payment_routes,
-        finance_factoring::finance_factoring_routes, finance_fuel::finance_fuel_routes,
-        finance_ifta::finance_ifta_routes, finance_rates::finance_rate_routes,
-        finance_reports::finance_report_routes, invoices::invoice_routes,
-        loadboard::loadboard_routes, locations::location_routes, ltl_orders::ltl_order_routes,
-        messages::message_routes, operations::operations_routes, places::place_routes,
-        recent_searches::recent_search_routes, saber_admin::saber_admin_routes,
-        search::search_routes, search_alerts::search_alert_routes,
-        search_quality::search_quality_routes, search_views::search_view_routes,
-        shippers::shipper_routes, starter_billing::starter_billing_routes,
+        finance_factoring::finance_factoring_routes,
+        finance_fuel::finance_fuel_routes,
+        finance_ifta::finance_ifta_routes,
+        finance_rates::finance_rate_routes,
+        finance_reports::finance_report_routes,
+        invoices::invoice_routes,
+        loadboard::{loadboard_routes, starter_stloads_routes},
+        locations::location_routes,
+        ltl_orders::ltl_order_routes,
+        messages::message_routes,
+        operations::operations_routes,
+        places::place_routes,
+        recent_searches::recent_search_routes,
+        saber_admin::saber_admin_routes,
+        search::search_routes,
+        search_alerts::search_alert_routes,
+        search_quality::search_quality_routes,
+        search_views::search_view_routes,
+        shippers::shipper_routes,
+        starter_billing::starter_billing_routes,
         starter_document_retention::starter_document_retention_routes,
         starter_load_summary::starter_load_summary_routes,
-        starter_observability::starter_observability_routes, starter_rates::starter_rates_routes,
-        starter_settings::starter_settings_routes, starter_support::starter_support_routes,
-        starter_team::starter_team_routes, tasks::task_routes,
+        starter_observability::starter_observability_routes,
+        starter_rates::starter_rates_routes,
+        starter_settings::starter_settings_routes,
+        starter_support::starter_support_routes,
+        starter_team::starter_team_routes,
+        starter_tracking::starter_tracking_routes,
+        tasks::task_routes,
     },
     state::AppState,
 };
@@ -74,6 +96,7 @@ pub mod starter_rates;
 pub mod starter_settings;
 pub mod starter_support;
 pub mod starter_team;
+pub mod starter_tracking;
 pub mod tasks;
 
 pub fn api_routes(state: AppState) -> Router<AppState> {
@@ -101,7 +124,9 @@ pub fn api_routes(state: AppState) -> Router<AppState> {
                 .merge(starter_settings_routes())
                 .merge(starter_rates_routes())
                 .merge(starter_support_routes())
-                .merge(starter_team_routes()),
+                .merge(starter_team_routes())
+                .merge(starter_tracking_routes())
+                .merge(starter_stloads_routes()),
         )
         .nest("/saber-admin", saber_admin_routes())
         .nest("/admin/audit", admin_audit_routes())
@@ -1591,6 +1616,74 @@ mod route_integration_tests {
             let json: serde_json::Value =
                 serde_json::from_slice(&body).expect("starter rates auth json");
             assert_eq!(json["error"], "authentication_required", "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn starter_tms_router_exposes_only_two_hour_gate_routes() {
+        let allowed = [
+            (Method::GET, "/api/starter-tms/entitlement", None),
+            (Method::GET, "/api/starter-tms/usage", None),
+            (
+                Method::POST,
+                "/api/starter-tms/billing/checkout",
+                Some("{}"),
+            ),
+            (Method::POST, "/api/starter-tms/billing/portal", Some("{}")),
+            (Method::GET, "/api/starter-tms/home-summary", None),
+            (Method::GET, "/api/starter-tms/load-summary", None),
+            (Method::GET, "/api/starter-tms/load-statuses", None),
+            (Method::GET, "/api/starter-tms/tracking", None),
+            (Method::GET, "/api/starter-tms/settings", None),
+            (Method::PATCH, "/api/starter-tms/settings", Some("{}")),
+            (Method::GET, "/api/starter-tms/rates", None),
+            (Method::PATCH, "/api/starter-tms/rates", Some("{}")),
+            (Method::GET, "/api/starter-tms/team", None),
+            (Method::GET, "/api/starter-tms/support", None),
+            (Method::GET, "/api/starter-tms/document-retention", None),
+            (Method::GET, "/api/starter-tms/stloads", None),
+            (Method::POST, "/api/starter-tms/stloads/push", Some("{}")),
+            (Method::POST, "/api/starter-tms/stloads/queue", Some("{}")),
+            (Method::POST, "/api/starter-tms/stloads/requeue", Some("{}")),
+            (
+                Method::POST,
+                "/api/starter-tms/stloads/withdraw",
+                Some("{}"),
+            ),
+            (Method::POST, "/api/starter-tms/stloads/close", Some("{}")),
+            (
+                Method::POST,
+                "/api/starter-tms/observability/events",
+                Some("{}"),
+            ),
+            (
+                Method::GET,
+                "/api/starter-tms/observability/diagnostics?company_name=Acme",
+                None,
+            ),
+        ];
+
+        for (method, uri, body) in allowed {
+            let status = response_status(method, uri, body, 120).await;
+            assert_ne!(status, StatusCode::NOT_FOUND, "{uri}");
+        }
+
+        for uri in [
+            "/api/starter-tms/push",
+            "/api/starter-tms/load-boards",
+            "/api/starter-tms/tracking/provider",
+            "/api/starter-tms/documents",
+            "/api/starter-tms/tasks",
+            "/api/starter-tms/loads",
+            "/api/starter-tms/feature-library",
+            "/api/starter-tms/admin",
+            "/api/starter-tms/provider-webhook",
+            "/api/starter-tms/ibm",
+            "/api/starter-tms/docker",
+            "/api/starter-tms/deployment",
+        ] {
+            let status = response_status(Method::GET, uri, None, 120).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
         }
     }
 

@@ -19,6 +19,7 @@ const STARTER_SUPPORT_STORAGE_STATE: &str = "contact_instructions_only";
 const STARTER_SUPPORT_VALIDATION_STATE: &str = "local_contact_instructions";
 const STARTER_SUPPORT_RATE_LIMIT_STATE: &str = "not_applicable";
 const STARTER_SUPPORT_AUDIT_EVIDENCE: &str = "session_company_scoped_support_instructions";
+const STARTER_SUPPORT_PRODUCTION_EMAIL: &str = "development@sabertechlogistics.com";
 
 pub fn starter_support_routes() -> Router<AppState> {
     Router::new().route("/support", get(get_starter_support))
@@ -84,7 +85,7 @@ fn starter_support_response_for_user(
         customer_route: STARTER_SUPPORT_CUSTOMER_ROUTE,
         contact: StarterSupportContact {
             label: "Saber Launch support",
-            email: "support@sabertms.com",
+            email: STARTER_SUPPORT_PRODUCTION_EMAIL,
             contact_method: "email",
         },
         categories: starter_support_categories(),
@@ -186,6 +187,7 @@ mod tests {
 
         assert_eq!(STARTER_SUPPORT_CUSTOMER_ROUTE, "/tms");
         assert_eq!(STARTER_SUPPORT_API_ROUTE, "GET /api/starter-tms/support");
+        assert_eq!(response.contact.email, "development@sabertechlogistics.com");
         assert_eq!(response.storage_state, "contact_instructions_only");
         assert!(!response.message_create_enabled);
         assert_eq!(response.validation_state, "local_contact_instructions");
