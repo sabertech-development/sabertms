@@ -2928,10 +2928,10 @@ fn starter_home_summary_state_for_response(
 fn starter_home_summary_state_label(state: StarterHomeSummaryState) -> &'static str {
     match state {
         StarterHomeSummaryState::Loading => "Checking",
-        StarterHomeSummaryState::Empty => "Empty",
+        StarterHomeSummaryState::Empty => "Start here",
         StarterHomeSummaryState::Ready => "Ready",
-        StarterHomeSummaryState::Degraded => "Partial",
-        StarterHomeSummaryState::Failed => "Unavailable",
+        StarterHomeSummaryState::Degraded => "Needs attention",
+        StarterHomeSummaryState::Failed => "Try again",
     }
 }
 
@@ -2951,6 +2951,32 @@ fn starter_load_summary_count_label(count: usize) -> String {
     }
 }
 
+fn starter_load_summary_state_label(state: StarterLoadSummaryState) -> &'static str {
+    match state {
+        StarterLoadSummaryState::Loading => "Checking",
+        StarterLoadSummaryState::Empty => "No loads yet",
+        StarterLoadSummaryState::Ready => "Ready",
+        StarterLoadSummaryState::Failed => "Try again",
+    }
+}
+
+fn starter_status_lifecycle_state_label(state: StarterLoadStatusesState) -> &'static str {
+    match state {
+        StarterLoadStatusesState::Loading => "Checking",
+        StarterLoadStatusesState::Empty => "No statuses yet",
+        StarterLoadStatusesState::Ready => "Ready",
+        StarterLoadStatusesState::Failed => "Try again",
+    }
+}
+
+fn starter_status_lifecycle_mode_label(mutation_allowed: bool) -> &'static str {
+    if mutation_allowed {
+        "Customer updates"
+    } else {
+        "Support managed"
+    }
+}
+
 fn starter_settings_text_value(value: Option<&str>) -> String {
     value.unwrap_or_default().trim().to_string()
 }
@@ -2965,7 +2991,7 @@ fn starter_settings_state_label(state: StarterSettingsState) -> &'static str {
         StarterSettingsState::Ready => "Ready",
         StarterSettingsState::Saving => "Saving",
         StarterSettingsState::Saved => "Saved",
-        StarterSettingsState::Failed => "Unavailable",
+        StarterSettingsState::Failed => "Try again",
     }
 }
 
@@ -2973,7 +2999,7 @@ fn starter_team_state_label(state: StarterTeamState) -> &'static str {
     match state {
         StarterTeamState::Loading => "Checking",
         StarterTeamState::Ready => "Ready",
-        StarterTeamState::Failed => "Unavailable",
+        StarterTeamState::Failed => "Try again",
     }
 }
 
@@ -2981,7 +3007,7 @@ fn starter_support_state_label(state: StarterSupportState) -> &'static str {
     match state {
         StarterSupportState::Loading => "Checking",
         StarterSupportState::Ready => "Ready",
-        StarterSupportState::Failed => "Unavailable",
+        StarterSupportState::Failed => "Try again",
     }
 }
 
@@ -2989,7 +3015,7 @@ fn starter_plan_usage_state_label(state: StarterPlanUsageState) -> &'static str 
     match state {
         StarterPlanUsageState::Loading => "Checking",
         StarterPlanUsageState::Ready => "Ready",
-        StarterPlanUsageState::Failed => "Unavailable",
+        StarterPlanUsageState::Failed => "Try again",
     }
 }
 
@@ -2997,13 +3023,13 @@ fn starter_document_retention_state_label(state: StarterDocumentRetentionState) 
     match state {
         StarterDocumentRetentionState::Loading => "Checking",
         StarterDocumentRetentionState::Ready => "Ready",
-        StarterDocumentRetentionState::Failed => "Unavailable",
+        StarterDocumentRetentionState::Failed => "Try again",
     }
 }
 
 fn starter_plan_limit_value(limit: &StarterPlanLimit) -> String {
     if !limit.enabled {
-        return "Not enabled".to_string();
+        return "Not included".to_string();
     }
     format!("{} of {}", limit.used.max(0), limit.limit.max(0))
 }
@@ -3013,15 +3039,37 @@ fn starter_plan_limit_state_label(limit: &StarterPlanLimit) -> &'static str {
         "ok" => "Available",
         "near_limit" => "Near limit",
         "at_limit" => "At limit",
-        "not_enabled" => "Not enabled",
-        _ if !limit.enabled => "Not enabled",
+        "not_enabled" => "Not included",
+        _ if !limit.enabled => "Not included",
+        _ => "Managed",
+    }
+}
+
+fn starter_plan_entitlement_label(usage: &StarterPlanUsageResponse) -> &'static str {
+    if usage.admin_build_access {
+        return "Internal preview";
+    }
+
+    match usage.entitlement_state.trim().to_ascii_lowercase().as_str() {
+        "active" => "Active",
+        "trialing" => "Trial active",
+        "inactive" | "expired" | "none" | "" => "Plan needed",
+        _ => "Plan needed",
+    }
+}
+
+fn starter_plan_reset_label(reset: &str) -> &'static str {
+    match reset.trim().to_ascii_lowercase().as_str() {
+        "monthly" => "Renews monthly",
+        "subscription_period" => "Renews with plan",
+        "not_applicable" | "" => "Starter detail",
         _ => "Managed",
     }
 }
 
 fn starter_plan_usage_heading(usage: &StarterPlanUsageResponse) -> String {
     if usage.admin_build_access {
-        return "Build access".to_string();
+        return "Internal preview".to_string();
     }
     match usage
         .plan
@@ -3030,6 +3078,13 @@ fn starter_plan_usage_heading(usage: &StarterPlanUsageResponse) -> String {
     {
         Some(plan) => format!("{} plan", starter_title_case(&plan)),
         None => "Starter plan".to_string(),
+    }
+}
+
+fn starter_clear_label(create_state: StarterLoadCreateState) -> &'static str {
+    match create_state {
+        StarterLoadCreateState::Created => "Build another load",
+        _ => "Clear",
     }
 }
 
@@ -3048,7 +3103,7 @@ fn starter_title_case(value: &str) -> String {
 fn starter_plan_policy_value(policy: &StarterPlanPolicy) -> String {
     let value = policy.value.trim();
     if value.is_empty() {
-        "Backend enforced".to_string()
+        "Plan managed".to_string()
     } else {
         value.to_string()
     }
@@ -3066,7 +3121,13 @@ fn starter_document_retention_window(retention: &StarterDocumentRetentionRespons
 fn starter_document_policy_state(value: &str) -> String {
     let value = value.trim();
     if value.is_empty() {
-        "Not enabled".to_string()
+        "Not included".to_string()
+    } else if value.contains("not_applicable") {
+        "Not part of Starter".to_string()
+    } else if value.contains("not_enabled") {
+        "Not included".to_string()
+    } else if value.contains("no_stored") {
+        "No stored files".to_string()
     } else {
         starter_title_case(&value.replace('_', " "))
     }
@@ -4232,12 +4293,29 @@ fn starter_mileage_access_notice(
 ) -> Option<&'static str> {
     match usage_state {
         StarterPlanUsageState::Loading => Some("Checking Starter access before mileage."),
-        StarterPlanUsageState::Failed => Some("Plan access is temporarily unavailable."),
+        StarterPlanUsageState::Failed => Some("Plan access could not be checked. Try again soon."),
         StarterPlanUsageState::Ready if !starter_mileage_access_allows_estimate(usage) => {
-            Some("Starter access is required before estimating mileage.")
+            Some("Starter plan access is needed before mileage can be estimated.")
         }
         StarterPlanUsageState::Ready if !starter_mileage_limit_allows_estimate(usage) => {
-            Some("Monthly mileage estimates are at the Starter limit.")
+            Some("Monthly mileage estimates are used for this Starter period.")
+        }
+        StarterPlanUsageState::Ready => None,
+    }
+}
+
+fn starter_mileage_access_cta_label(
+    usage: &StarterPlanUsageResponse,
+    usage_state: StarterPlanUsageState,
+) -> Option<&'static str> {
+    match usage_state {
+        StarterPlanUsageState::Loading => Some("Checking access"),
+        StarterPlanUsageState::Failed => Some("Try again soon"),
+        StarterPlanUsageState::Ready if !starter_mileage_access_allows_estimate(usage) => {
+            Some("Plan required")
+        }
+        StarterPlanUsageState::Ready if !starter_mileage_limit_allows_estimate(usage) => {
+            Some("Usage limit reached")
         }
         StarterPlanUsageState::Ready => None,
     }
@@ -4286,7 +4364,16 @@ fn starter_mileage_card_view(
                 )
                 .map(|message| {
                     view! {
-                        <p class="starter-mileage-access-note" role="status">{message}</p>
+                        <div class="starter-mileage-access-note" role="status">
+                            <p>{message}</p>
+                            {starter_mileage_access_cta_label(
+                                &starter_plan_usage.get(),
+                                starter_plan_usage_state.get(),
+                            )
+                                .map(|label| view! {
+                                    <span class="starter-mileage-access-cta">{label}</span>
+                                })}
+                        </div>
                     }
                 })
             }}
@@ -4496,9 +4583,10 @@ fn starter_created_load_card_view(created_load: RwSignal<Option<StarterCreatedLo
                         aria-live="polite"
                     >
                         <div>
-                            <span>"Created"</span>
+                            <span>"Load created"</span>
                             <strong>{load_number}</strong>
                         </div>
+                        <p>"Your Starter load has been created successfully."</p>
                         <dl>
                             <div>
                                 <dt>"Load ID"</dt>
@@ -4509,7 +4597,10 @@ fn starter_created_load_card_view(created_load: RwSignal<Option<StarterCreatedLo
                                 <dd>{status}</dd>
                             </div>
                         </dl>
-                        <p>"Next step: continue from this Starter TMS shell while your load workspace is prepared."</p>
+                        <div class="starter-created-load-next-steps">
+                            <span>"Next steps"</span>
+                            <p>"Review the load summary below or build another load from this same guided shell."</p>
+                        </div>
                     </div>
                 }
             })}
@@ -4569,16 +4660,17 @@ fn starter_home_summary_panel_view(
                     </div>
                 }.into_view(),
                 StarterHomeSummaryState::Empty => view! {
-                    <div class="starter-home-summary-empty">
-                        <p>"No Starter loads have been created in this workspace yet."</p>
-                        <strong>{move || {
+                    <div class="starter-home-summary-empty starter-empty-state">
+                        <strong>"Ready for your first load"</strong>
+                        <p>"Create a clean Starter load draft with route, freight, documents, and mileage in one guided flow."</p>
+                        <span>{move || {
                             home_summary
                                 .get()
                                 .open_actions
                                 .first()
                                 .map(|action| starter_home_text(&action.label, "Build a new load"))
                                 .unwrap_or_else(|| "Build a new load".to_string())
-                        }}</strong>
+                        }}</span>
                     </div>
                 }.into_view(),
                 StarterHomeSummaryState::Ready | StarterHomeSummaryState::Degraded => view! {
@@ -4604,17 +4696,17 @@ fn starter_home_summary_panel_view(
                         </div>
                         <div>
                             <span>{move || starter_home_text(&home_summary.get().billing.label, "Billing")}</span>
-                            <strong>{move || if home_summary.get().billing.available { "Available" } else { "Unavailable" }}</strong>
+                            <strong>{move || if home_summary.get().billing.available { "Ready" } else { "Contact support" }}</strong>
                             <em>{move || starter_home_state_text(&home_summary.get().billing.state, "Managed")}</em>
                         </div>
                         <div>
                             <span>{move || starter_home_text(&home_summary.get().mileage.label, "Mileage")}</span>
-                            <strong>{move || if home_summary.get().mileage.available { "Ready" } else { "Unavailable" }}</strong>
+                            <strong>{move || if home_summary.get().mileage.available { "Ready" } else { "Plan required" }}</strong>
                             <em>{move || starter_home_state_text(&home_summary.get().mileage.state, "Managed")}</em>
                         </div>
                         <div>
                             <span>{move || starter_home_text(&home_summary.get().documents.label, "Docs")}</span>
-                            <strong>{move || if home_summary.get().documents.available { "Ready" } else { "Unavailable" }}</strong>
+                            <strong>{move || if home_summary.get().documents.available { "Checklist ready" } else { "Checklist only" }}</strong>
                             <em>{move || starter_home_state_text(&home_summary.get().documents.state, "Managed")}</em>
                         </div>
                     </div>
@@ -4653,7 +4745,10 @@ fn starter_home_summary_panel_view(
                             </div>
                             {move || if home_summary.get().recent_loads.is_empty() {
                                 view! {
-                                    <p class="starter-home-summary-message">"Recent loads will appear after creation."</p>
+                                    <div class="starter-empty-state starter-home-summary-message">
+                                        <strong>"No recent loads yet"</strong>
+                                        <p>"Created loads will appear here after your first Starter draft is submitted."</p>
+                                    </div>
                                 }.into_view()
                             } else {
                                 view! {
@@ -4707,10 +4802,7 @@ fn starter_load_summary_view(
                     <strong>{move || starter_load_summary_count_label(load_summary.get().loads.len())}</strong>
                 </div>
                 <em>{move || match load_summary_state.get() {
-                    StarterLoadSummaryState::Loading => "Checking",
-                    StarterLoadSummaryState::Empty => "Empty",
-                    StarterLoadSummaryState::Ready => "Ready",
-                    StarterLoadSummaryState::Failed => "Unavailable",
+                    state => starter_load_summary_state_label(state),
                 }}</em>
             </div>
             {move || match load_summary_state.get() {
@@ -4725,9 +4817,11 @@ fn starter_load_summary_view(
                     </p>
                 }.into_view(),
                 StarterLoadSummaryState::Empty => view! {
-                    <p class="starter-load-summary-message">
-                        "No Starter loads have been created in this workspace yet."
-                    </p>
+                    <div class="starter-load-summary-message starter-empty-state">
+                        <strong>"No loads created yet"</strong>
+                        <p>"Use Build Load to create the first customer-safe Starter load."</p>
+                        <span>"Build Load"</span>
+                    </div>
                 }.into_view(),
                 StarterLoadSummaryState::Ready => view! {
                     <div class="starter-load-summary-list" role="list">
@@ -4834,10 +4928,10 @@ fn starter_load_status_lifecycle_view(
                     <span>"Status lifecycle"</span>
                     <strong>{move || starter_load_statuses_count_label(load_statuses.get().statuses.len())}</strong>
                 </div>
-                <em>"Read only"</em>
+                <em>{move || starter_status_lifecycle_state_label(load_statuses_state.get())}</em>
             </div>
             <p class="starter-status-lifecycle-copy">
-                "Starter status changes are handled by Saber TMS support. This shell shows customer-safe status and next steps only."
+                "Saber TMS support manages status changes for Starter. This shell keeps the customer view simple and current."
             </p>
             {move || match load_statuses_state.get() {
                 StarterLoadStatusesState::Loading => view! {
@@ -4851,9 +4945,11 @@ fn starter_load_status_lifecycle_view(
                     </p>
                 }.into_view(),
                 StarterLoadStatusesState::Empty => view! {
-                    <p class="starter-status-lifecycle-message">
-                        "No Starter status records are available yet."
-                    </p>
+                    <div class="starter-status-lifecycle-message starter-empty-state">
+                        <strong>"No statuses yet"</strong>
+                        <p>"Status updates appear here after a Starter load has been created."</p>
+                        <span>"Create a load"</span>
+                    </div>
                 }.into_view(),
                 StarterLoadStatusesState::Ready => view! {
                     <div class="starter-status-lifecycle-list" role="list">
@@ -4897,11 +4993,9 @@ fn starter_load_status_lifecycle_view(
                                 } else {
                                     item.updated_at.trim().to_string()
                                 };
-                                let mutation_state = if item.read_only || !load_statuses.get_untracked().mutation_allowed {
-                                    "Read only".to_string()
-                                } else {
-                                    "Contact support".to_string()
-                                };
+                                let mutation_state = starter_status_lifecycle_mode_label(
+                                    load_statuses.get_untracked().mutation_allowed && !item.read_only,
+                                ).to_string();
 
                                 view! {
                                     <article class="starter-status-lifecycle-row" role="listitem">
@@ -5218,7 +5312,7 @@ fn starter_settings_panel_view(
                             <strong>{move || if starter_settings.get().session_controls.password_change_available {
                                 "Available"
                             } else {
-                                "Not enabled"
+                                "Coming later"
                             }}</strong>
                         </div>
                         <div>
@@ -5226,7 +5320,7 @@ fn starter_settings_panel_view(
                             <strong>{move || if starter_settings.get().billing.billing_contact_placeholder {
                                 "Contact only"
                             } else {
-                                "Unavailable"
+                                "Contact support"
                             }}</strong>
                         </div>
                     </div>
@@ -5550,16 +5644,7 @@ fn starter_plan_usage_panel_view(
                     <div class="starter-settings-boundary">
                         <div>
                             <span>"Entitlement"</span>
-                            <strong>{move || {
-                                let usage = starter_plan_usage.get();
-                                if usage.admin_build_access {
-                                    "Admin build access".to_string()
-                                } else if usage.entitlement_state.trim().is_empty() {
-                                    "Backend confirmed".to_string()
-                                } else {
-                                    starter_title_case(&usage.entitlement_state)
-                                }
-                            }}</strong>
+                            <strong>{move || starter_plan_entitlement_label(&starter_plan_usage.get())}</strong>
                         </div>
                         <div>
                             <span>"Billing"</span>
@@ -5591,11 +5676,7 @@ fn starter_plan_usage_panel_view(
                                             };
                                             let state = starter_plan_limit_state_label(&limit);
                                             let value = starter_plan_limit_value(&limit);
-                                            let reset = if limit.reset.trim().is_empty() {
-                                                "Backend enforced".to_string()
-                                            } else {
-                                                starter_title_case(&limit.reset.replace('_', " "))
-                                            };
+                                            let reset = starter_plan_reset_label(&limit.reset);
                                             view! {
                                                 <div
                                                     class="starter-plan-limit-row"
@@ -5659,7 +5740,7 @@ fn starter_plan_usage_panel_view(
                             }}
                         </fieldset>
                     </div>
-                    <p class="starter-settings-message">"Usage is backend-confirmed for this company."</p>
+                    <p class="starter-settings-message">"Usage is confirmed for this company."</p>
                 }.into_view(),
             }}
         </section>
@@ -5686,7 +5767,7 @@ fn starter_document_retention_panel_view(
                         if retention.mode == "checklist_only" {
                             "Checklist only".to_string()
                         } else {
-                            "Backend confirmed".to_string()
+                            "Policy ready".to_string()
                         }
                     }}</strong>
                 </div>
@@ -5739,7 +5820,7 @@ fn starter_document_retention_panel_view(
                                     <strong>{move || if starter_document_retention.get().uploads.uploads_enabled {
                                         "Enabled".to_string()
                                     } else {
-                                        "Not enabled".to_string()
+                                        "Not included".to_string()
                                     }}</strong>
                                 </div>
                                 <em>{move || starter_document_policy_state(
@@ -5942,7 +6023,12 @@ fn starter_section_view(
                     >
                         {move || starter_submit_label(&draft.get(), create_state.get())}
                     </button>
-                    <button type="submit">"Save draft"</button>
+                    <button
+                        type="submit"
+                        prop:disabled=move || create_state.get() == StarterLoadCreateState::Created
+                    >
+                        "Save draft"
+                    </button>
                     <button
                         type="button"
                         on:click=move |_| {
@@ -5957,7 +6043,7 @@ fn starter_section_view(
                             );
                         }
                     >
-                        "Clear"
+                        {move || starter_clear_label(create_state.get())}
                     </button>
                 </div>
             </form>
@@ -6652,6 +6738,98 @@ mod tests {
             &at_limit_usage,
             StarterPlanUsageState::Ready,
         ));
+    }
+
+    #[test]
+    fn starter_shell_uses_customer_ready_state_labels() {
+        assert_eq!(
+            starter_home_summary_state_label(StarterHomeSummaryState::Empty),
+            "Start here"
+        );
+        assert_eq!(
+            starter_load_summary_state_label(StarterLoadSummaryState::Empty),
+            "No loads yet"
+        );
+        assert_eq!(
+            starter_load_summary_state_label(StarterLoadSummaryState::Failed),
+            "Try again"
+        );
+        assert_eq!(
+            starter_status_lifecycle_mode_label(false),
+            "Support managed"
+        );
+        assert_eq!(
+            starter_plan_entitlement_label(&StarterPlanUsageResponse::default()),
+            "Plan needed"
+        );
+        assert_eq!(
+            starter_settings_state_label(StarterSettingsState::Failed),
+            "Try again"
+        );
+        assert_eq!(
+            starter_team_state_label(StarterTeamState::Failed),
+            "Try again"
+        );
+        assert_eq!(
+            starter_support_state_label(StarterSupportState::Failed),
+            "Try again"
+        );
+
+        let admin_usage = StarterPlanUsageResponse {
+            admin_build_access: true,
+            entitlement_state: "inactive".to_string(),
+            ..StarterPlanUsageResponse::default()
+        };
+        assert_eq!(
+            starter_plan_entitlement_label(&admin_usage),
+            "Internal preview"
+        );
+        assert_eq!(starter_plan_reset_label("monthly"), "Renews monthly");
+        assert_eq!(starter_plan_reset_label("not_applicable"), "Starter detail");
+        assert_eq!(
+            starter_clear_label(StarterLoadCreateState::Created),
+            "Build another load"
+        );
+    }
+
+    #[test]
+    fn starter_mileage_access_shows_clear_customer_cta() {
+        let inactive_usage = StarterPlanUsageResponse {
+            entitlement_state: "none".to_string(),
+            ..StarterPlanUsageResponse::default()
+        };
+        assert_eq!(
+            starter_mileage_access_notice(&inactive_usage, StarterPlanUsageState::Ready),
+            Some("Starter plan access is needed before mileage can be estimated.")
+        );
+        assert_eq!(
+            starter_mileage_access_cta_label(&inactive_usage, StarterPlanUsageState::Ready),
+            Some("Plan required")
+        );
+
+        let at_limit_usage = StarterPlanUsageResponse {
+            entitlement_state: "active".to_string(),
+            limits: vec![StarterPlanLimit {
+                key: "monthly_mileage_estimates".to_string(),
+                label: "Mileage estimates".to_string(),
+                limit: 100,
+                used: 100,
+                remaining: 0,
+                state: "at_limit".to_string(),
+                enabled: true,
+                server_enforced: true,
+                reset: "monthly".to_string(),
+            }],
+            ..StarterPlanUsageResponse::default()
+        };
+        assert_eq!(
+            starter_mileage_access_notice(&at_limit_usage, StarterPlanUsageState::Ready),
+            Some("Monthly mileage estimates are used for this Starter period.")
+        );
+        assert_eq!(
+            starter_mileage_access_cta_label(&at_limit_usage, StarterPlanUsageState::Ready),
+            Some("Usage limit reached")
+        );
     }
 
     #[test]
@@ -7708,7 +7886,7 @@ mod tests {
         );
         assert_eq!(
             starter_plan_limit_value(&response.limits[1]),
-            "Not enabled".to_string()
+            "Not included".to_string()
         );
         assert!(production_source.contains("fetch_starter_plan_usage"));
         assert!(production_source.contains("starter_plan_usage_panel_view"));
@@ -7796,7 +7974,7 @@ mod tests {
         );
         assert_eq!(
             starter_home_summary_state_label(StarterHomeSummaryState::Degraded),
-            "Partial"
+            "Needs attention"
         );
         assert_eq!(
             starter_home_summary_count_label(&response),

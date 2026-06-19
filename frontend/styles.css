@@ -3555,6 +3555,39 @@ h2 {
   padding: clamp(16px, 2vw, 24px);
 }
 
+.starter-empty-state {
+  display: grid;
+  gap: 8px;
+  border: 1px solid #30495b;
+  border-radius: 8px;
+  background: #13202a;
+  padding: 14px;
+}
+
+.starter-empty-state strong {
+  color: #f2fbff;
+  font-size: 0.96rem;
+  overflow-wrap: anywhere;
+}
+
+.starter-empty-state p {
+  margin: 0;
+  color: #b9cbd5;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.starter-empty-state span {
+  justify-self: start;
+  border: 1px solid #456273;
+  border-radius: 999px;
+  color: #dff4fb;
+  padding: 5px 9px;
+  font-size: 0.72rem;
+  font-weight: 820;
+  text-transform: uppercase;
+}
+
 .starter-draft-notice {
   border: 1px solid #37505d;
   border-radius: 6px;
@@ -3929,12 +3962,30 @@ h2 {
   overflow-wrap: anywhere;
 }
 
-.starter-mileage-access-note {
+.starter-mileage-card .starter-mileage-access-note {
+  display: grid;
+  align-items: start;
+  justify-content: stretch;
+  gap: 8px;
   border-left: 3px solid #d6aa4f;
   background: #211d13;
-  padding: 8px 10px;
+  padding: 10px 12px;
   color: #f0dcc0;
   font-weight: 700;
+}
+
+.starter-mileage-card .starter-mileage-access-note p {
+  color: #f0dcc0;
+}
+
+.starter-mileage-card .starter-mileage-access-cta {
+  justify-self: start;
+  border: 1px solid #d6aa4f;
+  border-radius: 999px;
+  background: #2d2516;
+  color: #ffe1a8;
+  padding: 5px 9px;
+  font-size: 0.68rem;
 }
 
 .starter-mileage-result {
@@ -4080,9 +4131,10 @@ h2 {
   gap: 12px;
   border: 1px solid #7ce3c4;
   border-radius: 8px;
-  background: #112b25;
+  background: linear-gradient(135deg, #112b25 0%, #102331 100%);
   padding: 16px;
   color: #e9fff8;
+  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.22);
 }
 
 .starter-created-load-card > div:first-child {
@@ -4123,6 +4175,13 @@ h2 {
   color: #ccefe6;
   line-height: 1.5;
   overflow-wrap: anywhere;
+}
+
+.starter-created-load-next-steps {
+  display: grid;
+  gap: 6px;
+  border-top: 1px solid rgba(124, 227, 196, 0.28);
+  padding-top: 12px;
 }
 
 .starter-home-summary {
@@ -4694,10 +4753,17 @@ h2 {
 }
 
 .starter-new-load-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
   justify-content: flex-end;
+  border-top: 1px solid #263846;
+  background: rgba(15, 21, 28, 0.96);
+  padding-top: 14px;
+  backdrop-filter: blur(10px);
 }
 
 .starter-new-load-actions button {
