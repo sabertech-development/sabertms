@@ -83,7 +83,7 @@ fn starter_support_response_for_user(
         source: STARTER_SUPPORT_SOURCE,
         customer_route: STARTER_SUPPORT_CUSTOMER_ROUTE,
         contact: StarterSupportContact {
-            label: "Starter TMS support",
+            label: "Saber Launch support",
             email: "support@sabertms.com",
             contact_method: "email",
         },

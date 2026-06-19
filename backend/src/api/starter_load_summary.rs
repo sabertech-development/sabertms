@@ -19,7 +19,7 @@ const STARTER_TMS_LOAD_SOURCE_LABEL: &str = "Starter TMS /tms";
 const STARTER_TMS_SUMMARY_SOURCE: &str = "starter_tms";
 const STARTER_TMS_CUSTOMER_ROUTE: &str = "/tms";
 const STARTER_TMS_NEXT_ACTION: &str =
-    "Continue from this Starter TMS shell while your load workspace is prepared.";
+    "Continue from this Saber Launch shell while your load workspace is prepared.";
 const STARTER_TMS_STATUS_MUTATION_STATE: &str = "read_only_deferred";
 const STARTER_TMS_STATUS_AUDIT_EVIDENCE: &str = "company_scoped_starter_load_created_event";
 const STARTER_TMS_HOME_SUMMARY_AUDIT_EVIDENCE: &str = "company_scoped_starter_home_summary";
@@ -461,7 +461,7 @@ fn starter_home_summary_response(
             state: "checklist_only",
             label: "Documents",
             detail:
-                "Required document checklist is available; file uploads are not enabled in Starter.",
+                "Required document checklist is available; file uploads are not enabled in Saber Launch.",
             available: true,
         },
         partial_failure,
@@ -506,7 +506,7 @@ fn starter_home_open_actions(
         return vec![StarterHomeActionItem {
             key: "build_load".to_string(),
             label: "Build a new load".to_string(),
-            detail: "Start a customer-safe load draft from this Starter TMS shell.".to_string(),
+            detail: "Start a customer-safe load draft from this Saber Launch shell.".to_string(),
             state: "available",
         }];
     }
@@ -584,7 +584,7 @@ fn starter_safe_lifecycle_status(status: &str) -> StarterSafeLifecycleStatus {
             label: "Draft",
             next_action: "Finish the required load details before creating the load.",
             support_next_step:
-                "Create the load from this Starter TMS shell when the draft is ready.",
+                "Create the load from this Saber Launch shell when the draft is ready.",
         },
         "submitted" | "queued" | "accepted" | "tendered" => StarterSafeLifecycleStatus {
             lifecycle_state: "submitted",

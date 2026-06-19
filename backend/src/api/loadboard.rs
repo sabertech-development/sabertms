@@ -25,7 +25,10 @@ use crate::{
         has_permission, SEARCH_ACCOUNTING, SEARCH_DOCUMENTS, SEARCH_LOADS, SEARCH_READ,
     },
     api::search_types::{SearchResponse, SearchWarning},
-    api::starter_billing::{require_starter_tms_entitlement, StarterTmsPremiumAction},
+    api::{
+        starter_billing::{require_starter_tms_entitlement, StarterTmsPremiumAction},
+        starter_settings::require_starter_tms_broker_readiness,
+    },
     middleware::rate_limit::RateLimitTier,
     search::audit::{
         audit_filters, correlation_id_from_headers, write_search_audit, SearchAuditEvent,
@@ -33564,6 +33567,9 @@ async fn create_load(
             require_starter_tms_entitlement(&state, &user, StarterTmsPremiumAction::CreateLoad)
                 .await
         {
+            return response;
+        }
+        if let Err(response) = require_starter_tms_broker_readiness(&state, &user).await {
             return response;
         }
     }

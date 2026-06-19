@@ -7,8 +7,10 @@ use serde_json::{json, Map, Value};
 use wasm_bindgen_futures::spawn_local;
 
 pub const TMS_SHELL_READY_MESSAGE: &str =
-    "Start a customer-safe load draft from the starter TMS shell.";
+    "Start a customer-safe load draft from the Saber Launch shell.";
 pub const STARTER_BUILD_LOAD_TITLE: &str = "Build Load / New Load";
+const SABER_LAUNCH_PRODUCT_NAME: &str = "Saber Launch TMS";
+const SABER_LAUNCH_TIER_LABEL: &str = "Saber Launch";
 const TMS_CUSTOMER_ROUTE: &str = "/tms";
 const STARTER_BUILD_LOAD_FEATURE_ID: &str = "loads";
 const STARTER_RATES_FEATURE_ID: &str = "rates";
@@ -52,9 +54,9 @@ const STARTER_TMS_MILEAGE_STATUS_ID: &str = "starter-tms-mileage-status";
 const STARTER_TMS_CREATED_LOAD_STATUS_ID: &str = "starter-tms-created-load-status";
 const STARTER_DOCUMENT_UPLOADS_ENABLED: bool = false;
 const STARTER_DOCUMENT_CHECKLIST_ONLY_COPY: &str =
-    "Checklist only. File uploads are not enabled in Starter TMS yet.";
+    "Checklist only. File uploads are not enabled in Saber Launch yet.";
 const STARTER_DOCUMENT_RETENTION_WINDOW_FALLBACK: &str = "90 days";
-const STARTER_DOCUMENT_NO_STORED_FILES_COPY: &str = "No stored Starter files";
+const STARTER_DOCUMENT_NO_STORED_FILES_COPY: &str = "No stored Saber Launch files";
 
 #[derive(Clone, Debug, Deserialize)]
 struct TmsShellSessionResponse {
@@ -92,6 +94,10 @@ fn starter_default_pricing_mode() -> String {
 
 fn starter_default_currency() -> String {
     "USD".to_string()
+}
+
+fn starter_default_authority_status() -> String {
+    "not_confirmed".to_string()
 }
 
 fn starter_default_linehaul_rate_cents_per_mile() -> i64 {
@@ -639,6 +645,10 @@ struct StarterSettingsResponse {
     #[serde(default)]
     company: StarterCompanySettings,
     #[serde(default)]
+    broker_compliance: StarterBrokerComplianceSettings,
+    #[serde(default)]
+    readiness: StarterBrokerReadiness,
+    #[serde(default)]
     notifications: StarterNotificationPreferences,
     #[serde(default)]
     session_controls: StarterSessionControls,
@@ -680,6 +690,50 @@ struct StarterCompanySettings {
     billing_contact_email: Option<String>,
     #[serde(default)]
     billing_contact_phone: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterBrokerComplianceSettings {
+    #[serde(default)]
+    legal_business_name: Option<String>,
+    #[serde(default)]
+    mc_number: Option<String>,
+    #[serde(default)]
+    dot_number: Option<String>,
+    #[serde(default = "starter_default_authority_status")]
+    broker_authority_status: String,
+    #[serde(default)]
+    boc3_filing_confirmed: bool,
+    #[serde(default)]
+    fmcsa_profile_confirmed: bool,
+    #[serde(default)]
+    kyc_certification_confirmed: bool,
+}
+
+impl Default for StarterBrokerComplianceSettings {
+    fn default() -> Self {
+        Self {
+            legal_business_name: None,
+            mc_number: None,
+            dot_number: None,
+            broker_authority_status: starter_default_authority_status(),
+            boc3_filing_confirmed: false,
+            fmcsa_profile_confirmed: false,
+            kyc_certification_confirmed: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterBrokerReadiness {
+    #[serde(default)]
+    can_create_load: bool,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    blockers: Vec<String>,
+    #[serde(default)]
+    required_fields: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -1027,6 +1081,7 @@ struct StarterDocumentCleanupPolicy {
 struct StarterSettingsUpdatePayload {
     account: StarterSettingsAccountUpdate,
     company: StarterCompanySettings,
+    broker_compliance: StarterBrokerComplianceSettings,
     notifications: StarterNotificationPreferences,
 }
 
@@ -1497,7 +1552,7 @@ fn starter_section_cards(section: StarterTmsSection) -> Vec<StarterSectionCard> 
             card("Customer", "Who this shipment belongs to."),
             card("Contact", "Who can answer load questions."),
             card("Reference", "PO, BOL, or load reference."),
-            card("Starter draft", "Customer-safe load intake only."),
+            card("Launch draft", "Customer-safe load intake only."),
         ],
         StarterTmsSection::Route => vec![
             card(
@@ -1766,7 +1821,7 @@ fn estimate_starter_mileage(
                         ));
                         draft_notice.set(Some(starter_draft_notice_message(
                             StarterDraftNoticeKind::Error,
-                            "Starter access is required before estimating mileage.",
+                            "Saber Launch access is required before estimating mileage.",
                         )));
                     }
                     emit_starter_observability_event(starter_observability_payload(
@@ -2768,8 +2823,11 @@ fn starter_draft_can_submit(draft: &StarterTmsDraft) -> bool {
 fn starter_load_create_action_disabled(
     draft: &StarterTmsDraft,
     create_state: StarterLoadCreateState,
+    settings: &StarterSettingsResponse,
+    settings_state: StarterSettingsState,
 ) -> bool {
     !starter_draft_can_submit(draft)
+        || !starter_broker_readiness_ready(settings, settings_state)
         || matches!(
             create_state,
             StarterLoadCreateState::Submitting | StarterLoadCreateState::Created
@@ -2779,12 +2837,16 @@ fn starter_load_create_action_disabled(
 fn starter_submit_label(
     draft: &StarterTmsDraft,
     create_state: StarterLoadCreateState,
+    settings: &StarterSettingsResponse,
+    settings_state: StarterSettingsState,
 ) -> &'static str {
     match create_state {
         StarterLoadCreateState::Submitting => "Creating load",
         StarterLoadCreateState::Created => "Load created",
         StarterLoadCreateState::Idle | StarterLoadCreateState::Failed => {
-            if starter_draft_can_submit(draft) {
+            if !starter_broker_readiness_ready(settings, settings_state) {
+                "Complete broker validation"
+            } else if starter_draft_can_submit(draft) {
                 "Create load"
             } else {
                 "Complete required fields"
@@ -2990,6 +3052,13 @@ fn starter_blocked_submit_notice() -> StarterDraftNotice {
     )
 }
 
+fn starter_broker_validation_blocked_notice() -> StarterDraftNotice {
+    starter_draft_notice_message(
+        StarterDraftNoticeKind::Error,
+        "Enter broker validation, KYC, and MC requirements before creating your first Saber Launch load.",
+    )
+}
+
 fn starter_load_create_submitting_notice() -> StarterDraftNotice {
     starter_draft_notice_message(
         StarterDraftNoticeKind::Info,
@@ -3001,8 +3070,8 @@ fn starter_load_create_failure_notice(status: u16) -> StarterDraftNotice {
     let message = match status {
         400 => "Check the highlighted draft values and try again.",
         401 => "Your session expired. Sign in again before creating the load.",
-        402 => "Starter access is required before creating a load.",
-        403 => "Your account cannot create loads yet.",
+        402 => "Saber Launch access is required before creating a load.",
+        403 => "Complete broker validation, KYC, and MC requirements before creating a load.",
         409 => {
             "A load with this reference already exists. Update the reference before trying again."
         }
@@ -3434,6 +3503,83 @@ fn starter_accessorial_policy_label(policy: &str) -> &'static str {
     }
 }
 
+fn starter_broker_authority_status_value(status: &str) -> &'static str {
+    match status.trim().to_ascii_lowercase().as_str() {
+        "active" => "active",
+        "pending" => "pending",
+        "inactive" => "inactive",
+        "not_confirmed" | "not confirmed" => "not_confirmed",
+        _ => "not_confirmed",
+    }
+}
+
+fn starter_broker_authority_status_label(status: &str) -> &'static str {
+    match starter_broker_authority_status_value(status) {
+        "active" => "Active",
+        "pending" => "Pending",
+        "inactive" => "Inactive",
+        _ => "Not confirmed",
+    }
+}
+
+fn starter_broker_authority_status_allowed(status: &str) -> bool {
+    matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "active" | "pending" | "inactive" | "not_confirmed" | "not confirmed"
+    )
+}
+
+fn starter_mc_number_valid(value: &str) -> bool {
+    let normalized = value.trim().to_ascii_uppercase().replace(' ', "");
+    (2..=20).contains(&normalized.len())
+        && normalized.chars().any(|ch| ch.is_ascii_digit())
+        && normalized
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
+}
+
+fn starter_dot_number_valid(value: &str) -> bool {
+    let normalized = value.trim().replace([' ', '-'], "");
+    (2..=12).contains(&normalized.len()) && normalized.chars().all(|ch| ch.is_ascii_digit())
+}
+
+fn starter_broker_readiness_ready(
+    settings: &StarterSettingsResponse,
+    state: StarterSettingsState,
+) -> bool {
+    matches!(
+        state,
+        StarterSettingsState::Ready | StarterSettingsState::Saved
+    ) && settings.readiness.can_create_load
+}
+
+fn starter_broker_readiness_blocker_label(code: &str) -> &'static str {
+    match code {
+        "legal_business_name_required" => "Enter legal business name",
+        "mc_number_required" => "Enter MC number",
+        "active_broker_authority_required" => "Confirm active broker authority",
+        "boc3_filing_required" => "Confirm BOC-3 filing",
+        "fmcsa_profile_required" => "Confirm FMCSA profile",
+        "kyc_certification_required" => "Certify KYC validation",
+        _ => "Complete broker validation",
+    }
+}
+
+fn starter_broker_readiness_blockers(settings: &StarterSettingsResponse) -> Vec<String> {
+    if settings.readiness.blockers.is_empty() && !settings.readiness.can_create_load {
+        vec![
+            "legal_business_name_required".to_string(),
+            "mc_number_required".to_string(),
+            "active_broker_authority_required".to_string(),
+            "boc3_filing_required".to_string(),
+            "fmcsa_profile_required".to_string(),
+            "kyc_certification_required".to_string(),
+        ]
+    } else {
+        settings.readiness.blockers.clone()
+    }
+}
+
 fn starter_rates_quote_miles(draft: &StarterTmsDraft) -> Option<f64> {
     draft
         .mileage
@@ -3519,6 +3665,30 @@ fn starter_settings_update_payload(
                 .as_deref()
                 .and_then(starter_settings_optional_value),
         },
+        broker_compliance: StarterBrokerComplianceSettings {
+            legal_business_name: settings
+                .broker_compliance
+                .legal_business_name
+                .as_deref()
+                .and_then(starter_settings_optional_value),
+            mc_number: settings
+                .broker_compliance
+                .mc_number
+                .as_deref()
+                .and_then(starter_settings_optional_value),
+            dot_number: settings
+                .broker_compliance
+                .dot_number
+                .as_deref()
+                .and_then(starter_settings_optional_value),
+            broker_authority_status: starter_broker_authority_status_value(
+                &settings.broker_compliance.broker_authority_status,
+            )
+            .to_string(),
+            boc3_filing_confirmed: settings.broker_compliance.boc3_filing_confirmed,
+            fmcsa_profile_confirmed: settings.broker_compliance.fmcsa_profile_confirmed,
+            kyc_certification_confirmed: settings.broker_compliance.kyc_certification_confirmed,
+        },
         notifications: settings.notifications.clone(),
     }
 }
@@ -3540,6 +3710,26 @@ fn starter_settings_update_blocker(payload: &StarterSettingsUpdatePayload) -> Op
         if !email.contains('@') || email.contains(char::is_whitespace) {
             return Some("Contact emails must be valid email addresses.");
         }
+    }
+    if payload
+        .broker_compliance
+        .mc_number
+        .as_deref()
+        .is_some_and(|value| !starter_mc_number_valid(value))
+    {
+        return Some("MC number can use letters, numbers, or dashes.");
+    }
+    if payload
+        .broker_compliance
+        .dot_number
+        .as_deref()
+        .is_some_and(|value| !starter_dot_number_valid(value))
+    {
+        return Some("DOT number must use digits only.");
+    }
+    if !starter_broker_authority_status_allowed(&payload.broker_compliance.broker_authority_status)
+    {
+        return Some("Broker authority status must be one of the listed choices.");
     }
     None
 }
@@ -3567,7 +3757,7 @@ fn starter_load_create_success_notice(load: &StarterCreatedLoad) -> StarterDraft
 
     starter_draft_notice_message(
         StarterDraftNoticeKind::Success,
-        format!("{identity}.{suffix}{status} Next step: continue from this Starter TMS shell."),
+        format!("{identity}.{suffix}{status} Next step: continue from this Saber Launch shell."),
     )
 }
 
@@ -3655,7 +3845,7 @@ fn confirm_starter_tms_discard() -> bool {
     web_sys::window()
         .and_then(|window| {
             window
-                .confirm_with_message("Clear this Starter TMS draft?")
+                .confirm_with_message("Clear this Saber Launch draft?")
                 .ok()
         })
         .unwrap_or(true)
@@ -4176,7 +4366,7 @@ fn save_starter_settings(
     starter_settings_state.set(StarterSettingsState::Saving);
     draft_notice.set(Some(starter_draft_notice_message(
         StarterDraftNoticeKind::Info,
-        "Saving Starter account settings.",
+        "Saving Saber Launch account settings.",
     )));
 
     spawn_local(async move {
@@ -4201,7 +4391,7 @@ fn save_starter_settings(
                         starter_settings_state.set(StarterSettingsState::Saved);
                         draft_notice.set(Some(starter_draft_notice_message(
                             StarterDraftNoticeKind::Success,
-                            "Starter account settings saved.",
+                            "Saber Launch account settings saved.",
                         )));
                     }
                     Err(_) => {
@@ -4218,7 +4408,7 @@ fn save_starter_settings(
                 let message = match response.status() {
                     400 => "Check the settings fields and try again.",
                     401 => "Your session expired. Sign in again before saving settings.",
-                    403 => "Your account cannot update Starter settings yet.",
+                    403 => "Your account cannot update Saber Launch settings yet.",
                     409 => "These settings were already saved. Refresh and check again.",
                     500..=599 => "Settings are temporarily unavailable. Try again shortly.",
                     _ => "Settings could not be saved. Try again shortly.",
@@ -4845,13 +5035,13 @@ fn starter_mileage_access_notice(
     usage_state: StarterPlanUsageState,
 ) -> Option<&'static str> {
     match usage_state {
-        StarterPlanUsageState::Loading => Some("Checking Starter access before mileage."),
+        StarterPlanUsageState::Loading => Some("Checking Saber Launch access before mileage."),
         StarterPlanUsageState::Failed => Some("Plan access could not be checked. Try again soon."),
         StarterPlanUsageState::Ready if !starter_mileage_access_allows_estimate(usage) => {
             Some("Starter plan access is needed before mileage can be estimated.")
         }
         StarterPlanUsageState::Ready if !starter_mileage_limit_allows_estimate(usage) => {
-            Some("Monthly mileage estimates are used for this Starter period.")
+            Some("Monthly mileage estimates are used for this Saber Launch period.")
         }
         StarterPlanUsageState::Ready => None,
     }
@@ -5139,7 +5329,7 @@ fn starter_created_load_card_view(created_load: RwSignal<Option<StarterCreatedLo
                             <span>"Load created"</span>
                             <strong>{load_number}</strong>
                         </div>
-                        <p>"Your Starter load has been created successfully."</p>
+                        <p>"Your Saber Launch load has been created successfully."</p>
                         <dl>
                             <div>
                                 <dt>"Load ID"</dt>
@@ -5186,7 +5376,7 @@ fn starter_home_summary_panel_view(
     view! {
         <section
             class="starter-home-summary"
-            aria-label="Starter TMS home summary"
+            aria-label="Saber Launch home summary"
             aria-live="polite"
             aria-busy=move || (home_summary_state.get() == StarterHomeSummaryState::Loading).to_string()
         >
@@ -5199,7 +5389,7 @@ fn starter_home_summary_panel_view(
             </div>
             {move || match home_summary_state.get() {
                 StarterHomeSummaryState::Loading => view! {
-                    <p class="starter-home-summary-message">"Checking Starter workspace summary."</p>
+                    <p class="starter-home-summary-message">"Checking Saber Launch workspace summary."</p>
                 }.into_view(),
                 StarterHomeSummaryState::Failed => view! {
                     <div class="starter-home-summary-message starter-home-summary-error" role="status">
@@ -5215,7 +5405,7 @@ fn starter_home_summary_panel_view(
                 StarterHomeSummaryState::Empty => view! {
                     <div class="starter-home-summary-empty starter-empty-state">
                         <strong>"Ready for your first load"</strong>
-                        <p>"Create a clean Starter load draft with route, freight, documents, and mileage in one guided flow."</p>
+                        <p>"Create a clean Saber Launch load draft with route, freight, documents, and mileage in one guided flow."</p>
                         <span>{move || {
                             home_summary
                                 .get()
@@ -5276,7 +5466,7 @@ fn starter_home_summary_panel_view(
                                     .into_iter()
                                     .map(|action| {
                                         let label = starter_home_text(&action.label, "Starter action");
-                                        let detail = starter_home_text(&action.detail, "Continue from this Starter TMS shell.");
+                                        let detail = starter_home_text(&action.detail, "Continue from this Saber Launch shell.");
                                         let state = starter_home_state_text(&action.state, "Open");
                                         view! {
                                             <article class="starter-home-action-row" role="listitem" data-state=action.state>
@@ -5300,7 +5490,7 @@ fn starter_home_summary_panel_view(
                                 view! {
                                     <div class="starter-empty-state starter-home-summary-message">
                                         <strong>"No recent loads yet"</strong>
-                                        <p>"Created loads will appear here after your first Starter draft is submitted."</p>
+                                        <p>"Created loads will appear here after your first Saber Launch draft is submitted."</p>
                                     </div>
                                 }.into_view()
                             } else {
@@ -5345,7 +5535,7 @@ fn starter_load_summary_view(
     view! {
         <section
             class="starter-load-summary"
-            aria-label="Created Starter loads"
+            aria-label="Created Saber Launch loads"
             aria-live="polite"
             aria-busy=move || (load_summary_state.get() == StarterLoadSummaryState::Loading).to_string()
         >
@@ -5361,7 +5551,7 @@ fn starter_load_summary_view(
             {move || match load_summary_state.get() {
                 StarterLoadSummaryState::Loading => view! {
                     <p class="starter-load-summary-message">
-                        "Looking for created Starter loads in this workspace."
+                        "Looking for created Saber Launch loads in this workspace."
                     </p>
                 }.into_view(),
                 StarterLoadSummaryState::Failed => view! {
@@ -5372,7 +5562,7 @@ fn starter_load_summary_view(
                 StarterLoadSummaryState::Empty => view! {
                     <div class="starter-load-summary-message starter-empty-state">
                         <strong>"No loads created yet"</strong>
-                        <p>"Use Build Load to create the first customer-safe Starter load."</p>
+                        <p>"Use Build Load to create the first customer-safe Saber Launch load."</p>
                         <span>"Build Load"</span>
                     </div>
                 }.into_view(),
@@ -5419,7 +5609,7 @@ fn starter_load_summary_view(
                                     item.created_at.trim().to_string()
                                 };
                                 let next_action = if item.next_action.trim().is_empty() {
-                                    "Continue from this Starter TMS shell while your load workspace is prepared.".to_string()
+                                    "Continue from this Saber Launch shell while your load workspace is prepared.".to_string()
                                 } else {
                                     item.next_action.trim().to_string()
                                 };
@@ -5472,7 +5662,7 @@ fn starter_load_status_lifecycle_view(
     view! {
         <section
             class="starter-status-lifecycle"
-            aria-label="Starter load status lifecycle"
+            aria-label="Saber Launch load status lifecycle"
             aria-live="polite"
             aria-busy=move || (load_statuses_state.get() == StarterLoadStatusesState::Loading).to_string()
         >
@@ -5489,7 +5679,7 @@ fn starter_load_status_lifecycle_view(
             {move || match load_statuses_state.get() {
                 StarterLoadStatusesState::Loading => view! {
                     <p class="starter-status-lifecycle-message">
-                        "Checking current Starter load status."
+                        "Checking current Saber Launch load status."
                     </p>
                 }.into_view(),
                 StarterLoadStatusesState::Failed => view! {
@@ -5500,7 +5690,7 @@ fn starter_load_status_lifecycle_view(
                 StarterLoadStatusesState::Empty => view! {
                     <div class="starter-status-lifecycle-message starter-empty-state">
                         <strong>"No statuses yet"</strong>
-                        <p>"Status updates appear here after a Starter load has been created."</p>
+                        <p>"Status updates appear here after a Saber Launch load has been created."</p>
                         <span>"Create a load"</span>
                     </div>
                 }.into_view(),
@@ -5592,6 +5782,86 @@ fn starter_settings_option_value(value: Option<String>) -> String {
     value.unwrap_or_default()
 }
 
+fn starter_broker_readiness_prompt_view(
+    starter_settings: RwSignal<StarterSettingsResponse>,
+    starter_settings_state: RwSignal<StarterSettingsState>,
+    active_area: RwSignal<StarterTmsWorkspaceArea>,
+) -> View {
+    view! {
+        <section
+            class="starter-broker-readiness-card"
+            data-state=move || if starter_broker_readiness_ready(
+                &starter_settings.get(),
+                starter_settings_state.get(),
+            ) {
+                "ready"
+            } else {
+                "action-required"
+            }
+            aria-live="polite"
+        >
+            {move || match starter_settings_state.get() {
+                StarterSettingsState::Loading => view! {
+                    <div class="starter-broker-readiness-copy">
+                        <span>"Broker validation"</span>
+                        <strong>"Checking requirements"</strong>
+                        <p>"Saber Launch is confirming your account readiness before load creation."</p>
+                    </div>
+                }.into_view(),
+                StarterSettingsState::Failed => view! {
+                    <div class="starter-broker-readiness-copy">
+                        <span>"Broker validation"</span>
+                        <strong>"Settings unavailable"</strong>
+                        <p>"Broker validation must be confirmed before a Saber Launch load can be created."</p>
+                    </div>
+                    <button
+                        type="button"
+                        on:click=move |_| active_area.set(StarterTmsWorkspaceArea::Settings)
+                    >
+                        "Open settings"
+                    </button>
+                }.into_view(),
+                StarterSettingsState::Ready | StarterSettingsState::Saving | StarterSettingsState::Saved => {
+                    let settings = starter_settings.get();
+                    if starter_broker_readiness_ready(&settings, starter_settings_state.get()) {
+                        view! {
+                            <div class="starter-broker-readiness-copy">
+                                <span>"Broker validation"</span>
+                                <strong>"Ready to create loads"</strong>
+                                <p>"MC authority, BOC-3, FMCSA profile, and KYC certification are confirmed for Saber Launch."</p>
+                            </div>
+                        }.into_view()
+                    } else {
+                        let blockers = starter_broker_readiness_blockers(&settings);
+                        view! {
+                            <div class="starter-broker-readiness-copy">
+                                <span>"Broker validation"</span>
+                                <strong>"Required before first load"</strong>
+                                <p>"Complete legal business, MC authority, BOC-3, FMCSA profile, and KYC certification before creating a Saber Launch load."</p>
+                            </div>
+                            <ul class="starter-readiness-checklist" aria-label="Broker validation blockers">
+                                {blockers
+                                    .into_iter()
+                                    .map(|code| view! {
+                                        <li>{starter_broker_readiness_blocker_label(&code)}</li>
+                                    })
+                                    .collect_view()}
+                            </ul>
+                            <button
+                                type="button"
+                                on:click=move |_| active_area.set(StarterTmsWorkspaceArea::Settings)
+                            >
+                                "Complete in settings"
+                            </button>
+                        }.into_view()
+                    }
+                },
+            }}
+        </section>
+    }
+    .into_view()
+}
+
 fn starter_settings_panel_view(
     starter_settings: RwSignal<StarterSettingsResponse>,
     starter_settings_state: RwSignal<StarterSettingsState>,
@@ -5611,7 +5881,7 @@ fn starter_settings_panel_view(
                     <strong>{move || {
                         let settings = starter_settings.get();
                         if settings.company.company_display_name.trim().is_empty() {
-                            "Starter workspace".to_string()
+                            "Saber Launch workspace".to_string()
                         } else {
                             settings.company.company_display_name
                         }
@@ -5625,7 +5895,7 @@ fn starter_settings_panel_view(
                 }.into_view(),
                 StarterSettingsState::Failed => view! {
                     <div class="starter-settings-message starter-settings-error" role="status">
-                        <p>"Starter settings are temporarily unavailable."</p>
+                        <p>"Saber Launch settings are temporarily unavailable."</p>
                         <button
                             type="button"
                             on:click=move |_| fetch_starter_settings(starter_settings, starter_settings_state)
@@ -5635,7 +5905,27 @@ fn starter_settings_panel_view(
                     </div>
                 }.into_view(),
                 StarterSettingsState::Ready | StarterSettingsState::Saving | StarterSettingsState::Saved => view! {
-                    <div class="starter-settings-grid">
+                    <div class="starter-settings-boundary starter-broker-readiness-summary">
+                        <div>
+                            <span>"Broker validation"</span>
+                            <strong>{move || if starter_settings.get().readiness.can_create_load {
+                                "Ready"
+                            } else {
+                                "Action required"
+                            }}</strong>
+                        </div>
+                        <div>
+                            <span>"Authority"</span>
+                            <strong>{move || starter_broker_authority_status_label(
+                                &starter_settings.get().broker_compliance.broker_authority_status,
+                            )}</strong>
+                        </div>
+                        <div>
+                            <span>"Open requirements"</span>
+                            <strong>{move || starter_broker_readiness_blockers(&starter_settings.get()).len().to_string()}</strong>
+                        </div>
+                    </div>
+                    <div class="starter-settings-grid starter-account-settings-grid">
                         <fieldset class="starter-settings-group">
                             <legend>"Account"</legend>
                             <label>
@@ -5753,6 +6043,100 @@ fn starter_settings_panel_view(
                                 />
                             </label>
                         </fieldset>
+                        <fieldset class="starter-settings-group starter-broker-compliance-group">
+                            <legend>"Broker validation"</legend>
+                            <label>
+                                <span>"Legal business name"</span>
+                                <input
+                                    type="text"
+                                    autocomplete="organization"
+                                    prop:value=move || starter_settings_option_value(
+                                        starter_settings.get().broker_compliance.legal_business_name,
+                                    )
+                                    on:input=move |event| {
+                                        let value = event_target_value(&event);
+                                        starter_settings.update(|settings| {
+                                            settings.broker_compliance.legal_business_name =
+                                                starter_settings_optional_value(&value);
+                                        });
+                                        if starter_settings_state.get_untracked() == StarterSettingsState::Saved {
+                                            starter_settings_state.set(StarterSettingsState::Ready);
+                                        }
+                                    }
+                                />
+                            </label>
+                            <label>
+                                <span>"MC number"</span>
+                                <input
+                                    type="text"
+                                    inputmode="text"
+                                    autocomplete="off"
+                                    placeholder="MC-123456"
+                                    prop:value=move || starter_settings_option_value(
+                                        starter_settings.get().broker_compliance.mc_number,
+                                    )
+                                    on:input=move |event| {
+                                        let value = event_target_value(&event);
+                                        starter_settings.update(|settings| {
+                                            settings.broker_compliance.mc_number =
+                                                starter_settings_optional_value(&value);
+                                        });
+                                        if starter_settings_state.get_untracked() == StarterSettingsState::Saved {
+                                            starter_settings_state.set(StarterSettingsState::Ready);
+                                        }
+                                    }
+                                />
+                            </label>
+                            <label>
+                                <span>"DOT number"</span>
+                                <input
+                                    type="text"
+                                    inputmode="numeric"
+                                    autocomplete="off"
+                                    placeholder="Optional"
+                                    prop:value=move || starter_settings_option_value(
+                                        starter_settings.get().broker_compliance.dot_number,
+                                    )
+                                    on:input=move |event| {
+                                        let value = event_target_value(&event);
+                                        starter_settings.update(|settings| {
+                                            settings.broker_compliance.dot_number =
+                                                starter_settings_optional_value(&value);
+                                        });
+                                        if starter_settings_state.get_untracked() == StarterSettingsState::Saved {
+                                            starter_settings_state.set(StarterSettingsState::Ready);
+                                        }
+                                    }
+                                />
+                            </label>
+                            <label>
+                                <span>"Broker authority"</span>
+                                <select
+                                    prop:value=move || starter_broker_authority_status_value(
+                                        &starter_settings.get().broker_compliance.broker_authority_status,
+                                    )
+                                    on:change=move |event| {
+                                        let value = event_target_value(&event);
+                                        starter_settings.update(|settings| {
+                                            settings.broker_compliance.broker_authority_status =
+                                                starter_broker_authority_status_value(&value).to_string();
+                                        });
+                                        if starter_settings_state.get_untracked() == StarterSettingsState::Saved {
+                                            starter_settings_state.set(StarterSettingsState::Ready);
+                                        }
+                                    }
+                                >
+                                    <option value="not_confirmed">"Not confirmed"</option>
+                                    <option value="pending">"Pending"</option>
+                                    <option value="active">"Active"</option>
+                                    <option value="inactive">"Inactive"</option>
+                                </select>
+                            </label>
+                            <div class="starter-settings-compliance-copy">
+                                <strong>"Required before load creation"</strong>
+                                <p>"Saber Launch requires active broker authority, BOC-3, FMCSA profile confirmation, and KYC certification before a load can be created."</p>
+                            </div>
+                        </fieldset>
                         <fieldset class="starter-settings-group">
                             <legend>"Billing contact"</legend>
                             <label>
@@ -5806,6 +6190,65 @@ fn starter_settings_panel_view(
                                     }
                                 />
                             </label>
+                        </fieldset>
+                        <fieldset class="starter-settings-group starter-settings-toggles starter-broker-confirmations">
+                            <legend>"Compliance confirmations"</legend>
+                            <label>
+                                <input
+                                    type="checkbox"
+                                    prop:checked=move || starter_settings.get().broker_compliance.boc3_filing_confirmed
+                                    on:change=move |event| {
+                                        let checked = starter_event_target_checked(&event);
+                                        starter_settings.update(|settings| {
+                                            settings.broker_compliance.boc3_filing_confirmed = checked;
+                                        });
+                                        if starter_settings_state.get_untracked() == StarterSettingsState::Saved {
+                                            starter_settings_state.set(StarterSettingsState::Ready);
+                                        }
+                                    }
+                                />
+                                <span>"BOC-3 filing confirmed"</span>
+                            </label>
+                            <label>
+                                <input
+                                    type="checkbox"
+                                    prop:checked=move || starter_settings.get().broker_compliance.fmcsa_profile_confirmed
+                                    on:change=move |event| {
+                                        let checked = starter_event_target_checked(&event);
+                                        starter_settings.update(|settings| {
+                                            settings.broker_compliance.fmcsa_profile_confirmed = checked;
+                                        });
+                                        if starter_settings_state.get_untracked() == StarterSettingsState::Saved {
+                                            starter_settings_state.set(StarterSettingsState::Ready);
+                                        }
+                                    }
+                                />
+                                <span>"FMCSA profile confirmed"</span>
+                            </label>
+                            <label>
+                                <input
+                                    type="checkbox"
+                                    prop:checked=move || starter_settings.get().broker_compliance.kyc_certification_confirmed
+                                    on:change=move |event| {
+                                        let checked = starter_event_target_checked(&event);
+                                        starter_settings.update(|settings| {
+                                            settings.broker_compliance.kyc_certification_confirmed = checked;
+                                        });
+                                        if starter_settings_state.get_untracked() == StarterSettingsState::Saved {
+                                            starter_settings_state.set(StarterSettingsState::Ready);
+                                        }
+                                    }
+                                />
+                                <span>"KYC information certified"</span>
+                            </label>
+                            <ul class="starter-readiness-checklist starter-settings-readiness-list" aria-label="Open broker validation requirements">
+                                {move || starter_broker_readiness_blockers(&starter_settings.get())
+                                    .into_iter()
+                                    .map(|code| view! {
+                                        <li>{starter_broker_readiness_blocker_label(&code)}</li>
+                                    })
+                                    .collect_view()}
+                            </ul>
                         </fieldset>
                         <fieldset class="starter-settings-group starter-settings-toggles">
                             <legend>"Notifications"</legend>
@@ -6333,7 +6776,7 @@ fn starter_team_panel_view(
                     <p class="starter-settings-message">{move || {
                         let team = starter_team.get();
                         if team.support_next_step.trim().is_empty() {
-                            "Use this account for Starter TMS access.".to_string()
+                            "Use this account for Saber Launch access.".to_string()
                         } else {
                             team.support_next_step
                         }
@@ -6393,7 +6836,7 @@ fn starter_support_panel_view(
                 <div>
                     <span>"Help"</span>
                     <strong>{move || {
-                        starter_support_text(&starter_support.get().contact.label, "Starter TMS support")
+                        starter_support_text(&starter_support.get().contact.label, "Saber Launch support")
                     }}</strong>
                 </div>
                 <em>{move || starter_support_state_label(starter_support_state.get())}</em>
@@ -6705,10 +7148,10 @@ fn starter_document_retention_panel_view(
                         <fieldset class="starter-settings-group">
                             <legend>"Document storage"</legend>
                             <p class="starter-settings-message">
-                                "Required document selections stay checklist-only in Starter TMS."
+                                "Required document selections stay checklist-only in Saber Launch."
                             </p>
                             <p class="starter-settings-message">
-                                "No stored Starter files are created, scanned, deleted, restored, or cleaned up from this shell."
+                                "No stored Saber Launch files are created, scanned, deleted, restored, or cleaned up from this shell."
                             </p>
                         </fieldset>
                         <fieldset class="starter-settings-group starter-plan-policy-list">
@@ -6778,8 +7221,11 @@ fn starter_section_view(
     load_summary_state: RwSignal<StarterLoadSummaryState>,
     load_statuses: RwSignal<StarterLoadStatusesResponse>,
     load_statuses_state: RwSignal<StarterLoadStatusesState>,
+    starter_settings: RwSignal<StarterSettingsResponse>,
+    starter_settings_state: RwSignal<StarterSettingsState>,
     starter_plan_usage: RwSignal<StarterPlanUsageResponse>,
     starter_plan_usage_state: RwSignal<StarterPlanUsageState>,
+    active_area: RwSignal<StarterTmsWorkspaceArea>,
     active_section: RwSignal<StarterTmsSection>,
 ) -> View {
     let fields = starter_fields_for_section(section);
@@ -6788,7 +7234,7 @@ fn starter_section_view(
     view! {
         <div class="starter-build-load-panel">
             <div class="starter-build-load-header">
-                <span>"Starter TMS"</span>
+                <span>{SABER_LAUNCH_TIER_LABEL}</span>
                 <h1 id=STARTER_TMS_PANEL_HEADING_ID>{starter_section_heading(section)}</h1>
                 <p>{starter_section_summary(section)}</p>
             </div>
@@ -6827,6 +7273,11 @@ fn starter_section_view(
                             </div>
                         }
                     })}
+                {starter_broker_readiness_prompt_view(
+                    starter_settings,
+                    starter_settings_state,
+                    active_area,
+                )}
                 {starter_validation_summary_view(draft, active_section)}
                 <div class="starter-section-card-grid">
                     {cards
@@ -6887,15 +7338,28 @@ fn starter_section_view(
                             starter_load_create_action_disabled(
                                 &draft.get(),
                                 create_state.get(),
+                                &starter_settings.get(),
+                                starter_settings_state.get(),
                             )
                         }
                         on:click=move |_| {
                             let current_draft = draft.get_untracked();
+                            let current_settings = starter_settings.get_untracked();
+                            let current_settings_state = starter_settings_state.get_untracked();
                             if starter_load_create_action_disabled(
                                 &current_draft,
                                 create_state.get_untracked(),
+                                &current_settings,
+                                current_settings_state,
                             ) {
-                                if !starter_draft_can_submit(&current_draft) {
+                                if !starter_broker_readiness_ready(
+                                    &current_settings,
+                                    current_settings_state,
+                                ) {
+                                    active_area.set(StarterTmsWorkspaceArea::Settings);
+                                    draft_notice
+                                        .set(Some(starter_broker_validation_blocked_notice()));
+                                } else if !starter_draft_can_submit(&current_draft) {
                                     let issues = starter_validation_issues(&current_draft);
                                     if let Some(issue) = starter_first_blocker(&issues) {
                                         starter_focus_issue(issue, active_section);
@@ -6921,7 +7385,12 @@ fn starter_section_view(
                             }
                         }
                     >
-                        {move || starter_submit_label(&draft.get(), create_state.get())}
+                        {move || starter_submit_label(
+                            &draft.get(),
+                            create_state.get(),
+                            &starter_settings.get(),
+                            starter_settings_state.get(),
+                        )}
                     </button>
                     <button
                         type="submit"
@@ -6955,6 +7424,7 @@ fn starter_section_view(
 fn starter_shell_area_view(
     area: StarterTmsWorkspaceArea,
     company: RwSignal<String>,
+    active_area: RwSignal<StarterTmsWorkspaceArea>,
     active_section: RwSignal<StarterTmsSection>,
     draft: RwSignal<StarterTmsDraft>,
     pickup_suggestions: RwSignal<Vec<StarterPlaceSuggestion>>,
@@ -7001,8 +7471,11 @@ fn starter_shell_area_view(
             load_summary_state,
             load_statuses,
             load_statuses_state,
+            starter_settings,
+            starter_settings_state,
             starter_plan_usage,
             starter_plan_usage_state,
+            active_area,
             active_section,
         ),
         StarterTmsWorkspaceArea::Home => view! {
@@ -7208,7 +7681,7 @@ pub fn TmsShellPage() -> impl IntoView {
     };
 
     view! {
-        <main class="tms-shell-page" aria-label="Saber TMS">
+        <main class="tms-shell-page" aria-label=SABER_LAUNCH_PRODUCT_NAME>
             <header class="tms-shell-topbar">
                 <div class="tms-shell-company">
                     <span>"Workspace"</span>
@@ -7270,7 +7743,7 @@ pub fn TmsShellPage() -> impl IntoView {
                 >
                     <nav
                         class="starter-shell-tabs"
-                        aria-label="Starter TMS sections"
+                        aria-label="Saber Launch sections"
                     >
                         {starter_tms_shell_area_nav_items()
                             .into_iter()
@@ -7297,6 +7770,7 @@ pub fn TmsShellPage() -> impl IntoView {
                     {move || starter_shell_area_view(
                         active_area.get(),
                         company,
+                        active_area,
                         active_section,
                         starter_draft,
                         pickup_suggestions,
@@ -7750,7 +8224,7 @@ mod tests {
         };
         assert_eq!(
             starter_mileage_access_notice(&at_limit_usage, StarterPlanUsageState::Ready),
-            Some("Monthly mileage estimates are used for this Starter period.")
+            Some("Monthly mileage estimates are used for this Saber Launch period.")
         );
         assert_eq!(
             starter_mileage_access_cta_label(&at_limit_usage, StarterPlanUsageState::Ready),
@@ -8151,7 +8625,7 @@ mod tests {
             STARTER_TMS_BILLING_PORTAL_ROUTE,
             "/api/starter-tms/billing/portal"
         );
-        assert!(create_required.message.contains("Starter access"));
+        assert!(create_required.message.contains("Saber Launch access"));
         assert!(!create_required.message.contains("price"));
         assert!(!create_required.message.contains("Stripe"));
         assert!(!production_source.contains("STRIPE_SECRET_KEY"));
@@ -8163,6 +8637,7 @@ mod tests {
     #[test]
     fn starter_create_request_uses_csrf_idempotency_and_blocks_duplicates() {
         let mut draft = valid_starter_draft();
+        let settings = sample_starter_settings_response();
         let headers = starter_load_create_headers(&draft);
         let first_key = starter_load_create_idempotency_key(&draft);
         let repeated_key = starter_load_create_idempotency_key(&draft);
@@ -8178,23 +8653,58 @@ mod tests {
 
         assert!(!starter_load_create_action_disabled(
             &draft,
-            StarterLoadCreateState::Idle
+            StarterLoadCreateState::Idle,
+            &settings,
+            StarterSettingsState::Ready,
         ));
         assert!(starter_load_create_action_disabled(
             &draft,
-            StarterLoadCreateState::Submitting
+            StarterLoadCreateState::Submitting,
+            &settings,
+            StarterSettingsState::Ready,
         ));
         assert!(starter_load_create_action_disabled(
             &draft,
-            StarterLoadCreateState::Created
+            StarterLoadCreateState::Created,
+            &settings,
+            StarterSettingsState::Ready,
         ));
         assert_eq!(
-            starter_submit_label(&draft, StarterLoadCreateState::Submitting),
+            starter_submit_label(
+                &draft,
+                StarterLoadCreateState::Submitting,
+                &settings,
+                StarterSettingsState::Ready,
+            ),
             "Creating load"
         );
         assert_eq!(
-            starter_submit_label(&draft, StarterLoadCreateState::Created),
+            starter_submit_label(
+                &draft,
+                StarterLoadCreateState::Created,
+                &settings,
+                StarterSettingsState::Ready,
+            ),
             "Load created"
+        );
+
+        let mut blocked_settings = settings.clone();
+        blocked_settings.readiness.can_create_load = false;
+        blocked_settings.readiness.blockers = vec!["mc_number_required".to_string()];
+        assert!(starter_load_create_action_disabled(
+            &draft,
+            StarterLoadCreateState::Idle,
+            &blocked_settings,
+            StarterSettingsState::Ready,
+        ));
+        assert_eq!(
+            starter_submit_label(
+                &draft,
+                StarterLoadCreateState::Idle,
+                &blocked_settings,
+                StarterSettingsState::Ready,
+            ),
+            "Complete broker validation"
         );
 
         starter_update_draft_field(&mut draft, "load_reference", "PO-43".to_string(), &[]);
@@ -8373,7 +8883,7 @@ mod tests {
         assert_eq!(notice.kind, StarterDraftNoticeKind::Success);
         assert!(notice.message.contains("PO-42"));
         assert!(notice.message.contains("11111111"));
-        assert!(notice.message.contains("Starter TMS shell"));
+        assert!(notice.message.contains("Saber Launch shell"));
         assert!(notice.message.contains("Created"));
         assert!(!notice.message.contains("entered"));
         assert!(!notice.message.contains("/loads"));
@@ -8399,7 +8909,7 @@ mod tests {
             customer_reference: "REF-42".to_string(),
             created_at: "2026-06-18T14:15:00Z".to_string(),
             next_action:
-                "Continue from this Starter TMS shell while your load workspace is prepared."
+                "Continue from this Saber Launch shell while your load workspace is prepared."
                     .to_string(),
         };
         let response = StarterLoadSummaryResponse {
@@ -8546,6 +9056,28 @@ mod tests {
                 billing_contact_email: Some("billing@saber.example".to_string()),
                 billing_contact_phone: Some("+1 555 0110".to_string()),
             },
+            broker_compliance: StarterBrokerComplianceSettings {
+                legal_business_name: Some("Saber Logistics LLC".to_string()),
+                mc_number: Some("MC-123456".to_string()),
+                dot_number: Some("1234567".to_string()),
+                broker_authority_status: "active".to_string(),
+                boc3_filing_confirmed: true,
+                fmcsa_profile_confirmed: true,
+                kyc_certification_confirmed: true,
+            },
+            readiness: StarterBrokerReadiness {
+                can_create_load: true,
+                state: "ready".to_string(),
+                blockers: Vec::new(),
+                required_fields: vec![
+                    "legal_business_name".to_string(),
+                    "mc_number".to_string(),
+                    "broker_authority_status".to_string(),
+                    "boc3_filing_confirmed".to_string(),
+                    "fmcsa_profile_confirmed".to_string(),
+                    "kyc_certification_confirmed".to_string(),
+                ],
+            },
             notifications: StarterNotificationPreferences {
                 load_created_email: true,
                 status_update_email: true,
@@ -8587,6 +9119,16 @@ mod tests {
         assert_eq!(
             payload.company.primary_contact_email.as_deref(),
             Some("ops@saber.example")
+        );
+        assert_eq!(
+            payload.broker_compliance.mc_number.as_deref(),
+            Some("MC-123456")
+        );
+        assert_eq!(payload.broker_compliance.broker_authority_status, "active");
+        assert!(settings.readiness.can_create_load);
+        assert_eq!(
+            starter_broker_readiness_blocker_label("mc_number_required"),
+            "Enter MC number"
         );
         assert_eq!(payload.notifications.support_updates_email, false);
         assert!(starter_settings_update_blocker(&payload).is_none());
@@ -8649,6 +9191,27 @@ mod tests {
         assert_eq!(
             starter_settings_update_blocker(&starter_settings_update_payload(&settings)),
             Some("Contact emails must be valid email addresses.")
+        );
+
+        let mut invalid_payload = valid_payload.clone();
+        invalid_payload.broker_compliance.mc_number = Some("M".to_string());
+        assert_eq!(
+            starter_settings_update_blocker(&invalid_payload),
+            Some("MC number can use letters, numbers, or dashes.")
+        );
+
+        let mut invalid_payload = valid_payload.clone();
+        invalid_payload.broker_compliance.dot_number = Some("DOT-ABC".to_string());
+        assert_eq!(
+            starter_settings_update_blocker(&invalid_payload),
+            Some("DOT number must use digits only.")
+        );
+
+        let mut invalid_payload = valid_payload;
+        invalid_payload.broker_compliance.broker_authority_status = "revoked".to_string();
+        assert_eq!(
+            starter_settings_update_blocker(&invalid_payload),
+            Some("Broker authority status must be one of the listed choices.")
         );
     }
 
@@ -8794,7 +9357,7 @@ mod tests {
             pending_invites: Vec::new(),
             disabled_users: Vec::new(),
             audit_evidence: "session_company_scoped_single_user_access".to_string(),
-            support_next_step: "Use this account for Starter TMS access.".to_string(),
+            support_next_step: "Use this account for Saber Launch access.".to_string(),
         };
         let payload = serde_json::to_string(&response).expect("team payload");
 
@@ -8848,7 +9411,7 @@ mod tests {
             source: "starter_tms".to_string(),
             customer_route: "/tms".to_string(),
             contact: StarterSupportContact {
-                label: "Starter TMS support".to_string(),
+                label: "Saber Launch support".to_string(),
                 email: "support@sabertms.com".to_string(),
                 contact_method: "email".to_string(),
             },
@@ -9027,7 +9590,7 @@ mod tests {
                 dropoff_summary: "Austin, TX".to_string(),
                 customer_reference: "REF-42".to_string(),
                 created_at: "2026-06-18T14:15:00Z".to_string(),
-                next_action: "Continue from this Starter TMS shell.".to_string(),
+                next_action: "Continue from this Saber Launch shell.".to_string(),
             }],
             open_actions: vec![StarterHomeActionItem {
                 key: "load_status_0".to_string(),
@@ -9055,7 +9618,7 @@ mod tests {
             documents: StarterHomeReadiness {
                 state: "checklist_only".to_string(),
                 label: "Documents".to_string(),
-                detail: "Starter documents are checklist-only.".to_string(),
+                detail: "Saber Launch documents are checklist-only.".to_string(),
                 available: true,
             },
             partial_failure: false,
@@ -9107,6 +9670,7 @@ mod tests {
     #[test]
     fn starter_validation_reports_required_blockers_and_first_invalid_target() {
         let draft = StarterTmsDraft::default();
+        let settings = sample_starter_settings_response();
         let issues = starter_validation_issues(&draft);
         let blocker_count =
             starter_issue_count_by_severity(&issues, StarterValidationSeverity::Blocker);
@@ -9121,7 +9685,12 @@ mod tests {
         );
         assert!(!starter_draft_can_submit(&draft));
         assert_eq!(
-            starter_submit_label(&draft, StarterLoadCreateState::Idle),
+            starter_submit_label(
+                &draft,
+                StarterLoadCreateState::Idle,
+                &settings,
+                StarterSettingsState::Ready,
+            ),
             "Complete required fields"
         );
     }
@@ -9163,6 +9732,7 @@ mod tests {
     #[test]
     fn starter_validation_allows_warning_only_manual_locations() {
         let mut draft = valid_starter_draft();
+        let settings = sample_starter_settings_response();
         draft.pickup_selection = None;
         draft.dropoff_selection = None;
 
@@ -9178,7 +9748,12 @@ mod tests {
         );
         assert!(starter_draft_can_submit(&draft));
         assert_eq!(
-            starter_submit_label(&draft, StarterLoadCreateState::Idle),
+            starter_submit_label(
+                &draft,
+                StarterLoadCreateState::Idle,
+                &settings,
+                StarterSettingsState::Ready,
+            ),
             "Create load"
         );
     }
@@ -9323,7 +9898,7 @@ mod tests {
         assert!(production_source.contains("/api/starter-tms/document-retention"));
         assert!(production_source.contains("Retention policy"));
         assert!(production_source.contains("90 days"));
-        assert!(production_source.contains("No stored Starter files"));
+        assert!(production_source.contains("No stored Saber Launch files"));
         assert!(routes.contains("Starter TMS Batch 16 route contract"));
         assert!(routes.contains("GET /api/starter-tms/document-retention"));
 
@@ -9357,13 +9932,11 @@ mod tests {
             "Customers",
             "Carriers",
             "Assets",
-            "Rates",
             "Accounting",
             "Factoring",
             "Carrier Payments",
             "IFTA",
             "Integrations",
-            "Compliance",
             "Audit",
             "Search Quality",
             "sabertech.admin.access",
@@ -9373,6 +9946,10 @@ mod tests {
                 "clean customer shell must not expose {forbidden}"
             );
         }
+        assert!(production_source.contains(STARTER_RATES_ROUTE));
+        assert!(!production_source.contains("/api/finance/rates"));
+        assert!(!production_source.contains("\"/compliance\""));
+        assert!(!production_source.contains("href=\"/compliance\""));
         assert!(!TMS_SHELL_READY_MESSAGE.contains("/api/"));
     }
 }

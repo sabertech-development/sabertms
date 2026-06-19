@@ -98,7 +98,7 @@ fn starter_team_response_for_user(user: &AuthUser) -> Result<StarterTeamResponse
         pending_invites: Vec::new(),
         disabled_users: Vec::new(),
         audit_evidence: STARTER_TEAM_AUDIT_EVIDENCE,
-        support_next_step: "Use this account for Starter TMS access.",
+        support_next_step: "Use this account for Saber Launch access.",
     })
 }
 

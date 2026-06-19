@@ -4753,6 +4753,10 @@ h2 {
   gap: 12px;
 }
 
+.starter-account-settings-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 .starter-settings-group {
   display: grid;
   gap: 10px;
@@ -4810,6 +4814,111 @@ h2 {
 .starter-settings-toggles input {
   width: 18px;
   height: 18px;
+}
+
+.starter-broker-readiness-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  border: 1px solid #3e5f70;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #132334, #101922);
+  padding: 14px;
+}
+
+.starter-broker-readiness-card[data-state="ready"] {
+  border-color: #4ec99f;
+  background: linear-gradient(135deg, #102c26, #101922);
+}
+
+.starter-broker-readiness-copy {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.starter-broker-readiness-copy span {
+  color: #9ed4e7;
+  font-size: 0.72rem;
+  font-weight: 840;
+  text-transform: uppercase;
+}
+
+.starter-broker-readiness-copy strong {
+  color: #f5fbff;
+  font-size: 1rem;
+  font-weight: 860;
+}
+
+.starter-broker-readiness-copy p {
+  max-width: 680px;
+  margin: 0;
+  color: #c1d3dc;
+  line-height: 1.45;
+}
+
+.starter-broker-readiness-card button {
+  min-height: 40px;
+  border: 1px solid #69d0e4;
+  border-radius: 6px;
+  background: #125675;
+  color: #f5fffb;
+  padding: 0 14px;
+  font-weight: 820;
+}
+
+.starter-readiness-checklist {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.starter-readiness-checklist li {
+  border: 1px solid #6b4f52;
+  border-radius: 999px;
+  background: #2a171b;
+  color: #ffd7cf;
+  padding: 5px 9px;
+  font-size: 0.72rem;
+  font-weight: 820;
+}
+
+.starter-settings-readiness-list {
+  display: grid;
+  gap: 7px;
+}
+
+.starter-settings-readiness-list li {
+  border-radius: 6px;
+}
+
+.starter-settings-compliance-copy {
+  display: grid;
+  gap: 6px;
+  border: 1px solid #2f4858;
+  border-radius: 8px;
+  background: #0d1720;
+  padding: 10px;
+}
+
+.starter-settings-compliance-copy strong {
+  color: #eef7fb;
+  font-size: 0.84rem;
+}
+
+.starter-settings-compliance-copy p {
+  margin: 0;
+  color: #b8c8d2;
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.starter-broker-readiness-summary {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .starter-rates-checkbox {
@@ -5094,6 +5203,10 @@ h2 {
 
   .starter-settings-grid,
   .starter-settings-boundary {
+    grid-template-columns: 1fr;
+  }
+
+  .starter-broker-readiness-card {
     grid-template-columns: 1fr;
   }
 
