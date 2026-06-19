@@ -12,7 +12,7 @@ COPY sabertms.png ./sabertms.png
 
 RUN trunk build --release --config frontend/Trunk.toml
 RUN find frontend/dist -type f \( -name '*.wasm' -o -name '*.js' -o -name '*.css' \) -exec gzip -k -9 {} \;
-RUN cargo build --release -p broker-backend
+RUN CARGO_BUILD_JOBS=1 CARGO_PROFILE_RELEASE_CODEGEN_UNITS=256 cargo build --release -p broker-backend
 
 FROM debian:bookworm-slim AS runtime
 
