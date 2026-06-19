@@ -3605,7 +3605,7 @@ async fn dashboard_push_loadboard_endpoint(
         }
     }
 
-    if dashboard_insert_loadboard_push_event(db, load_id, user.id)
+    if dashboard_insert_loadboard_push_event(db, company_name, load_id, &user)
         .await
         .is_err()
     {
@@ -9729,9 +9729,11 @@ fn dashboard_loadboard_push_is_eligible(load: &DashboardLoad) -> bool {
 
 async fn dashboard_insert_loadboard_push_event(
     db: &PgPool,
+    company_name: &str,
     load_id: Uuid,
-    actor_user_id: Uuid,
+    actor: &AuthUser,
 ) -> Result<(), sqlx::Error> {
+    let event_data = dashboard_stloads_push_event_data(db, company_name, load_id, actor).await?;
     sqlx::query(
         r#"
         insert into load_events (id, load_id, event_type, actor_user_id, event_data)
@@ -9740,17 +9742,104 @@ async fn dashboard_insert_loadboard_push_event(
     )
     .bind(Uuid::new_v4())
     .bind(load_id)
-    .bind(actor_user_id)
-    .bind(serde_json::json!({
-        "push_status": "queued",
-        "loadboard_source_id": "stloads",
-        "route": "POST /api/loadboard/stloads/push",
-        "queued_by": "dashboard"
-    }))
+    .bind(actor.id)
+    .bind(event_data)
     .execute(db)
     .await?;
 
     Ok(())
+}
+
+async fn dashboard_stloads_push_event_data(
+    db: &PgPool,
+    company_name: &str,
+    load_id: Uuid,
+    actor: &AuthUser,
+) -> Result<serde_json::Value, sqlx::Error> {
+    let row = sqlx::query_as::<_, DashboardStloadsPostingRow>(
+        r#"
+        select
+            loads.load_number,
+            coalesce(starter_settings.primary_contact_name, load_owner.display_name, $3) as broker_contact_name,
+            coalesce(starter_settings.primary_contact_email, load_owner.email, $4) as broker_contact_email,
+            starter_settings.primary_contact_phone as broker_contact_phone
+        from loads
+        left join starter_tms_company_settings starter_settings
+            on starter_settings.company_name = loads.company_name
+        left join users load_owner on load_owner.id = loads.assigned_user_id
+            and (load_owner.company_name = loads.company_name or loads.company_name is null)
+        where loads.id = $1 and loads.company_name = $2
+        "#,
+    )
+    .bind(load_id)
+    .bind(company_name)
+    .bind(actor.display_name.trim())
+    .bind(actor.email.trim())
+    .fetch_one(db)
+    .await?;
+
+    let bid_number = dashboard_stloads_bid_number(&row.load_number);
+    let broker_contact_name =
+        dashboard_stloads_public_text(row.broker_contact_name.as_deref(), 120)
+            .unwrap_or_else(|| "Brokerage team".to_string());
+    let broker_contact_email = dashboard_stloads_public_email(row.broker_contact_email.as_deref())
+        .unwrap_or_else(|| actor.email.trim().to_string());
+    let broker_contact_phone =
+        dashboard_stloads_public_text(row.broker_contact_phone.as_deref(), 40);
+
+    Ok(serde_json::json!({
+        "push_status": "queued",
+        "loadboard_source_id": "stloads",
+        "bid_number": bid_number.clone(),
+        "posting_reference": bid_number,
+        "broker_contact": {
+            "name": broker_contact_name,
+            "email": broker_contact_email,
+            "phone": broker_contact_phone
+        },
+        "carrier_workflow_state": "broker_review_required",
+        "broker_acceptance_required": true,
+        "carrier_verification_required": true,
+        "factoring_setup_required": true,
+        "auto_award_allowed": false,
+        "carrier_assignment_route": "PATCH /api/loadboard/loads/:id/carrier-assignment",
+        "rate_confirmation_route": "POST /api/loadboard/loads/:id/rate-confirmation",
+        "route": "POST /api/loadboard/stloads/push",
+        "queued_by": "dashboard"
+    }))
+}
+
+#[derive(Debug, FromRow)]
+struct DashboardStloadsPostingRow {
+    load_number: String,
+    broker_contact_name: Option<String>,
+    broker_contact_email: Option<String>,
+    broker_contact_phone: Option<String>,
+}
+
+fn dashboard_stloads_bid_number(load_number: &str) -> String {
+    let load_number =
+        dashboard_stloads_public_text(Some(load_number), 64).unwrap_or_else(|| "load".to_string());
+    format!("BID-{load_number}")
+}
+
+fn dashboard_stloads_public_email(value: Option<&str>) -> Option<String> {
+    let value = dashboard_stloads_public_text(value, 254)?;
+    let (local, domain) = value.split_once('@')?;
+    if local.trim().is_empty() || domain.trim().is_empty() || domain.contains(' ') {
+        return None;
+    }
+    Some(value)
+}
+
+fn dashboard_stloads_public_text(value: Option<&str>, max_len: usize) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .filter(|value| {
+            value.len() <= max_len && !dashboard_action_outcome_leaks_raw_details(value)
+        })
+        .map(str::to_string)
 }
 
 async fn dashboard_update_record_status(
@@ -17222,6 +17311,10 @@ mod tests {
 
         assert!(source.contains("POST /api/dashboard/actions/push-loadboard"));
         assert!(source.contains("POST /api/loadboard/stloads/push"));
+        assert!(source.contains("\"bid_number\""));
+        assert!(source.contains("\"broker_contact\""));
+        assert!(source.contains("\"carrier_workflow_state\": \"broker_review_required\""));
+        assert!(source.contains("\"auto_award_allowed\": false"));
         assert!(source.contains("dashboard_loadboard_push_rejected"));
         assert!(dashboard_loadboard_push_is_eligible(&load));
 

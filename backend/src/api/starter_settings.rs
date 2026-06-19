@@ -83,6 +83,7 @@ struct StarterBrokerReadiness {
     state: &'static str,
     blockers: Vec<&'static str>,
     required_fields: Vec<&'static str>,
+    safer_web_configured: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -206,7 +207,15 @@ async fn get_starter_settings(State(state): State<AppState>, headers: HeaderMap)
         return api_error(StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
     };
 
-    let response = match starter_settings_response(db, &user, &company_name, false).await {
+    let response = match starter_settings_response(
+        db,
+        &user,
+        &company_name,
+        false,
+        state.config.safer_web_api_key.is_some(),
+    )
+    .await
+    {
         Ok(response) => response,
         Err(_) => {
             return api_error(
@@ -247,7 +256,15 @@ async fn update_starter_settings(
     };
 
     match starter_settings_idempotency_seen(db, &company_name, &idempotency_key).await {
-        Ok(true) => match starter_settings_response(db, &user, &company_name, true).await {
+        Ok(true) => match starter_settings_response(
+            db,
+            &user,
+            &company_name,
+            true,
+            state.config.safer_web_api_key.is_some(),
+        )
+        .await
+        {
             Ok(response) => return Json(response).into_response(),
             Err(_) => {
                 return api_error(
@@ -441,7 +458,15 @@ async fn update_starter_settings(
         );
     }
 
-    match starter_settings_response(db, &user, &company_name, false).await {
+    match starter_settings_response(
+        db,
+        &user,
+        &company_name,
+        false,
+        state.config.safer_web_api_key.is_some(),
+    )
+    .await
+    {
         Ok(response) => Json(response).into_response(),
         Err(_) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -455,11 +480,15 @@ async fn starter_settings_response(
     user: &AuthUser,
     company_name: &str,
     replayed: bool,
+    safer_web_configured: bool,
 ) -> Result<StarterSettingsResponse, sqlx::Error> {
     let account = starter_account_for_user(db, user, company_name).await?;
     let settings = starter_settings_for_company(db, company_name, &account).await?;
     Ok(starter_settings_response_from_record(
-        account, settings, replayed,
+        account,
+        settings,
+        replayed,
+        safer_web_configured,
     ))
 }
 
@@ -467,6 +496,7 @@ fn starter_settings_response_from_record(
     account: StarterAccountSettings,
     settings: StarterSettingsRecord,
     replayed: bool,
+    safer_web_configured: bool,
 ) -> StarterSettingsResponse {
     StarterSettingsResponse {
         source: STARTER_SETTINGS_SOURCE,
@@ -482,7 +512,7 @@ fn starter_settings_response_from_record(
             billing_contact_phone: settings.billing_contact_phone,
         },
         broker_compliance: settings.broker_compliance.clone(),
-        readiness: starter_broker_readiness(&settings.broker_compliance),
+        readiness: starter_broker_readiness(&settings.broker_compliance, safer_web_configured),
         notifications: settings.notifications,
         session_controls: StarterSessionControls {
             sign_out_available: true,
@@ -641,7 +671,12 @@ pub async fn require_starter_tms_broker_readiness(
                 "starter_tms_settings_query_failed",
             )
         })?;
-    if starter_broker_readiness(&settings.broker_compliance).can_create_load {
+    if starter_broker_readiness(
+        &settings.broker_compliance,
+        state.config.safer_web_api_key.is_some(),
+    )
+    .can_create_load
+    {
         Ok(())
     } else {
         Err(api_error(
@@ -653,6 +688,7 @@ pub async fn require_starter_tms_broker_readiness(
 
 fn starter_broker_readiness(
     compliance: &StarterBrokerComplianceSettings,
+    safer_web_configured: bool,
 ) -> StarterBrokerReadiness {
     let mut blockers = Vec::new();
     if compliance
@@ -698,6 +734,7 @@ fn starter_broker_readiness(
             "fmcsa_profile_confirmed",
             "kyc_certification_confirmed",
         ],
+        safer_web_configured,
     }
 }
 
@@ -1194,7 +1231,7 @@ fn starter_settings_audit_values(
             "boc3_filing_confirmed": settings.broker_compliance.boc3_filing_confirmed,
             "fmcsa_profile_confirmed": settings.broker_compliance.fmcsa_profile_confirmed,
             "kyc_certification_confirmed": settings.broker_compliance.kyc_certification_confirmed,
-            "readiness_state": starter_broker_readiness(&settings.broker_compliance).state
+            "readiness_state": starter_broker_readiness(&settings.broker_compliance, false).state
         },
         "notifications": settings.notifications
     })
@@ -1319,7 +1356,7 @@ mod tests {
     #[test]
     fn starter_settings_response_is_customer_safe() {
         let response =
-            starter_settings_response_from_record(sample_account(), sample_settings(), false);
+            starter_settings_response_from_record(sample_account(), sample_settings(), false, true);
         let payload = serde_json::to_string(&response).expect("settings json");
 
         assert_eq!(response.source, "starter_tms");
@@ -1332,6 +1369,7 @@ mod tests {
         assert!(!response.billing.plan_identifier_visible);
         assert!(!response.readiness.can_create_load);
         assert!(response.readiness.blockers.contains(&"mc_number_required"));
+        assert!(response.readiness.safer_web_configured);
 
         for forbidden in [
             "database",
@@ -1534,7 +1572,7 @@ mod tests {
             Some("9876543")
         );
         assert_eq!(settings.broker_compliance.broker_authority_status, "active");
-        assert!(starter_broker_readiness(&settings.broker_compliance).can_create_load);
+        assert!(starter_broker_readiness(&settings.broker_compliance, false).can_create_load);
         assert!(changed_fields.contains(&"account.display_name".to_string()));
         assert!(changed_fields.contains(&"account.phone".to_string()));
         assert!(changed_fields.contains(&"broker_compliance.mc_number".to_string()));

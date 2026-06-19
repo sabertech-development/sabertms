@@ -13708,6 +13708,8 @@ fn load_stloads_is_push_eligible(load: &LoadRecord) -> bool {
 struct LoadStloadsHandoffReadinessUi {
     readiness_state: &'static str,
     missing_carrier: bool,
+    missing_bid_number: bool,
+    missing_broker_contact: bool,
     bad_equipment: bool,
     blocked_customer: bool,
     incomplete_lane: bool,
@@ -13729,6 +13731,8 @@ fn load_stloads_handoff_readiness(load: &LoadRecord) -> LoadStloadsHandoffReadin
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .is_none();
+    let missing_bid_number = load.load_number.trim().is_empty();
+    let missing_broker_contact = false;
     let bad_equipment = text_has_any(
         load.equipment_requirements.as_deref(),
         &["bad", "mismatch", "invalid", "blocked"],
@@ -13773,7 +13777,8 @@ fn load_stloads_handoff_readiness(load: &LoadRecord) -> LoadStloadsHandoffReadin
             load.carrier_eligibility_reason.as_deref(),
             &["compliance", "insurance", "authority", "stale", "blocked"],
         );
-    let blocked = missing_carrier
+    let blocked = missing_bid_number
+        || missing_broker_contact
         || bad_equipment
         || blocked_customer
         || incomplete_lane
@@ -13817,6 +13822,8 @@ fn load_stloads_handoff_readiness(load: &LoadRecord) -> LoadStloadsHandoffReadin
     LoadStloadsHandoffReadinessUi {
         readiness_state,
         missing_carrier,
+        missing_bid_number,
+        missing_broker_contact,
         bad_equipment,
         blocked_customer,
         incomplete_lane,
@@ -13847,8 +13854,26 @@ fn load_stloads_handoff_readiness_items(load: &LoadRecord) -> Vec<(String, Strin
             readiness.readiness_state.to_string(),
         ),
         (
-            "Missing Carrier".to_string(),
-            yes_no(readiness.missing_carrier),
+            "Carrier Assigned".to_string(),
+            yes_no(!readiness.missing_carrier),
+        ),
+        (
+            "Bid Number".to_string(),
+            if readiness.missing_bid_number {
+                "Missing"
+            } else {
+                "Ready"
+            }
+            .to_string(),
+        ),
+        (
+            "Broker Contact".to_string(),
+            if readiness.missing_broker_contact {
+                "Missing"
+            } else {
+                "Server verified"
+            }
+            .to_string(),
         ),
         ("Bad Equipment".to_string(), yes_no(readiness.bad_equipment)),
         (
@@ -26069,7 +26094,9 @@ mod tests {
                 "Republish",
                 "Action",
                 "Readiness",
-                "Missing Carrier",
+                "Carrier Assigned",
+                "Bid Number",
+                "Broker Contact",
                 "Bad Equipment",
                 "Blocked Customer",
                 "Incomplete Lane",
@@ -26137,7 +26164,13 @@ mod tests {
             .any(|(label, value)| label == "Readiness" && value == "stloads_blocked"));
         assert!(items
             .iter()
-            .any(|(label, value)| label == "Missing Carrier" && value == "Yes"));
+            .any(|(label, value)| label == "Carrier Assigned" && value == "No"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| label == "Bid Number" && value == "Ready"));
+        assert!(items
+            .iter()
+            .any(|(label, value)| { label == "Broker Contact" && value == "Server verified" }));
         assert!(items
             .iter()
             .any(|(label, value)| label == "Bad Equipment" && value == "Yes"));

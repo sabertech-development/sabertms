@@ -17,6 +17,7 @@ pub struct AppConfig {
     pub stloads_provider_enabled: bool,
     pub operations_freeze_mode: bool,
     pub google_maps_api_key: Option<String>,
+    pub safer_web_api_key: Option<String>,
     pub code_engine_app_name: Option<String>,
     pub code_engine_project: Option<String>,
     pub code_engine_region: Option<String>,
@@ -86,6 +87,7 @@ impl AppConfig {
                 })
                 .unwrap_or(false),
             google_maps_api_key: google_maps_api_key_from_env(),
+            safer_web_api_key: safer_web_api_key_from_env(),
             code_engine_app_name: env::var("CODE_ENGINE_APP_NAME")
                 .ok()
                 .and_then(optional_env_value),
@@ -332,6 +334,12 @@ fn google_maps_api_key_from_env() -> Option<String> {
         .find_map(|key| env::var(key).ok().and_then(optional_env_value))
 }
 
+fn safer_web_api_key_from_env() -> Option<String> {
+    ["SAFER_WEB_API_KEY", "SAFER_WEB_KEY", "SAFER_API_KEY"]
+        .into_iter()
+        .find_map(|key| env::var(key).ok().and_then(optional_env_value))
+}
+
 fn is_valid_dashboard_url(value: &str) -> bool {
     let trimmed = value.trim();
     (trimmed.starts_with("https://") || trimmed.starts_with("http://"))
@@ -388,6 +396,7 @@ mod tests {
             stloads_provider_enabled: true,
             operations_freeze_mode: false,
             google_maps_api_key: None,
+            safer_web_api_key: None,
             code_engine_app_name: None,
             code_engine_project: None,
             code_engine_region: None,
@@ -513,6 +522,34 @@ mod tests {
     }
 
     #[test]
+    fn reads_safer_web_api_key_from_supported_env_aliases() {
+        let _env_lock = ENV_LOCK.lock().unwrap();
+        env::remove_var("SAFER_WEB_API_KEY");
+        env::set_var("SAFER_WEB_KEY", "safer-alias-key");
+
+        let config = AppConfig::from_env();
+
+        env::remove_var("SAFER_WEB_KEY");
+
+        assert_eq!(config.safer_web_api_key.as_deref(), Some("safer-alias-key"));
+    }
+
+    #[test]
+    fn ignores_safer_web_sync_marker_without_real_key() {
+        let _env_lock = ENV_LOCK.lock().unwrap();
+        env::remove_var("SAFER_WEB_API_KEY");
+        env::remove_var("SAFER_WEB_KEY");
+        env::remove_var("SAFER_API_KEY");
+        env::set_var("SAFER_WEB_SECRET_SYNCED_AT", "2026-06-19T12:00:00Z");
+
+        let config = AppConfig::from_env();
+
+        env::remove_var("SAFER_WEB_SECRET_SYNCED_AT");
+
+        assert_eq!(config.safer_web_api_key, None);
+    }
+
+    #[test]
     fn dashboard_startup_validation_accepts_required_production_config() {
         let config = AppConfig {
             bind_addr: SocketAddr::from(([0, 0, 0, 0], 8080)),
@@ -528,6 +565,7 @@ mod tests {
             stloads_provider_enabled: true,
             operations_freeze_mode: false,
             google_maps_api_key: None,
+            safer_web_api_key: None,
             code_engine_app_name: Some("sabertms".to_string()),
             code_engine_project: Some("atmp-os".to_string()),
             code_engine_region: Some("us-south".to_string()),
@@ -554,6 +592,7 @@ mod tests {
             stloads_provider_enabled: true,
             operations_freeze_mode: false,
             google_maps_api_key: None,
+            safer_web_api_key: None,
             code_engine_app_name: None,
             code_engine_project: None,
             code_engine_region: None,
@@ -599,6 +638,7 @@ mod tests {
             stloads_provider_enabled: true,
             operations_freeze_mode: false,
             google_maps_api_key: None,
+            safer_web_api_key: None,
             code_engine_app_name: Some("sabertms".to_string()),
             code_engine_project: Some("atmp-os".to_string()),
             code_engine_region: Some("us-south".to_string()),
@@ -625,6 +665,7 @@ mod tests {
             stloads_provider_enabled: true,
             operations_freeze_mode: false,
             google_maps_api_key: None,
+            safer_web_api_key: None,
             code_engine_app_name: Some("sabertms".to_string()),
             code_engine_project: Some("atmp-os".to_string()),
             code_engine_region: Some("us-south".to_string()),
@@ -652,6 +693,7 @@ mod tests {
             stloads_provider_enabled: true,
             operations_freeze_mode: false,
             google_maps_api_key: None,
+            safer_web_api_key: None,
             code_engine_app_name: None,
             code_engine_project: None,
             code_engine_region: None,
@@ -702,6 +744,7 @@ mod tests {
             stloads_provider_enabled: true,
             operations_freeze_mode: false,
             google_maps_api_key: None,
+            safer_web_api_key: None,
             code_engine_app_name: Some("sabertms".to_string()),
             code_engine_project: Some("atmp-os".to_string()),
             code_engine_region: Some("us-south".to_string()),

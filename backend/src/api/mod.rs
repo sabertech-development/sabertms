@@ -1948,6 +1948,7 @@ mod route_integration_tests {
                 stloads_provider_enabled: true,
                 operations_freeze_mode: false,
                 google_maps_api_key: None,
+                safer_web_api_key: None,
                 code_engine_app_name: None,
                 code_engine_project: None,
                 code_engine_region: None,

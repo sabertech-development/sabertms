@@ -4826,12 +4826,16 @@ struct LoadTrackingReadinessResponse {
 
 #[derive(Debug, Clone, FromRow)]
 struct LoadStloadsHandoffReadinessEvidence {
+    load_number: String,
     status: String,
     customer_status: Option<String>,
     customer_status_reason: Option<String>,
     customer_credit_status: Option<String>,
     origin: Option<String>,
     destination: Option<String>,
+    broker_contact_name: Option<String>,
+    broker_contact_email: Option<String>,
+    broker_contact_phone: Option<String>,
     carrier: Option<String>,
     equipment_requirements: Option<String>,
     carrier_eligible: Option<bool>,
@@ -4845,6 +4849,8 @@ struct LoadStloadsHandoffReadinessEvidence {
 pub struct LoadStloadsHandoffReadiness {
     pub readiness_state: String,
     pub missing_carrier: bool,
+    pub missing_bid_number: bool,
+    pub missing_broker_contact: bool,
     pub bad_equipment: bool,
     pub blocked_customer: bool,
     pub incomplete_lane: bool,
@@ -6287,8 +6293,31 @@ pub struct StloadsLoadActionQuery {
 pub struct StloadsPushResponse {
     pub contract_version: String,
     pub load_id: Uuid,
+    pub bid_number: String,
+    pub broker_contact: StloadsBrokerContact,
     pub status: &'static str,
+    pub carrier_workflow_state: &'static str,
+    pub broker_acceptance_required: bool,
+    pub carrier_verification_required: bool,
+    pub factoring_setup_required: bool,
+    pub auto_award_allowed: bool,
+    pub carrier_assignment_route: &'static str,
+    pub rate_confirmation_route: &'static str,
     pub route: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct StloadsBrokerContact {
+    pub name: String,
+    pub email: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct StloadsPublicPostingMetadata {
+    pub bid_number: String,
+    pub broker_contact: StloadsBrokerContact,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -7697,20 +7726,21 @@ async fn enqueue_stloads_load(
         return api_error(StatusCode::CONFLICT, "duplicate_stloads_post_blocked");
     }
 
-    let readiness = match load_stloads_handoff_readiness_evidence(db, query.load_id, company_name)
-        .await
-        .map(|evidence| {
-            evidence.map(|evidence| load_stloads_handoff_readiness_from_evidence(&evidence))
-        }) {
-        Ok(Some(readiness)) => readiness,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
-        Err(_) => {
-            return api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "load_stloads_handoff_readiness_query_failed",
-            )
-        }
-    };
+    let (readiness_evidence, readiness) =
+        match load_stloads_handoff_readiness_evidence(db, query.load_id, company_name).await {
+            Ok(Some(evidence)) => {
+                let readiness =
+                    load_stloads_handoff_readiness_from_evidence_with_actor(&evidence, Some(&user));
+                (evidence, readiness)
+            }
+            Ok(None) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "load_stloads_handoff_readiness_query_failed",
+                )
+            }
+        };
     let ready_for_action = match action {
         StloadsQueueAction::Push => readiness.can_push,
         StloadsQueueAction::Queue => readiness.can_queue,
@@ -7738,6 +7768,11 @@ async fn enqueue_stloads_load(
         .await;
         return api_error(StatusCode::CONFLICT, "stloads_handoff_not_ready");
     }
+    let Some(posting_metadata) =
+        stloads_public_posting_metadata_from_evidence(&readiness_evidence, Some(&user))
+    else {
+        return api_error(StatusCode::CONFLICT, "stloads_handoff_not_ready");
+    };
 
     let _ = write_search_audit(
         db,
@@ -7759,6 +7794,16 @@ async fn enqueue_stloads_load(
             serde_json::json!({
                 "push_status": "queued",
                 "loadboard_source_id": "stloads",
+                "bid_number": posting_metadata.bid_number.clone(),
+                "posting_reference": posting_metadata.bid_number.clone(),
+                "broker_contact": posting_metadata.broker_contact.clone(),
+                "carrier_workflow_state": "broker_review_required",
+                "broker_acceptance_required": true,
+                "carrier_verification_required": true,
+                "factoring_setup_required": true,
+                "auto_award_allowed": false,
+                "carrier_assignment_route": "PATCH /api/loadboard/loads/:id/carrier-assignment",
+                "rate_confirmation_route": "POST /api/loadboard/loads/:id/rate-confirmation",
                 "pre_action_evidence": load_board_pre_action_evidence_audit_event(&pre_action_evidence),
             }),
         ),
@@ -7775,7 +7820,16 @@ async fn enqueue_stloads_load(
     let response = StloadsPushResponse {
         contract_version: loads_contract_version_string(),
         load_id: query.load_id,
+        bid_number: posting_metadata.bid_number,
+        broker_contact: posting_metadata.broker_contact,
         status: "queued",
+        carrier_workflow_state: "broker_review_required",
+        broker_acceptance_required: true,
+        carrier_verification_required: true,
+        factoring_setup_required: true,
+        auto_award_allowed: false,
+        carrier_assignment_route: "PATCH /api/loadboard/loads/:id/carrier-assignment",
+        rate_confirmation_route: "POST /api/loadboard/loads/:id/rate-confirmation",
         route: action.audit_route(),
     };
 
@@ -7939,20 +7993,19 @@ async fn mutate_stloads_load_action(
         Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "load_query_failed"),
     }
 
-    let readiness = match load_stloads_handoff_readiness_evidence(db, query.load_id, company_name)
-        .await
-        .map(|evidence| {
-            evidence.map(|evidence| load_stloads_handoff_readiness_from_evidence(&evidence))
-        }) {
-        Ok(Some(readiness)) => readiness,
-        Ok(None) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
-        Err(_) => {
-            return api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "load_stloads_handoff_readiness_query_failed",
-            )
-        }
-    };
+    let readiness =
+        match load_stloads_handoff_readiness_evidence(db, query.load_id, company_name).await {
+            Ok(Some(evidence)) => {
+                load_stloads_handoff_readiness_from_evidence_with_actor(&evidence, Some(&user))
+            }
+            Ok(None) => return api_error(StatusCode::NOT_FOUND, "load_not_found"),
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "load_stloads_handoff_readiness_query_failed",
+                )
+            }
+        };
     let ready_for_action = match action {
         StloadsLoadAction::Withdraw => readiness.can_withdraw,
         StloadsLoadAction::Close => readiness.can_close,
@@ -24457,7 +24510,7 @@ async fn get_load_stloads_handoff_readiness(
             )
         }
     };
-    let readiness = load_stloads_handoff_readiness_from_evidence(&evidence);
+    let readiness = load_stloads_handoff_readiness_from_evidence_with_actor(&evidence, Some(&user));
 
     if write_search_audit(
         db,
@@ -24624,12 +24677,16 @@ async fn load_stloads_handoff_readiness_evidence(
     sqlx::query_as::<_, LoadStloadsHandoffReadinessEvidence>(
         r#"
         select
+            loads.load_number,
             loads.status,
             customers.status as customer_status,
             customers.status_reason as customer_status_reason,
             customers.credit_status as customer_credit_status,
             coalesce(origin.city || ', ' || origin.state, origin.name) as origin,
             coalesce(destination.city || ', ' || destination.state, destination.name) as destination,
+            coalesce(starter_settings.primary_contact_name, load_owner.display_name) as broker_contact_name,
+            coalesce(starter_settings.primary_contact_email, load_owner.email) as broker_contact_email,
+            starter_settings.primary_contact_phone as broker_contact_phone,
             carrier_event.carrier,
             equipment_event.equipment_requirements,
             equipment_event.carrier_eligible,
@@ -24640,6 +24697,10 @@ async fn load_stloads_handoff_readiness_evidence(
         from loads
         left join customers on customers.id = loads.customer_id
             and (customers.company_name = loads.company_name or loads.company_name is null)
+        left join starter_tms_company_settings starter_settings
+            on starter_settings.company_name = loads.company_name
+        left join users load_owner on load_owner.id = loads.assigned_user_id
+            and (load_owner.company_name = loads.company_name or loads.company_name is null)
         left join locations origin on origin.id = loads.origin_location_id
         left join locations destination on destination.id = loads.destination_location_id
         left join lateral (
@@ -48844,12 +48905,16 @@ fn load_tracking_readiness_from_evidence(
 
 fn load_stloads_handoff_readiness_for_record(load: &LoadRecord) -> LoadStloadsHandoffReadiness {
     load_stloads_handoff_readiness_from_evidence(&LoadStloadsHandoffReadinessEvidence {
+        load_number: load.load_number.clone(),
         status: load.status.clone(),
         customer_status: load.customer_status.clone(),
         customer_status_reason: load.customer_status_reason.clone(),
         customer_credit_status: load.customer_credit_status.clone(),
         origin: load.origin.clone(),
         destination: load.destination.clone(),
+        broker_contact_name: None,
+        broker_contact_email: load.owner.clone(),
+        broker_contact_phone: None,
         carrier: load.carrier.clone(),
         equipment_requirements: load.equipment_requirements.clone(),
         carrier_eligible: load.carrier_eligible,
@@ -48863,12 +48928,17 @@ fn load_stloads_handoff_readiness_for_record(load: &LoadRecord) -> LoadStloadsHa
 fn load_stloads_handoff_readiness_from_evidence(
     evidence: &LoadStloadsHandoffReadinessEvidence,
 ) -> LoadStloadsHandoffReadiness {
-    let missing_carrier = evidence
-        .carrier
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .is_none();
+    load_stloads_handoff_readiness_from_evidence_with_actor(evidence, None)
+}
+
+fn load_stloads_handoff_readiness_from_evidence_with_actor(
+    evidence: &LoadStloadsHandoffReadinessEvidence,
+    actor: Option<&AuthUser>,
+) -> LoadStloadsHandoffReadiness {
+    let missing_carrier = false;
+    let posting_metadata = stloads_public_posting_metadata_from_evidence(evidence, actor);
+    let missing_bid_number = stloads_bid_number(&evidence.load_number).is_none();
+    let missing_broker_contact = posting_metadata.is_none();
     let bad_equipment = load_text_has_any(
         evidence.equipment_requirements.as_deref(),
         &["bad", "mismatch", "invalid", "blocked"],
@@ -48918,7 +48988,8 @@ fn load_stloads_handoff_readiness_from_evidence(
 
     let mut blockers = Vec::new();
     for (blocked, code) in [
-        (missing_carrier, "missing_carrier"),
+        (missing_bid_number, "missing_bid_number"),
+        (missing_broker_contact, "missing_broker_contact"),
         (bad_equipment, "bad_equipment"),
         (blocked_customer, "blocked_customer"),
         (incomplete_lane, "incomplete_lane"),
@@ -48961,6 +49032,8 @@ fn load_stloads_handoff_readiness_from_evidence(
     LoadStloadsHandoffReadiness {
         readiness_state: readiness_state.clone(),
         missing_carrier,
+        missing_bid_number,
+        missing_broker_contact,
         bad_equipment,
         blocked_customer,
         incomplete_lane,
@@ -48984,6 +49057,52 @@ fn load_stloads_handoff_readiness_from_evidence(
         },
         blockers,
     }
+}
+
+fn stloads_public_posting_metadata_from_evidence(
+    evidence: &LoadStloadsHandoffReadinessEvidence,
+    actor: Option<&AuthUser>,
+) -> Option<StloadsPublicPostingMetadata> {
+    Some(StloadsPublicPostingMetadata {
+        bid_number: stloads_bid_number(&evidence.load_number)?,
+        broker_contact: stloads_broker_contact_from_evidence(evidence, actor)?,
+    })
+}
+
+fn stloads_bid_number(load_number: &str) -> Option<String> {
+    let load_number = clean_stloads_public_text(Some(load_number), 64)?;
+    Some(format!("BID-{load_number}"))
+}
+
+fn stloads_broker_contact_from_evidence(
+    evidence: &LoadStloadsHandoffReadinessEvidence,
+    actor: Option<&AuthUser>,
+) -> Option<StloadsBrokerContact> {
+    let name = clean_stloads_public_text(evidence.broker_contact_name.as_deref(), 120)
+        .or_else(|| actor.and_then(|user| clean_stloads_public_text(Some(&user.display_name), 120)))
+        .unwrap_or_else(|| "Brokerage team".to_string());
+    let email = clean_stloads_public_email(evidence.broker_contact_email.as_deref())
+        .or_else(|| actor.and_then(|user| clean_stloads_public_email(Some(&user.email))))?;
+    let phone = clean_stloads_public_text(evidence.broker_contact_phone.as_deref(), 40);
+
+    Some(StloadsBrokerContact { name, email, phone })
+}
+
+fn clean_stloads_public_email(value: Option<&str>) -> Option<String> {
+    let value = clean_stloads_public_text(value, 254)?;
+    let (local, domain) = value.split_once('@')?;
+    if local.trim().is_empty() || domain.trim().is_empty() || domain.contains(' ') {
+        return None;
+    }
+    Some(value)
+}
+
+fn clean_stloads_public_text(value: Option<&str>, max_len: usize) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .filter(|value| value.len() <= max_len && !load_audit_text_is_sensitive(value))
+        .map(str::to_string)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56643,11 +56762,27 @@ mod tests {
         let stloads = serde_json::to_value(StloadsPushResponse {
             contract_version: loads_contract_version_string(),
             load_id: Uuid::from_u128(10),
+            bid_number: "BID-L-10".to_string(),
+            broker_contact: StloadsBrokerContact {
+                name: "Broker Ops".to_string(),
+                email: "ops@saber.example".to_string(),
+                phone: Some("555-0100".to_string()),
+            },
             status: "queued",
+            carrier_workflow_state: "broker_review_required",
+            broker_acceptance_required: true,
+            carrier_verification_required: true,
+            factoring_setup_required: true,
+            auto_award_allowed: false,
+            carrier_assignment_route: "PATCH /api/loadboard/loads/:id/carrier-assignment",
+            rate_confirmation_route: "POST /api/loadboard/loads/:id/rate-confirmation",
             route: "POST /api/loadboard/stloads/push",
         })
         .unwrap();
         assert_eq!(stloads["contract_version"], "loads.v1");
+        assert_eq!(stloads["bid_number"], "BID-L-10");
+        assert_eq!(stloads["carrier_workflow_state"], "broker_review_required");
+        assert_eq!(stloads["auto_award_allowed"], false);
 
         let webhook = serde_json::to_value(StloadsStatusWebhookResponse {
             contract_version: loads_contract_version_string(),
@@ -68783,7 +68918,20 @@ mod tests {
             let response = serde_json::to_value(StloadsPushResponse {
                 contract_version: loads_contract_version_string(),
                 load_id,
+                bid_number: "BID-L-20".to_string(),
+                broker_contact: StloadsBrokerContact {
+                    name: "Broker Ops".to_string(),
+                    email: "ops@saber.example".to_string(),
+                    phone: None,
+                },
                 status: "queued",
+                carrier_workflow_state: "broker_review_required",
+                broker_acceptance_required: true,
+                carrier_verification_required: true,
+                factoring_setup_required: true,
+                auto_award_allowed: false,
+                carrier_assignment_route: "PATCH /api/loadboard/loads/:id/carrier-assignment",
+                rate_confirmation_route: "POST /api/loadboard/loads/:id/rate-confirmation",
                 route: action.audit_route(),
             })
             .unwrap();
@@ -82828,7 +82976,10 @@ mod tests {
         assert!(!blocked.can_withdraw);
         assert!(!blocked.can_close);
         assert!(!blocked.can_requeue);
-        assert!(blocked.blockers.contains(&"missing_carrier".to_string()));
+        assert!(!blocked.missing_carrier);
+        assert!(blocked
+            .blockers
+            .contains(&"missing_broker_contact".to_string()));
         assert!(blocked.blockers.contains(&"bad_equipment".to_string()));
         assert!(blocked.blockers.contains(&"blocked_customer".to_string()));
         assert!(blocked
@@ -82843,7 +82994,8 @@ mod tests {
         assert_eq!(blocked.search_state, "stloads_blocked");
         assert_eq!(blocked.task_state, "stloads_follow_up_required");
 
-        load.carrier = Some("Blue Line".to_string());
+        load.carrier = None;
+        load.owner = Some("broker@saber.example".to_string());
         load.origin = Some("Dallas, TX".to_string());
         load.destination = Some("Atlanta, GA".to_string());
         load.equipment_requirements = Some("Dry van".to_string());
@@ -82854,6 +83006,8 @@ mod tests {
         load.appointment_state = Some("confirmed".to_string());
         let ready = load_stloads_handoff_readiness_for_record(&load);
         assert_eq!(ready.readiness_state, "stloads_ready");
+        assert!(!ready.missing_carrier);
+        assert!(!ready.blockers.contains(&"missing_carrier".to_string()));
         assert!(ready.can_push);
         assert!(ready.can_queue);
 
@@ -82876,7 +83030,60 @@ mod tests {
         let docs = include_str!("../../../apiroutes.md");
         assert!(docs.contains("GET /api/loadboard/loads/:id/stloads/readiness"));
         assert!(docs.contains("stloads_blocked"));
+        assert!(docs.contains("missing_broker_contact"));
         assert!(docs.contains("Load Boards, Command Center, Dashboard, Search, and Tasks"));
+    }
+
+    #[test]
+    fn stloads_posting_metadata_uses_bid_number_broker_contact_and_manual_carrier_review() {
+        let evidence = LoadStloadsHandoffReadinessEvidence {
+            load_number: "SBR-101".to_string(),
+            status: "entered".to_string(),
+            customer_status: Some("active".to_string()),
+            customer_status_reason: None,
+            customer_credit_status: Some("approved".to_string()),
+            origin: Some("Dallas, TX".to_string()),
+            destination: Some("Atlanta, GA".to_string()),
+            broker_contact_name: Some("Saber Ops".to_string()),
+            broker_contact_email: Some("ops@saber.example".to_string()),
+            broker_contact_phone: Some("555-0100".to_string()),
+            carrier: None,
+            equipment_requirements: Some("Dry van".to_string()),
+            carrier_eligible: None,
+            carrier_eligibility_reason: None,
+            documents: Some("BOL ready".to_string()),
+            appointment_state: Some("confirmed".to_string()),
+            stloads_state: None,
+        };
+
+        let metadata =
+            stloads_public_posting_metadata_from_evidence(&evidence, None).expect("metadata");
+        assert_eq!(metadata.bid_number, "BID-SBR-101");
+        assert_eq!(metadata.broker_contact.name, "Saber Ops");
+        assert_eq!(metadata.broker_contact.email, "ops@saber.example");
+        assert_eq!(metadata.broker_contact.phone.as_deref(), Some("555-0100"));
+
+        let readiness = load_stloads_handoff_readiness_from_evidence(&evidence);
+        assert_eq!(readiness.readiness_state, "stloads_ready");
+        assert!(!readiness.missing_carrier);
+        assert!(!readiness.blockers.contains(&"missing_carrier".to_string()));
+
+        let mut actor_fallback = evidence.clone();
+        actor_fallback.broker_contact_name = None;
+        actor_fallback.broker_contact_email = None;
+        let actor = user(vec!["loads.stloads"]);
+        let metadata = stloads_public_posting_metadata_from_evidence(&actor_fallback, Some(&actor))
+            .expect("actor fallback metadata");
+        assert_eq!(metadata.broker_contact.name, "Ops");
+        assert_eq!(metadata.broker_contact.email, "ops@example.test");
+
+        let mut blocked = evidence;
+        blocked.broker_contact_email = None;
+        let readiness = load_stloads_handoff_readiness_from_evidence(&blocked);
+        assert!(readiness.missing_broker_contact);
+        assert!(readiness
+            .blockers
+            .contains(&"missing_broker_contact".to_string()));
     }
 
     #[test]
