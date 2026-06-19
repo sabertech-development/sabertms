@@ -3577,15 +3577,24 @@ h2 {
   overflow-wrap: anywhere;
 }
 
-.starter-empty-state span {
+.starter-empty-state-action {
   justify-self: start;
   border: 1px solid #456273;
   border-radius: 999px;
+  background: transparent;
   color: #dff4fb;
   padding: 5px 9px;
   font-size: 0.72rem;
   font-weight: 820;
   text-transform: uppercase;
+  cursor: pointer;
+}
+
+.starter-empty-state-action:hover,
+.starter-empty-state-action:focus-visible {
+  border-color: #74a8bf;
+  background: #173243;
+  color: #ffffff;
 }
 
 .starter-draft-notice {
@@ -4994,6 +5003,123 @@ h2 {
   line-height: 1.35;
 }
 
+.starter-plan-upgrade-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  border: 1px solid #3c6574;
+  border-radius: 8px;
+  background: #0d1821;
+  padding: 14px;
+}
+
+.starter-plan-upgrade-card[data-state="required"] {
+  border-color: #8c4f56;
+  background: #1b151b;
+}
+
+.starter-plan-upgrade-card div {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.starter-plan-upgrade-card span {
+  color: #9ed4e7;
+  font-size: 0.72rem;
+  font-weight: 840;
+  text-transform: uppercase;
+}
+
+.starter-plan-upgrade-card strong {
+  color: #f4fbff;
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.starter-plan-upgrade-card p,
+.starter-plan-upgrade-card em {
+  margin: 0;
+  color: #bfd0da;
+  font-size: 0.82rem;
+  font-style: normal;
+  line-height: 1.45;
+}
+
+.starter-plan-upgrade-card[data-state="required"] em {
+  color: #ffd6cf;
+}
+
+.starter-plan-upgrade-card button {
+  min-height: 40px;
+  border: 1px solid #69d0e4;
+  border-radius: 6px;
+  background: #125675;
+  color: #f5fffb;
+  padding: 0 14px;
+  font-weight: 820;
+  white-space: nowrap;
+}
+
+.starter-plan-upgrade-card button:disabled {
+  border-color: #33424d;
+  background: #17212a;
+  color: #738594;
+  cursor: not-allowed;
+}
+
+.starter-plan-tier-list {
+  gap: 8px;
+}
+
+.starter-plan-tier-row {
+  display: grid;
+  gap: 5px;
+  border: 1px solid #2b4353;
+  border-radius: 8px;
+  background: #0d1720;
+  padding: 10px;
+}
+
+.starter-plan-tier-row[data-active="true"] {
+  border-color: #4c94ad;
+  background: #10212b;
+}
+
+.starter-plan-tier-row div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.starter-plan-tier-row span {
+  color: #edf8fc;
+  font-size: 0.84rem;
+  font-weight: 820;
+}
+
+.starter-plan-tier-row strong {
+  border: 1px solid #385667;
+  border-radius: 999px;
+  color: #d5e7ef;
+  font-size: 0.7rem;
+  padding: 4px 8px;
+}
+
+.starter-plan-tier-row[data-active="true"] strong {
+  border-color: #70cbe2;
+  color: #f2fdff;
+}
+
+.starter-plan-tier-row p {
+  margin: 0;
+  color: #9eb4c1;
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
 .starter-rate-preview-list {
   display: grid;
   gap: 8px;
@@ -5204,6 +5330,14 @@ h2 {
   .starter-settings-grid,
   .starter-settings-boundary {
     grid-template-columns: 1fr;
+  }
+
+  .starter-plan-upgrade-card {
+    grid-template-columns: 1fr;
+  }
+
+  .starter-plan-upgrade-card button {
+    width: 100%;
   }
 
   .starter-broker-readiness-card {

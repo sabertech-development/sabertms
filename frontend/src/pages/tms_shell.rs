@@ -19,6 +19,7 @@ const TMS_SHELL_LOGOUT_ROUTE: &str = "/api/auth/logout";
 const STARTER_TMS_ENTITLEMENT_ROUTE: &str = "/api/starter-tms/entitlement";
 const STARTER_TMS_CHECKOUT_ROUTE: &str = "/api/starter-tms/billing/checkout";
 const STARTER_TMS_BILLING_PORTAL_ROUTE: &str = "/api/starter-tms/billing/portal";
+const STARTER_TMS_BILLING_IDEMPOTENCY_HEADER: &str = "idempotency-key";
 const STARTER_HOME_SUMMARY_ROUTE: &str = "/api/starter-tms/home-summary";
 const STARTER_LOAD_SUMMARY_ROUTE: &str = "/api/starter-tms/load-summary";
 const STARTER_LOAD_STATUSES_ROUTE: &str = "/api/starter-tms/load-statuses";
@@ -287,6 +288,13 @@ enum StarterSupportState {
 enum StarterPlanUsageState {
     Loading,
     Ready,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StarterBillingCheckoutState {
+    Idle,
+    Starting,
     Failed,
 }
 
@@ -964,15 +972,74 @@ struct StarterPlanUsageResponse {
     #[serde(default)]
     entitlement_state: String,
     #[serde(default)]
+    active_tier: String,
+    #[serde(default)]
+    plan_label: String,
+    #[serde(default)]
     admin_build_access: bool,
     #[serde(default)]
     billing_available: bool,
+    #[serde(default)]
+    upgrade_required: bool,
+    #[serde(default)]
+    upgrade_route: String,
+    #[serde(default)]
+    trial: StarterPlanTrial,
+    #[serde(default)]
+    tiers: Vec<StarterPlanTier>,
     #[serde(default)]
     limits: Vec<StarterPlanLimit>,
     #[serde(default)]
     policies: Vec<StarterPlanPolicy>,
     #[serde(default)]
     audit_evidence: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterPlanTrial {
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    days: i64,
+    #[serde(default)]
+    days_remaining: i64,
+    #[serde(default)]
+    started_at: Option<String>,
+    #[serde(default)]
+    ends_at: Option<String>,
+    #[serde(default)]
+    upgrade_required: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterPlanTier {
+    #[serde(default)]
+    code: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
+    active: bool,
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    checkout_enabled: bool,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+struct StarterBillingSessionRequest {
+    return_path: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct StarterBillingSessionResponse {
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    state: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -1406,6 +1473,19 @@ fn starter_shell_area_button_class(active: bool) -> &'static str {
     } else {
         "starter-shell-tab"
     }
+}
+
+fn starter_build_load_cta_target() -> (StarterTmsWorkspaceArea, StarterTmsSection) {
+    (StarterTmsWorkspaceArea::Build, StarterTmsSection::BuildLoad)
+}
+
+fn starter_go_to_build_load(
+    active_area: RwSignal<StarterTmsWorkspaceArea>,
+    active_section: RwSignal<StarterTmsSection>,
+) {
+    let (area, section) = starter_build_load_cta_target();
+    active_area.set(area);
+    active_section.set(section);
 }
 
 fn starter_nav_aria_label(item: &StarterTmsNavItem) -> String {
@@ -3310,6 +3390,82 @@ fn starter_plan_entitlement_label(usage: &StarterPlanUsageResponse) -> &'static 
     }
 }
 
+fn starter_plan_trial_label(usage: &StarterPlanUsageResponse) -> String {
+    if usage.admin_build_access {
+        return "Internal preview".to_string();
+    }
+
+    match usage.trial.status.trim().to_ascii_lowercase().as_str() {
+        "active" => {
+            let remaining = usage.trial.days_remaining.max(0);
+            if remaining == 1 {
+                "Trial ends today".to_string()
+            } else {
+                format!("{remaining} days left")
+            }
+        }
+        "expired" => "Trial expired".to_string(),
+        "subscribed" => "Subscribed".to_string(),
+        "upgrade_required" => "Upgrade required".to_string(),
+        _ => {
+            let days = if usage.trial.days > 0 {
+                usage.trial.days
+            } else {
+                7
+            };
+            format!("{days}-day trial")
+        }
+    }
+}
+
+fn starter_plan_upgrade_required(usage: &StarterPlanUsageResponse) -> bool {
+    usage.upgrade_required || usage.trial.upgrade_required
+}
+
+fn starter_plan_upgrade_message(usage: &StarterPlanUsageResponse) -> &'static str {
+    if starter_plan_upgrade_required(usage) {
+        "Your 7-day Saber Launch trial has ended. Upgrade to continue creating loads and estimating mileage."
+    } else if usage.trial.status.trim().eq_ignore_ascii_case("active") {
+        "Saber Launch is active during the 7-day trial. Checkout is ready when you want to keep access after day 7."
+    } else {
+        "Saber Launch billing is ready for this account."
+    }
+}
+
+fn starter_plan_upgrade_action_label(
+    usage: &StarterPlanUsageResponse,
+    checkout_state: StarterBillingCheckoutState,
+) -> &'static str {
+    match checkout_state {
+        StarterBillingCheckoutState::Starting => "Opening checkout",
+        StarterBillingCheckoutState::Failed => "Retry checkout",
+        StarterBillingCheckoutState::Idle if starter_plan_upgrade_required(usage) => {
+            "Upgrade Saber Launch"
+        }
+        StarterBillingCheckoutState::Idle => "Manage Saber Launch",
+    }
+}
+
+fn starter_plan_upgrade_disabled(
+    usage: &StarterPlanUsageResponse,
+    checkout_state: StarterBillingCheckoutState,
+) -> bool {
+    checkout_state == StarterBillingCheckoutState::Starting || !usage.billing_available
+}
+
+fn starter_plan_tier_state_label(tier: &StarterPlanTier) -> &'static str {
+    if tier.active && tier.enabled {
+        return "Active";
+    }
+    match tier.state.trim().to_ascii_lowercase().as_str() {
+        "locked" => "Locked",
+        "coming_soon" => "Coming soon",
+        "active" if tier.enabled => "Active",
+        _ if !tier.enabled => "Locked",
+        _ => "Managed",
+    }
+}
+
 fn starter_plan_reset_label(reset: &str) -> &'static str {
     match reset.trim().to_ascii_lowercase().as_str() {
         "monthly" => "Renews monthly",
@@ -3322,6 +3478,9 @@ fn starter_plan_reset_label(reset: &str) -> &'static str {
 fn starter_plan_usage_heading(usage: &StarterPlanUsageResponse) -> String {
     if usage.admin_build_access {
         return "Internal preview".to_string();
+    }
+    if let Some(label) = trimmed_or_none(Some(&usage.plan_label)) {
+        return format!("{label} plan");
     }
     match usage
         .plan
@@ -4306,6 +4465,84 @@ fn fetch_starter_plan_usage(
             Ok(_) | Err(_) => starter_plan_usage_state.set(StarterPlanUsageState::Failed),
         }
     });
+}
+
+fn start_starter_tms_checkout(
+    starter_plan_usage: RwSignal<StarterPlanUsageResponse>,
+    checkout_state: RwSignal<StarterBillingCheckoutState>,
+) {
+    if checkout_state.get_untracked() == StarterBillingCheckoutState::Starting {
+        return;
+    }
+    let usage = starter_plan_usage.get_untracked();
+    if !usage.billing_available {
+        checkout_state.set(StarterBillingCheckoutState::Failed);
+        return;
+    }
+
+    let idempotency_key = starter_tms_checkout_idempotency_key(&usage);
+    let payload = StarterBillingSessionRequest {
+        return_path: TMS_CUSTOMER_ROUTE.to_string(),
+    };
+    checkout_state.set(StarterBillingCheckoutState::Starting);
+
+    spawn_local(async move {
+        let request = Request::post(STARTER_TMS_CHECKOUT_ROUTE)
+            .header(STARTER_TMS_BILLING_IDEMPOTENCY_HEADER, &idempotency_key)
+            .json(&payload);
+        let Ok(request) = request else {
+            checkout_state.set(StarterBillingCheckoutState::Failed);
+            return;
+        };
+
+        match request.send().await {
+            Ok(response) if response.ok() => {
+                match response.json::<StarterBillingSessionResponse>().await {
+                    Ok(session)
+                        if session.state == "checkout_created"
+                            && starter_redirect_to_billing(&session.url) => {}
+                    _ => checkout_state.set(StarterBillingCheckoutState::Failed),
+                }
+            }
+            _ => checkout_state.set(StarterBillingCheckoutState::Failed),
+        }
+    });
+}
+
+fn starter_tms_checkout_idempotency_key(usage: &StarterPlanUsageResponse) -> String {
+    let tier = trimmed_or_none(Some(&usage.active_tier)).unwrap_or_else(|| {
+        trimmed_or_none(usage.plan.as_deref()).unwrap_or_else(|| "saber_launch".to_string())
+    });
+    format!("starter-checkout:{tier}:{}", starter_checkout_timestamp())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn starter_checkout_timestamp() -> u64 {
+    js_sys::Date::now() as u64
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn starter_checkout_timestamp() -> u64 {
+    1
+}
+
+fn starter_redirect_to_billing(url: &str) -> bool {
+    let safe_url = url.trim();
+    if !safe_url.starts_with("https://") {
+        return false;
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    {
+        web_sys::window()
+            .map(|window| window.location().assign(safe_url).is_ok())
+            .unwrap_or(false)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        false
+    }
 }
 
 fn fetch_starter_document_retention(
@@ -5372,6 +5609,8 @@ fn starter_home_state_text(value: &str, fallback: &str) -> String {
 fn starter_home_summary_panel_view(
     home_summary: RwSignal<StarterHomeSummaryResponse>,
     home_summary_state: RwSignal<StarterHomeSummaryState>,
+    active_area: RwSignal<StarterTmsWorkspaceArea>,
+    active_section: RwSignal<StarterTmsSection>,
 ) -> View {
     view! {
         <section
@@ -5406,14 +5645,20 @@ fn starter_home_summary_panel_view(
                     <div class="starter-home-summary-empty starter-empty-state">
                         <strong>"Ready for your first load"</strong>
                         <p>"Create a clean Saber Launch load draft with route, freight, documents, and mileage in one guided flow."</p>
-                        <span>{move || {
+                        <button
+                            type="button"
+                            class="starter-empty-state-action"
+                            on:click=move |_| starter_go_to_build_load(active_area, active_section)
+                        >
+                            {move || {
                             home_summary
                                 .get()
                                 .open_actions
                                 .first()
                                 .map(|action| starter_home_text(&action.label, "Build a new load"))
                                 .unwrap_or_else(|| "Build a new load".to_string())
-                        }}</span>
+                        }}
+                        </button>
                     </div>
                 }.into_view(),
                 StarterHomeSummaryState::Ready | StarterHomeSummaryState::Degraded => view! {
@@ -5531,6 +5776,8 @@ fn starter_home_summary_panel_view(
 fn starter_load_summary_view(
     load_summary: RwSignal<StarterLoadSummaryResponse>,
     load_summary_state: RwSignal<StarterLoadSummaryState>,
+    active_area: RwSignal<StarterTmsWorkspaceArea>,
+    active_section: RwSignal<StarterTmsSection>,
 ) -> View {
     view! {
         <section
@@ -5563,7 +5810,13 @@ fn starter_load_summary_view(
                     <div class="starter-load-summary-message starter-empty-state">
                         <strong>"No loads created yet"</strong>
                         <p>"Use Build Load to create the first customer-safe Saber Launch load."</p>
-                        <span>"Build Load"</span>
+                        <button
+                            type="button"
+                            class="starter-empty-state-action"
+                            on:click=move |_| starter_go_to_build_load(active_area, active_section)
+                        >
+                            "Build Load"
+                        </button>
                     </div>
                 }.into_view(),
                 StarterLoadSummaryState::Ready => view! {
@@ -5658,6 +5911,8 @@ fn starter_load_summary_view(
 fn starter_load_status_lifecycle_view(
     load_statuses: RwSignal<StarterLoadStatusesResponse>,
     load_statuses_state: RwSignal<StarterLoadStatusesState>,
+    active_area: RwSignal<StarterTmsWorkspaceArea>,
+    active_section: RwSignal<StarterTmsSection>,
 ) -> View {
     view! {
         <section
@@ -5691,7 +5946,13 @@ fn starter_load_status_lifecycle_view(
                     <div class="starter-status-lifecycle-message starter-empty-state">
                         <strong>"No statuses yet"</strong>
                         <p>"Status updates appear here after a Saber Launch load has been created."</p>
-                        <span>"Create a load"</span>
+                        <button
+                            type="button"
+                            class="starter-empty-state-action"
+                            on:click=move |_| starter_go_to_build_load(active_area, active_section)
+                        >
+                            "Create a load"
+                        </button>
                     </div>
                 }.into_view(),
                 StarterLoadStatusesState::Ready => view! {
@@ -6950,6 +7211,8 @@ fn starter_plan_usage_panel_view(
     starter_plan_usage: RwSignal<StarterPlanUsageResponse>,
     starter_plan_usage_state: RwSignal<StarterPlanUsageState>,
 ) -> View {
+    let checkout_state = create_rw_signal(StarterBillingCheckoutState::Idle);
+
     view! {
         <section
             class="starter-settings-panel starter-plan-usage-panel"
@@ -6989,6 +7252,10 @@ fn starter_plan_usage_panel_view(
                             <strong>{move || starter_plan_entitlement_label(&starter_plan_usage.get())}</strong>
                         </div>
                         <div>
+                            <span>"Trial"</span>
+                            <strong>{move || starter_plan_trial_label(&starter_plan_usage.get())}</strong>
+                        </div>
+                        <div>
                             <span>"Billing"</span>
                             <strong>{move || if starter_plan_usage.get().billing_available {
                                 "Available"
@@ -6997,6 +7264,86 @@ fn starter_plan_usage_panel_view(
                             }}</strong>
                         </div>
                     </div>
+                    <div
+                        class="starter-plan-upgrade-card"
+                        data-state=move || if starter_plan_upgrade_required(&starter_plan_usage.get()) {
+                            "required"
+                        } else {
+                            "ready"
+                        }
+                    >
+                        <div>
+                            <span>"Saber Launch subscription"</span>
+                            <strong>{move || starter_plan_usage_heading(&starter_plan_usage.get())}</strong>
+                            <p>{move || starter_plan_upgrade_message(&starter_plan_usage.get())}</p>
+                            {move || if checkout_state.get() == StarterBillingCheckoutState::Failed {
+                                view! {
+                                    <em>"Checkout could not be opened. Try again or contact Saber TMS support."</em>
+                                }.into_view()
+                            } else {
+                                view! { <em>{move || format!("Status: {}", starter_plan_entitlement_label(&starter_plan_usage.get()))}</em> }.into_view()
+                            }}
+                        </div>
+                        <button
+                            type="button"
+                            disabled=move || starter_plan_upgrade_disabled(
+                                &starter_plan_usage.get(),
+                                checkout_state.get(),
+                            )
+                            on:click=move |_| start_starter_tms_checkout(
+                                starter_plan_usage,
+                                checkout_state,
+                            )
+                        >
+                            {move || starter_plan_upgrade_action_label(
+                                &starter_plan_usage.get(),
+                                checkout_state.get(),
+                            )}
+                        </button>
+                    </div>
+                    <fieldset class="starter-settings-group starter-plan-tier-list">
+                        <legend>"Subscription tiers"</legend>
+                        {move || {
+                            let usage = starter_plan_usage.get();
+                            if usage.tiers.is_empty() {
+                                view! {
+                                    <p class="starter-settings-message">"Saber Launch is the active introductory tier."</p>
+                                }.into_view()
+                            } else {
+                                usage
+                                    .tiers
+                                    .into_iter()
+                                    .map(|tier| {
+                                        let label = if tier.label.trim().is_empty() {
+                                            "Saber tier".to_string()
+                                        } else {
+                                            tier.label.clone()
+                                        };
+                                        let summary = if tier.summary.trim().is_empty() {
+                                            "Tier details are managed by Saber TMS.".to_string()
+                                        } else {
+                                            tier.summary.clone()
+                                        };
+                                        view! {
+                                            <div
+                                                class="starter-plan-tier-row"
+                                                data-tier=tier.code.clone()
+                                                data-state=tier.state.clone()
+                                                data-active=tier.active.to_string()
+                                            >
+                                                <div>
+                                                    <span>{label}</span>
+                                                    <strong>{starter_plan_tier_state_label(&tier)}</strong>
+                                                </div>
+                                                <p>{summary}</p>
+                                            </div>
+                                        }
+                                    })
+                                    .collect_view()
+                                    .into_view()
+                            }
+                        }}
+                    </fieldset>
                     <div class="starter-settings-grid">
                         <fieldset class="starter-settings-group starter-plan-limit-list">
                             <legend>"Limits"</legend>
@@ -7480,15 +7827,30 @@ fn starter_shell_area_view(
         ),
         StarterTmsWorkspaceArea::Home => view! {
             <div class="starter-shell-area-panel" data-area="home">
-                {starter_home_summary_panel_view(home_summary, home_summary_state)}
+                {starter_home_summary_panel_view(
+                    home_summary,
+                    home_summary_state,
+                    active_area,
+                    active_section,
+                )}
             </div>
         }
         .into_view(),
         StarterTmsWorkspaceArea::Loads => view! {
             <div class="starter-shell-area-panel" data-area="loads">
                 {starter_created_load_card_view(created_load)}
-                {starter_load_summary_view(load_summary, load_summary_state)}
-                {starter_load_status_lifecycle_view(load_statuses, load_statuses_state)}
+                {starter_load_summary_view(
+                    load_summary,
+                    load_summary_state,
+                    active_area,
+                    active_section,
+                )}
+                {starter_load_status_lifecycle_view(
+                    load_statuses,
+                    load_statuses_state,
+                    active_area,
+                    active_section,
+                )}
             </div>
         }
         .into_view(),
@@ -7881,6 +8243,27 @@ mod tests {
     }
 
     #[test]
+    fn starter_empty_state_ctas_route_to_build_load_step() {
+        let source = include_str!("tms_shell.rs");
+        let (area, section) = starter_build_load_cta_target();
+
+        assert_eq!(area, StarterTmsWorkspaceArea::Build);
+        assert_eq!(section, StarterTmsSection::BuildLoad);
+        assert!(source.contains("starter_go_to_build_load(active_area, active_section)"));
+        assert!(source.contains("class=\"starter-empty-state-action\""));
+
+        for fake_cta in [
+            "<span>\"Build Load\"</span>",
+            "<span>\"Create a load\"</span>",
+        ] {
+            assert!(
+                !source.contains(fake_cta),
+                "Starter empty-state CTA must be a working button, not {fake_cta}"
+            );
+        }
+    }
+
+    #[test]
     fn starter_new_load_sections_keep_simple_guided_cards() {
         let route_cards = starter_section_cards(StarterTmsSection::Route);
         let card_labels: Vec<_> = route_cards.iter().map(|card| card.label).collect();
@@ -8163,6 +8546,10 @@ mod tests {
             "Plan needed"
         );
         assert_eq!(
+            starter_plan_trial_label(&StarterPlanUsageResponse::default()),
+            "7-day trial"
+        );
+        assert_eq!(
             starter_settings_state_label(StarterSettingsState::Failed),
             "Try again"
         );
@@ -8184,12 +8571,103 @@ mod tests {
             starter_plan_entitlement_label(&admin_usage),
             "Internal preview"
         );
+        assert_eq!(starter_plan_trial_label(&admin_usage), "Internal preview");
         assert_eq!(starter_plan_reset_label("monthly"), "Renews monthly");
         assert_eq!(starter_plan_reset_label("not_applicable"), "Starter detail");
         assert_eq!(
             starter_clear_label(StarterLoadCreateState::Created),
             "Build another load"
         );
+    }
+
+    #[test]
+    fn starter_subscription_trial_and_tier_helpers_prompt_checkout_safely() {
+        let trial_usage = StarterPlanUsageResponse {
+            plan: Some("starter".to_string()),
+            plan_label: "Saber Launch".to_string(),
+            active_tier: "saber_launch".to_string(),
+            entitlement_state: "trialing".to_string(),
+            billing_available: true,
+            trial: StarterPlanTrial {
+                status: "active".to_string(),
+                days: 7,
+                days_remaining: 3,
+                upgrade_required: false,
+                ..StarterPlanTrial::default()
+            },
+            tiers: vec![
+                StarterPlanTier {
+                    code: "saber_launch".to_string(),
+                    label: "Saber Launch".to_string(),
+                    state: "active".to_string(),
+                    active: true,
+                    enabled: true,
+                    checkout_enabled: true,
+                    ..StarterPlanTier::default()
+                },
+                StarterPlanTier {
+                    code: "saber_growth".to_string(),
+                    label: "Saber Growth".to_string(),
+                    state: "locked".to_string(),
+                    active: false,
+                    enabled: false,
+                    checkout_enabled: false,
+                    ..StarterPlanTier::default()
+                },
+            ],
+            ..StarterPlanUsageResponse::default()
+        };
+        let expired_usage = StarterPlanUsageResponse {
+            plan: Some("starter".to_string()),
+            plan_label: "Saber Launch".to_string(),
+            active_tier: "saber_launch".to_string(),
+            entitlement_state: "expired".to_string(),
+            billing_available: true,
+            upgrade_required: true,
+            trial: StarterPlanTrial {
+                status: "expired".to_string(),
+                days: 7,
+                days_remaining: 0,
+                upgrade_required: true,
+                ..StarterPlanTrial::default()
+            },
+            ..StarterPlanUsageResponse::default()
+        };
+
+        assert_eq!(
+            starter_plan_usage_heading(&trial_usage),
+            "Saber Launch plan"
+        );
+        assert_eq!(starter_plan_trial_label(&trial_usage), "3 days left");
+        assert_eq!(
+            starter_plan_upgrade_message(&trial_usage),
+            "Saber Launch is active during the 7-day trial. Checkout is ready when you want to keep access after day 7."
+        );
+        assert_eq!(
+            starter_plan_tier_state_label(&trial_usage.tiers[0]),
+            "Active"
+        );
+        assert_eq!(
+            starter_plan_tier_state_label(&trial_usage.tiers[1]),
+            "Locked"
+        );
+        assert!(starter_tms_checkout_idempotency_key(&trial_usage)
+            .starts_with("starter-checkout:saber_launch:"));
+        assert_eq!(starter_plan_trial_label(&expired_usage), "Trial expired");
+        assert!(starter_plan_upgrade_required(&expired_usage));
+        assert_eq!(
+            starter_plan_upgrade_action_label(&expired_usage, StarterBillingCheckoutState::Idle),
+            "Upgrade Saber Launch"
+        );
+        assert!(!starter_plan_upgrade_disabled(
+            &expired_usage,
+            StarterBillingCheckoutState::Idle
+        ));
+        assert!(starter_plan_upgrade_disabled(
+            &expired_usage,
+            StarterBillingCheckoutState::Starting
+        ));
+        assert!(!starter_redirect_to_billing("http://billing.test/session"));
     }
 
     #[test]
@@ -9497,8 +9975,26 @@ mod tests {
             customer_route: "/tms".to_string(),
             plan: Some("starter".to_string()),
             entitlement_state: "active".to_string(),
+            active_tier: "saber_launch".to_string(),
+            plan_label: "Saber Launch".to_string(),
             admin_build_access: false,
             billing_available: true,
+            upgrade_required: false,
+            upgrade_route: "POST /api/starter-tms/billing/checkout".to_string(),
+            trial: StarterPlanTrial {
+                status: "subscribed".to_string(),
+                days: 7,
+                ..StarterPlanTrial::default()
+            },
+            tiers: vec![StarterPlanTier {
+                code: "saber_launch".to_string(),
+                label: "Saber Launch".to_string(),
+                state: "active".to_string(),
+                summary: "Introductory TMS".to_string(),
+                active: true,
+                enabled: true,
+                checkout_enabled: true,
+            }],
             limits: vec![
                 StarterPlanLimit {
                     key: "monthly_load_creation".to_string(),
@@ -9547,10 +10043,14 @@ mod tests {
             starter_plan_limit_value(&response.limits[1]),
             "Not included".to_string()
         );
+        assert_eq!(starter_plan_trial_label(&response), "Subscribed");
+        assert_eq!(starter_plan_tier_state_label(&response.tiers[0]), "Active");
         assert!(production_source.contains("fetch_starter_plan_usage"));
         assert!(production_source.contains("starter_plan_usage_panel_view"));
+        assert!(production_source.contains("STARTER_TMS_BILLING_IDEMPOTENCY_HEADER"));
         assert!(routes.contains("Starter TMS Batch 14 route contract"));
         assert!(routes.contains("GET /api/starter-tms/usage"));
+        assert!(routes.contains("starter_tms_trial_expired"));
 
         for forbidden in [
             "stripe_customer_id",

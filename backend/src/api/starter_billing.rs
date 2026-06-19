@@ -28,11 +28,15 @@ use crate::{
 type HmacSha256 = Hmac<Sha256>;
 
 const STARTER_TMS_PLAN_CODE: &str = "starter";
+const STARTER_TMS_PLAN_LABEL: &str = "Saber Launch";
+const STARTER_TMS_ACTIVE_TIER_CODE: &str = "saber_launch";
 const STARTER_TMS_ADMIN_BUILD_STATE: &str = "admin_build_access";
 const STARTER_TMS_SOURCE: &str = "starter_tms";
 const STARTER_TMS_CUSTOMER_ROUTE: &str = "/tms";
 const STARTER_TMS_USAGE_ROUTE: &str = "GET /api/starter-tms/usage";
+const STARTER_TMS_UPGRADE_ROUTE: &str = "POST /api/starter-tms/billing/checkout";
 const STARTER_TMS_LOAD_SOURCE_LABEL: &str = "Starter TMS /tms";
+const STARTER_TMS_TRIAL_DAYS: i64 = 7;
 const STARTER_TMS_MONTHLY_LOAD_LIMIT: i64 = 25;
 const STARTER_TMS_MONTHLY_MILEAGE_LIMIT: i64 = 100;
 const STARTER_TMS_USER_SEAT_LIMIT: i64 = 1;
@@ -85,6 +89,8 @@ pub struct StarterTmsEntitlementDecision {
     pub plan_code: Option<&'static str>,
     pub reason: Option<&'static str>,
     pub admin_build_access: bool,
+    pub trial_started_at: Option<DateTime<Utc>>,
+    pub trial_ends_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -93,6 +99,12 @@ pub struct StarterTmsSubscriptionSnapshot {
     pub status: String,
     pub entitlement_state: String,
     pub current_period_end: Option<DateTime<Utc>>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StarterTmsTrialWindow {
+    pub started_at: DateTime<Utc>,
+    pub ends_at: DateTime<Utc>,
 }
 
 #[derive(Debug, FromRow)]
@@ -117,9 +129,15 @@ struct StarterTmsEntitlementResponse {
     entitled: bool,
     plan: Option<&'static str>,
     state: &'static str,
+    active_tier: &'static str,
+    plan_label: &'static str,
     actions: Vec<&'static str>,
     billing_available: bool,
     admin_build_access: bool,
+    upgrade_required: bool,
+    upgrade_route: &'static str,
+    trial: StarterTmsTrialResponse,
+    tiers: Vec<StarterTmsPlanTier>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'static str>,
 }
@@ -136,11 +154,40 @@ struct StarterTmsUsageResponse {
     customer_route: &'static str,
     plan: Option<&'static str>,
     entitlement_state: &'static str,
+    active_tier: &'static str,
+    plan_label: &'static str,
     admin_build_access: bool,
     billing_available: bool,
+    upgrade_required: bool,
+    upgrade_route: &'static str,
+    trial: StarterTmsTrialResponse,
+    tiers: Vec<StarterTmsPlanTier>,
     limits: Vec<StarterTmsPlanLimit>,
     policies: Vec<StarterTmsPlanPolicy>,
     audit_evidence: &'static str,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+struct StarterTmsTrialResponse {
+    status: &'static str,
+    days: i64,
+    days_remaining: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    started_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ends_at: Option<DateTime<Utc>>,
+    upgrade_required: bool,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+struct StarterTmsPlanTier {
+    code: &'static str,
+    label: &'static str,
+    state: &'static str,
+    summary: &'static str,
+    active: bool,
+    enabled: bool,
+    checkout_enabled: bool,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -216,6 +263,32 @@ impl StarterTmsEntitlementDecision {
             plan_code: Some(STARTER_TMS_PLAN_CODE),
             reason: None,
             admin_build_access: false,
+            trial_started_at: None,
+            trial_ends_at: None,
+        }
+    }
+
+    fn allowed_subscription_trial() -> Self {
+        Self {
+            allowed: true,
+            state: "trialing",
+            plan_code: Some(STARTER_TMS_PLAN_CODE),
+            reason: None,
+            admin_build_access: false,
+            trial_started_at: None,
+            trial_ends_at: None,
+        }
+    }
+
+    fn allowed_trial(trial: &StarterTmsTrialWindow) -> Self {
+        Self {
+            allowed: true,
+            state: "trialing",
+            plan_code: Some(STARTER_TMS_PLAN_CODE),
+            reason: None,
+            admin_build_access: false,
+            trial_started_at: Some(trial.started_at),
+            trial_ends_at: Some(trial.ends_at),
         }
     }
 
@@ -226,6 +299,8 @@ impl StarterTmsEntitlementDecision {
             plan_code: None,
             reason: None,
             admin_build_access: true,
+            trial_started_at: None,
+            trial_ends_at: None,
         }
     }
 
@@ -236,6 +311,24 @@ impl StarterTmsEntitlementDecision {
             plan_code: None,
             reason: Some(reason),
             admin_build_access: false,
+            trial_started_at: None,
+            trial_ends_at: None,
+        }
+    }
+
+    fn denied_with_trial(
+        state: &'static str,
+        reason: &'static str,
+        trial: &StarterTmsTrialWindow,
+    ) -> Self {
+        Self {
+            allowed: false,
+            state,
+            plan_code: Some(STARTER_TMS_PLAN_CODE),
+            reason: Some(reason),
+            admin_build_access: false,
+            trial_started_at: Some(trial.started_at),
+            trial_ends_at: Some(trial.ends_at),
         }
     }
 
@@ -244,6 +337,8 @@ impl StarterTmsEntitlementDecision {
             entitled: self.allowed,
             plan: self.plan_code,
             state: self.state,
+            active_tier: STARTER_TMS_ACTIVE_TIER_CODE,
+            plan_label: STARTER_TMS_PLAN_LABEL,
             actions: if self.allowed {
                 vec![
                     StarterTmsPremiumAction::CreateLoad.as_str(),
@@ -254,6 +349,10 @@ impl StarterTmsEntitlementDecision {
             },
             billing_available,
             admin_build_access: self.admin_build_access,
+            upgrade_required: starter_tms_upgrade_required(self),
+            upgrade_route: STARTER_TMS_UPGRADE_ROUTE,
+            trial: starter_tms_trial_response(self, Utc::now()),
+            tiers: starter_tms_plan_tiers(billing_available),
             reason: self.reason,
         }
     }
@@ -739,10 +838,21 @@ async fn starter_tms_entitlement_decision_for_user(
             ))
         }
     };
+    let trial_window = match starter_tms_trial_window_for_company(db, &company_name).await {
+        Ok(trial_window) => trial_window,
+        Err(_) => {
+            return Err(api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "starter_tms_trial_query_failed",
+            ))
+        }
+    };
 
-    Ok(starter_tms_entitlement_decision_from_subscription(
+    Ok(starter_tms_entitlement_decision_from_subscription_at(
         user,
         subscription.as_ref(),
+        trial_window.as_ref(),
+        Utc::now(),
     ))
 }
 
@@ -750,11 +860,30 @@ pub fn starter_tms_entitlement_decision_from_subscription(
     user: &AuthUser,
     subscription: Option<&StarterTmsSubscriptionSnapshot>,
 ) -> StarterTmsEntitlementDecision {
+    starter_tms_entitlement_decision_from_subscription_at(user, subscription, None, Utc::now())
+}
+
+pub fn starter_tms_entitlement_decision_from_subscription_at(
+    user: &AuthUser,
+    subscription: Option<&StarterTmsSubscriptionSnapshot>,
+    trial_window: Option<&StarterTmsTrialWindow>,
+    now: DateTime<Utc>,
+) -> StarterTmsEntitlementDecision {
     if has_permission(user, SABERTECH_ADMIN_ACCESS) {
         return StarterTmsEntitlementDecision::allowed_admin_build();
     }
 
     let Some(subscription) = subscription else {
+        if let Some(trial_window) = trial_window {
+            if trial_window.ends_at > now {
+                return StarterTmsEntitlementDecision::allowed_trial(trial_window);
+            }
+            return StarterTmsEntitlementDecision::denied_with_trial(
+                "expired",
+                "starter_tms_trial_expired",
+                trial_window,
+            );
+        }
         return StarterTmsEntitlementDecision::denied("none", "starter_tms_subscription_required");
     };
     if !subscription
@@ -791,7 +920,7 @@ pub fn starter_tms_entitlement_decision_from_subscription(
     }
     if subscription
         .current_period_end
-        .is_some_and(|period_end| period_end < Utc::now())
+        .is_some_and(|period_end| period_end < now)
     {
         return StarterTmsEntitlementDecision::denied(
             "expired",
@@ -799,7 +928,16 @@ pub fn starter_tms_entitlement_decision_from_subscription(
         );
     }
 
-    StarterTmsEntitlementDecision::allowed_active()
+    if subscription.status.trim().eq_ignore_ascii_case("trialing")
+        || subscription
+            .entitlement_state
+            .trim()
+            .eq_ignore_ascii_case("trialing")
+    {
+        StarterTmsEntitlementDecision::allowed_subscription_trial()
+    } else {
+        StarterTmsEntitlementDecision::allowed_active()
+    }
 }
 
 fn starter_tms_plan_limit_decision(
@@ -894,8 +1032,14 @@ fn starter_tms_usage_response_from_counts(
         customer_route: STARTER_TMS_CUSTOMER_ROUTE,
         plan: decision.plan_code,
         entitlement_state: decision.state,
+        active_tier: STARTER_TMS_ACTIVE_TIER_CODE,
+        plan_label: STARTER_TMS_PLAN_LABEL,
         admin_build_access: decision.admin_build_access,
         billing_available,
+        upgrade_required: starter_tms_upgrade_required(decision),
+        upgrade_route: STARTER_TMS_UPGRADE_ROUTE,
+        trial: starter_tms_trial_response(decision, Utc::now()),
+        tiers: starter_tms_plan_tiers(billing_available),
         limits: vec![
             monthly_loads,
             mileage,
@@ -906,6 +1050,99 @@ fn starter_tms_usage_response_from_counts(
         policies: starter_tms_plan_policies(),
         audit_evidence: STARTER_TMS_USAGE_AUDIT_EVIDENCE,
     }
+}
+
+fn starter_tms_upgrade_required(decision: &StarterTmsEntitlementDecision) -> bool {
+    !decision.allowed && !decision.admin_build_access
+}
+
+fn starter_tms_trial_response(
+    decision: &StarterTmsEntitlementDecision,
+    now: DateTime<Utc>,
+) -> StarterTmsTrialResponse {
+    let status = if decision.admin_build_access {
+        "internal_preview"
+    } else if decision.trial_ends_at.is_some() && decision.state == "trialing" && decision.allowed {
+        "active"
+    } else if decision.trial_ends_at.is_some() && decision.state == "expired" {
+        "expired"
+    } else if decision.allowed {
+        "subscribed"
+    } else {
+        "upgrade_required"
+    };
+    let days_remaining = decision
+        .trial_ends_at
+        .map(|ends_at| starter_tms_trial_days_remaining(ends_at, now))
+        .unwrap_or(0);
+
+    StarterTmsTrialResponse {
+        status,
+        days: STARTER_TMS_TRIAL_DAYS,
+        days_remaining,
+        started_at: decision.trial_started_at,
+        ends_at: decision.trial_ends_at,
+        upgrade_required: starter_tms_upgrade_required(decision),
+    }
+}
+
+fn starter_tms_trial_days_remaining(ends_at: DateTime<Utc>, now: DateTime<Utc>) -> i64 {
+    let remaining_seconds = (ends_at - now).num_seconds();
+    if remaining_seconds <= 0 {
+        0
+    } else {
+        (remaining_seconds + 86_399) / 86_400
+    }
+}
+
+fn starter_tms_plan_tiers(billing_available: bool) -> Vec<StarterTmsPlanTier> {
+    vec![
+        StarterTmsPlanTier {
+            code: STARTER_TMS_ACTIVE_TIER_CODE,
+            label: STARTER_TMS_PLAN_LABEL,
+            state: "active",
+            summary: "Introductory TMS with build load, mileage, status, settings, and support.",
+            active: true,
+            enabled: true,
+            checkout_enabled: billing_available,
+        },
+        StarterTmsPlanTier {
+            code: "saber_growth",
+            label: "Saber Growth",
+            state: "locked",
+            summary: "Expanded workflows are gated until this tier is released.",
+            active: false,
+            enabled: false,
+            checkout_enabled: false,
+        },
+        StarterTmsPlanTier {
+            code: "saber_pro",
+            label: "Saber Pro",
+            state: "locked",
+            summary: "Advanced broker automation remains unavailable in the launch shell.",
+            active: false,
+            enabled: false,
+            checkout_enabled: false,
+        },
+        StarterTmsPlanTier {
+            code: "saber_command",
+            label: "Saber Command",
+            state: "locked",
+            summary: "Command center features stay outside Saber Launch entitlement.",
+            active: false,
+            enabled: false,
+            checkout_enabled: false,
+        },
+        StarterTmsPlanTier {
+            code: "saber_enterprise",
+            label: "Saber Enterprise",
+            state: "locked",
+            summary: "Enterprise operations remain scoped out for this subscription gate.",
+            active: false,
+            enabled: false,
+            checkout_enabled: false,
+        },
+    ]
 }
 
 fn starter_tms_plan_limit(
@@ -1090,6 +1327,33 @@ async fn starter_tms_subscription_for_company(
     .bind(company_name)
     .fetch_optional(db)
     .await
+}
+
+async fn starter_tms_trial_window_for_company(
+    db: &PgPool,
+    company_name: &str,
+) -> Result<Option<StarterTmsTrialWindow>, sqlx::Error> {
+    let window = sqlx::query_as::<_, (Option<DateTime<Utc>>, Option<DateTime<Utc>>)>(
+        r#"
+        select
+            min(created_at) as started_at,
+            min(coalesce(trial_expires_at, created_at + interval '7 days')) as ends_at
+        from users
+        where lower(company_name) = lower($1)
+          and disabled = false
+        "#,
+    )
+    .bind(company_name)
+    .fetch_one(db)
+    .await?;
+
+    Ok(match window {
+        (Some(started_at), Some(ends_at)) => Some(StarterTmsTrialWindow {
+            started_at,
+            ends_at,
+        }),
+        _ => None,
+    })
 }
 
 async fn upsert_starter_tms_subscription(
@@ -1283,12 +1547,20 @@ fn stripe_checkout_session_form(
             STARTER_TMS_PLAN_CODE.to_string(),
         ),
         (
+            "metadata[tier_code]".to_string(),
+            STARTER_TMS_ACTIVE_TIER_CODE.to_string(),
+        ),
+        (
             "subscription_data[metadata][company_name]".to_string(),
             company_name.to_string(),
         ),
         (
             "subscription_data[metadata][plan_code]".to_string(),
             STARTER_TMS_PLAN_CODE.to_string(),
+        ),
+        (
+            "subscription_data[metadata][tier_code]".to_string(),
+            STARTER_TMS_ACTIVE_TIER_CODE.to_string(),
         ),
     ];
 
@@ -1507,6 +1779,15 @@ mod tests {
     fn entitlement_decision_covers_no_plan_active_inactive_and_admin_build_access() {
         let user = test_user(Vec::new());
         let admin = test_user(vec![SABERTECH_ADMIN_ACCESS.to_string()]);
+        let now = Utc.with_ymd_and_hms(2026, 6, 19, 12, 0, 0).unwrap();
+        let active_trial = StarterTmsTrialWindow {
+            started_at: now - chrono::Duration::days(1),
+            ends_at: now + chrono::Duration::days(6),
+        };
+        let expired_trial = StarterTmsTrialWindow {
+            started_at: now - chrono::Duration::days(8),
+            ends_at: now - chrono::Duration::days(1),
+        };
         let active = subscription("starter", "active", "active");
         let trialing = subscription("starter", "trialing", "trialing");
         let canceled = subscription("starter", "canceled", "inactive");
@@ -1517,8 +1798,36 @@ mod tests {
             starter_tms_entitlement_decision_from_subscription(&user, None).reason,
             Some("starter_tms_subscription_required")
         );
+        let active_trial_decision = starter_tms_entitlement_decision_from_subscription_at(
+            &user,
+            None,
+            Some(&active_trial),
+            now,
+        );
+        assert!(active_trial_decision.allowed);
+        assert_eq!(active_trial_decision.state, "trialing");
+        assert_eq!(active_trial_decision.plan_code, Some(STARTER_TMS_PLAN_CODE));
+        assert_eq!(
+            active_trial_decision.trial_ends_at,
+            Some(active_trial.ends_at)
+        );
+        let expired_trial_decision = starter_tms_entitlement_decision_from_subscription_at(
+            &user,
+            None,
+            Some(&expired_trial),
+            now,
+        );
+        assert!(!expired_trial_decision.allowed);
+        assert_eq!(expired_trial_decision.state, "expired");
+        assert_eq!(
+            expired_trial_decision.reason,
+            Some("starter_tms_trial_expired")
+        );
         assert!(starter_tms_entitlement_decision_from_subscription(&user, Some(&active)).allowed);
-        assert!(starter_tms_entitlement_decision_from_subscription(&user, Some(&trialing)).allowed);
+        let stripe_trial =
+            starter_tms_entitlement_decision_from_subscription(&user, Some(&trialing));
+        assert!(stripe_trial.allowed);
+        assert_eq!(stripe_trial.state, "trialing");
         assert_eq!(
             starter_tms_entitlement_decision_from_subscription(&user, Some(&canceled)).reason,
             Some("starter_tms_subscription_inactive")
@@ -1540,11 +1849,25 @@ mod tests {
 
     #[test]
     fn entitlement_response_does_not_leak_stripe_price_customer_or_secret_values() {
-        let response = StarterTmsEntitlementDecision::allowed_active().to_response(true);
+        let trial = StarterTmsTrialWindow {
+            started_at: Utc::now() - chrono::Duration::days(1),
+            ends_at: Utc::now() + chrono::Duration::days(6),
+        };
+        let response = StarterTmsEntitlementDecision::allowed_trial(&trial).to_response(true);
         let body = serde_json::to_string(&response).expect("entitlement json");
 
         assert!(body.contains("create_load"));
         assert!(body.contains("mileage"));
+        assert!(body.contains("saber_launch"));
+        assert!(body.contains("Saber Launch"));
+        assert!(body.contains("\"trialing\""));
+        assert!(body.contains("\"days\":7"));
+        assert_eq!(response.tiers.len(), 5);
+        assert_eq!(response.tiers.iter().filter(|tier| tier.enabled).count(), 1);
+        assert!(response
+            .tiers
+            .iter()
+            .any(|tier| tier.code == STARTER_TMS_ACTIVE_TIER_CODE && tier.checkout_enabled));
         assert!(!body.to_ascii_lowercase().contains("stripe"));
         assert!(!body.to_ascii_lowercase().contains("price_"));
         assert!(!body.to_ascii_lowercase().contains("secret"));
@@ -1571,6 +1894,25 @@ mod tests {
         assert_eq!(response.source, "starter_tms");
         assert_eq!(response.customer_route, "/tms");
         assert_eq!(response.plan, Some("starter"));
+        assert_eq!(response.active_tier, STARTER_TMS_ACTIVE_TIER_CODE);
+        assert_eq!(response.plan_label, STARTER_TMS_PLAN_LABEL);
+        assert_eq!(response.trial.status, "subscribed");
+        assert_eq!(response.trial.days, STARTER_TMS_TRIAL_DAYS);
+        assert!(!response.upgrade_required);
+        assert_eq!(response.upgrade_route, STARTER_TMS_UPGRADE_ROUTE);
+        assert_eq!(response.tiers.len(), 5);
+        assert_eq!(response.tiers.iter().filter(|tier| tier.active).count(), 1);
+        assert!(response.tiers.iter().any(|tier| {
+            tier.code == STARTER_TMS_ACTIVE_TIER_CODE
+                && tier.label == STARTER_TMS_PLAN_LABEL
+                && tier.enabled
+                && tier.checkout_enabled
+        }));
+        assert!(response
+            .tiers
+            .iter()
+            .filter(|tier| tier.code != STARTER_TMS_ACTIVE_TIER_CODE)
+            .all(|tier| !tier.enabled && !tier.checkout_enabled));
         assert_eq!(
             response.audit_evidence,
             "company_scoped_starter_usage_snapshot"
@@ -1612,6 +1954,7 @@ mod tests {
             .any(|policy| { policy.key == "retention_period" && policy.value == "90 days" }));
         assert!(routes.contains("Starter TMS Batch 14 route contract"));
         assert!(routes.contains("GET /api/starter-tms/usage"));
+        assert!(routes.contains("starter_tms_trial_expired"));
 
         for forbidden in [
             "stripe_customer_id",
@@ -1752,6 +2095,8 @@ mod tests {
         assert!(body.contains("price_starter_123"));
         assert!(body.contains("Acme Logistics"));
         assert!(body.contains("subscription_data[metadata][company_name]"));
+        assert!(body.contains("metadata[tier_code]"));
+        assert!(body.contains("saber_launch"));
         assert!(body.contains("https://sabertms.test/tms?billing=success"));
         assert!(!body.contains("sk_test_secret"));
         assert!(!body.contains(STRIPE_SECRET_KEY_ENV));
@@ -1852,6 +2197,8 @@ mod tests {
         assert!(source.contains("verify_stripe_webhook_signature"));
         assert!(source.contains("starter_tms_billing_events"));
         assert!(source.contains("starter_tms_subscriptions"));
+        assert!(source.contains("starter_tms_trial_window_for_company"));
+        assert!(source.contains("trial_expires_at"));
     }
 
     fn subscription(
