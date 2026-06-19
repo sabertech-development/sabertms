@@ -41,13 +41,18 @@ These tasks cover the remaining work required before the Starter TMS customer sh
 ### Batch 17 - Starter Push to STLoads
 
 - [ ] Expose a customer-safe Push panel inside `/tms` for Starter-created loads without reopening the completed Feature Library separation.
+- [ ] Configure the customer-facing `/tms` `Push to STLoads` and `Queue to STLoads` buttons to automatically call the Saber backend push/queue flow and send the load to exactly `https://stloads-rust-frontend.28hm0zrfwqqw.us-south.codeengine.appdomain.cloud/`; this is the only allowed STLoads Code Engine target for Saber Launch TMS production push behavior.
+- [ ] Fail closed if the configured STLoads target is missing, different, or ambiguous. Do not fall back to another Code Engine app, local STLoads URL, demo endpoint, staging endpoint, environment default, Feature Library route, or direct customer browser navigation.
+- [ ] Add backend startup/config validation for the STLoads target so production startup or push initialization fails if the configured URL is not exactly `https://stloads-rust-frontend.28hm0zrfwqqw.us-south.codeengine.appdomain.cloud/`.
+- [ ] Treat the STLoads target URL as provider configuration and implementation evidence, not normal customer-facing copy; customer-visible text should say `STLoads` or `Saber load board`, not expose the Code Engine URL.
 - [ ] Show only customer-safe STLoads posting states and actions: `Ready to post`, `Missing broker contact`, `Missing bid number`, `Push to STLoads`, `Queue to STLoads`, `Push failed`, `Retry/requeue`, `Posted`, `Withdraw`, and `Close`.
 - [ ] Gate push and queue actions behind authenticated Saber session, active Starter/Saber Launch entitlement, company scope, broker readiness, CSRF, idempotency, STLoads readiness, broker contact, and bid number checks.
 - [ ] Keep normal customers away from raw STLoads provider payloads, webhook internals, direct `/load-boards`, direct `/loads`, Feature Library, provider credentials, internal posting ids, stack traces, SQL, margin, cost, and admin-only recovery controls.
 - [ ] Surface push failures with stable customer-safe error labels and a retry/requeue path that preserves audit evidence and does not duplicate posted loads.
+- [ ] Do not show `Posted` optimistically. `Posted` may render only after the Saber backend receives durable success evidence from the configured STLoads target or a verified STLoads reconciliation result; unknown or delayed confirmation must remain customer-safe as `Queue to STLoads`, `Ready to post`, `Push failed`, or `Needs update`.
 - [ ] Support customer-safe withdraw and close actions for posted Starter-created loads, with company-scoped audit evidence and safe success/failure copy.
 - [ ] Update `apiroutes.md` with the `/tms` Push panel contract and every API route touched, including stable errors, audit evidence, redaction rules, and forbidden customer-visible internals.
-- [ ] Add focused backend and frontend coverage for readiness states, push, queue, failure, retry/requeue, posted, withdraw, close, tenant isolation, forbidden internals, entitlement gating, CSRF, idempotency, and `/tms` rendering.
+- [ ] Add focused backend, frontend, and end-to-end coverage proving the `/tms` button calls the Saber backend, the backend targets only the exact STLoads Code Engine URL, direct browser navigation is not used, wrong-target config fails closed, and readiness states, push, queue, failure, retry/requeue, posted, withdraw, close, tenant isolation, forbidden internals, entitlement gating, CSRF, idempotency, and `/tms` rendering work.
 
 ### Batch 18 - Starter Tracking Lite
 
@@ -79,3 +84,65 @@ These tasks cover the remaining work required before the Starter TMS customer sh
 - [ ] Hide direct `/tasks`, direct `/loads`, enterprise task ids, internal queue names, SLA policies, automation payloads, provider payloads, stack traces, SQL, Feature Library, admin controls, margin, cost, and carrier-private notes.
 - [ ] Update `apiroutes.md` with the `/tms` Tasks Lite contract and every API route touched, including stable errors, audit evidence, redaction rules, and forbidden customer-visible internals.
 - [ ] Add focused backend and frontend coverage for each Lite follow-up type, generated/displayed evidence, complete/dismiss behavior, tenant isolation, entitlement gating, forbidden internals, and `/tms` rendering.
+
+### Batch 21 - Starter How To Use Guide
+
+- [ ] Add a customer-facing `How to use Saber Launch` section inside `/tms` with explicit instructions for first-time startup brokers.
+- [ ] Cover the required beginner workflow in plain language: confirm broker readiness, configure rates, build a load, estimate mileage, review required documents, create the load, push or queue to STLoads, track status, upload/attach documents, resolve follow-ups, download/export the packet, and contact support.
+- [ ] Include short step-by-step task cards with clear completion states: `Not started`, `Ready`, `Needs attention`, `Complete`, and `Unavailable`.
+- [ ] Add contextual help inside the Build, Loads, Push, Tracking, Documents, Tasks, Rates, Settings, Plan, and Support panels that links back to the relevant How To step without exposing internal routes.
+- [ ] Show exactly what information the user needs before starting: broker legal name, MC number, broker authority confirmation, BOC-3, FMCSA profile confirmation, KYC certification, pickup and delivery addresses, customer reference, equipment, commodity, weight, dates, rate settings, and broker contact.
+- [ ] Include customer-safe examples for one complete load lifecycle from draft to posted, booked, in progress, delivered, document packet ready, and closed.
+- [ ] Add support instructions for blocked states: missing broker contact, missing bid number, failed push, stale tracking, missing document, upload scan issue, trial expired, billing unavailable, mileage unavailable, and settings unavailable. Production support email must be `development@sabertechlogistics.com`.
+- [ ] Keep the guide action-oriented and product-native; do not expose raw API route names, provider payloads, webhook language, database terms, Stripe ids, price ids, Feature Library, direct `/loads`, direct `/load-boards`, direct `/documents`, direct `/tasks`, admin links, IBM routes, Docker actions, commits, git pushes, deployment behavior, SQL, stack traces, margin, cost, or carrier-private notes.
+- [ ] Back the guide with a customer-safe route or static in-shell model that can be tested. If a backend route is added, it must require authenticated Saber session and company scope and return only Starter guide content.
+- [ ] Update `apiroutes.md` with the How To route/shell contract, stable states, forbidden internals, and audit/observability expectations.
+- [ ] Add focused frontend and backend coverage proving every guide step renders, every linked panel target exists, blocked-state instructions are customer-safe, no forbidden internal copy appears, and the guide works on mobile and desktop.
+
+### Batch 22 - Starter Clean Surface And Navigation Polish
+
+- [ ] Reshape `/tms` into a clean startup-broker workflow with obvious first-screen paths: `Start here`, `Build load`, `Loads`, `Push`, `Track`, `Documents`, `Follow-ups`, `Rates`, `Settings`, `Plan`, `Support`, and `How to use`.
+- [ ] Keep the first screen focused on current work: readiness blockers, open follow-ups, recent loads, next best action, and plan/billing status.
+- [ ] Remove or relabel any customer-visible copy that sounds internal, provisional, route-backed, backend-confirmed, checklist-only, mutation-state, source-of-truth, Feature Library, enterprise, admin, provider, webhook, route contract, fake/demo, IBM, Docker, deployment, or implementation-specific.
+- [ ] Make all empty, loading, failure, success, retry, disabled, and partial states customer-safe, specific, and actionable.
+- [ ] Add consistent action labels across panels: `Build load`, `Save settings`, `Estimate mileage`, `Create load`, `Push to STLoads`, `Queue to STLoads`, `Retry`, `Upload document`, `Download packet`, `Mark done`, `Contact support`, and `Manage plan`.
+- [ ] Ensure every panel has a clear primary action, secondary action, disabled reason, and next action when blocked.
+- [ ] Verify the customer shell does not link to or reveal direct `/loads`, `/load-boards`, `/tracking`, `/documents`, `/tasks`, `/dashboard`, Feature Library, admin, operations, finance, carrier-private, provider, IBM, Docker, commit, git push, or deployment surfaces.
+- [ ] Add responsive layout checks for mobile, tablet, and desktop so tabs, cards, forms, packet export, upload controls, status rows, and action bars do not overlap or truncate important text.
+- [ ] Add accessibility coverage for keyboard navigation, focus order, headings, labels, live regions, disabled states, error summaries, upload controls, and status updates.
+- [ ] Update `apiroutes.md` with any route or shell changes made during surface polish and add focused frontend tests for navigation, copy, forbidden internals, responsive layout markers, and accessibility markers.
+
+### Batch 22A - Starter Navigation Wiring And Button Audit
+
+- [ ] Audit every customer-visible `/tms` button, tab, link, card CTA, retry action, empty-state action, disabled action, inline help link, support link, billing link, packet export action, upload action, push action, tracking refresh, follow-up action, close action, withdraw action, and logout action.
+- [ ] Every enabled action must go somewhere real: switch to an existing Starter panel, call an implemented Starter API route, open a safe in-shell drawer/modal, trigger browser packet export, start Stripe checkout/portal through the Saber backend, send a support mailto to `development@sabertechlogistics.com`, or show a customer-safe confirmation.
+- [ ] Every disabled action must explain why it is disabled and provide the next safe action, such as complete settings, add broker contact, add bid number, estimate mileage, create load, choose a load, upload required document, retry later, manage plan, or contact support.
+- [ ] Every retry action must retry the correct failed operation only once per click and must preserve idempotency for mutations; retries must not duplicate load creation, push posting, uploads, follow-ups, checkout sessions, or audit events.
+- [ ] Every post-action state must land in a clear place: after create, show the Starter load workspace; after push/queue, show Push status; after document upload, show Documents Lite; after follow-up completion, show Follow-ups; after settings/rates save, remain on the panel with saved state; after checkout/portal return, refresh Plan; after support action, show contact confirmation.
+- [ ] Buttons that are intentionally non-navigation, such as tabs or in-shell selectors, must have clear active state, keyboard behavior, and focus management.
+- [ ] Customer-visible links must never navigate to direct `/loads`, `/load-boards`, `/tracking`, `/documents`, `/tasks`, `/dashboard`, Feature Library, admin, operations, finance, carrier-private, provider, IBM, Docker, commit, git push, deployment, raw STLoads Code Engine URL, raw API route, or browser-exposed backend internals.
+- [ ] Add automated frontend coverage that enumerates all `/tms` buttons/links/CTAs, asserts each has an allowed handler or safe href, asserts disabled actions include a reason/next action, and asserts no forbidden href or raw internal route appears.
+- [ ] Add browser smoke coverage on desktop and mobile that clicks through every Starter navigation target and primary/secondary action at least once using safe test data, verifying no blank panels, dead buttons, overlapping controls, duplicate submissions, or broken back/forward behavior.
+- [ ] Update `apiroutes.md` with the navigation wiring contract, allowed destinations, disabled-state behavior, post-action destinations, and forbidden customer-visible routes.
+
+### Batch 23 - Starter End-To-End Workflow Closure
+
+- [ ] Ensure a normal customer can complete the full production workflow from `/tms` without leaving the Starter shell: readiness setup, rates setup, build load, create load, push/queue, track, upload documents, resolve follow-ups, export packet, close/withdraw where applicable, and manage plan/support.
+- [ ] Add a Starter-created load workspace or detail drawer inside `/tms` so each load has one customer-safe place for summary, route, rate, Push, Tracking, Documents, Tasks Lite, packet export, support notes, and safe lifecycle history.
+- [ ] Preserve company-scoped data and Starter-created-load filtering throughout the workflow; no cross-company rows, no demo rows, no fake rows, and no direct enterprise workspace dependency for normal customers.
+- [ ] Add customer-safe recovery for interrupted work: browser draft recovery before create, idempotent create retry, push retry/requeue, upload retry, tracking refresh retry, settings save retry, rates save retry, checkout retry, and support fallback.
+- [ ] Add customer-safe audit/observability events for guide viewed, readiness completed, rate saved, mileage estimated, load created, push queued, push posted, push failed, tracking viewed, document uploaded, packet exported, follow-up completed, support opened, and checkout started.
+- [ ] Verify every mutation has authenticated Saber session, company scope, entitlement where required, CSRF, idempotency, stable errors, audit evidence, and redaction.
+- [ ] Verify every read route has authenticated Saber session, company scope, stable unavailable states, safe partial failure behavior, and no sensitive internals.
+- [ ] Update `apiroutes.md` with the complete end-to-end route map and add backend/frontend tests for the full happy path, blocked path, retry path, and forbidden-internal path.
+
+### Batch 24 - Starter Production Operations And Launch Gate
+
+- [ ] Add a final Starter launch checklist covering environment variables, database migrations, Stripe billing configuration, SAFER/FMSCA broker validation configuration, STLoads credentials, STLoads production target `https://stloads-rust-frontend.28hm0zrfwqqw.us-south.codeengine.appdomain.cloud/`, email/support routing through `development@sabertechlogistics.com`, file upload/scanning/storage configuration, observability, error monitoring, backups, and rollback.
+- [ ] Add an operator runbook for Starter Push incidents: disable push safely, verify the configured STLoads target, inspect redacted push audit evidence, retry/requeue safely, withdraw/close safely, contact STLoads support, communicate customer-safe status through `development@sabertechlogistics.com`, and restore service without changing the production Code Engine target.
+- [ ] Add a production seed/data policy: normal tenants must never receive demo loads, fake documents, fake status rows, fake push states, fake tracking events, fake tasks, or fake billing data.
+- [ ] Add a live smoke-test script or documented manual smoke run for `/tms`: sign in, confirm plan/trial, complete readiness/settings, estimate mileage, create a load, view summary, push/queue, view tracking, upload a document, export packet, complete a follow-up, manage plan, open support, and log out.
+- [ ] Add regression checks that forbidden customer-visible terms do not appear in `/tms`: raw API labels, provider payload, webhook, stack trace, SQL, Stripe secret, price id, internal entitlement, Feature Library, direct `/loads`, direct `/load-boards`, direct `/documents`, direct `/tasks`, IBM, Docker, commit, git push, deployment, margin, cost, carrier-private note, admin, enterprise-only task, and route contract.
+- [ ] Add performance checks for initial `/tms` load, panel switching, created-load summary, upload controls, packet export, and mobile rendering under production-like data.
+- [ ] Add final acceptance criteria: backend Starter tests pass, frontend Starter tests pass, browser smoke passes on mobile and desktop, route docs are current, no forbidden internals appear, payment/trial gate works, push and document mutations are idempotent, and support fallback is visible.
+- [ ] Record production-release status in `enterpriseproduction.md` only after the full workflow is implemented and verified; do not mark the Starter package production-ready while any Batch 17-24 item remains incomplete.
