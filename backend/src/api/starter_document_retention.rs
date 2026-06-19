@@ -89,28 +89,28 @@ fn starter_document_retention_response_for_user(
     Ok(StarterDocumentRetentionResponse {
         source: STARTER_DOCUMENT_RETENTION_SOURCE,
         customer_route: STARTER_DOCUMENT_RETENTION_CUSTOMER_ROUTE,
-        mode: "checklist_only",
+        mode: "documents_lite",
         retention: StarterDocumentRetentionPolicy {
             retention_days: STARTER_DOCUMENT_RETENTION_DAYS,
             retention_window: "90 days",
-            retention_metadata_state: "plan_policy_only",
-            checklist_state: "browser_local_until_load_created",
+            retention_metadata_state: "starter_documents_lite_policy",
+            checklist_state: "checklist_or_uploaded_documents",
             scope: "session_company_only",
         },
         uploads: StarterDocumentUploadPolicy {
-            uploads_enabled: false,
-            upload_state: "not_enabled",
-            file_records_created: false,
+            uploads_enabled: true,
+            upload_state: "starter_documents_lite_enabled",
+            file_records_created: true,
             document_upload_required: false,
-            malware_scan_state: "not_applicable_no_uploads",
-            storage_state: "no_stored_starter_files",
+            malware_scan_state: "customer_safe_scan_state",
+            storage_state: "starter_document_metadata_only",
         },
         cleanup: StarterDocumentCleanupPolicy {
             delete_enabled: false,
             restore_enabled: false,
             cleanup_job_enabled: false,
-            cleanup_state: "not_applicable_no_stored_files",
-            legal_hold_state: "not_applicable_no_stored_files",
+            cleanup_state: "retained_90_days",
+            legal_hold_state: "not_customer_visible",
             cross_company_scope: "session_company_only",
         },
         stable_errors: vec![
@@ -180,24 +180,24 @@ mod tests {
         );
         assert_eq!(response.source, "starter_tms");
         assert_eq!(response.customer_route, "/tms");
-        assert_eq!(response.mode, "checklist_only");
+        assert_eq!(response.mode, "documents_lite");
         assert_eq!(response.retention.retention_days, 90);
         assert_eq!(response.retention.retention_window, "90 days");
         assert_eq!(response.retention.scope, "session_company_only");
-        assert!(!response.uploads.uploads_enabled);
-        assert!(!response.uploads.file_records_created);
-        assert_eq!(response.uploads.storage_state, "no_stored_starter_files");
+        assert!(response.uploads.uploads_enabled);
+        assert!(response.uploads.file_records_created);
+        assert_eq!(
+            response.uploads.storage_state,
+            "starter_document_metadata_only"
+        );
         assert_eq!(
             response.uploads.malware_scan_state,
-            "not_applicable_no_uploads"
+            "customer_safe_scan_state"
         );
         assert!(!response.cleanup.delete_enabled);
         assert!(!response.cleanup.restore_enabled);
         assert!(!response.cleanup.cleanup_job_enabled);
-        assert_eq!(
-            response.cleanup.legal_hold_state,
-            "not_applicable_no_stored_files"
-        );
+        assert_eq!(response.cleanup.legal_hold_state, "not_customer_visible");
         assert!(response
             .stable_errors
             .contains(&"starter_tms_company_scope_required"));
@@ -241,7 +241,7 @@ mod tests {
     }
 
     #[test]
-    fn starter_document_retention_has_no_upload_delete_or_cleanup_mutations() {
+    fn starter_document_retention_has_no_delete_restore_or_cleanup_mutations() {
         let source = include_str!("starter_document_retention.rs");
         let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
 
@@ -253,7 +253,6 @@ mod tests {
             ".delete(",
             "/document-retention/cleanup",
             "/document-retention/delete",
-            "/documents",
             "storage_key",
             "provider_payload",
             "malware_scan_payload",

@@ -30,6 +30,14 @@ const STARTER_RATES_ROUTE: &str = "/api/starter-tms/rates";
 const STARTER_TEAM_ROUTE: &str = "/api/starter-tms/team";
 const STARTER_SUPPORT_ROUTE: &str = "/api/starter-tms/support";
 const STARTER_TMS_USAGE_ROUTE: &str = "/api/starter-tms/usage";
+const STARTER_DOCUMENTS_ROUTE: &str = "/api/starter-tms/documents";
+const STARTER_DOCUMENTS_CSRF_HEADER: &str = "x-sabertms-csrf";
+const STARTER_DOCUMENTS_CSRF_TOKEN: &str = "starter-tms.v1";
+const STARTER_DOCUMENTS_IDEMPOTENCY_HEADER: &str = "idempotency-key";
+const STARTER_FOLLOW_UPS_ROUTE: &str = "/api/starter-tms/follow-ups";
+const STARTER_FOLLOW_UPS_CSRF_HEADER: &str = "x-sabertms-csrf";
+const STARTER_FOLLOW_UPS_CSRF_TOKEN: &str = "starter-tms.v1";
+const STARTER_FOLLOW_UPS_IDEMPOTENCY_HEADER: &str = "idempotency-key";
 const STARTER_DOCUMENT_RETENTION_ROUTE: &str = "/api/starter-tms/document-retention";
 const STARTER_STLOADS_ROUTE: &str = "/api/starter-tms/stloads";
 const STARTER_STLOADS_PUSH_ROUTE: &str = "/api/starter-tms/stloads/push";
@@ -64,11 +72,11 @@ const STARTER_TMS_FORM_STATUS_ID: &str = "starter-tms-form-status";
 const STARTER_TMS_VALIDATION_SUMMARY_ID: &str = "starter-tms-validation-summary";
 const STARTER_TMS_MILEAGE_STATUS_ID: &str = "starter-tms-mileage-status";
 const STARTER_TMS_CREATED_LOAD_STATUS_ID: &str = "starter-tms-created-load-status";
-const STARTER_DOCUMENT_UPLOADS_ENABLED: bool = false;
+const STARTER_DOCUMENT_UPLOADS_ENABLED: bool = true;
 const STARTER_DOCUMENT_CHECKLIST_ONLY_COPY: &str =
-    "Checklist only: required paperwork is checklist, packet, and retention only in Saber Launch Starter v1.";
+    "Documents Lite: required paperwork can be checklist-selected, packet-exported, or uploaded after a Starter-created load exists.";
 const STARTER_DOCUMENT_RETENTION_WINDOW_FALLBACK: &str = "90 days";
-const STARTER_DOCUMENT_NO_STORED_FILES_COPY: &str = "No stored Saber Launch files";
+const STARTER_DOCUMENT_NO_STORED_FILES_COPY: &str = "Starter Documents Lite metadata";
 
 #[derive(Clone, Debug, Deserialize)]
 struct TmsShellSessionResponse {
@@ -196,7 +204,7 @@ impl StarterTmsWorkspaceArea {
             Self::Team => "team",
             Self::Support => "support",
             Self::Plan => "plan",
-            Self::Retention => "retention",
+            Self::Retention => "documents",
         }
     }
 }
@@ -327,6 +335,38 @@ enum StarterBillingCheckoutState {
 enum StarterDocumentRetentionState {
     Loading,
     Ready,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StarterDocumentsState {
+    Loading,
+    Empty,
+    Ready,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StarterDocumentUploadState {
+    Idle,
+    Uploading,
+    Succeeded,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StarterFollowUpsState {
+    Loading,
+    Empty,
+    Ready,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StarterFollowUpActionState {
+    Idle,
+    Running,
+    Succeeded,
     Failed,
 }
 
@@ -688,6 +728,76 @@ struct StarterStloadsActionResponse {
     label: String,
     #[serde(default)]
     message: String,
+    #[serde(default)]
+    audit_evidence: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterFollowUpsResponse {
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    customer_route: String,
+    #[serde(default)]
+    empty: bool,
+    #[serde(default)]
+    follow_ups: Vec<StarterFollowUpItem>,
+    #[serde(default)]
+    supported_types: Vec<StarterFollowUpType>,
+    #[serde(default)]
+    mutation_allowed: bool,
+    #[serde(default)]
+    stable_errors: Vec<String>,
+    #[serde(default)]
+    audit_evidence: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterFollowUpType {
+    #[serde(default)]
+    key: String,
+    #[serde(default)]
+    label: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterFollowUpItem {
+    #[serde(default)]
+    follow_up_id: String,
+    #[serde(default)]
+    load_id: String,
+    #[serde(default)]
+    load_number: String,
+    #[serde(default)]
+    customer_reference: String,
+    #[serde(default)]
+    follow_up_type: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    evidence_label: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    action_available: bool,
+    #[serde(default)]
+    allowed_actions: Vec<String>,
+    #[serde(default)]
+    next_action: String,
+    #[serde(default)]
+    audit_evidence: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterFollowUpActionResponse {
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    customer_route: String,
+    #[serde(default)]
+    replayed: bool,
+    #[serde(default)]
+    follow_up: StarterFollowUpItem,
     #[serde(default)]
     audit_evidence: String,
 }
@@ -1304,6 +1414,105 @@ struct StarterDocumentCleanupPolicy {
     cross_company_scope: String,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterDocumentsResponse {
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    customer_route: String,
+    #[serde(default)]
+    empty: bool,
+    #[serde(default)]
+    documents: Vec<StarterDocumentItem>,
+    #[serde(default)]
+    upload_intents: Vec<StarterDocumentIntent>,
+    #[serde(default)]
+    scan_states: Vec<StarterDocumentScanState>,
+    #[serde(default)]
+    retention_days: i64,
+    #[serde(default)]
+    packet_export_enabled: bool,
+    #[serde(default)]
+    audit_evidence: String,
+    #[serde(default)]
+    stable_errors: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterDocumentItem {
+    #[serde(default)]
+    safe_document_ref: String,
+    #[serde(default)]
+    load_id: String,
+    #[serde(default)]
+    load_number: String,
+    #[serde(default)]
+    intent: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    file_name: String,
+    #[serde(default)]
+    content_type: String,
+    #[serde(default)]
+    file_size_bytes: i64,
+    #[serde(default)]
+    scan_state: String,
+    #[serde(default)]
+    scan_label: String,
+    #[serde(default)]
+    packet_state: String,
+    #[serde(default)]
+    retention_state: String,
+    #[serde(default)]
+    retention_expires_at: String,
+    #[serde(default)]
+    created_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterDocumentIntent {
+    #[serde(default)]
+    intent: String,
+    #[serde(default)]
+    label: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterDocumentScanState {
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    customer_next_action: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+struct StarterDocumentUploadPayload {
+    load_id: String,
+    intent: String,
+    file_name: String,
+    content_type: String,
+    file_size_bytes: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterDocumentUploadResponse {
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    customer_route: String,
+    #[serde(default)]
+    replayed: bool,
+    #[serde(default)]
+    document: StarterDocumentItem,
+    #[serde(default)]
+    packet_export_enabled: bool,
+    #[serde(default)]
+    audit_evidence: String,
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 struct StarterSettingsUpdatePayload {
     account: StarterSettingsAccountUpdate,
@@ -1638,8 +1847,8 @@ fn starter_tms_shell_area_nav_items() -> Vec<StarterShellAreaNavItem> {
         },
         StarterShellAreaNavItem {
             area: StarterTmsWorkspaceArea::Retention,
-            label: "Retention",
-            summary: "Docs",
+            label: "Documents",
+            summary: "Lite",
             customer_route: TMS_CUSTOMER_ROUTE,
         },
     ]
@@ -1791,7 +2000,7 @@ fn starter_section_summary(section: StarterTmsSection) -> &'static str {
         StarterTmsSection::Route => "Add pickup and drop-off details with place lookup.",
         StarterTmsSection::Freight => "Capture the equipment and freight basics.",
         StarterTmsSection::Docs => {
-            "Select checklist paperwork and build a basic packet. Uploads are not enabled."
+            "Select checklist paperwork, export a packet, and upload later after the Starter load exists."
         }
         StarterTmsSection::Review => "Check the draft before the load workspace is enabled.",
     }
@@ -1832,12 +2041,12 @@ fn starter_section_cards(section: StarterTmsSection) -> Vec<StarterSectionCard> 
         StarterTmsSection::Docs => vec![
             card("Required docs", "Choose from a controlled checklist."),
             card(
-                "Checklist only",
-                "Saber Launch Starter v1 keeps documents to checklist, packet, and retention only.",
+                "Upload documents",
+                "Documents Lite accepts safe uploads after a Starter-created load exists.",
             ),
             card(
                 "Packet ready",
-                "Selected docs build the browser-exportable freight packet.",
+                "Checked and attached docs support the browser-exportable freight packet.",
             ),
         ],
         StarterTmsSection::Review => vec![card(
@@ -4890,8 +5099,8 @@ fn fetch_starter_document_retention(
                     Ok(retention)
                         if retention.source == "starter_tms"
                             && retention.customer_route == TMS_CUSTOMER_ROUTE
-                            && retention.mode == "checklist_only"
-                            && !retention.uploads.uploads_enabled
+                            && retention.mode == "documents_lite"
+                            && retention.uploads.uploads_enabled
                             && !retention.cleanup.cleanup_job_enabled =>
                     {
                         starter_document_retention.set(retention);
@@ -4911,6 +5120,185 @@ fn fetch_starter_document_retention(
             }
         }
     });
+}
+
+fn fetch_starter_documents(
+    starter_documents: RwSignal<StarterDocumentsResponse>,
+    starter_documents_state: RwSignal<StarterDocumentsState>,
+    load_id: Option<String>,
+) {
+    starter_documents_state.set(StarterDocumentsState::Loading);
+    spawn_local(async move {
+        let route = load_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| format!("{STARTER_DOCUMENTS_ROUTE}?load_id={value}"))
+            .unwrap_or_else(|| STARTER_DOCUMENTS_ROUTE.to_string());
+        let response = Request::get(&route).send().await;
+        match response {
+            Ok(response) if response.ok() => {
+                match response.json::<StarterDocumentsResponse>().await {
+                    Ok(documents)
+                        if documents.source == "starter_tms"
+                            && documents.customer_route == TMS_CUSTOMER_ROUTE =>
+                    {
+                        let state = starter_documents_state_for_response(&documents);
+                        starter_documents.set(documents);
+                        starter_documents_state.set(state);
+                    }
+                    Ok(_) | Err(_) => starter_documents_state.set(StarterDocumentsState::Failed),
+                }
+            }
+            Ok(response) if response.status() == 401 || response.status() == 403 => {
+                starter_documents.set(StarterDocumentsResponse::default());
+                starter_documents_state.set(StarterDocumentsState::Failed);
+            }
+            Ok(_) | Err(_) => starter_documents_state.set(StarterDocumentsState::Failed),
+        }
+    });
+}
+
+fn starter_documents_state_for_response(
+    response: &StarterDocumentsResponse,
+) -> StarterDocumentsState {
+    if response.empty || response.documents.is_empty() {
+        StarterDocumentsState::Empty
+    } else {
+        StarterDocumentsState::Ready
+    }
+}
+
+fn upload_starter_document(
+    payload: StarterDocumentUploadPayload,
+    starter_documents: RwSignal<StarterDocumentsResponse>,
+    starter_documents_state: RwSignal<StarterDocumentsState>,
+    starter_document_upload_state: RwSignal<StarterDocumentUploadState>,
+    starter_document_notice: RwSignal<Option<String>>,
+) {
+    if starter_document_upload_state.get_untracked() == StarterDocumentUploadState::Uploading {
+        return;
+    }
+    let idempotency_key = starter_document_upload_idempotency_key(&payload);
+    let load_id = payload.load_id.clone();
+    starter_document_upload_state.set(StarterDocumentUploadState::Uploading);
+    starter_document_notice.set(Some("Uploading document metadata.".to_string()));
+
+    spawn_local(async move {
+        let request = Request::post(STARTER_DOCUMENTS_ROUTE)
+            .header(STARTER_DOCUMENTS_CSRF_HEADER, STARTER_DOCUMENTS_CSRF_TOKEN)
+            .header(STARTER_DOCUMENTS_IDEMPOTENCY_HEADER, &idempotency_key)
+            .json(&payload);
+        let Ok(request) = request else {
+            starter_document_upload_state.set(StarterDocumentUploadState::Failed);
+            starter_document_notice.set(Some("Upload could not be prepared.".to_string()));
+            return;
+        };
+
+        match request.send().await {
+            Ok(response) if response.ok() => {
+                match response.json::<StarterDocumentUploadResponse>().await {
+                    Ok(upload)
+                        if upload.source == "starter_tms"
+                            && upload.customer_route == TMS_CUSTOMER_ROUTE =>
+                    {
+                        starter_document_upload_state.set(StarterDocumentUploadState::Succeeded);
+                        starter_document_notice
+                            .set(Some("Document attached to the Starter load.".to_string()));
+                        fetch_starter_documents(
+                            starter_documents,
+                            starter_documents_state,
+                            Some(load_id),
+                        );
+                    }
+                    Ok(_) | Err(_) => {
+                        starter_document_upload_state.set(StarterDocumentUploadState::Failed);
+                        starter_document_notice
+                            .set(Some("Upload response could not be read.".to_string()));
+                    }
+                }
+            }
+            Ok(response) if response.status() == 400 || response.status() == 413 => {
+                starter_document_upload_state.set(StarterDocumentUploadState::Failed);
+                starter_document_notice.set(Some(
+                    "Choose a supported PDF, image, or text document.".to_string(),
+                ));
+            }
+            Ok(response) if response.status() == 401 || response.status() == 403 => {
+                starter_document_upload_state.set(StarterDocumentUploadState::Failed);
+                starter_document_notice.set(Some(
+                    "Saber Launch access is needed for document upload.".to_string(),
+                ));
+            }
+            Ok(response) if response.status() == 404 => {
+                starter_document_upload_state.set(StarterDocumentUploadState::Failed);
+                starter_document_notice.set(Some(
+                    "Create a Starter load before attaching documents.".to_string(),
+                ));
+            }
+            Ok(_) | Err(_) => {
+                starter_document_upload_state.set(StarterDocumentUploadState::Failed);
+                starter_document_notice.set(Some(
+                    "Document upload is temporarily unavailable.".to_string(),
+                ));
+            }
+        }
+    });
+}
+
+fn starter_document_upload_payload_from_file_name(
+    load_id: &str,
+    intent: &str,
+    file_value: &str,
+) -> Option<StarterDocumentUploadPayload> {
+    let file_name = starter_document_file_name_from_input(file_value)?;
+    let content_type = starter_document_content_type_from_name(&file_name)?;
+    if load_id.trim().is_empty() || intent.trim().is_empty() || file_name.is_empty() {
+        return None;
+    }
+    Some(StarterDocumentUploadPayload {
+        load_id: load_id.trim().to_string(),
+        intent: intent.trim().to_string(),
+        file_name,
+        content_type,
+        file_size_bytes: 1,
+    })
+}
+
+fn starter_document_file_name_from_input(value: &str) -> Option<String> {
+    value
+        .trim()
+        .rsplit(['\\', '/'])
+        .next()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn starter_document_content_type_from_name(file_name: &str) -> Option<String> {
+    match file_name.rsplit('.').next()?.to_ascii_lowercase().as_str() {
+        "pdf" => Some("application/pdf".to_string()),
+        "png" => Some("image/png".to_string()),
+        "jpg" | "jpeg" => Some("image/jpeg".to_string()),
+        "txt" => Some("text/plain".to_string()),
+        _ => None,
+    }
+}
+
+fn starter_document_upload_idempotency_key(payload: &StarterDocumentUploadPayload) -> String {
+    format!(
+        "starter-doc-upload:{}:{}:{}:{}",
+        payload.load_id,
+        payload.intent,
+        payload.file_size_bytes,
+        starter_document_name_fingerprint(&payload.file_name)
+    )
+}
+
+fn starter_document_name_fingerprint(value: &str) -> u32 {
+    value.bytes().fold(0u32, |acc, byte| {
+        acc.wrapping_mul(31).wrapping_add(byte as u32)
+    })
 }
 
 fn save_starter_settings(
@@ -5545,9 +5933,9 @@ fn starter_document_readiness_view(
                 class="starter-doc-upload-boundary"
                 data-enabled=STARTER_DOCUMENT_UPLOADS_ENABLED.to_string()
             >
-                <span>"Checklist only"</span>
+                <span>"Documents Lite"</span>
                 <p>{STARTER_DOCUMENT_CHECKLIST_ONLY_COPY}</p>
-                <p>"Selected requirements are saved with the draft and sent with Create load; files can be handled after the load workspace is ready."</p>
+                <p>"Selected requirements are saved with Create load; use the Documents tab to upload files after the Starter-created load exists."</p>
             </div>
             {starter_freight_packet_view(draft, company)}
         </div>
@@ -6026,7 +6414,7 @@ fn starter_home_summary_panel_view(
                         </div>
                         <div>
                             <span>{move || starter_home_text(&home_summary.get().documents.label, "Docs")}</span>
-                            <strong>{move || if home_summary.get().documents.available { "Checklist ready" } else { "Checklist only" }}</strong>
+                            <strong>{move || if home_summary.get().documents.available { "Documents ready" } else { "Documents unavailable" }}</strong>
                             <em>{move || starter_home_state_text(&home_summary.get().documents.state, "Managed")}</em>
                         </div>
                     </div>
@@ -6744,53 +7132,346 @@ fn starter_stloads_next_action(load: &StarterStloadsLoadItem) -> String {
     })
 }
 
-fn starter_followups_launch_blocker_panel_view(
+fn fetch_starter_followups(
+    starter_followups: RwSignal<StarterFollowUpsResponse>,
+    starter_followups_state: RwSignal<StarterFollowUpsState>,
+) {
+    starter_followups_state.set(StarterFollowUpsState::Loading);
+    spawn_local(async move {
+        let response = Request::get(STARTER_FOLLOW_UPS_ROUTE).send().await;
+        match response {
+            Ok(response) if response.ok() => {
+                match response.json::<StarterFollowUpsResponse>().await {
+                    Ok(followups)
+                        if followups.source == "starter_tms"
+                            && followups.customer_route == TMS_CUSTOMER_ROUTE =>
+                    {
+                        let state = starter_followups_state_for_response(&followups);
+                        starter_followups.set(followups);
+                        starter_followups_state.set(state);
+                    }
+                    Ok(_) | Err(_) => starter_followups_state.set(StarterFollowUpsState::Failed),
+                }
+            }
+            Ok(response) if response.status() == 401 || response.status() == 403 => {
+                starter_followups.set(StarterFollowUpsResponse::default());
+                starter_followups_state.set(StarterFollowUpsState::Failed);
+            }
+            Ok(_) | Err(_) => starter_followups_state.set(StarterFollowUpsState::Failed),
+        }
+    });
+}
+
+fn starter_followups_state_for_response(
+    response: &StarterFollowUpsResponse,
+) -> StarterFollowUpsState {
+    if response.empty || response.follow_ups.is_empty() {
+        StarterFollowUpsState::Empty
+    } else {
+        StarterFollowUpsState::Ready
+    }
+}
+
+fn submit_starter_followup_action(
+    action: &'static str,
+    follow_up_id: String,
+    starter_followups: RwSignal<StarterFollowUpsResponse>,
+    starter_followups_state: RwSignal<StarterFollowUpsState>,
+    action_state: RwSignal<StarterFollowUpActionState>,
+    action_notice: RwSignal<Option<String>>,
+) {
+    if follow_up_id.trim().is_empty()
+        || action_state.get_untracked() == StarterFollowUpActionState::Running
+    {
+        return;
+    }
+    let route = format!(
+        "{STARTER_FOLLOW_UPS_ROUTE}/{}/{}",
+        follow_up_id.trim(),
+        action
+    );
+    let idempotency_key = starter_followup_action_idempotency_key(&follow_up_id, action);
+    action_state.set(StarterFollowUpActionState::Running);
+    action_notice.set(Some(starter_followup_action_pending_message(action)));
+
+    spawn_local(async move {
+        match Request::post(&route)
+            .header(
+                STARTER_FOLLOW_UPS_CSRF_HEADER,
+                STARTER_FOLLOW_UPS_CSRF_TOKEN,
+            )
+            .header(STARTER_FOLLOW_UPS_IDEMPOTENCY_HEADER, &idempotency_key)
+            .send()
+            .await
+        {
+            Ok(response) if response.ok() => {
+                match response.json::<StarterFollowUpActionResponse>().await {
+                    Ok(result)
+                        if result.source == "starter_tms"
+                            && result.customer_route == TMS_CUSTOMER_ROUTE =>
+                    {
+                        action_state.set(StarterFollowUpActionState::Succeeded);
+                        action_notice.set(Some(starter_followup_action_success_message(action)));
+                        fetch_starter_followups(starter_followups, starter_followups_state);
+                    }
+                    Ok(_) | Err(_) => {
+                        action_state.set(StarterFollowUpActionState::Failed);
+                        action_notice
+                            .set(Some("Follow-up response could not be read.".to_string()));
+                    }
+                }
+            }
+            Ok(response) if response.status() == 400 || response.status() == 404 => {
+                action_state.set(StarterFollowUpActionState::Failed);
+                action_notice.set(Some(
+                    "This follow-up is no longer available. Refresh Follow-ups.".to_string(),
+                ));
+            }
+            Ok(response) if response.status() == 401 || response.status() == 403 => {
+                action_state.set(StarterFollowUpActionState::Failed);
+                action_notice.set(Some(
+                    "Saber Launch access is needed for Follow-ups Lite.".to_string(),
+                ));
+            }
+            Ok(_) | Err(_) => {
+                action_state.set(StarterFollowUpActionState::Failed);
+                action_notice.set(Some(
+                    "Follow-ups are temporarily unavailable. Try again.".to_string(),
+                ));
+            }
+        }
+    });
+}
+
+fn starter_followup_action_idempotency_key(follow_up_id: &str, action: &str) -> String {
+    format!(
+        "starter-follow-up:{}:{}",
+        action.trim(),
+        starter_document_name_fingerprint(follow_up_id)
+    )
+}
+
+fn starter_followup_action_pending_message(action: &str) -> String {
+    match action {
+        "complete" => "Marking follow-up done.".to_string(),
+        "dismiss" => "Dismissing follow-up.".to_string(),
+        _ => "Updating follow-up.".to_string(),
+    }
+}
+
+fn starter_followup_action_success_message(action: &str) -> String {
+    match action {
+        "complete" => "Follow-up marked done.".to_string(),
+        "dismiss" => "Follow-up dismissed.".to_string(),
+        _ => "Follow-up updated.".to_string(),
+    }
+}
+
+fn starter_followups_state_label(state: StarterFollowUpsState) -> &'static str {
+    match state {
+        StarterFollowUpsState::Loading => "Checking",
+        StarterFollowUpsState::Empty => "No follow-ups",
+        StarterFollowUpsState::Ready => "Ready",
+        StarterFollowUpsState::Failed => "Try again",
+    }
+}
+
+fn starter_followup_notice_class(state: StarterFollowUpActionState) -> &'static str {
+    match state {
+        StarterFollowUpActionState::Failed => "starter-draft-notice starter-draft-notice-error",
+        StarterFollowUpActionState::Succeeded => {
+            "starter-draft-notice starter-draft-notice-success"
+        }
+        StarterFollowUpActionState::Running => "starter-draft-notice starter-draft-notice-info",
+        StarterFollowUpActionState::Idle => "starter-draft-notice starter-draft-notice-info",
+    }
+}
+
+fn starter_followup_safe_label(value: &str, fallback: &str) -> String {
+    trimmed_or_none(Some(value)).unwrap_or_else(|| fallback.to_string())
+}
+
+fn starter_followups_lite_panel_view(
+    starter_followups: RwSignal<StarterFollowUpsResponse>,
+    starter_followups_state: RwSignal<StarterFollowUpsState>,
+    starter_followup_action_state: RwSignal<StarterFollowUpActionState>,
+    starter_followup_action_notice: RwSignal<Option<String>>,
     active_area: RwSignal<StarterTmsWorkspaceArea>,
+    active_section: RwSignal<StarterTmsSection>,
 ) -> View {
     view! {
         <section
             class="starter-settings-panel starter-launch-blocker-panel"
             data-panel="follow-ups"
             aria-label="Saber Launch open follow-ups"
+            aria-busy=move || (starter_followups_state.get() == StarterFollowUpsState::Loading).to_string()
         >
             <div class="starter-settings-header">
                 <div>
-                    <span>"Open follow-ups"</span>
-                    <strong>"Support-managed for Starter v1"</strong>
+                    <span>"Follow-ups Lite"</span>
+                    <strong>"Open Starter follow-ups"</strong>
                 </div>
-                <em>"Starter v1"</em>
+                <em>{move || starter_followups_state_label(starter_followups_state.get())}</em>
             </div>
-            <div class="starter-launch-blocker-card">
-                <div>
-                    <span>"Production-safe status"</span>
-                    <strong>"No customer task queue is enabled"</strong>
-                    <p>
-                        "Saber Launch Starter v1 keeps follow-ups simple: create the load, review read-only lifecycle, and contact support for missing documents, status questions, or posting help."
-                    </p>
-                </div>
-                <button
-                    type="button"
-                    on:click=move |_| active_area.set(StarterTmsWorkspaceArea::Support)
-                >
-                    "Contact support"
-                </button>
-            </div>
+            {move || starter_followup_action_notice.get().map(|notice| view! {
+                <p class=move || starter_followup_notice_class(starter_followup_action_state.get())>
+                    {notice}
+                </p>
+            })}
+            {move || match starter_followups_state.get() {
+                StarterFollowUpsState::Loading => view! {
+                    <div class="starter-launch-blocker-card">
+                        <div>
+                            <span>"Loading"</span>
+                            <strong>"Checking follow-ups"</strong>
+                            <p>"Saber is checking Starter documents, tracking, push, customer update, and carrier follow-up evidence."</p>
+                        </div>
+                    </div>
+                }.into_view(),
+                StarterFollowUpsState::Failed => view! {
+                    <div class="starter-launch-blocker-card">
+                        <div>
+                            <span>"Follow-ups unavailable"</span>
+                            <strong>"Try again"</strong>
+                            <p>"Follow-ups Lite could not be refreshed. Try again or contact support with the load reference."</p>
+                        </div>
+                        <button
+                            type="button"
+                            on:click=move |_| fetch_starter_followups(
+                                starter_followups,
+                                starter_followups_state,
+                            )
+                        >
+                            "Retry"
+                        </button>
+                    </div>
+                }.into_view(),
+                StarterFollowUpsState::Empty => view! {
+                    <div class="starter-launch-blocker-card">
+                        <div>
+                            <span>"No open follow-ups"</span>
+                            <strong>"Ready for the next load"</strong>
+                            <p>"Open follow-ups appear after a Starter-created load needs a document, check call, push retry, customer update, or carrier review."</p>
+                        </div>
+                        <button
+                            type="button"
+                            on:click=move |_| {
+                                active_section.set(StarterTmsSection::BuildLoad);
+                                active_area.set(StarterTmsWorkspaceArea::Build);
+                            }
+                        >
+                            "Build load"
+                        </button>
+                    </div>
+                }.into_view(),
+                StarterFollowUpsState::Ready => view! {
+                    <div class="starter-stloads-list starter-followups-list" role="list" aria-label="Starter Follow-ups Lite actions">
+                        {starter_followups.get()
+                            .follow_ups
+                            .into_iter()
+                            .map(|follow_up| {
+                                let complete_id = follow_up.follow_up_id.clone();
+                                let dismiss_id = follow_up.follow_up_id.clone();
+                                let complete_allowed = follow_up.action_available
+                                    && follow_up.allowed_actions.iter().any(|action| action == "complete");
+                                let dismiss_allowed = follow_up.action_available
+                                    && follow_up.allowed_actions.iter().any(|action| action == "dismiss");
+                                let customer_reference = starter_followup_safe_label(
+                                    &follow_up.customer_reference,
+                                    "Reference pending",
+                                );
+                                let load_number = starter_followup_safe_label(
+                                    &follow_up.load_number,
+                                    "Starter load",
+                                );
+                                let status = starter_followup_safe_label(&follow_up.status, "Open");
+                                let label = starter_followup_safe_label(&follow_up.label, "Follow-up");
+                                let evidence = starter_followup_safe_label(
+                                    &follow_up.evidence_label,
+                                    "Starter evidence",
+                                );
+                                let next_action = starter_followup_safe_label(
+                                    &follow_up.next_action,
+                                    "Review the Starter load.",
+                                );
+                                view! {
+                                    <article class="starter-stloads-card starter-followup-card" role="listitem">
+                                        <div class="starter-stloads-card-main">
+                                            <span>{customer_reference}</span>
+                                            <strong>{label}</strong>
+                                            <em>{status}</em>
+                                        </div>
+                                        <dl>
+                                            <div>
+                                                <dt>"Load"</dt>
+                                                <dd>{load_number}</dd>
+                                            </div>
+                                            <div>
+                                                <dt>"Evidence"</dt>
+                                                <dd>{evidence}</dd>
+                                            </div>
+                                            <div>
+                                                <dt>"Next"</dt>
+                                                <dd>{next_action}</dd>
+                                            </div>
+                                        </dl>
+                                        <div class="starter-stloads-actions">
+                                            <button
+                                                type="button"
+                                                class="starter-submit-action"
+                                                prop:disabled=move || starter_followup_action_state.get() == StarterFollowUpActionState::Running || !complete_allowed
+                                                on:click=move |_| submit_starter_followup_action(
+                                                    "complete",
+                                                    complete_id.clone(),
+                                                    starter_followups,
+                                                    starter_followups_state,
+                                                    starter_followup_action_state,
+                                                    starter_followup_action_notice,
+                                                )
+                                            >
+                                                "Mark done"
+                                            </button>
+                                            <button
+                                                type="button"
+                                                class="starter-secondary-action"
+                                                prop:disabled=move || starter_followup_action_state.get() == StarterFollowUpActionState::Running || !dismiss_allowed
+                                                on:click=move |_| submit_starter_followup_action(
+                                                    "dismiss",
+                                                    dismiss_id.clone(),
+                                                    starter_followups,
+                                                    starter_followups_state,
+                                                    starter_followup_action_state,
+                                                    starter_followup_action_notice,
+                                                )
+                                            >
+                                                "Dismiss"
+                                            </button>
+                                        </div>
+                                    </article>
+                                }
+                            })
+                            .collect_view()}
+                    </div>
+                }.into_view(),
+            }}
             <div class="starter-settings-boundary starter-launch-gate-grid">
                 <div>
-                    <span>"Handled safely"</span>
-                    <strong>"Missing document"</strong>
-                    <p>"Use the checklist packet and support contact while document uploads are not enabled."</p>
+                    <span>"Supported types"</span>
+                    <strong>"Missing document, Check call, Push failed"</strong>
+                    <p>"Follow-ups Lite is generated from Starter-safe evidence only."</p>
                 </div>
                 <div>
-                    <span>"Handled safely"</span>
-                    <strong>"Customer update"</strong>
-                    <p>"Use created-load summary and read-only lifecycle as the customer-safe reference."</p>
+                    <span>"Supported types"</span>
+                    <strong>"Customer update, Carrier follow-up"</strong>
+                    <p>{format!(
+                        "Use {STARTER_SUPPORT_PRODUCTION_EMAIL} if a follow-up needs help."
+                    )}</p>
                 </div>
             </div>
-            <ul class="starter-readiness-checklist" aria-label="Follow-up unavailable reasons">
-                <li>"No enterprise task queue"</li>
-                <li>"No automation payloads"</li>
-                <li>"No carrier-private notes"</li>
+            <ul class="starter-readiness-checklist" aria-label="Follow-ups Lite safety rules">
+                <li>"Only Starter-created loads"</li>
+                <li>"Only Mark done or Dismiss"</li>
+                <li>"No private carrier notes"</li>
             </ul>
         </section>
     }
@@ -8211,8 +8892,8 @@ fn starter_document_retention_panel_view(
                     <span>"Retention policy"</span>
                     <strong>{move || {
                         let retention = starter_document_retention.get();
-                        if retention.mode == "checklist_only" {
-                            "Checklist only".to_string()
+                        if retention.mode == "documents_lite" {
+                            "Documents Lite".to_string()
                         } else {
                             "Policy ready".to_string()
                         }
@@ -8253,10 +8934,10 @@ fn starter_document_retention_panel_view(
                         <fieldset class="starter-settings-group">
                             <legend>"Document storage"</legend>
                             <p class="starter-settings-message">
-                                "Required document selections stay checklist-only in Saber Launch."
+                                "Documents Lite stores only Starter-safe document metadata for uploaded files."
                             </p>
                             <p class="starter-settings-message">
-                                "No stored Saber Launch files are created, scanned, deleted, restored, or cleaned up from this shell."
+                                "Scan, retention, and packet states stay customer-safe and do not show storage or provider details."
                             </p>
                         </fieldset>
                         <fieldset class="starter-settings-group starter-plan-policy-list">
@@ -8299,13 +8980,308 @@ fn starter_document_retention_panel_view(
                                         &starter_document_retention.get().uploads.malware_scan_state,
                                     )}</strong>
                                 </div>
-                                <em>"No upload provider in Starter"</em>
+                                <em>"Customer-safe scan state"</em>
                             </div>
                         </fieldset>
                     </div>
                 }.into_view(),
             }}
         </section>
+    }
+    .into_view()
+}
+
+fn starter_current_document_load(
+    created_load: &Option<StarterCreatedLoad>,
+    load_summary: &StarterLoadSummaryResponse,
+) -> Option<(String, String)> {
+    created_load
+        .as_ref()
+        .and_then(|load| {
+            let id = load.id.trim();
+            if id.is_empty() {
+                None
+            } else {
+                Some((
+                    id.to_string(),
+                    trimmed_or_none(Some(&load.load_number))
+                        .unwrap_or_else(|| "Starter load".to_string()),
+                ))
+            }
+        })
+        .or_else(|| {
+            load_summary.loads.first().and_then(|load| {
+                let id = load.id.trim();
+                if id.is_empty() {
+                    None
+                } else {
+                    Some((
+                        id.to_string(),
+                        trimmed_or_none(Some(&load.load_number))
+                            .unwrap_or_else(|| "Starter load".to_string()),
+                    ))
+                }
+            })
+        })
+}
+
+fn starter_documents_upload_intents() -> Vec<StarterDocumentIntent> {
+    vec![
+        StarterDocumentIntent {
+            intent: "upload_pod".to_string(),
+            label: "Upload POD".to_string(),
+        },
+        StarterDocumentIntent {
+            intent: "upload_rate_confirmation".to_string(),
+            label: "Upload rate confirmation".to_string(),
+        },
+        StarterDocumentIntent {
+            intent: "upload_lumper_receipt".to_string(),
+            label: "Upload lumper receipt".to_string(),
+        },
+        StarterDocumentIntent {
+            intent: "upload_scale_ticket".to_string(),
+            label: "Upload scale ticket".to_string(),
+        },
+        StarterDocumentIntent {
+            intent: "attach_to_starter_load".to_string(),
+            label: "Attach to Starter-created load".to_string(),
+        },
+    ]
+}
+
+fn starter_documents_state_label(state: StarterDocumentsState) -> &'static str {
+    match state {
+        StarterDocumentsState::Loading => "Checking",
+        StarterDocumentsState::Empty => "Ready",
+        StarterDocumentsState::Ready => "Ready",
+        StarterDocumentsState::Failed => "Try again",
+    }
+}
+
+fn starter_document_upload_button_label(state: StarterDocumentUploadState) -> &'static str {
+    match state {
+        StarterDocumentUploadState::Uploading => "Uploading document",
+        StarterDocumentUploadState::Succeeded => "Upload document",
+        StarterDocumentUploadState::Failed => "Retry upload",
+        StarterDocumentUploadState::Idle => "Upload document",
+    }
+}
+
+fn starter_documents_packet_disabled(
+    documents: &StarterDocumentsResponse,
+    draft: &StarterTmsDraft,
+) -> bool {
+    documents.documents.is_empty()
+        && starter_freight_packet_documents(&draft.required_docs).is_empty()
+}
+
+fn starter_documents_lite_panel_view(
+    created_load: RwSignal<Option<StarterCreatedLoad>>,
+    load_summary: RwSignal<StarterLoadSummaryResponse>,
+    draft: RwSignal<StarterTmsDraft>,
+    starter_documents: RwSignal<StarterDocumentsResponse>,
+    starter_documents_state: RwSignal<StarterDocumentsState>,
+    starter_document_upload_state: RwSignal<StarterDocumentUploadState>,
+    starter_document_upload_intent: RwSignal<String>,
+    starter_document_notice: RwSignal<Option<String>>,
+    starter_document_retention: RwSignal<StarterDocumentRetentionResponse>,
+    starter_document_retention_state: RwSignal<StarterDocumentRetentionState>,
+    active_area: RwSignal<StarterTmsWorkspaceArea>,
+    active_section: RwSignal<StarterTmsSection>,
+) -> View {
+    view! {
+        <section
+            class="starter-settings-panel starter-documents-lite-panel"
+            aria-label="Starter Documents Lite"
+            aria-live="polite"
+            aria-busy=move || (starter_documents_state.get() == StarterDocumentsState::Loading).to_string()
+        >
+            <div class="starter-settings-header">
+                <div>
+                    <span>"Documents Lite"</span>
+                    <strong>{move || {
+                        let count = starter_documents.get().documents.len();
+                        match count {
+                            0 => "Upload later support".to_string(),
+                            1 => "1 document attached".to_string(),
+                            count => format!("{count} documents attached"),
+                        }
+                    }}</strong>
+                </div>
+                <em>{move || starter_documents_state_label(starter_documents_state.get())}</em>
+            </div>
+            <div class="starter-settings-boundary">
+                <div>
+                    <span>"Starter load"</span>
+                    <strong>{move || {
+                        starter_current_document_load(&created_load.get(), &load_summary.get())
+                            .map(|(_, label)| label)
+                            .unwrap_or_else(|| "Create a Starter load first".to_string())
+                    }}</strong>
+                </div>
+                <div>
+                    <span>"Scan state"</span>
+                    <strong>"Customer-safe status only"</strong>
+                </div>
+            </div>
+            {move || starter_document_notice.get().map(|notice| view! {
+                <p class="starter-settings-message" role="status">{notice}</p>
+            })}
+            <div class="starter-settings-grid">
+                <fieldset class="starter-settings-group">
+                    <legend>"Upload document"</legend>
+                    <p class="starter-settings-message">
+                        "Attach POD, rate confirmation, lumper receipt, scale ticket, or a general Starter load document after the load is created."
+                    </p>
+                    <label class="starter-settings-field" for="starter-documents-upload-intent">
+                        <span>"Document intent"</span>
+                        <select
+                            id="starter-documents-upload-intent"
+                            prop:value=move || starter_document_upload_intent.get()
+                            on:change=move |event| {
+                                starter_document_upload_intent.set(event_target_value(&event));
+                            }
+                        >
+                            {starter_documents_upload_intents()
+                                .into_iter()
+                                .map(|intent| view! {
+                                    <option value=intent.intent>{intent.label}</option>
+                                })
+                                .collect_view()}
+                        </select>
+                    </label>
+                    <label class="starter-settings-field" for="starter-documents-upload-file">
+                        <span>"File"</span>
+                        <input
+                            id="starter-documents-upload-file"
+                            type="file"
+                            accept=".pdf,.png,.jpg,.jpeg,.txt,application/pdf,image/png,image/jpeg,text/plain"
+                            disabled=move || {
+                                starter_current_document_load(&created_load.get(), &load_summary.get()).is_none()
+                                    || starter_document_upload_state.get() == StarterDocumentUploadState::Uploading
+                            }
+                            on:change=move |event| {
+                                let file_value = event_target_value(&event);
+                                if file_value.trim().is_empty() {
+                                    starter_document_notice.set(Some("Choose a document to upload.".to_string()));
+                                    return;
+                                }
+                                let Some((load_id, _)) = starter_current_document_load(
+                                    &created_load.get_untracked(),
+                                    &load_summary.get_untracked(),
+                                ) else {
+                                    active_area.set(StarterTmsWorkspaceArea::Build);
+                                    active_section.set(StarterTmsSection::BuildLoad);
+                                    starter_document_notice.set(Some("Create a Starter load before attaching documents.".to_string()));
+                                    return;
+                                };
+                                let intent = starter_document_upload_intent.get_untracked();
+                                let Some(payload) = starter_document_upload_payload_from_file_name(&load_id, &intent, &file_value) else {
+                                    starter_document_upload_state.set(StarterDocumentUploadState::Failed);
+                                    starter_document_notice.set(Some("Choose a supported PDF, image, or text document.".to_string()));
+                                    return;
+                                };
+                                upload_starter_document(
+                                    payload,
+                                    starter_documents,
+                                    starter_documents_state,
+                                    starter_document_upload_state,
+                                    starter_document_notice,
+                                );
+                            }
+                        />
+                    </label>
+                    <button
+                        type="button"
+                        disabled=move || starter_current_document_load(&created_load.get(), &load_summary.get()).is_none()
+                            || starter_document_upload_state.get() == StarterDocumentUploadState::Uploading
+                        on:click=move |_| {
+                            if starter_current_document_load(&created_load.get_untracked(), &load_summary.get_untracked()).is_none() {
+                                active_area.set(StarterTmsWorkspaceArea::Build);
+                                active_section.set(StarterTmsSection::BuildLoad);
+                                starter_document_notice.set(Some("Create a Starter load before attaching documents.".to_string()));
+                            } else {
+                                starter_document_notice.set(Some("Choose a file above to upload.".to_string()));
+                            }
+                        }
+                    >
+                        {move || starter_document_upload_button_label(starter_document_upload_state.get())}
+                    </button>
+                </fieldset>
+                <fieldset class="starter-settings-group">
+                    <legend>"Packet"</legend>
+                    <p class="starter-settings-message">
+                        "Download/export packet uses checked requirements and attached Starter documents."
+                    </p>
+                    <button
+                        type="button"
+                        disabled=move || starter_documents_packet_disabled(&starter_documents.get(), &draft.get())
+                        on:click=move |_| print_starter_freight_packet()
+                    >
+                        "Download packet"
+                    </button>
+                </fieldset>
+            </div>
+            {move || match starter_documents_state.get() {
+                StarterDocumentsState::Loading => view! {
+                    <p class="starter-settings-message">"Checking attached documents."</p>
+                }.into_view(),
+                StarterDocumentsState::Failed => view! {
+                    <div class="starter-settings-message starter-settings-error" role="status">
+                        <p>"Documents Lite is temporarily unavailable."</p>
+                        <button
+                            type="button"
+                            on:click=move |_| {
+                                let load_id = starter_current_document_load(
+                                    &created_load.get_untracked(),
+                                    &load_summary.get_untracked(),
+                                ).map(|(id, _)| id);
+                                fetch_starter_documents(
+                                    starter_documents,
+                                    starter_documents_state,
+                                    load_id,
+                                );
+                            }
+                        >
+                            "Retry"
+                        </button>
+                    </div>
+                }.into_view(),
+                StarterDocumentsState::Empty => view! {
+                    <div class="starter-settings-message" role="status">
+                        <p>"No documents have been attached to this Starter load yet."</p>
+                    </div>
+                }.into_view(),
+                StarterDocumentsState::Ready => view! {
+                    <div class="starter-document-list" role="list" aria-label="Attached Starter documents">
+                        {starter_documents
+                            .get()
+                            .documents
+                            .into_iter()
+                            .map(|document| view! {
+                                <article class="starter-document-row" role="listitem">
+                                    <div>
+                                        <span>{document.label}</span>
+                                        <strong>{document.file_name}</strong>
+                                        <small>{document.load_number}</small>
+                                    </div>
+                                    <div>
+                                        <span>{document.scan_label}</span>
+                                        <strong>{starter_document_policy_state(&document.packet_state)}</strong>
+                                        <small>{starter_document_policy_state(&document.retention_state)}</small>
+                                    </div>
+                                </article>
+                            })
+                            .collect_view()}
+                    </div>
+                }.into_view(),
+            }}
+        </section>
+        {starter_document_retention_panel_view(
+            starter_document_retention,
+            starter_document_retention_state,
+        )}
     }
     .into_view()
 }
@@ -8558,6 +9534,15 @@ fn starter_shell_area_view(
     starter_support_load_reference: RwSignal<String>,
     starter_plan_usage: RwSignal<StarterPlanUsageResponse>,
     starter_plan_usage_state: RwSignal<StarterPlanUsageState>,
+    starter_documents: RwSignal<StarterDocumentsResponse>,
+    starter_documents_state: RwSignal<StarterDocumentsState>,
+    starter_document_upload_state: RwSignal<StarterDocumentUploadState>,
+    starter_document_upload_intent: RwSignal<String>,
+    starter_document_notice: RwSignal<Option<String>>,
+    starter_followups: RwSignal<StarterFollowUpsResponse>,
+    starter_followups_state: RwSignal<StarterFollowUpsState>,
+    starter_followup_action_state: RwSignal<StarterFollowUpActionState>,
+    starter_followup_action_notice: RwSignal<Option<String>>,
     starter_document_retention: RwSignal<StarterDocumentRetentionResponse>,
     starter_document_retention_state: RwSignal<StarterDocumentRetentionState>,
     starter_stloads: RwSignal<StarterStloadsResponse>,
@@ -8644,7 +9629,14 @@ fn starter_shell_area_view(
         .into_view(),
         StarterTmsWorkspaceArea::FollowUps => view! {
             <div class="starter-shell-area-panel" data-area="follow-ups">
-                {starter_followups_launch_blocker_panel_view(active_area)}
+                {starter_followups_lite_panel_view(
+                    starter_followups,
+                    starter_followups_state,
+                    starter_followup_action_state,
+                    starter_followup_action_notice,
+                    active_area,
+                    active_section,
+                )}
             </div>
         }
         .into_view(),
@@ -8696,10 +9688,20 @@ fn starter_shell_area_view(
         }
         .into_view(),
         StarterTmsWorkspaceArea::Retention => view! {
-            <div class="starter-shell-area-panel" data-area="retention">
-                {starter_document_retention_panel_view(
+            <div class="starter-shell-area-panel" data-area="documents">
+                {starter_documents_lite_panel_view(
+                    created_load,
+                    load_summary,
+                    draft,
+                    starter_documents,
+                    starter_documents_state,
+                    starter_document_upload_state,
+                    starter_document_upload_intent,
+                    starter_document_notice,
                     starter_document_retention,
                     starter_document_retention_state,
+                    active_area,
+                    active_section,
                 )}
             </div>
         }
@@ -8740,6 +9742,15 @@ pub fn TmsShellPage() -> impl IntoView {
     let starter_support_load_reference = create_rw_signal(String::new());
     let starter_plan_usage = create_rw_signal(StarterPlanUsageResponse::default());
     let starter_plan_usage_state = create_rw_signal(StarterPlanUsageState::Loading);
+    let starter_documents = create_rw_signal(StarterDocumentsResponse::default());
+    let starter_documents_state = create_rw_signal(StarterDocumentsState::Loading);
+    let starter_document_upload_state = create_rw_signal(StarterDocumentUploadState::Idle);
+    let starter_document_upload_intent = create_rw_signal("upload_pod".to_string());
+    let starter_document_notice = create_rw_signal(None::<String>);
+    let starter_followups = create_rw_signal(StarterFollowUpsResponse::default());
+    let starter_followups_state = create_rw_signal(StarterFollowUpsState::Loading);
+    let starter_followup_action_state = create_rw_signal(StarterFollowUpActionState::Idle);
+    let starter_followup_action_notice = create_rw_signal(None::<String>);
     let starter_document_retention = create_rw_signal(StarterDocumentRetentionResponse::default());
     let starter_document_retention_state = create_rw_signal(StarterDocumentRetentionState::Loading);
     let starter_stloads = create_rw_signal(StarterStloadsResponse::default());
@@ -8763,6 +9774,8 @@ pub fn TmsShellPage() -> impl IntoView {
                 starter_team_state.set(StarterTeamState::Failed);
                 starter_support_state.set(StarterSupportState::Failed);
                 starter_plan_usage_state.set(StarterPlanUsageState::Failed);
+                starter_documents_state.set(StarterDocumentsState::Failed);
+                starter_followups_state.set(StarterFollowUpsState::Failed);
                 starter_document_retention_state.set(StarterDocumentRetentionState::Failed);
                 starter_stloads_state.set(StarterStloadsState::Failed);
                 loading.set(false);
@@ -8778,6 +9791,8 @@ pub fn TmsShellPage() -> impl IntoView {
                 starter_team_state.set(StarterTeamState::Failed);
                 starter_support_state.set(StarterSupportState::Failed);
                 starter_plan_usage_state.set(StarterPlanUsageState::Failed);
+                starter_documents_state.set(StarterDocumentsState::Failed);
+                starter_followups_state.set(StarterFollowUpsState::Failed);
                 starter_document_retention_state.set(StarterDocumentRetentionState::Failed);
                 starter_stloads_state.set(StarterStloadsState::Failed);
                 loading.set(false);
@@ -8793,6 +9808,8 @@ pub fn TmsShellPage() -> impl IntoView {
                 starter_team_state.set(StarterTeamState::Failed);
                 starter_support_state.set(StarterSupportState::Failed);
                 starter_plan_usage_state.set(StarterPlanUsageState::Failed);
+                starter_documents_state.set(StarterDocumentsState::Failed);
+                starter_followups_state.set(StarterFollowUpsState::Failed);
                 starter_document_retention_state.set(StarterDocumentRetentionState::Failed);
                 starter_stloads_state.set(StarterStloadsState::Failed);
                 loading.set(false);
@@ -8833,6 +9850,8 @@ pub fn TmsShellPage() -> impl IntoView {
             fetch_starter_team(starter_team, starter_team_state);
             fetch_starter_support(starter_support, starter_support_state);
             fetch_starter_plan_usage(starter_plan_usage, starter_plan_usage_state);
+            fetch_starter_documents(starter_documents, starter_documents_state, None);
+            fetch_starter_followups(starter_followups, starter_followups_state);
             fetch_starter_document_retention(
                 starter_document_retention,
                 starter_document_retention_state,
@@ -8851,6 +9870,23 @@ pub fn TmsShellPage() -> impl IntoView {
     create_effect(move |_| {
         if active_area.get() == StarterTmsWorkspaceArea::Tracking {
             fetch_starter_tracking(starter_tracking, starter_tracking_state);
+        }
+    });
+
+    create_effect(move |_| {
+        if active_area.get() == StarterTmsWorkspaceArea::FollowUps {
+            fetch_starter_followups(starter_followups, starter_followups_state);
+        }
+    });
+
+    create_effect(move |_| {
+        if active_area.get() == StarterTmsWorkspaceArea::Retention {
+            let load_id = starter_current_document_load(
+                &starter_created_load.get(),
+                &starter_load_summary.get(),
+            )
+            .map(|(id, _)| id);
+            fetch_starter_documents(starter_documents, starter_documents_state, load_id);
         }
     });
 
@@ -8982,6 +10018,15 @@ pub fn TmsShellPage() -> impl IntoView {
                         starter_support_load_reference,
                         starter_plan_usage,
                         starter_plan_usage_state,
+                        starter_documents,
+                        starter_documents_state,
+                        starter_document_upload_state,
+                        starter_document_upload_intent,
+                        starter_document_notice,
+                        starter_followups,
+                        starter_followups_state,
+                        starter_followup_action_state,
+                        starter_followup_action_notice,
                         starter_document_retention,
                         starter_document_retention_state,
                         starter_stloads,
@@ -9132,13 +10177,13 @@ mod tests {
             "starter_load_status_lifecycle_view",
             "starter_tracking_lite_panel_view",
             "starter_push_panel_view",
-            "starter_followups_launch_blocker_panel_view",
+            "starter_followups_lite_panel_view",
             "starter_settings_panel_view",
             "starter_rates_panel_view",
             "starter_team_panel_view",
             "starter_support_panel_view",
             "starter_plan_usage_panel_view",
-            "starter_document_retention_panel_view",
+            "starter_documents_lite_panel_view",
         ] {
             assert!(
                 !build_flow_source.contains(panel),
@@ -9149,6 +10194,8 @@ mod tests {
                 "{panel} must be rendered from the compact shell area tabs"
             );
         }
+        assert!(!build_flow_source.contains("starter_document_retention_panel_view"));
+        assert!(source.contains("starter_document_retention_panel_view"));
     }
 
     #[test]
@@ -9170,7 +10217,7 @@ mod tests {
                 "Team",
                 "Support",
                 "Plan",
-                "Retention"
+                "Documents"
             ]
         );
         assert!(items
@@ -10949,9 +11996,9 @@ mod tests {
                 available: true,
             },
             documents: StarterHomeReadiness {
-                state: "checklist_only".to_string(),
+                state: "documents_lite".to_string(),
                 label: "Documents".to_string(),
-                detail: "Saber Launch documents are checklist-only.".to_string(),
+                detail: "Documents Lite is available for Starter loads.".to_string(),
                 available: true,
             },
             partial_failure: false,
@@ -11177,22 +12224,59 @@ mod tests {
     }
 
     #[test]
-    fn starter_docs_surface_is_checklist_only_without_upload_route() {
+    fn starter_docs_surface_supports_documents_lite_without_enterprise_routes() {
         let source = include_str!("tms_shell.rs");
         let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let documents_panel_source = production_source
+            .split("fn starter_documents_lite_panel_view")
+            .nth(1)
+            .and_then(|section| section.split("fn starter_section_view").next())
+            .expect("documents lite panel source");
         let docs_cards = starter_section_cards(StarterTmsSection::Docs);
 
-        assert!(!STARTER_DOCUMENT_UPLOADS_ENABLED);
-        assert!(STARTER_DOCUMENT_CHECKLIST_ONLY_COPY.contains("Checklist only"));
-        assert!(docs_cards.iter().any(|card| card.label == "Checklist only"));
+        assert!(STARTER_DOCUMENT_UPLOADS_ENABLED);
+        assert!(STARTER_DOCUMENT_CHECKLIST_ONLY_COPY.contains("Documents Lite"));
+        assert!(docs_cards
+            .iter()
+            .any(|card| card.label == "Upload documents"));
         assert!(production_source.contains("starter_freight_packet_view"));
         assert!(production_source.contains("starter_freight_packet_documents"));
         assert!(production_source.contains("print_starter_freight_packet"));
-        assert!(!production_source.contains("type=\"file\""));
+        assert!(production_source.contains("type=\"file\""));
+        assert!(production_source.contains("/api/starter-tms/documents"));
+        assert!(production_source.contains("Upload POD"));
+        assert!(production_source.contains("Upload rate confirmation"));
+        assert!(production_source.contains("Upload lumper receipt"));
+        assert!(production_source.contains("Upload scale ticket"));
+        assert!(production_source.contains("Attach to Starter-created load"));
+        assert!(production_source.contains("Download packet"));
         assert!(!production_source.contains("/api/documents"));
-        assert!(!production_source.contains("/attachments"));
-        assert!(!production_source.contains("application/pdf"));
-        assert!(!production_source.contains("Request::post(STARTER_DOCUMENT"));
+        assert!(!documents_panel_source.contains("signed_url"));
+        assert!(!documents_panel_source.contains("storage_key"));
+        assert!(!documents_panel_source.contains("malware_scan_payload"));
+    }
+
+    #[test]
+    fn starter_document_upload_metadata_uses_safe_file_intents_and_types() {
+        let payload = starter_document_upload_payload_from_file_name(
+            "11111111-1111-1111-1111-111111111111",
+            "upload_pod",
+            r"C:\fakepath\pod.pdf",
+        )
+        .expect("upload payload");
+
+        assert_eq!(payload.intent, "upload_pod");
+        assert_eq!(payload.file_name, "pod.pdf");
+        assert_eq!(payload.content_type, "application/pdf");
+        assert_eq!(payload.file_size_bytes, 1);
+        assert!(starter_document_upload_idempotency_key(&payload)
+            .starts_with("starter-doc-upload:11111111-1111-1111-1111-111111111111:upload_pod"));
+        assert!(starter_document_upload_payload_from_file_name(
+            "11111111-1111-1111-1111-111111111111",
+            "upload_pod",
+            "pod.exe",
+        )
+        .is_none());
     }
 
     #[test]
@@ -11213,13 +12297,15 @@ mod tests {
     }
 
     #[test]
-    fn starter_docs_route_contract_is_logged_without_attachment_routes() {
+    fn starter_docs_route_contract_is_logged_for_documents_lite() {
         let routes = include_str!("../../../apiroutes.md");
 
-        assert!(routes.contains("Starter TMS Batch 06 route contract"));
+        assert!(routes.contains("Starter Documents Lite route contract"));
         assert!(routes.contains("browser routes `/tms` and `/home`"));
-        assert!(routes.contains("checklist-only"));
-        assert!(routes.contains("No document upload, attachment staging"));
+        assert!(routes.contains("GET /api/starter-tms/documents"));
+        assert!(routes.contains("POST /api/starter-tms/documents"));
+        assert!(routes.contains("Upload POD"));
+        assert!(routes.contains("Download/export packet"));
     }
 
     #[test]
@@ -11231,14 +12317,12 @@ mod tests {
         assert!(production_source.contains("/api/starter-tms/document-retention"));
         assert!(production_source.contains("Retention policy"));
         assert!(production_source.contains("90 days"));
-        assert!(production_source.contains("No stored Saber Launch files"));
+        assert!(production_source.contains("Starter Documents Lite metadata"));
         assert!(routes.contains("Starter TMS Batch 16 route contract"));
         assert!(routes.contains("GET /api/starter-tms/document-retention"));
 
         for forbidden in [
-            "Request::post(STARTER_DOCUMENT",
             "Request::delete(STARTER_DOCUMENT",
-            "/api/starter-tms/documents",
             "/api/starter-tms/document-retention/cleanup",
             "/api/starter-tms/document-retention/delete",
             "provider_payload",
@@ -11247,6 +12331,168 @@ mod tests {
             assert!(
                 !production_source.contains(forbidden),
                 "Starter docs retention surface exposed {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn starter_followups_lite_route_contract_and_states_are_customer_safe() {
+        let routes = include_str!("../../../apiroutes.md");
+        let follow_ups = vec![
+            StarterFollowUpItem {
+                follow_up_id: "starter-follow-up-11111111111111111111111111111111-missing-document"
+                    .to_string(),
+                load_id: "11111111-1111-1111-1111-111111111111".to_string(),
+                load_number: "SL-100".to_string(),
+                customer_reference: "REF-100".to_string(),
+                follow_up_type: "missing_document".to_string(),
+                label: "Missing document".to_string(),
+                evidence_label: "Starter document checklist".to_string(),
+                status: "Open".to_string(),
+                action_available: true,
+                allowed_actions: vec!["complete".to_string(), "dismiss".to_string()],
+                next_action: "Upload or attach the missing Starter document.".to_string(),
+                audit_evidence: "company_scoped_starter_follow_up_event".to_string(),
+            },
+            StarterFollowUpItem {
+                follow_up_id:
+                    "starter-follow-up-11111111111111111111111111111111-carrier-follow-up"
+                        .to_string(),
+                follow_up_type: "carrier_follow_up".to_string(),
+                label: "Carrier follow-up".to_string(),
+                allowed_actions: vec!["complete".to_string(), "dismiss".to_string()],
+                action_available: true,
+                ..StarterFollowUpItem::default()
+            },
+        ];
+        let response = StarterFollowUpsResponse {
+            source: "starter_tms".to_string(),
+            customer_route: TMS_CUSTOMER_ROUTE.to_string(),
+            empty: false,
+            follow_ups,
+            supported_types: vec![
+                StarterFollowUpType {
+                    key: "missing_document".to_string(),
+                    label: "Missing document".to_string(),
+                },
+                StarterFollowUpType {
+                    key: "check_call".to_string(),
+                    label: "Check call".to_string(),
+                },
+                StarterFollowUpType {
+                    key: "push_failed".to_string(),
+                    label: "Push failed".to_string(),
+                },
+                StarterFollowUpType {
+                    key: "customer_update".to_string(),
+                    label: "Customer update".to_string(),
+                },
+                StarterFollowUpType {
+                    key: "carrier_follow_up".to_string(),
+                    label: "Carrier follow-up".to_string(),
+                },
+            ],
+            mutation_allowed: true,
+            stable_errors: vec![
+                "starter_tms_followup_csrf_required".to_string(),
+                "starter_tms_followup_idempotency_required".to_string(),
+            ],
+            audit_evidence: "company_scoped_starter_follow_up_event".to_string(),
+        };
+
+        assert_eq!(
+            starter_followups_state_for_response(&response),
+            StarterFollowUpsState::Ready
+        );
+        assert_eq!(
+            starter_followups_state_for_response(&StarterFollowUpsResponse::default()),
+            StarterFollowUpsState::Empty
+        );
+        assert_eq!(
+            starter_followups_state_label(StarterFollowUpsState::Empty),
+            "No follow-ups"
+        );
+        assert_eq!(
+            response
+                .supported_types
+                .iter()
+                .map(|kind| kind.label.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "Missing document",
+                "Check call",
+                "Push failed",
+                "Customer update",
+                "Carrier follow-up"
+            ]
+        );
+        assert!(response
+            .follow_ups
+            .iter()
+            .all(|item| item.allowed_actions == vec!["complete", "dismiss"]));
+        assert!(starter_followup_action_idempotency_key(
+            "starter-follow-up-11111111111111111111111111111111-missing-document",
+            "complete",
+        )
+        .starts_with("starter-follow-up:complete:"));
+        assert_eq!(STARTER_FOLLOW_UPS_CSRF_TOKEN, "starter-tms.v1");
+        assert_eq!(STARTER_FOLLOW_UPS_IDEMPOTENCY_HEADER, "idempotency-key");
+        assert!(routes.contains("Starter Tasks Lite route contract"));
+        assert!(routes.contains("GET /api/starter-tms/follow-ups"));
+        assert!(routes.contains("POST /api/starter-tms/follow-ups/:follow_up_id/complete"));
+        assert!(routes.contains("POST /api/starter-tms/follow-ups/:follow_up_id/dismiss"));
+    }
+
+    #[test]
+    fn starter_followups_lite_panel_hides_enterprise_task_surfaces() {
+        let source = include_str!("tms_shell.rs");
+        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let panel_source = production_source
+            .split("fn starter_followups_lite_panel_view")
+            .nth(1)
+            .expect("Follow-ups Lite panel renderer")
+            .split("fn starter_settings_option_value")
+            .next()
+            .expect("Follow-ups Lite panel boundary");
+
+        for required in [
+            "Follow-ups Lite",
+            "Missing document",
+            "Check call",
+            "Push failed",
+            "Customer update",
+            "Carrier follow-up",
+            "Mark done",
+            "Dismiss",
+            "Only Starter-created loads",
+            "STARTER_SUPPORT_PRODUCTION_EMAIL",
+        ] {
+            assert!(panel_source.contains(required), "missing {required}");
+        }
+        assert_eq!(
+            STARTER_SUPPORT_PRODUCTION_EMAIL,
+            "development@sabertechlogistics.com"
+        );
+        assert!(production_source.contains(STARTER_FOLLOW_UPS_ROUTE));
+        assert!(production_source.contains("STARTER_FOLLOW_UPS_CSRF_HEADER"));
+        assert!(production_source.contains("STARTER_FOLLOW_UPS_IDEMPOTENCY_HEADER"));
+
+        for forbidden in [
+            "href=\"/tasks\"",
+            "href=\"/loads\"",
+            "task_queue",
+            "automation payload",
+            "SLA",
+            "provider payload",
+            "stack trace",
+            "SQL",
+            "Feature Library",
+            "margin",
+            "cost",
+        ] {
+            assert!(
+                !panel_source.contains(forbidden),
+                "Follow-ups Lite panel leaked {forbidden}"
             );
         }
     }
@@ -11267,12 +12513,13 @@ mod tests {
         assert!(production_source.contains("starter_push_panel_view"));
         assert!(production_source.contains("starter_tracking_lite_panel_view"));
         assert!(production_source.contains(STARTER_TRACKING_ROUTE));
-        assert!(production_source.contains("starter_followups_launch_blocker_panel_view"));
+        assert!(production_source.contains("starter_followups_lite_panel_view"));
+        assert!(production_source.contains("/api/starter-tms/follow-ups"));
         assert!(production_source.contains(STARTER_STLOADS_ROUTE));
         assert!(production_source.contains(STARTER_STLOADS_PUSH_ROUTE));
         assert!(production_source.contains(STARTER_STLOADS_QUEUE_ROUTE));
         assert!(production_source.contains("Read-only lifecycle"));
-        assert!(production_source.contains("checklist, packet, and retention only"));
+        assert!(production_source.contains("Documents Lite"));
         assert!(production_source.contains("development@sabertechlogistics.com"));
         assert!(routes.contains("Two-Hour Starter Production Gate route contract"));
         assert!(routes.contains("Saber Launch Starter v1"));
@@ -11311,7 +12558,7 @@ mod tests {
             .split("fn starter_push_panel_view")
             .nth(1)
             .expect("Starter Push panel renderer")
-            .split("fn starter_followups_launch_blocker_panel_view")
+            .split("fn starter_followups_lite_panel_view")
             .next()
             .expect("Starter Push panel boundary");
 

@@ -4803,6 +4803,7 @@ h2 {
 .starter-settings-group input[type="email"],
 .starter-settings-group input[type="tel"],
 .starter-settings-group input[type="number"],
+.starter-settings-group input[type="file"],
 .starter-settings-group select,
 .starter-settings-group textarea {
   width: 100%;
@@ -4815,6 +4816,10 @@ h2 {
   padding: 0 10px;
   font: inherit;
   font-size: 0.86rem;
+}
+
+.starter-settings-group input[type="file"] {
+  padding: 8px 10px;
 }
 
 .starter-settings-group textarea {
@@ -5178,6 +5183,45 @@ h2 {
   line-height: 1.35;
 }
 
+.starter-document-list {
+  display: grid;
+  gap: 10px;
+}
+
+.starter-document-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  border: 1px solid #2d4555;
+  border-radius: 8px;
+  background: #0d1720;
+  padding: 12px;
+}
+
+.starter-document-row div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.starter-document-row span {
+  color: #9dc7dc;
+  font-size: 0.72rem;
+  font-weight: 820;
+  text-transform: uppercase;
+}
+
+.starter-document-row strong {
+  color: #f3f9fc;
+  overflow-wrap: anywhere;
+}
+
+.starter-document-row small {
+  color: #adc0ca;
+  overflow-wrap: anywhere;
+}
+
 .starter-plan-upgrade-card {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -5504,6 +5548,10 @@ h2 {
 
   .starter-settings-grid,
   .starter-settings-boundary {
+    grid-template-columns: 1fr;
+  }
+
+  .starter-document-row {
     grid-template-columns: 1fr;
   }
 

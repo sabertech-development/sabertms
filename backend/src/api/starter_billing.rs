@@ -39,6 +39,7 @@ const STARTER_TMS_LOAD_SOURCE_LABEL: &str = "Starter TMS /tms";
 const STARTER_TMS_TRIAL_DAYS: i64 = 7;
 const STARTER_TMS_MONTHLY_LOAD_LIMIT: i64 = 25;
 const STARTER_TMS_MONTHLY_MILEAGE_LIMIT: i64 = 100;
+const STARTER_TMS_DOCUMENT_UPLOAD_LIMIT: i64 = 100;
 const STARTER_TMS_USER_SEAT_LIMIT: i64 = 1;
 const STARTER_TMS_RETENTION_DAYS: i64 = 90;
 const STARTER_TMS_USAGE_AUDIT_EVIDENCE: &str = "company_scoped_starter_usage_snapshot";
@@ -69,6 +70,7 @@ pub enum StarterTmsPremiumAction {
     Mileage,
     DraftPersistence,
     DocumentUpload,
+    FollowUpsLite,
     StloadsPush,
     TrackingLite,
 }
@@ -80,6 +82,7 @@ impl StarterTmsPremiumAction {
             Self::Mileage => "mileage",
             Self::DraftPersistence => "draft_persistence",
             Self::DocumentUpload => "document_upload",
+            Self::FollowUpsLite => "follow_ups_lite",
             Self::StloadsPush => "stloads_push",
             Self::TrackingLite => "tracking_lite",
         }
@@ -977,10 +980,8 @@ fn starter_tms_plan_limit_decision(
             "not_enabled",
             "starter_tms_server_drafts_not_enabled",
         )),
-        StarterTmsPremiumAction::DocumentUpload => Err(StarterTmsEntitlementDecision::denied(
-            "not_enabled",
-            "starter_tms_document_upload_not_enabled",
-        )),
+        StarterTmsPremiumAction::DocumentUpload => Ok(()),
+        StarterTmsPremiumAction::FollowUpsLite => Ok(()),
         StarterTmsPremiumAction::StloadsPush => Ok(()),
         StarterTmsPremiumAction::TrackingLite => Ok(()),
         _ => Ok(()),
@@ -1027,10 +1028,10 @@ fn starter_tms_usage_response_from_counts(
     let document_uploads = starter_tms_plan_limit(
         "document_uploads",
         "Document uploads",
+        STARTER_TMS_DOCUMENT_UPLOAD_LIMIT,
         0,
-        0,
-        false,
-        "not_applicable",
+        true,
+        "monthly",
     );
 
     StarterTmsUsageResponse {
@@ -1212,8 +1213,8 @@ fn starter_tms_plan_policies() -> Vec<StarterTmsPlanPolicy> {
         StarterTmsPlanPolicy {
             key: "document_storage",
             label: "Documents",
-            value: "Checklist only",
-            state: "not_enabled",
+            value: "Documents Lite",
+            state: "included",
             server_enforced: true,
         },
         StarterTmsPlanPolicy {
@@ -1946,8 +1947,8 @@ mod tests {
         }));
         assert!(response.limits.iter().any(|limit| {
             limit.key == "document_uploads"
-                && !limit.enabled
-                && limit.state == "not_enabled"
+                && limit.enabled
+                && limit.state == "available"
                 && limit.server_enforced
         }));
         assert!(response
@@ -2015,16 +2016,12 @@ mod tests {
                 .reason,
             Some("starter_tms_monthly_mileage_limit_reached")
         );
-        assert_eq!(
-            starter_tms_plan_limit_decision(
-                &active,
-                StarterTmsPremiumAction::DocumentUpload,
-                &under_limit,
-            )
-            .unwrap_err()
-            .reason,
-            Some("starter_tms_document_upload_not_enabled")
-        );
+        assert!(starter_tms_plan_limit_decision(
+            &active,
+            StarterTmsPremiumAction::DocumentUpload,
+            &under_limit,
+        )
+        .is_ok());
         assert_eq!(
             starter_tms_plan_limit_decision(
                 &active,

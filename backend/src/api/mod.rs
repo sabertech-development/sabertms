@@ -38,6 +38,8 @@ use crate::{
         shippers::shipper_routes,
         starter_billing::starter_billing_routes,
         starter_document_retention::starter_document_retention_routes,
+        starter_documents::starter_documents_routes,
+        starter_followups::starter_followups_routes,
         starter_load_summary::starter_load_summary_routes,
         starter_observability::starter_observability_routes,
         starter_rates::starter_rates_routes,
@@ -90,6 +92,8 @@ pub mod search_views;
 pub mod shippers;
 pub mod starter_billing;
 pub mod starter_document_retention;
+pub mod starter_documents;
+pub mod starter_followups;
 pub mod starter_load_summary;
 pub mod starter_observability;
 pub mod starter_rates;
@@ -119,7 +123,9 @@ pub fn api_routes(state: AppState) -> Router<AppState> {
             "/starter-tms",
             starter_billing_routes()
                 .merge(starter_observability_routes())
+                .merge(starter_documents_routes())
                 .merge(starter_document_retention_routes())
+                .merge(starter_followups_routes())
                 .merge(starter_load_summary_routes())
                 .merge(starter_settings_routes())
                 .merge(starter_rates_routes())
@@ -1634,6 +1640,17 @@ mod route_integration_tests {
             (Method::GET, "/api/starter-tms/load-summary", None),
             (Method::GET, "/api/starter-tms/load-statuses", None),
             (Method::GET, "/api/starter-tms/tracking", None),
+            (Method::GET, "/api/starter-tms/follow-ups", None),
+            (
+                Method::POST,
+                "/api/starter-tms/follow-ups/starter-follow-up-11111111111111111111111111111111-missing-document/complete",
+                Some("{}"),
+            ),
+            (
+                Method::POST,
+                "/api/starter-tms/follow-ups/starter-follow-up-11111111111111111111111111111111-missing-document/dismiss",
+                Some("{}"),
+            ),
             (Method::GET, "/api/starter-tms/settings", None),
             (Method::PATCH, "/api/starter-tms/settings", Some("{}")),
             (Method::GET, "/api/starter-tms/rates", None),
@@ -1641,6 +1658,14 @@ mod route_integration_tests {
             (Method::GET, "/api/starter-tms/team", None),
             (Method::GET, "/api/starter-tms/support", None),
             (Method::GET, "/api/starter-tms/document-retention", None),
+            (Method::GET, "/api/starter-tms/documents", None),
+            (
+                Method::POST,
+                "/api/starter-tms/documents",
+                Some(
+                    r#"{"load_id":"11111111-1111-1111-1111-111111111111","intent":"upload_pod","file_name":"pod.pdf","content_type":"application/pdf","file_size_bytes":128}"#,
+                ),
+            ),
             (Method::GET, "/api/starter-tms/stloads", None),
             (Method::POST, "/api/starter-tms/stloads/push", Some("{}")),
             (Method::POST, "/api/starter-tms/stloads/queue", Some("{}")),
@@ -1672,7 +1697,7 @@ mod route_integration_tests {
             "/api/starter-tms/push",
             "/api/starter-tms/load-boards",
             "/api/starter-tms/tracking/provider",
-            "/api/starter-tms/documents",
+            "/api/starter-tms/documents/raw-storage",
             "/api/starter-tms/tasks",
             "/api/starter-tms/loads",
             "/api/starter-tms/feature-library",

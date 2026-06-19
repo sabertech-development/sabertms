@@ -458,10 +458,10 @@ fn starter_home_summary_response(
             available: true,
         },
         documents: StarterHomeReadiness {
-            state: "checklist_only",
+            state: "documents_lite",
             label: "Documents",
             detail:
-                "Required document checklist is available; file uploads are not enabled in Saber Launch.",
+                "Documents Lite supports checklist, upload-later, scan state, and packet export.",
             available: true,
         },
         partial_failure,
@@ -860,7 +860,7 @@ mod tests {
         assert_eq!(response.account.label, "Operator One");
         assert_eq!(response.billing.state, "plan_usage_available");
         assert_eq!(response.mileage.state, "available");
-        assert_eq!(response.documents.state, "checklist_only");
+        assert_eq!(response.documents.state, "documents_lite");
         assert!(!response.partial_failure);
         assert!(!response.open_actions.is_empty());
         assert_eq!(

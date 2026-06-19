@@ -26,27 +26,6 @@ Loads planning coverage note:
 
 These tasks cover the remaining work required before the Starter TMS customer shell can be considered production-ready. Complete each item end to end, remove the item when it is complete, update `apiroutes.md` with every browser/API route touched, and run focused frontend/backend tests for the item. Do not expose hidden Feature Library routes to normal customers unless the task explicitly enables a customer-safe handoff. Batches 01-08 make the Build Load / New Load workflow production-ready; Batches 09-16 cover the surrounding sellable Starter TMS product shell.
 
-### Batch 19 - Starter Documents Lite
-
-- [ ] Move Starter Documents from checklist/packet-only toward upload-later support while keeping uploads customer-safe and attached only to Starter-created loads.
-- [ ] Support the minimum document upload intents: `Upload POD`, `Upload rate confirmation`, `Upload lumper receipt`, `Upload scale ticket`, and `Attach to Starter-created load`.
-- [ ] Add a customer-safe scan state for uploaded Starter documents without exposing malware provider payloads, storage keys, signed URL internals, queue internals, or enterprise Documents controls.
-- [ ] Preserve the existing browser-generated packet flow and add `Download/export packet` once uploaded or checklist documents are attached to the Starter-created load.
-- [ ] Enforce authenticated Saber session, active Starter/Saber Launch entitlement, company scope, Starter-created load ownership, file validation, CSRF, idempotency where mutations apply, audit evidence, and safe retention rules.
-- [ ] Keep normal customers away from direct `/documents`, direct `/loads`, raw storage routes, provider credentials, internal file ids beyond safe references, Feature Library, stack traces, SQL, margin, cost, legal hold controls, delete/restore admin controls, and enterprise document queues.
-- [ ] Update `apiroutes.md` with the `/tms` Documents Lite contract and every API route touched, including stable errors, scan states, retention behavior, audit evidence, redaction rules, and forbidden customer-visible internals.
-- [ ] Add focused backend and frontend coverage for upload intents, attachment to Starter-created loads, scan states, packet export, tenant isolation, file validation, entitlement gating, CSRF/idempotency, forbidden internals, and `/tms` rendering.
-
-### Batch 20 - Starter Tasks Lite
-
-- [ ] Add simple Starter follow-ups inside `/tms` without exposing enterprise Tasks, task queues, automation controls, bulk actions, escalation routing, or internal work-management surfaces.
-- [ ] Support only the Starter-safe follow-up types: `Missing document`, `Check call`, `Push failed`, `Customer update`, and `Carrier follow-up`.
-- [ ] Generate or display follow-ups from Starter-safe document, tracking, push, customer update, and carrier follow-up evidence for Starter-created loads.
-- [ ] Allow customer-safe completion or dismissal only where the underlying Starter workflow supports it, with company-scoped audit evidence and stable success/failure labels.
-- [ ] Hide direct `/tasks`, direct `/loads`, enterprise task ids, internal queue names, SLA policies, automation payloads, provider payloads, stack traces, SQL, Feature Library, admin controls, margin, cost, and carrier-private notes.
-- [ ] Update `apiroutes.md` with the `/tms` Tasks Lite contract and every API route touched, including stable errors, audit evidence, redaction rules, and forbidden customer-visible internals.
-- [ ] Add focused backend and frontend coverage for each Lite follow-up type, generated/displayed evidence, complete/dismiss behavior, tenant isolation, entitlement gating, forbidden internals, and `/tms` rendering.
-
 ### Batch 21 - Starter How To Use Guide
 
 - [ ] Add a customer-facing `How to use Saber Launch` section inside `/tms` with explicit instructions for first-time startup brokers.
