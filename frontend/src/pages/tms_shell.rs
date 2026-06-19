@@ -4193,14 +4193,72 @@ fn starter_mileage_action_label(state: StarterMileageEstimateState) -> &'static 
     }
 }
 
-fn starter_mileage_action_disabled(draft: &StarterTmsDraft) -> bool {
+fn starter_mileage_access_allows_estimate(usage: &StarterPlanUsageResponse) -> bool {
+    if usage.admin_build_access {
+        return true;
+    }
+
+    matches!(
+        usage.entitlement_state.trim().to_ascii_lowercase().as_str(),
+        "active" | "trialing"
+    )
+}
+
+fn starter_mileage_limit_allows_estimate(usage: &StarterPlanUsageResponse) -> bool {
+    if usage.admin_build_access {
+        return true;
+    }
+
+    let Some(limit) = usage
+        .limits
+        .iter()
+        .find(|limit| limit.key == "monthly_mileage_estimates")
+    else {
+        return true;
+    };
+
+    !(limit.enabled
+        && limit.server_enforced
+        && (limit.state.trim().eq_ignore_ascii_case("at_limit") || limit.remaining <= 0))
+}
+
+fn starter_mileage_usage_allows_estimate(usage: &StarterPlanUsageResponse) -> bool {
+    starter_mileage_access_allows_estimate(usage) && starter_mileage_limit_allows_estimate(usage)
+}
+
+fn starter_mileage_access_notice(
+    usage: &StarterPlanUsageResponse,
+    usage_state: StarterPlanUsageState,
+) -> Option<&'static str> {
+    match usage_state {
+        StarterPlanUsageState::Loading => Some("Checking Starter access before mileage."),
+        StarterPlanUsageState::Failed => Some("Plan access is temporarily unavailable."),
+        StarterPlanUsageState::Ready if !starter_mileage_access_allows_estimate(usage) => {
+            Some("Starter access is required before estimating mileage.")
+        }
+        StarterPlanUsageState::Ready if !starter_mileage_limit_allows_estimate(usage) => {
+            Some("Monthly mileage estimates are at the Starter limit.")
+        }
+        StarterPlanUsageState::Ready => None,
+    }
+}
+
+fn starter_mileage_action_disabled(
+    draft: &StarterTmsDraft,
+    usage: &StarterPlanUsageResponse,
+    usage_state: StarterPlanUsageState,
+) -> bool {
     draft.mileage.state == StarterMileageEstimateState::Estimating
         || starter_place_distance_route(draft).is_none()
+        || usage_state != StarterPlanUsageState::Ready
+        || !starter_mileage_usage_allows_estimate(usage)
 }
 
 fn starter_mileage_card_view(
     draft: RwSignal<StarterTmsDraft>,
     draft_notice: RwSignal<Option<StarterDraftNotice>>,
+    starter_plan_usage: RwSignal<StarterPlanUsageResponse>,
+    starter_plan_usage_state: RwSignal<StarterPlanUsageState>,
 ) -> View {
     view! {
         <section
@@ -4221,6 +4279,17 @@ fn starter_mileage_card_view(
                 </strong>
             </div>
             <p>{move || draft.get().mileage.detail}</p>
+            {move || {
+                starter_mileage_access_notice(
+                    &starter_plan_usage.get(),
+                    starter_plan_usage_state.get(),
+                )
+                .map(|message| {
+                    view! {
+                        <p class="starter-mileage-access-note" role="status">{message}</p>
+                    }
+                })
+            }}
             {move || {
                 let current = draft.get();
                 current
@@ -4253,7 +4322,13 @@ fn starter_mileage_card_view(
                 type="button"
                 class="starter-mileage-action"
                 aria-label=move || starter_mileage_action_label(draft.get().mileage.state)
-                prop:disabled=move || starter_mileage_action_disabled(&draft.get())
+                prop:disabled=move || {
+                    starter_mileage_action_disabled(
+                        &draft.get(),
+                        &starter_plan_usage.get(),
+                        starter_plan_usage_state.get(),
+                    )
+                }
                 on:click=move |_| estimate_starter_mileage(draft, draft_notice)
             >
                 {move || starter_mileage_action_label(draft.get().mileage.state)}
@@ -5722,6 +5797,8 @@ fn starter_section_view(
     load_summary_state: RwSignal<StarterLoadSummaryState>,
     load_statuses: RwSignal<StarterLoadStatusesResponse>,
     load_statuses_state: RwSignal<StarterLoadStatusesState>,
+    starter_plan_usage: RwSignal<StarterPlanUsageResponse>,
+    starter_plan_usage_state: RwSignal<StarterPlanUsageState>,
     active_section: RwSignal<StarterTmsSection>,
 ) -> View {
     let fields = starter_fields_for_section(section);
@@ -5805,7 +5882,12 @@ fn starter_section_view(
                                 .collect_view()}
                         </div>
                         {if section == StarterTmsSection::Route {
-                            starter_mileage_card_view(draft, draft_notice)
+                            starter_mileage_card_view(
+                                draft,
+                                draft_notice,
+                                starter_plan_usage,
+                                starter_plan_usage_state,
+                            )
                         } else {
                             view! {}.into_view()
                         }}
@@ -5929,6 +6011,8 @@ fn starter_shell_area_view(
             load_summary_state,
             load_statuses,
             load_statuses_state,
+            starter_plan_usage,
+            starter_plan_usage_state,
             active_section,
         ),
         StarterTmsWorkspaceArea::Home => view! {
@@ -6496,6 +6580,78 @@ mod tests {
         assert_eq!(mileage.distance_text.as_deref(), Some("200 mi"));
         assert_eq!(mileage.duration_text.as_deref(), Some("3 hours 8 mins"));
         assert!(!mileage.uses_fake_mileage);
+    }
+
+    #[test]
+    fn starter_mileage_access_requires_active_entitlement_or_admin_build() {
+        let mut usage = StarterPlanUsageResponse {
+            entitlement_state: "none".to_string(),
+            ..StarterPlanUsageResponse::default()
+        };
+
+        assert!(!starter_mileage_access_allows_estimate(&usage));
+
+        usage.entitlement_state = "active".to_string();
+        assert!(starter_mileage_access_allows_estimate(&usage));
+
+        usage.entitlement_state = "trialing".to_string();
+        assert!(starter_mileage_access_allows_estimate(&usage));
+
+        usage.entitlement_state = "inactive".to_string();
+        usage.admin_build_access = true;
+        assert!(starter_mileage_access_allows_estimate(&usage));
+    }
+
+    #[test]
+    fn starter_mileage_action_disables_before_paid_route_without_entitlement() {
+        let mut draft = valid_starter_draft();
+        draft.pickup_location = "Dallas, TX, USA".to_string();
+        draft.dropoff_location = "Austin, TX, USA".to_string();
+        let inactive_usage = StarterPlanUsageResponse {
+            entitlement_state: "none".to_string(),
+            ..StarterPlanUsageResponse::default()
+        };
+        let active_usage = StarterPlanUsageResponse {
+            entitlement_state: "active".to_string(),
+            ..StarterPlanUsageResponse::default()
+        };
+
+        assert!(starter_mileage_action_disabled(
+            &draft,
+            &inactive_usage,
+            StarterPlanUsageState::Ready,
+        ));
+        assert!(starter_mileage_action_disabled(
+            &draft,
+            &active_usage,
+            StarterPlanUsageState::Loading,
+        ));
+        assert!(!starter_mileage_action_disabled(
+            &draft,
+            &active_usage,
+            StarterPlanUsageState::Ready,
+        ));
+
+        let at_limit_usage = StarterPlanUsageResponse {
+            entitlement_state: "active".to_string(),
+            limits: vec![StarterPlanLimit {
+                key: "monthly_mileage_estimates".to_string(),
+                label: "Mileage estimates".to_string(),
+                limit: 100,
+                used: 100,
+                remaining: 0,
+                state: "at_limit".to_string(),
+                enabled: true,
+                server_enforced: true,
+                reset: "monthly".to_string(),
+            }],
+            ..StarterPlanUsageResponse::default()
+        };
+        assert!(starter_mileage_action_disabled(
+            &draft,
+            &at_limit_usage,
+            StarterPlanUsageState::Ready,
+        ));
     }
 
     #[test]

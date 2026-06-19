@@ -3929,6 +3929,14 @@ h2 {
   overflow-wrap: anywhere;
 }
 
+.starter-mileage-access-note {
+  border-left: 3px solid #d6aa4f;
+  background: #211d13;
+  padding: 8px 10px;
+  color: #f0dcc0;
+  font-weight: 700;
+}
+
 .starter-mileage-result {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
