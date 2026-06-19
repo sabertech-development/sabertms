@@ -3433,7 +3433,7 @@ h2 {
 
 .starter-shell-tabs {
   display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
+  grid-template-columns: repeat(9, minmax(0, 1fr));
   gap: 8px;
   max-width: 1040px;
   min-width: 0;
@@ -3910,6 +3910,139 @@ h2 {
   color: #e6d3c0;
   line-height: 1.45;
   overflow-wrap: anywhere;
+}
+
+.starter-freight-packet {
+  display: grid;
+  gap: 12px;
+  border: 1px solid #2f4858;
+  border-radius: 8px;
+  background: #101b24;
+  padding: 16px;
+}
+
+.starter-freight-packet-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.starter-freight-packet-header div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.starter-freight-packet-header span,
+.starter-freight-packet-print span,
+.starter-freight-packet-print dt {
+  color: #8fd8f0;
+  font-size: 0.72rem;
+  font-weight: 840;
+  text-transform: uppercase;
+}
+
+.starter-freight-packet-header strong {
+  color: #f5fbff;
+  font-size: 1rem;
+}
+
+.starter-freight-packet > p {
+  margin: 0;
+  color: #c2d2dc;
+  line-height: 1.45;
+}
+
+.starter-freight-packet-header button {
+  min-height: 40px;
+  border: 1px solid #7ce3c4;
+  border-radius: 6px;
+  background: #0f7f68;
+  color: #f5fffb;
+  padding: 0 14px;
+  font-weight: 840;
+  cursor: pointer;
+}
+
+.starter-freight-packet-header button:disabled {
+  border-color: #33424d;
+  background: #17212a;
+  color: #738594;
+  cursor: not-allowed;
+}
+
+.starter-freight-packet-print {
+  display: grid;
+  gap: 12px;
+  border: 1px solid #344656;
+  border-radius: 8px;
+  background: #f8fbfd;
+  color: #10202c;
+  padding: 16px;
+}
+
+.starter-freight-packet-cover,
+.starter-freight-packet-document {
+  display: grid;
+  gap: 14px;
+  border: 1px solid #c8d5df;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #10202c;
+  padding: 18px;
+}
+
+.starter-freight-packet-cover header,
+.starter-freight-packet-document header {
+  display: grid;
+  gap: 5px;
+  border-bottom: 1px solid #d9e2e8;
+  padding-bottom: 12px;
+}
+
+.starter-freight-packet-cover h2,
+.starter-freight-packet-document h3 {
+  margin: 0;
+  color: #10202c;
+  font-size: 1.35rem;
+  letter-spacing: 0;
+}
+
+.starter-freight-packet-cover p,
+.starter-freight-packet-document p,
+.starter-freight-packet-document footer {
+  margin: 0;
+  color: #405563;
+  line-height: 1.45;
+}
+
+.starter-freight-packet-print dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+}
+
+.starter-freight-packet-print dl div {
+  min-width: 0;
+  border: 1px solid #d8e2e9;
+  border-radius: 5px;
+  background: #f4f8fb;
+  padding: 10px;
+}
+
+.starter-freight-packet-print dd {
+  margin: 4px 0 0;
+  color: #10202c;
+  font-weight: 760;
+  overflow-wrap: anywhere;
+}
+
+.starter-freight-packet-documents {
+  display: grid;
+  gap: 12px;
 }
 
 .starter-mileage-card {
@@ -4642,7 +4775,9 @@ h2 {
 .starter-settings-group input[type="text"],
 .starter-settings-group input[type="email"],
 .starter-settings-group input[type="tel"],
-.starter-settings-group select {
+.starter-settings-group input[type="number"],
+.starter-settings-group select,
+.starter-settings-group textarea {
   width: 100%;
   min-width: 0;
   min-height: 38px;
@@ -4653,6 +4788,13 @@ h2 {
   padding: 0 10px;
   font: inherit;
   font-size: 0.86rem;
+}
+
+.starter-settings-group textarea {
+  min-height: 96px;
+  resize: vertical;
+  padding: 10px;
+  line-height: 1.45;
 }
 
 .starter-settings-group input[readonly] {
@@ -4670,10 +4812,24 @@ h2 {
   height: 18px;
 }
 
+.starter-rates-checkbox {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+}
+
+.starter-rates-checkbox input {
+  width: 18px;
+  height: 18px;
+}
+
 .starter-settings-boundary {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
+}
+
+.starter-rates-summary {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
 .starter-settings-boundary div {
@@ -4727,6 +4883,39 @@ h2 {
   font-size: 0.74rem;
   font-style: normal;
   line-height: 1.35;
+}
+
+.starter-rate-preview-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+
+.starter-rate-preview-list div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  border: 1px solid #293f4d;
+  border-radius: 6px;
+  background: #0d1720;
+  padding: 9px 10px;
+}
+
+.starter-rate-preview-list dt {
+  color: #9dbed0;
+  font-size: 0.72rem;
+  font-weight: 820;
+  text-transform: uppercase;
+}
+
+.starter-rate-preview-list dd {
+  margin: 0;
+  color: #f4fbff;
+  font-size: 0.84rem;
+  font-weight: 850;
+  text-align: right;
+  overflow-wrap: anywhere;
 }
 
 .starter-settings-actions {
@@ -16716,5 +16905,34 @@ dd {
   a {
     color: var(--ops-export-paper-fg) !important;
     text-decoration: none;
+  }
+
+  body:has(.starter-freight-packet-print) .app-shell * {
+    visibility: hidden;
+  }
+
+  body:has(.starter-freight-packet-print) .starter-freight-packet-print,
+  body:has(.starter-freight-packet-print) .starter-freight-packet-print * {
+    visibility: visible;
+  }
+
+  body:has(.starter-freight-packet-print) .starter-freight-packet-print {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    border: 0;
+    border-radius: 0;
+    background: #ffffff !important;
+    color: #10202c !important;
+    padding: 0;
+    box-shadow: none;
+  }
+
+  body:has(.starter-freight-packet-print) .starter-freight-packet-cover,
+  body:has(.starter-freight-packet-print) .starter-freight-packet-document {
+    break-after: page;
+    border: 1px solid #b9c7d0;
+    box-shadow: none;
   }
 }

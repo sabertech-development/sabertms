@@ -11,6 +11,7 @@ pub const TMS_SHELL_READY_MESSAGE: &str =
 pub const STARTER_BUILD_LOAD_TITLE: &str = "Build Load / New Load";
 const TMS_CUSTOMER_ROUTE: &str = "/tms";
 const STARTER_BUILD_LOAD_FEATURE_ID: &str = "loads";
+const STARTER_RATES_FEATURE_ID: &str = "rates";
 const TMS_SHELL_SESSION_ROUTE: &str = "/api/auth/session";
 const TMS_SHELL_LOGOUT_ROUTE: &str = "/api/auth/logout";
 const STARTER_TMS_ENTITLEMENT_ROUTE: &str = "/api/starter-tms/entitlement";
@@ -20,6 +21,7 @@ const STARTER_HOME_SUMMARY_ROUTE: &str = "/api/starter-tms/home-summary";
 const STARTER_LOAD_SUMMARY_ROUTE: &str = "/api/starter-tms/load-summary";
 const STARTER_LOAD_STATUSES_ROUTE: &str = "/api/starter-tms/load-statuses";
 const STARTER_SETTINGS_ROUTE: &str = "/api/starter-tms/settings";
+const STARTER_RATES_ROUTE: &str = "/api/starter-tms/rates";
 const STARTER_TEAM_ROUTE: &str = "/api/starter-tms/team";
 const STARTER_SUPPORT_ROUTE: &str = "/api/starter-tms/support";
 const STARTER_TMS_USAGE_ROUTE: &str = "/api/starter-tms/usage";
@@ -37,6 +39,9 @@ const STARTER_TMS_OBSERVABILITY_IDEMPOTENCY_HEADER: &str = "idempotency-key";
 const STARTER_SETTINGS_CSRF_HEADER: &str = "x-sabertms-csrf";
 const STARTER_SETTINGS_CSRF_TOKEN: &str = "starter-tms.v1";
 const STARTER_SETTINGS_IDEMPOTENCY_HEADER: &str = "idempotency-key";
+const STARTER_RATES_CSRF_HEADER: &str = "x-sabertms-csrf";
+const STARTER_RATES_CSRF_TOKEN: &str = "starter-tms.v1";
+const STARTER_RATES_IDEMPOTENCY_HEADER: &str = "idempotency-key";
 const STARTER_PLACE_AUTOCOMPLETE_LIMIT: usize = 5;
 const STARTER_PICKUP_DATALIST_ID: &str = "starter-pickup-place-options";
 const STARTER_DROPOFF_DATALIST_ID: &str = "starter-dropoff-place-options";
@@ -81,6 +86,34 @@ fn starter_default_true() -> bool {
     true
 }
 
+fn starter_default_pricing_mode() -> String {
+    "per_mile".to_string()
+}
+
+fn starter_default_currency() -> String {
+    "USD".to_string()
+}
+
+fn starter_default_linehaul_rate_cents_per_mile() -> i64 {
+    250
+}
+
+fn starter_default_minimum_charge_cents() -> i64 {
+    75000
+}
+
+fn starter_default_fuel_surcharge_basis_points() -> i32 {
+    1500
+}
+
+fn starter_default_accessorial_policy() -> String {
+    "approval_required".to_string()
+}
+
+fn starter_default_quote_expiration_days() -> i16 {
+    7
+}
+
 fn company_identity(user: Option<&TmsShellUser>) -> String {
     user.and_then(|user| trimmed_or_none(user.company_name.as_deref()))
         .unwrap_or_else(|| "Workspace".to_string())
@@ -120,6 +153,7 @@ enum StarterTmsWorkspaceArea {
     Build,
     Home,
     Loads,
+    Rates,
     Settings,
     Team,
     Support,
@@ -133,6 +167,7 @@ impl StarterTmsWorkspaceArea {
             Self::Build => "build",
             Self::Home => "home",
             Self::Loads => "loads",
+            Self::Rates => "rates",
             Self::Settings => "settings",
             Self::Team => "team",
             Self::Support => "support",
@@ -220,6 +255,15 @@ enum StarterSettingsState {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StarterRatesState {
+    Loading,
+    Ready,
+    Saving,
+    Saved,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum StarterTeamState {
     Loading,
     Ready,
@@ -252,6 +296,14 @@ struct StarterDocumentOption {
     kind: &'static str,
     label: &'static str,
     detail: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct StarterFreightPacketDocument {
+    kind: &'static str,
+    title: &'static str,
+    requirement: &'static str,
+    subscribed_company_required: bool,
 }
 
 const STARTER_DOCUMENT_OPTIONS: &[StarterDocumentOption] = &[
@@ -668,6 +720,69 @@ struct StarterBillingSettings {
     stripe_customer_visible: bool,
     #[serde(default)]
     plan_identifier_visible: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterRatesResponse {
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    customer_route: String,
+    #[serde(default)]
+    configuration: StarterBrokerRateConfiguration,
+    #[serde(default)]
+    write_enabled: bool,
+    #[serde(default)]
+    replayed: bool,
+    #[serde(default)]
+    updated_at: Option<String>,
+    #[serde(default)]
+    audit_evidence: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterBrokerRateConfiguration {
+    #[serde(default = "starter_default_pricing_mode")]
+    pricing_mode: String,
+    #[serde(default = "starter_default_currency")]
+    currency: String,
+    #[serde(default = "starter_default_linehaul_rate_cents_per_mile")]
+    linehaul_rate_cents_per_mile: i64,
+    #[serde(default = "starter_default_minimum_charge_cents")]
+    minimum_charge_cents: i64,
+    #[serde(default = "starter_default_fuel_surcharge_basis_points")]
+    fuel_surcharge_basis_points: i32,
+    #[serde(default = "starter_default_accessorial_policy")]
+    accessorial_policy: String,
+    #[serde(default = "starter_default_quote_expiration_days")]
+    quote_expiration_days: i16,
+    #[serde(default = "starter_default_true")]
+    rate_confirmation_required: bool,
+    #[serde(default)]
+    customer_quote_terms: Option<String>,
+}
+
+impl Default for StarterBrokerRateConfiguration {
+    fn default() -> Self {
+        Self {
+            pricing_mode: starter_default_pricing_mode(),
+            currency: starter_default_currency(),
+            linehaul_rate_cents_per_mile: starter_default_linehaul_rate_cents_per_mile(),
+            minimum_charge_cents: starter_default_minimum_charge_cents(),
+            fuel_surcharge_basis_points: starter_default_fuel_surcharge_basis_points(),
+            accessorial_policy: starter_default_accessorial_policy(),
+            quote_expiration_days: starter_default_quote_expiration_days(),
+            rate_confirmation_required: true,
+            customer_quote_terms: Some(
+                "Rates are estimates until the broker confirms the load.".to_string(),
+            ),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+struct StarterRatesUpdatePayload {
+    configuration: StarterBrokerRateConfiguration,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -1114,6 +1229,13 @@ fn starter_tms_feature_library_source() -> &'static Feature {
         .expect("starter TMS Build Load must be backed by the Loads Feature Library entry")
 }
 
+fn starter_rates_feature_library_source() -> &'static Feature {
+    FEATURES
+        .iter()
+        .find(|feature| feature.id == STARTER_RATES_FEATURE_ID)
+        .expect("starter TMS Rates must be backed by the Rates Feature Library entry")
+}
+
 fn starter_tms_nav_items() -> Vec<StarterTmsNavItem> {
     let source = starter_tms_feature_library_source();
 
@@ -1182,6 +1304,12 @@ fn starter_tms_shell_area_nav_items() -> Vec<StarterShellAreaNavItem> {
             area: StarterTmsWorkspaceArea::Loads,
             label: "Loads",
             summary: "Created loads",
+            customer_route: TMS_CUSTOMER_ROUTE,
+        },
+        StarterShellAreaNavItem {
+            area: StarterTmsWorkspaceArea::Rates,
+            label: "Rates",
+            summary: "Broker setup",
             customer_route: TMS_CUSTOMER_ROUTE,
         },
         StarterShellAreaNavItem {
@@ -2064,6 +2192,51 @@ fn starter_document_checklist_review_value(checklist: &StarterDocumentChecklist)
         value
     }
 }
+
+fn starter_freight_packet_documents(
+    checklist: &StarterDocumentChecklist,
+) -> Vec<StarterFreightPacketDocument> {
+    STARTER_DOCUMENT_OPTIONS
+        .iter()
+        .filter(|option| checklist.selected(option.kind))
+        .map(|option| StarterFreightPacketDocument {
+            kind: option.kind,
+            title: option.label,
+            requirement: option.detail,
+            subscribed_company_required: true,
+        })
+        .collect()
+}
+
+fn starter_freight_packet_company_name(company: &str) -> String {
+    trimmed_or_none(Some(company)).unwrap_or_else(|| "Subscribed company".to_string())
+}
+
+fn starter_freight_packet_reference(draft: &StarterTmsDraft) -> String {
+    trimmed_or_none(Some(&draft.load_reference)).unwrap_or_else(|| "Draft reference".to_string())
+}
+
+fn starter_freight_packet_export_disabled(draft: &StarterTmsDraft) -> bool {
+    starter_freight_packet_documents(&draft.required_docs).is_empty()
+}
+
+fn starter_freight_packet_empty_copy(checklist: &StarterDocumentChecklist) -> &'static str {
+    if starter_freight_packet_documents(checklist).is_empty() {
+        "Select required documents to build the freight packet."
+    } else {
+        "Freight packet is ready to export."
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn print_starter_freight_packet() {
+    if let Some(window) = web_sys::window() {
+        let _ = window.print();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn print_starter_freight_packet() {}
 
 fn starter_special_requirements(draft: &StarterTmsDraft) -> Option<String> {
     let mut parts = Vec::new();
@@ -2995,6 +3168,16 @@ fn starter_settings_state_label(state: StarterSettingsState) -> &'static str {
     }
 }
 
+fn starter_rates_state_label(state: StarterRatesState) -> &'static str {
+    match state {
+        StarterRatesState::Loading => "Checking",
+        StarterRatesState::Ready => "Ready",
+        StarterRatesState::Saving => "Saving",
+        StarterRatesState::Saved => "Saved",
+        StarterRatesState::Failed => "Try again",
+    }
+}
+
 fn starter_team_state_label(state: StarterTeamState) -> &'static str {
     match state {
         StarterTeamState::Loading => "Checking",
@@ -3131,6 +3314,162 @@ fn starter_document_policy_state(value: &str) -> String {
     } else {
         starter_title_case(&value.replace('_', " "))
     }
+}
+
+fn starter_rates_update_payload(rates: &StarterRatesResponse) -> StarterRatesUpdatePayload {
+    let mut configuration = rates.configuration.clone();
+    configuration.pricing_mode = configuration.pricing_mode.trim().to_string();
+    configuration.currency = configuration.currency.trim().to_ascii_uppercase();
+    configuration.accessorial_policy = configuration.accessorial_policy.trim().to_string();
+    let quote_terms = configuration.customer_quote_terms.clone();
+    configuration.customer_quote_terms = quote_terms
+        .as_deref()
+        .and_then(starter_settings_optional_value);
+    StarterRatesUpdatePayload { configuration }
+}
+
+fn starter_rates_update_blocker(payload: &StarterRatesUpdatePayload) -> Option<&'static str> {
+    let config = &payload.configuration;
+    if !matches!(
+        config.pricing_mode.as_str(),
+        "manual_quote" | "per_mile" | "minimum_plus_mileage"
+    ) {
+        return Some("Choose a rate mode.");
+    }
+    if !matches!(config.currency.as_str(), "USD" | "CAD") {
+        return Some("Choose USD or CAD.");
+    }
+    if config.pricing_mode != "manual_quote" && config.linehaul_rate_cents_per_mile <= 0 {
+        return Some("Add a per-mile linehaul rate.");
+    }
+    if config.linehaul_rate_cents_per_mile < 0 || config.linehaul_rate_cents_per_mile > 100_000 {
+        return Some("Linehaul rate is outside the allowed range.");
+    }
+    if config.minimum_charge_cents < 0 || config.minimum_charge_cents > 100_000_000 {
+        return Some("Minimum charge is outside the allowed range.");
+    }
+    if config.fuel_surcharge_basis_points < 0 || config.fuel_surcharge_basis_points > 10_000 {
+        return Some("Fuel surcharge must be between 0% and 100%.");
+    }
+    if !matches!(
+        config.accessorial_policy.as_str(),
+        "approval_required" | "pass_through" | "included"
+    ) {
+        return Some("Choose an accessorial policy.");
+    }
+    if !(1..=90).contains(&config.quote_expiration_days) {
+        return Some("Quote expiration must be 1 to 90 days.");
+    }
+    if config
+        .customer_quote_terms
+        .as_deref()
+        .is_some_and(|terms| terms.len() > 500 || terms.contains('<') || terms.contains('>'))
+    {
+        return Some("Quote terms are too long.");
+    }
+    None
+}
+
+fn starter_rates_idempotency_key(payload: &StarterRatesUpdatePayload) -> String {
+    let seed = serde_json::to_string(payload).unwrap_or_default();
+    format!("starter-rates:{:016x}", starter_hash_token(&seed))
+}
+
+fn starter_money_label(cents: i64, currency: &str) -> String {
+    let prefix = match currency.trim().to_ascii_uppercase().as_str() {
+        "CAD" => "CAD ",
+        _ => "$",
+    };
+    let cents = cents.max(0);
+    format!("{prefix}{}.{:02}", cents / 100, cents % 100)
+}
+
+fn starter_cents_input_value(cents: i64) -> String {
+    let cents = cents.max(0);
+    format!("{}.{:02}", cents / 100, cents % 100)
+}
+
+fn starter_basis_points_input_value(basis_points: i32) -> String {
+    let basis_points = basis_points.max(0);
+    format!("{}.{:02}", basis_points / 100, basis_points % 100)
+}
+
+fn starter_decimal_to_cents(value: &str) -> Option<i64> {
+    let value = value.trim().replace(',', "");
+    if value.is_empty() || value.starts_with('-') {
+        return None;
+    }
+    value
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .map(|value| (value * 100.0).round() as i64)
+}
+
+fn starter_percent_to_basis_points(value: &str) -> Option<i32> {
+    let value = value.trim().replace('%', "");
+    if value.is_empty() || value.starts_with('-') {
+        return None;
+    }
+    value
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .map(|value| (value * 100.0).round() as i32)
+}
+
+fn starter_pricing_mode_label(mode: &str) -> &'static str {
+    match mode.trim() {
+        "manual_quote" => "Manual quote",
+        "minimum_plus_mileage" => "Minimum plus mileage",
+        _ => "Per mile",
+    }
+}
+
+fn starter_accessorial_policy_label(policy: &str) -> &'static str {
+    match policy.trim() {
+        "pass_through" => "Pass through",
+        "included" => "Included",
+        _ => "Approval required",
+    }
+}
+
+fn starter_rates_quote_miles(draft: &StarterTmsDraft) -> Option<f64> {
+    draft
+        .mileage
+        .estimated_miles
+        .as_deref()
+        .and_then(|miles| miles.trim().parse::<f64>().ok())
+        .filter(|miles| miles.is_finite() && *miles > 0.0)
+}
+
+fn starter_rates_quote_linehaul_cents(
+    config: &StarterBrokerRateConfiguration,
+    miles: f64,
+) -> Option<i64> {
+    if config.pricing_mode == "manual_quote" || miles <= 0.0 {
+        return None;
+    }
+    let mileage_amount = (miles * config.linehaul_rate_cents_per_mile.max(0) as f64).round() as i64;
+    Some(match config.pricing_mode.as_str() {
+        "minimum_plus_mileage" => mileage_amount.max(config.minimum_charge_cents.max(0)),
+        _ => mileage_amount.max(config.minimum_charge_cents.max(0)),
+    })
+}
+
+fn starter_rates_quote_fuel_cents(
+    config: &StarterBrokerRateConfiguration,
+    linehaul_cents: i64,
+) -> i64 {
+    (linehaul_cents.max(0) * i64::from(config.fuel_surcharge_basis_points.max(0)) + 5_000) / 10_000
+}
+
+fn starter_rates_quote_total_cents(
+    config: &StarterBrokerRateConfiguration,
+    miles: f64,
+) -> Option<i64> {
+    starter_rates_quote_linehaul_cents(config, miles)
+        .map(|linehaul| linehaul + starter_rates_quote_fuel_cents(config, linehaul))
 }
 
 fn starter_settings_update_payload(
@@ -3594,6 +3933,105 @@ fn fetch_starter_settings(
                 starter_settings_state.set(StarterSettingsState::Failed);
             }
             Ok(_) | Err(_) => starter_settings_state.set(StarterSettingsState::Failed),
+        }
+    });
+}
+
+fn fetch_starter_rates(
+    starter_rates: RwSignal<StarterRatesResponse>,
+    starter_rates_state: RwSignal<StarterRatesState>,
+) {
+    starter_rates_state.set(StarterRatesState::Loading);
+    spawn_local(async move {
+        let response = Request::get(STARTER_RATES_ROUTE).send().await;
+        match response {
+            Ok(response) if response.ok() => match response.json::<StarterRatesResponse>().await {
+                Ok(rates)
+                    if rates.source == "starter_tms"
+                        && rates.customer_route == TMS_CUSTOMER_ROUTE =>
+                {
+                    starter_rates.set(rates);
+                    starter_rates_state.set(StarterRatesState::Ready);
+                }
+                Ok(_) | Err(_) => starter_rates_state.set(StarterRatesState::Failed),
+            },
+            Ok(response) if response.status() == 401 || response.status() == 403 => {
+                starter_rates.set(StarterRatesResponse::default());
+                starter_rates_state.set(StarterRatesState::Failed);
+            }
+            Ok(_) | Err(_) => starter_rates_state.set(StarterRatesState::Failed),
+        }
+    });
+}
+
+fn save_starter_rates(
+    starter_rates: RwSignal<StarterRatesResponse>,
+    starter_rates_state: RwSignal<StarterRatesState>,
+    draft_notice: RwSignal<Option<StarterDraftNotice>>,
+) {
+    if starter_rates_state.get_untracked() == StarterRatesState::Saving {
+        return;
+    }
+    let payload = starter_rates_update_payload(&starter_rates.get_untracked());
+    if let Some(message) = starter_rates_update_blocker(&payload) {
+        draft_notice.set(Some(starter_draft_notice_message(
+            StarterDraftNoticeKind::Error,
+            message,
+        )));
+        starter_rates_state.set(StarterRatesState::Failed);
+        return;
+    }
+
+    let idempotency_key = starter_rates_idempotency_key(&payload);
+    starter_rates_state.set(StarterRatesState::Saving);
+    spawn_local(async move {
+        let request = Request::patch(STARTER_RATES_ROUTE)
+            .header(STARTER_RATES_CSRF_HEADER, STARTER_RATES_CSRF_TOKEN)
+            .header(STARTER_RATES_IDEMPOTENCY_HEADER, &idempotency_key)
+            .json(&payload);
+        let Ok(request) = request else {
+            starter_rates_state.set(StarterRatesState::Failed);
+            draft_notice.set(Some(starter_draft_notice_message(
+                StarterDraftNoticeKind::Error,
+                "Rates could not be prepared for saving.",
+            )));
+            return;
+        };
+        match request.send().await {
+            Ok(response) if response.ok() => match response.json::<StarterRatesResponse>().await {
+                Ok(rates)
+                    if rates.source == "starter_tms"
+                        && rates.customer_route == TMS_CUSTOMER_ROUTE =>
+                {
+                    starter_rates.set(rates);
+                    starter_rates_state.set(StarterRatesState::Saved);
+                    draft_notice.set(Some(starter_draft_notice_message(
+                        StarterDraftNoticeKind::Success,
+                        "Broker rate configuration saved.",
+                    )));
+                }
+                Ok(_) | Err(_) => {
+                    starter_rates_state.set(StarterRatesState::Failed);
+                    draft_notice.set(Some(starter_draft_notice_message(
+                        StarterDraftNoticeKind::Error,
+                        "Rates saved response could not be read.",
+                    )));
+                }
+            },
+            Ok(response) if response.status() == 401 || response.status() == 403 => {
+                starter_rates_state.set(StarterRatesState::Failed);
+                draft_notice.set(Some(starter_draft_notice_message(
+                    StarterDraftNoticeKind::Error,
+                    "Your account cannot save rates yet.",
+                )));
+            }
+            Ok(_) | Err(_) => {
+                starter_rates_state.set(StarterRatesState::Failed);
+                draft_notice.set(Some(starter_draft_notice_message(
+                    StarterDraftNoticeKind::Error,
+                    "Rates could not be saved. Try again.",
+                )));
+            }
         }
     });
 }
@@ -4191,7 +4629,121 @@ fn starter_document_readiness_state(checklist: &StarterDocumentChecklist) -> &'s
     }
 }
 
-fn starter_document_readiness_view(draft: RwSignal<StarterTmsDraft>) -> View {
+fn starter_freight_packet_view(
+    draft: RwSignal<StarterTmsDraft>,
+    company: RwSignal<String>,
+) -> View {
+    view! {
+        <section class="starter-freight-packet" aria-label="Freight packet">
+            <div class="starter-freight-packet-header">
+                <div>
+                    <span>"Freight packet"</span>
+                    <strong>{move || {
+                        let current = draft.get();
+                        let count = starter_freight_packet_documents(&current.required_docs).len();
+                        match count {
+                            0 => "No documents selected".to_string(),
+                            1 => "1 document selected".to_string(),
+                            count => format!("{count} documents selected"),
+                        }
+                    }}</strong>
+                </div>
+                <button
+                    type="button"
+                    prop:disabled=move || starter_freight_packet_export_disabled(&draft.get())
+                    on:click=move |_| print_starter_freight_packet()
+                >
+                    "Export PDF"
+                </button>
+            </div>
+            <p>{move || starter_freight_packet_empty_copy(&draft.get().required_docs)}</p>
+            <div class="starter-freight-packet-print" aria-label="Printable freight packet">
+                {move || {
+                    let current = draft.get();
+                    let company_name = starter_freight_packet_company_name(&company.get());
+                    let reference = starter_freight_packet_reference(&current);
+                    let documents = starter_freight_packet_documents(&current.required_docs);
+                    let pickup = trimmed_or_none(Some(&current.pickup_location))
+                        .unwrap_or_else(|| "Pickup not added".to_string());
+                    let dropoff = trimmed_or_none(Some(&current.dropoff_location))
+                        .unwrap_or_else(|| "Drop-off not added".to_string());
+                    let customer = trimmed_or_none(Some(&current.customer_name))
+                        .unwrap_or_else(|| "Customer not added".to_string());
+
+                    view! {
+                        <article class="starter-freight-packet-cover">
+                            <header>
+                                <span>"Saber TMS freight packet"</span>
+                                <h2>{reference.clone()}</h2>
+                                <p>{format!("Subscribed company: {company_name}")}</p>
+                            </header>
+                            <dl>
+                                <div>
+                                    <dt>"Customer"</dt>
+                                    <dd>{customer}</dd>
+                                </div>
+                                <div>
+                                    <dt>"Pickup"</dt>
+                                    <dd>{pickup}</dd>
+                                </div>
+                                <div>
+                                    <dt>"Drop-off"</dt>
+                                    <dd>{dropoff}</dd>
+                                </div>
+                                <div>
+                                    <dt>"Required documents"</dt>
+                                    <dd>{documents.len().to_string()}</dd>
+                                </div>
+                            </dl>
+                        </article>
+                        <div class="starter-freight-packet-documents">
+                            {documents
+                                .into_iter()
+                                .map(|document| {
+                                    view! {
+                                        <article
+                                            class="starter-freight-packet-document"
+                                            data-document=document.kind
+                                        >
+                                            <header>
+                                                <span>"Required document"</span>
+                                                <h3>{document.title}</h3>
+                                                <p>{format!("Subscribed company: {company_name}")}</p>
+                                            </header>
+                                            <dl>
+                                                <div>
+                                                    <dt>"Load reference"</dt>
+                                                    <dd>{reference.clone()}</dd>
+                                                </div>
+                                                <div>
+                                                    <dt>"Requirement"</dt>
+                                                    <dd>{document.requirement}</dd>
+                                                </div>
+                                                <div>
+                                                    <dt>"Document status"</dt>
+                                                    <dd>"Required before closeout"</dd>
+                                                </div>
+                                            </dl>
+                                            <footer>
+                                                "Attach or collect this document when the load workspace is ready."
+                                            </footer>
+                                        </article>
+                                    }
+                                })
+                                .collect_view()}
+                        </div>
+                    }
+                }}
+            </div>
+        </section>
+    }
+    .into_view()
+}
+
+fn starter_document_readiness_view(
+    draft: RwSignal<StarterTmsDraft>,
+    company: RwSignal<String>,
+) -> View {
     view! {
         <div class="starter-doc-readiness">
             <fieldset
@@ -4238,6 +4790,7 @@ fn starter_document_readiness_view(draft: RwSignal<StarterTmsDraft>) -> View {
                 <p>{STARTER_DOCUMENT_CHECKLIST_ONLY_COPY}</p>
                 <p>"Selected requirements are saved with the draft and sent with Create load; files can be handled after the load workspace is ready."</p>
             </div>
+            {starter_freight_packet_view(draft, company)}
         </div>
     }
     .into_view()
@@ -5349,6 +5902,352 @@ fn starter_settings_panel_view(
     .into_view()
 }
 
+fn starter_rates_panel_view(
+    starter_rates: RwSignal<StarterRatesResponse>,
+    starter_rates_state: RwSignal<StarterRatesState>,
+    draft: RwSignal<StarterTmsDraft>,
+    draft_notice: RwSignal<Option<StarterDraftNotice>>,
+) -> View {
+    let source_feature_id = starter_rates_feature_library_source().id;
+    view! {
+        <section
+            class="starter-settings-panel starter-rates-panel"
+            aria-label="Starter broker rate configuration"
+            aria-live="polite"
+            aria-busy=move || (starter_rates_state.get() == StarterRatesState::Loading
+                || starter_rates_state.get() == StarterRatesState::Saving).to_string()
+            data-source-feature=source_feature_id
+        >
+            <div class="starter-settings-header">
+                <div>
+                    <span>"Rate configuration"</span>
+                    <strong>{move || {
+                        let config = starter_rates.get().configuration;
+                        format!(
+                            "{} / {}",
+                            starter_pricing_mode_label(&config.pricing_mode),
+                            config.currency
+                        )
+                    }}</strong>
+                </div>
+                <em>{move || starter_rates_state_label(starter_rates_state.get())}</em>
+            </div>
+            {move || match starter_rates_state.get() {
+                StarterRatesState::Loading => view! {
+                    <p class="starter-settings-message">"Checking broker rate configuration."</p>
+                }.into_view(),
+                StarterRatesState::Failed => view! {
+                    <div class="starter-settings-message starter-settings-error" role="status">
+                        <p>"Broker rate configuration is temporarily unavailable."</p>
+                        <button
+                            type="button"
+                            on:click=move |_| fetch_starter_rates(starter_rates, starter_rates_state)
+                        >
+                            "Retry"
+                        </button>
+                    </div>
+                }.into_view(),
+                StarterRatesState::Ready | StarterRatesState::Saving | StarterRatesState::Saved => view! {
+                    <div class="starter-settings-boundary starter-rates-summary">
+                        <div>
+                            <span>"Mode"</span>
+                            <strong>{move || starter_pricing_mode_label(&starter_rates.get().configuration.pricing_mode)}</strong>
+                        </div>
+                        <div>
+                            <span>"Linehaul"</span>
+                            <strong>{move || {
+                                let config = starter_rates.get().configuration;
+                                if config.pricing_mode == "manual_quote" {
+                                    "Manual".to_string()
+                                } else {
+                                    format!(
+                                        "{} / mi",
+                                        starter_money_label(
+                                            config.linehaul_rate_cents_per_mile,
+                                            &config.currency,
+                                        )
+                                    )
+                                }
+                            }}</strong>
+                        </div>
+                        <div>
+                            <span>"Minimum"</span>
+                            <strong>{move || {
+                                let config = starter_rates.get().configuration;
+                                starter_money_label(config.minimum_charge_cents, &config.currency)
+                            }}</strong>
+                        </div>
+                        <div>
+                            <span>"Rate con"</span>
+                            <strong>{move || if starter_rates.get().configuration.rate_confirmation_required {
+                                "Required"
+                            } else {
+                                "Optional"
+                            }}</strong>
+                        </div>
+                    </div>
+                    <div class="starter-settings-grid">
+                        <fieldset class="starter-settings-group">
+                            <legend>"Broker rate setup"</legend>
+                            <label>
+                                <span>"Rate mode"</span>
+                                <select
+                                    prop:value=move || starter_rates.get().configuration.pricing_mode
+                                    on:change=move |event| {
+                                        let value = event_target_value(&event);
+                                        starter_rates.update(|rates| rates.configuration.pricing_mode = value);
+                                        if starter_rates_state.get_untracked() == StarterRatesState::Saved {
+                                            starter_rates_state.set(StarterRatesState::Ready);
+                                        }
+                                    }
+                                >
+                                    <option value="per_mile">"Per mile"</option>
+                                    <option value="minimum_plus_mileage">"Minimum plus mileage"</option>
+                                    <option value="manual_quote">"Manual quote"</option>
+                                </select>
+                            </label>
+                            <label>
+                                <span>"Currency"</span>
+                                <select
+                                    prop:value=move || starter_rates.get().configuration.currency
+                                    on:change=move |event| {
+                                        let value = event_target_value(&event);
+                                        starter_rates.update(|rates| rates.configuration.currency = value);
+                                        if starter_rates_state.get_untracked() == StarterRatesState::Saved {
+                                            starter_rates_state.set(StarterRatesState::Ready);
+                                        }
+                                    }
+                                >
+                                    <option value="USD">"USD"</option>
+                                    <option value="CAD">"CAD"</option>
+                                </select>
+                            </label>
+                            <label>
+                                <span>"Linehaul per mile"</span>
+                                <input
+                                    type="number"
+                                    min="0"
+                                    step="0.01"
+                                    inputmode="decimal"
+                                    prop:value=move || starter_cents_input_value(
+                                        starter_rates.get().configuration.linehaul_rate_cents_per_mile,
+                                    )
+                                    on:input=move |event| {
+                                        let value = event_target_value(&event);
+                                        let cents = starter_decimal_to_cents(&value).unwrap_or(-1);
+                                        starter_rates.update(|rates| {
+                                            rates.configuration.linehaul_rate_cents_per_mile = cents;
+                                        });
+                                        if starter_rates_state.get_untracked() == StarterRatesState::Saved {
+                                            starter_rates_state.set(StarterRatesState::Ready);
+                                        }
+                                    }
+                                />
+                            </label>
+                            <label>
+                                <span>"Minimum charge"</span>
+                                <input
+                                    type="number"
+                                    min="0"
+                                    step="0.01"
+                                    inputmode="decimal"
+                                    prop:value=move || starter_cents_input_value(
+                                        starter_rates.get().configuration.minimum_charge_cents,
+                                    )
+                                    on:input=move |event| {
+                                        let value = event_target_value(&event);
+                                        let cents = starter_decimal_to_cents(&value).unwrap_or(-1);
+                                        starter_rates.update(|rates| {
+                                            rates.configuration.minimum_charge_cents = cents;
+                                        });
+                                        if starter_rates_state.get_untracked() == StarterRatesState::Saved {
+                                            starter_rates_state.set(StarterRatesState::Ready);
+                                        }
+                                    }
+                                />
+                            </label>
+                            <label>
+                                <span>"Fuel surcharge %"</span>
+                                <input
+                                    type="number"
+                                    min="0"
+                                    max="100"
+                                    step="0.01"
+                                    inputmode="decimal"
+                                    prop:value=move || starter_basis_points_input_value(
+                                        starter_rates.get().configuration.fuel_surcharge_basis_points,
+                                    )
+                                    on:input=move |event| {
+                                        let value = event_target_value(&event);
+                                        let basis_points = starter_percent_to_basis_points(&value).unwrap_or(-1);
+                                        starter_rates.update(|rates| {
+                                            rates.configuration.fuel_surcharge_basis_points = basis_points;
+                                        });
+                                        if starter_rates_state.get_untracked() == StarterRatesState::Saved {
+                                            starter_rates_state.set(StarterRatesState::Ready);
+                                        }
+                                    }
+                                />
+                            </label>
+                        </fieldset>
+                        <fieldset class="starter-settings-group starter-rates-rules">
+                            <legend>"Broker rules"</legend>
+                            <label>
+                                <span>"Accessorial handling"</span>
+                                <select
+                                    prop:value=move || starter_rates.get().configuration.accessorial_policy
+                                    on:change=move |event| {
+                                        let value = event_target_value(&event);
+                                        starter_rates.update(|rates| rates.configuration.accessorial_policy = value);
+                                        if starter_rates_state.get_untracked() == StarterRatesState::Saved {
+                                            starter_rates_state.set(StarterRatesState::Ready);
+                                        }
+                                    }
+                                >
+                                    <option value="approval_required">"Approval required"</option>
+                                    <option value="pass_through">"Pass through"</option>
+                                    <option value="included">"Included"</option>
+                                </select>
+                            </label>
+                            <label>
+                                <span>"Quote expiration days"</span>
+                                <input
+                                    type="number"
+                                    min="1"
+                                    max="90"
+                                    step="1"
+                                    inputmode="numeric"
+                                    prop:value=move || starter_rates.get().configuration.quote_expiration_days.to_string()
+                                    on:input=move |event| {
+                                        let value = event_target_value(&event);
+                                        let days = value.trim().parse::<i16>().unwrap_or(0);
+                                        starter_rates.update(|rates| {
+                                            rates.configuration.quote_expiration_days = days;
+                                        });
+                                        if starter_rates_state.get_untracked() == StarterRatesState::Saved {
+                                            starter_rates_state.set(StarterRatesState::Ready);
+                                        }
+                                    }
+                                />
+                            </label>
+                            <label class="starter-rates-checkbox">
+                                <input
+                                    type="checkbox"
+                                    prop:checked=move || starter_rates.get().configuration.rate_confirmation_required
+                                    on:change=move |event| {
+                                        let checked = starter_event_target_checked(&event);
+                                        starter_rates.update(|rates| {
+                                            rates.configuration.rate_confirmation_required = checked;
+                                        });
+                                        if starter_rates_state.get_untracked() == StarterRatesState::Saved {
+                                            starter_rates_state.set(StarterRatesState::Ready);
+                                        }
+                                    }
+                                />
+                                <span>"Require rate confirmation"</span>
+                            </label>
+                            <label>
+                                <span>"Customer quote terms"</span>
+                                <textarea
+                                    rows="4"
+                                    maxlength="500"
+                                    prop:value=move || starter_settings_option_value(
+                                        starter_rates.get().configuration.customer_quote_terms,
+                                    )
+                                    on:input=move |event| {
+                                        let value = event_target_value(&event);
+                                        starter_rates.update(|rates| {
+                                            rates.configuration.customer_quote_terms =
+                                                starter_settings_optional_value(&value);
+                                        });
+                                        if starter_rates_state.get_untracked() == StarterRatesState::Saved {
+                                            starter_rates_state.set(StarterRatesState::Ready);
+                                        }
+                                    }
+                                />
+                            </label>
+                        </fieldset>
+                        <fieldset class="starter-settings-group starter-rate-preview">
+                            <legend>"Draft quote preview"</legend>
+                            {move || {
+                                let rates = starter_rates.get();
+                                let config = rates.configuration;
+                                let current_draft = draft.get();
+                                match starter_rates_quote_miles(&current_draft) {
+                                    Some(miles) if config.pricing_mode != "manual_quote" => {
+                                        let linehaul = starter_rates_quote_linehaul_cents(&config, miles)
+                                            .unwrap_or_default();
+                                        let fuel = starter_rates_quote_fuel_cents(&config, linehaul);
+                                        let total = starter_rates_quote_total_cents(&config, miles)
+                                            .unwrap_or(linehaul + fuel);
+                                        view! {
+                                            <dl class="starter-rate-preview-list">
+                                                <div>
+                                                    <dt>"Miles"</dt>
+                                                    <dd>{format!("{miles:.1}")}</dd>
+                                                </div>
+                                                <div>
+                                                    <dt>"Linehaul"</dt>
+                                                    <dd>{starter_money_label(linehaul, &config.currency)}</dd>
+                                                </div>
+                                                <div>
+                                                    <dt>"Fuel"</dt>
+                                                    <dd>{starter_money_label(fuel, &config.currency)}</dd>
+                                                </div>
+                                                <div>
+                                                    <dt>"Quote"</dt>
+                                                    <dd>{starter_money_label(total, &config.currency)}</dd>
+                                                </div>
+                                                <div>
+                                                    <dt>"Accessorials"</dt>
+                                                    <dd>{starter_accessorial_policy_label(&config.accessorial_policy)}</dd>
+                                                </div>
+                                                <div>
+                                                    <dt>"Expires"</dt>
+                                                    <dd>{format!("{} days", config.quote_expiration_days.max(1))}</dd>
+                                                </div>
+                                            </dl>
+                                        }.into_view()
+                                    }
+                                    Some(_) => view! {
+                                        <p class="starter-settings-message">
+                                            "Manual rate mode is active for this draft."
+                                        </p>
+                                    }.into_view(),
+                                    None => view! {
+                                        <p class="starter-settings-message">
+                                            "Estimate mileage in Build Load to preview a broker quote."
+                                        </p>
+                                    }.into_view(),
+                                }
+                            }}
+                        </fieldset>
+                    </div>
+                    <div class="starter-settings-actions">
+                        <button
+                            type="button"
+                            prop:disabled=move || starter_rates_state.get() == StarterRatesState::Saving
+                                || !starter_rates.get().write_enabled
+                            on:click=move |_| save_starter_rates(
+                                starter_rates,
+                                starter_rates_state,
+                                draft_notice,
+                            )
+                        >
+                            {move || if starter_rates_state.get() == StarterRatesState::Saving {
+                                "Saving rates"
+                            } else {
+                                "Save rates"
+                            }}
+                        </button>
+                    </div>
+                }.into_view(),
+            }}
+        </section>
+    }
+    .into_view()
+}
+
 fn starter_team_panel_view(
     starter_team: RwSignal<StarterTeamResponse>,
     starter_team_state: RwSignal<StarterTeamState>,
@@ -5865,6 +6764,7 @@ fn starter_document_retention_panel_view(
 
 fn starter_section_view(
     section: StarterTmsSection,
+    company: RwSignal<String>,
     draft: RwSignal<StarterTmsDraft>,
     pickup_suggestions: RwSignal<Vec<StarterPlaceSuggestion>>,
     dropoff_suggestions: RwSignal<Vec<StarterPlaceSuggestion>>,
@@ -5948,7 +6848,7 @@ fn starter_section_view(
                 {if section == StarterTmsSection::Review {
                     starter_review_card_view(draft)
                 } else if section == StarterTmsSection::Docs {
-                    starter_document_readiness_view(draft)
+                    starter_document_readiness_view(draft, company)
                 } else {
                     view! {
                         <div class="starter-build-load-grid">
@@ -6054,6 +6954,7 @@ fn starter_section_view(
 
 fn starter_shell_area_view(
     area: StarterTmsWorkspaceArea,
+    company: RwSignal<String>,
     active_section: RwSignal<StarterTmsSection>,
     draft: RwSignal<StarterTmsDraft>,
     pickup_suggestions: RwSignal<Vec<StarterPlaceSuggestion>>,
@@ -6070,6 +6971,8 @@ fn starter_shell_area_view(
     load_statuses_state: RwSignal<StarterLoadStatusesState>,
     starter_settings: RwSignal<StarterSettingsResponse>,
     starter_settings_state: RwSignal<StarterSettingsState>,
+    starter_rates: RwSignal<StarterRatesResponse>,
+    starter_rates_state: RwSignal<StarterRatesState>,
     starter_team: RwSignal<StarterTeamResponse>,
     starter_team_state: RwSignal<StarterTeamState>,
     starter_support: RwSignal<StarterSupportResponse>,
@@ -6084,6 +6987,7 @@ fn starter_shell_area_view(
     match area {
         StarterTmsWorkspaceArea::Build => starter_section_view(
             active_section.get(),
+            company,
             draft,
             pickup_suggestions,
             dropoff_suggestions,
@@ -6112,6 +7016,17 @@ fn starter_shell_area_view(
                 {starter_created_load_card_view(created_load)}
                 {starter_load_summary_view(load_summary, load_summary_state)}
                 {starter_load_status_lifecycle_view(load_statuses, load_statuses_state)}
+            </div>
+        }
+        .into_view(),
+        StarterTmsWorkspaceArea::Rates => view! {
+            <div class="starter-shell-area-panel" data-area="rates">
+                {starter_rates_panel_view(
+                    starter_rates,
+                    starter_rates_state,
+                    draft,
+                    draft_notice,
+                )}
             </div>
         }
         .into_view(),
@@ -6184,6 +7099,8 @@ pub fn TmsShellPage() -> impl IntoView {
     let starter_load_statuses_state = create_rw_signal(StarterLoadStatusesState::Loading);
     let starter_settings = create_rw_signal(StarterSettingsResponse::default());
     let starter_settings_state = create_rw_signal(StarterSettingsState::Loading);
+    let starter_rates = create_rw_signal(StarterRatesResponse::default());
+    let starter_rates_state = create_rw_signal(StarterRatesState::Loading);
     let starter_team = create_rw_signal(StarterTeamResponse::default());
     let starter_team_state = create_rw_signal(StarterTeamState::Loading);
     let starter_support = create_rw_signal(StarterSupportResponse::default());
@@ -6206,6 +7123,7 @@ pub fn TmsShellPage() -> impl IntoView {
                 starter_load_summary_state.set(StarterLoadSummaryState::Failed);
                 starter_load_statuses_state.set(StarterLoadStatusesState::Failed);
                 starter_settings_state.set(StarterSettingsState::Failed);
+                starter_rates_state.set(StarterRatesState::Failed);
                 starter_team_state.set(StarterTeamState::Failed);
                 starter_support_state.set(StarterSupportState::Failed);
                 starter_plan_usage_state.set(StarterPlanUsageState::Failed);
@@ -6218,6 +7136,7 @@ pub fn TmsShellPage() -> impl IntoView {
                 starter_load_summary_state.set(StarterLoadSummaryState::Failed);
                 starter_load_statuses_state.set(StarterLoadStatusesState::Failed);
                 starter_settings_state.set(StarterSettingsState::Failed);
+                starter_rates_state.set(StarterRatesState::Failed);
                 starter_team_state.set(StarterTeamState::Failed);
                 starter_support_state.set(StarterSupportState::Failed);
                 starter_plan_usage_state.set(StarterPlanUsageState::Failed);
@@ -6230,6 +7149,7 @@ pub fn TmsShellPage() -> impl IntoView {
                 starter_load_summary_state.set(StarterLoadSummaryState::Failed);
                 starter_load_statuses_state.set(StarterLoadStatusesState::Failed);
                 starter_settings_state.set(StarterSettingsState::Failed);
+                starter_rates_state.set(StarterRatesState::Failed);
                 starter_team_state.set(StarterTeamState::Failed);
                 starter_support_state.set(StarterSupportState::Failed);
                 starter_plan_usage_state.set(StarterPlanUsageState::Failed);
@@ -6267,6 +7187,7 @@ pub fn TmsShellPage() -> impl IntoView {
             fetch_starter_load_summary(starter_load_summary, starter_load_summary_state);
             fetch_starter_load_statuses(starter_load_statuses, starter_load_statuses_state);
             fetch_starter_settings(starter_settings, starter_settings_state);
+            fetch_starter_rates(starter_rates, starter_rates_state);
             fetch_starter_team(starter_team, starter_team_state);
             fetch_starter_support(starter_support, starter_support_state);
             fetch_starter_plan_usage(starter_plan_usage, starter_plan_usage_state);
@@ -6375,6 +7296,7 @@ pub fn TmsShellPage() -> impl IntoView {
                     </nav>
                     {move || starter_shell_area_view(
                         active_area.get(),
+                        company,
                         active_section,
                         starter_draft,
                         pickup_suggestions,
@@ -6391,6 +7313,8 @@ pub fn TmsShellPage() -> impl IntoView {
                         starter_load_statuses_state,
                         starter_settings,
                         starter_settings_state,
+                        starter_rates,
+                        starter_rates_state,
                         starter_team,
                         starter_team_state,
                         starter_support,
@@ -6523,6 +7447,7 @@ mod tests {
             "starter_load_summary_view",
             "starter_load_status_lifecycle_view",
             "starter_settings_panel_view",
+            "starter_rates_panel_view",
             "starter_team_panel_view",
             "starter_support_panel_view",
             "starter_plan_usage_panel_view",
@@ -6550,6 +7475,7 @@ mod tests {
                 "Build",
                 "Home",
                 "Loads",
+                "Rates",
                 "Settings",
                 "Team",
                 "Support",
@@ -6930,6 +7856,56 @@ mod tests {
         assert_eq!(
             starter_required_documents(&current.required_docs),
             vec!["bol".to_string(), "pod".to_string()]
+        );
+    }
+
+    #[test]
+    fn starter_freight_packet_uses_checked_documents_and_subscribed_company() {
+        let mut draft = valid_starter_draft();
+        draft.required_docs = StarterDocumentChecklist::default();
+        draft.required_docs.set("bol", true);
+        draft.required_docs.set("pod", true);
+        draft.required_docs.set("hazmat_certification", true);
+        let documents = starter_freight_packet_documents(&draft.required_docs);
+
+        assert_eq!(
+            documents
+                .iter()
+                .map(|document| document.title)
+                .collect::<Vec<_>>(),
+            vec!["BOL", "POD", "Hazmat certification"]
+        );
+        assert!(documents
+            .iter()
+            .all(|document| document.subscribed_company_required));
+        assert!(!documents
+            .iter()
+            .any(|document| document.title == "Rate confirmation"));
+        assert_eq!(
+            starter_freight_packet_company_name(" Saber Tech Inc. "),
+            "Saber Tech Inc."
+        );
+        assert_eq!(
+            starter_freight_packet_company_name(" "),
+            "Subscribed company"
+        );
+        assert_eq!(
+            starter_freight_packet_reference(&draft),
+            draft.load_reference
+        );
+        assert!(!starter_freight_packet_export_disabled(&draft));
+    }
+
+    #[test]
+    fn starter_freight_packet_blocks_export_until_documents_are_checked() {
+        let mut draft = valid_starter_draft();
+        draft.required_docs = StarterDocumentChecklist::default();
+
+        assert!(starter_freight_packet_documents(&draft.required_docs).is_empty());
+        assert!(starter_freight_packet_export_disabled(&draft));
+        assert_eq!(
+            starter_freight_packet_empty_copy(&draft.required_docs),
+            "Select required documents to build the freight packet."
         );
     }
 
@@ -7677,6 +8653,126 @@ mod tests {
     }
 
     #[test]
+    fn starter_rates_contract_is_read_write_route_backed_and_customer_safe() {
+        let source = include_str!("tms_shell.rs");
+        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let routes = include_str!("../../../apiroutes.md");
+        let response = StarterRatesResponse {
+            source: "starter_tms".to_string(),
+            customer_route: "/tms".to_string(),
+            configuration: StarterBrokerRateConfiguration {
+                pricing_mode: "minimum_plus_mileage".to_string(),
+                currency: "USD".to_string(),
+                linehaul_rate_cents_per_mile: 325,
+                minimum_charge_cents: 92500,
+                fuel_surcharge_basis_points: 1825,
+                accessorial_policy: "approval_required".to_string(),
+                quote_expiration_days: 14,
+                rate_confirmation_required: true,
+                customer_quote_terms: Some("Quote expires after acceptance window.".to_string()),
+            },
+            write_enabled: true,
+            replayed: false,
+            updated_at: Some("2026-06-19T12:00:00Z".to_string()),
+            audit_evidence: "company_scoped_broker_rate_config".to_string(),
+        };
+        let payload = starter_rates_update_payload(&response);
+        let payload_json = serde_json::to_string(&payload).expect("rates payload");
+
+        assert_eq!(STARTER_RATES_ROUTE, "/api/starter-tms/rates");
+        assert_eq!(STARTER_RATES_CSRF_TOKEN, "starter-tms.v1");
+        assert_eq!(
+            starter_rates_state_label(StarterRatesState::Saving),
+            "Saving"
+        );
+        assert!(starter_rates_idempotency_key(&payload).starts_with("starter-rates:"));
+        assert!(starter_rates_update_blocker(&payload).is_none());
+        assert_eq!(starter_pricing_mode_label("manual_quote"), "Manual quote");
+        assert_eq!(
+            starter_accessorial_policy_label("pass_through"),
+            "Pass through"
+        );
+        assert_eq!(starter_rates_feature_library_source().id, "rates");
+        assert!(production_source.contains("fetch_starter_rates"));
+        assert!(production_source.contains("save_starter_rates"));
+        assert!(production_source.contains("starter_rates_panel_view"));
+        assert!(routes.contains("GET /api/starter-tms/rates"));
+        assert!(routes.contains("PATCH /api/starter-tms/rates"));
+
+        for forbidden in [
+            "/api/finance/rates",
+            "finance.rates",
+            "/rates",
+            "margin",
+            "cost",
+            "stripe_customer_id",
+            "price_",
+            "provider_payload",
+            "SABERTECH_ADMIN_ACCESS",
+        ] {
+            assert!(
+                !payload_json.contains(forbidden),
+                "Starter rates payload leaked {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn starter_rates_quote_preview_uses_real_mileage_and_saved_configuration() {
+        let mut draft = valid_starter_draft();
+        draft.mileage = StarterMileageDraft {
+            estimated_miles: Some("100.0".to_string()),
+            ..draft.mileage
+        };
+        let config = StarterBrokerRateConfiguration {
+            pricing_mode: "minimum_plus_mileage".to_string(),
+            currency: "USD".to_string(),
+            linehaul_rate_cents_per_mile: 300,
+            minimum_charge_cents: 50000,
+            fuel_surcharge_basis_points: 1000,
+            accessorial_policy: "approval_required".to_string(),
+            quote_expiration_days: 7,
+            rate_confirmation_required: true,
+            customer_quote_terms: None,
+        };
+        let miles = starter_rates_quote_miles(&draft).expect("miles");
+        let linehaul = starter_rates_quote_linehaul_cents(&config, miles).expect("linehaul");
+        let fuel = starter_rates_quote_fuel_cents(&config, linehaul);
+        let total = starter_rates_quote_total_cents(&config, miles).expect("total");
+
+        assert_eq!(miles, 100.0);
+        assert_eq!(linehaul, 50000);
+        assert_eq!(fuel, 5000);
+        assert_eq!(total, 55000);
+        assert_eq!(starter_money_label(total, "USD"), "$550.00");
+        assert_eq!(starter_cents_input_value(325), "3.25");
+        assert_eq!(starter_decimal_to_cents("3.25"), Some(325));
+        assert_eq!(starter_percent_to_basis_points("18.25"), Some(1825));
+    }
+
+    #[test]
+    fn starter_rates_validation_blocks_invalid_customer_values() {
+        let mut response = StarterRatesResponse {
+            write_enabled: true,
+            ..StarterRatesResponse::default()
+        };
+        response.configuration.pricing_mode = "per_mile".to_string();
+        response.configuration.linehaul_rate_cents_per_mile = 0;
+
+        assert_eq!(
+            starter_rates_update_blocker(&starter_rates_update_payload(&response)),
+            Some("Add a per-mile linehaul rate.")
+        );
+
+        response.configuration.pricing_mode = "manual_quote".to_string();
+        response.configuration.quote_expiration_days = 0;
+        assert_eq!(
+            starter_rates_update_blocker(&starter_rates_update_payload(&response)),
+            Some("Quote expiration must be 1 to 90 days.")
+        );
+    }
+
+    #[test]
     fn starter_team_contract_is_single_user_without_invite_promises() {
         let source = include_str!("tms_shell.rs");
         let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
@@ -8181,9 +9277,13 @@ mod tests {
         assert!(!STARTER_DOCUMENT_UPLOADS_ENABLED);
         assert!(STARTER_DOCUMENT_CHECKLIST_ONLY_COPY.contains("Checklist only"));
         assert!(docs_cards.iter().any(|card| card.label == "Checklist only"));
+        assert!(production_source.contains("starter_freight_packet_view"));
+        assert!(production_source.contains("starter_freight_packet_documents"));
+        assert!(production_source.contains("print_starter_freight_packet"));
         assert!(!production_source.contains("type=\"file\""));
         assert!(!production_source.contains("/api/documents"));
         assert!(!production_source.contains("/attachments"));
+        assert!(!production_source.contains("application/pdf"));
         assert!(!production_source.contains("Request::post(STARTER_DOCUMENT"));
     }
 

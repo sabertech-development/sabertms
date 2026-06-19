@@ -21,7 +21,7 @@ use crate::{
         shippers::shipper_routes, starter_billing::starter_billing_routes,
         starter_document_retention::starter_document_retention_routes,
         starter_load_summary::starter_load_summary_routes,
-        starter_observability::starter_observability_routes,
+        starter_observability::starter_observability_routes, starter_rates::starter_rates_routes,
         starter_settings::starter_settings_routes, starter_support::starter_support_routes,
         starter_team::starter_team_routes, tasks::task_routes,
     },
@@ -70,6 +70,7 @@ pub mod starter_billing;
 pub mod starter_document_retention;
 pub mod starter_load_summary;
 pub mod starter_observability;
+pub mod starter_rates;
 pub mod starter_settings;
 pub mod starter_support;
 pub mod starter_team;
@@ -98,6 +99,7 @@ pub fn api_routes(state: AppState) -> Router<AppState> {
                 .merge(starter_document_retention_routes())
                 .merge(starter_load_summary_routes())
                 .merge(starter_settings_routes())
+                .merge(starter_rates_routes())
                 .merge(starter_support_routes())
                 .merge(starter_team_routes()),
         )
@@ -1560,6 +1562,36 @@ mod route_integration_tests {
         let json: serde_json::Value =
             serde_json::from_slice(&body).expect("starter document retention auth json");
         assert_eq!(json["error"], "authentication_required");
+    }
+
+    #[tokio::test]
+    async fn starter_rates_routes_require_authentication_before_rate_config_access() {
+        for (method, uri, body) in [
+            (Method::GET, "/api/starter-tms/rates", None),
+            (
+                Method::PATCH,
+                "/api/starter-tms/rates",
+                Some(r#"{"configuration":{"pricing_mode":"per_mile"}}"#),
+            ),
+        ] {
+            let response = test_api_app(120)
+                .oneshot(route_request(method, uri, body))
+                .await
+                .expect("starter rates auth response");
+
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
+            assert_eq!(
+                response.headers().get(header::CONTENT_TYPE),
+                Some(&header::HeaderValue::from_static("application/json")),
+                "{uri}"
+            );
+            let body = to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("starter rates auth body");
+            let json: serde_json::Value =
+                serde_json::from_slice(&body).expect("starter rates auth json");
+            assert_eq!(json["error"], "authentication_required", "{uri}");
+        }
     }
 
     #[tokio::test]
