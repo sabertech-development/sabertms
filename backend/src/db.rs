@@ -2718,6 +2718,68 @@ mod tests {
     }
 
     #[test]
+    fn starter_tms_production_launch_gate_covers_operations_runbook_smoke_and_acceptance() {
+        let launch_gate = include_str!("../../docs/starter-tms-production-launch-gate.md");
+        let push_runbook = include_str!("../../docs/starter-push-incident-runbook.md");
+        let seed_policy = include_str!("../../docs/starter-production-seed-data-policy.md");
+        let smoke_script = include_str!("../../scripts/starter-tms-live-smoke.ps1");
+        let gate_script = include_str!("../../scripts/starter-tms-launch-gate-check.ps1");
+        let routes = include_str!("../../apiroutes.md");
+
+        for required in [
+            "STLoads production target",
+            "Stripe billing configuration",
+            "SAFER/FMSCA broker validation configuration",
+            "file upload/scanning/storage configuration",
+            "observability",
+            "error monitoring",
+            "backups",
+            "rollback",
+            "final acceptance criteria",
+        ] {
+            assert!(
+                launch_gate.contains(required),
+                "Starter launch gate missing {required}"
+            );
+        }
+
+        for required in [
+            "disable push safely",
+            "verify the configured STLoads target",
+            "retry/requeue safely",
+            "withdraw/close safely",
+            "restore service without changing the production Code Engine target",
+        ] {
+            assert!(
+                push_runbook.contains(required),
+                "Starter push runbook missing {required}"
+            );
+        }
+
+        for forbidden_seed in [
+            "demo loads",
+            "fake documents",
+            "fake status rows",
+            "fake push states",
+            "fake tracking events",
+            "fake tasks",
+            "fake billing data",
+        ] {
+            assert!(
+                seed_policy.contains(forbidden_seed),
+                "Starter seed policy missing {forbidden_seed}"
+            );
+        }
+
+        assert!(smoke_script.contains("/tms"));
+        assert!(smoke_script.contains("Sign in"));
+        assert!(smoke_script.contains("Log out"));
+        assert!(gate_script.contains("forbidden customer-visible terms"));
+        assert!(gate_script.contains("performance checks"));
+        assert!(routes.contains("Starter Production Launch Gate"));
+    }
+
+    #[test]
     fn xyz_demo_pack_migration_is_immutable_and_cleanup_removes_operations_seed_rows() {
         let migration = include_str!("../migrations/0137_xyz_xpress_operations_demo_pack.sql")
             .to_ascii_lowercase();

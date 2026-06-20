@@ -51,6 +51,8 @@ const STRIPE_CHECKOUT_SESSIONS_URL: &str = "https://api.stripe.com/v1/checkout/s
 const STRIPE_BILLING_PORTAL_SESSIONS_URL: &str =
     "https://api.stripe.com/v1/billing_portal/sessions";
 const STRIPE_IDEMPOTENCY_HEADER: &str = "Idempotency-Key";
+const STARTER_BILLING_CSRF_HEADER: &str = "x-sabertms-csrf";
+const STARTER_BILLING_CSRF_TOKEN: &str = "starter-tms.v1";
 const STARTER_BILLING_IDEMPOTENCY_HEADER: &str = "idempotency-key";
 const STRIPE_SIGNATURE_HEADER: &str = "stripe-signature";
 const STRIPE_SIGNATURE_TOLERANCE_SECONDS: i64 = 300;
@@ -481,6 +483,9 @@ async fn create_starter_checkout(
         Ok(user) => user,
         Err(response) => return response,
     };
+    if let Err(response) = starter_billing_require_csrf(&headers) {
+        return response;
+    }
     let idempotency_key = match starter_billing_idempotency_key(&headers) {
         Ok(key) => key,
         Err(response) => return response,
@@ -607,6 +612,9 @@ async fn create_starter_billing_portal(
         Ok(user) => user,
         Err(response) => return response,
     };
+    if let Err(response) = starter_billing_require_csrf(&headers) {
+        return response;
+    }
     let idempotency_key = match starter_billing_idempotency_key(&headers) {
         Ok(key) => key,
         Err(response) => return response,
@@ -1520,6 +1528,16 @@ fn starter_billing_idempotency_key(headers: &HeaderMap) -> Result<String, Respon
     Ok(key.to_string())
 }
 
+fn starter_billing_require_csrf(headers: &HeaderMap) -> Result<(), Response> {
+    let valid = headers
+        .get(STARTER_BILLING_CSRF_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value == STARTER_BILLING_CSRF_TOKEN);
+    valid
+        .then_some(())
+        .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "starter_tms_billing_csrf_required"))
+}
+
 fn stripe_checkout_session_form(
     settings: &StripeBillingSettings,
     company_name: &str,
@@ -2065,7 +2083,16 @@ mod tests {
     #[test]
     fn checkout_and_portal_helpers_require_idempotency_and_safe_return_paths() {
         let mut headers = HeaderMap::new();
+        assert!(starter_billing_require_csrf(&headers).is_err());
         assert!(starter_billing_idempotency_key(&headers).is_err());
+
+        headers.insert(STARTER_BILLING_CSRF_HEADER, "wrong-token".parse().unwrap());
+        assert!(starter_billing_require_csrf(&headers).is_err());
+        headers.insert(
+            STARTER_BILLING_CSRF_HEADER,
+            STARTER_BILLING_CSRF_TOKEN.parse().unwrap(),
+        );
+        assert!(starter_billing_require_csrf(&headers).is_ok());
 
         headers.insert(
             STARTER_BILLING_IDEMPOTENCY_HEADER,

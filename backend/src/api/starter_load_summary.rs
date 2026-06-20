@@ -929,6 +929,39 @@ mod tests {
         assert_eq!(starter_load_summary_limit(Some(99)), 25);
     }
 
+    #[test]
+    fn starter_end_to_end_workflow_backend_contract_is_company_scoped_and_logged() {
+        let routes = include_str!("../../../apiroutes.md");
+
+        assert!(routes.contains("Starter End-To-End Workflow route map"));
+        assert!(routes.contains("GET /api/starter-tms/home-summary"));
+        assert!(routes.contains("GET /api/starter-tms/load-summary"));
+        assert!(routes.contains("GET /api/starter-tms/load-statuses"));
+        assert!(routes.contains("POST /api/starter-tms/load"));
+        assert!(routes.contains("POST /api/starter-tms/stloads/push"));
+        assert!(routes.contains("POST /api/starter-tms/documents"));
+        assert!(routes.contains("POST /api/starter-tms/follow-ups/:follow_up_id/complete"));
+        assert!(routes.contains("company scope"));
+        assert!(routes.contains("Starter-created-load filtering"));
+        assert!(routes.contains("full happy path"));
+        assert!(routes.contains("blocked path"));
+        assert!(routes.contains("retry path"));
+        assert!(routes.contains("forbidden-internal path"));
+
+        for sql in [STARTER_LOAD_SUMMARY_SQL, STARTER_LOAD_STATUS_SQL] {
+            assert!(sql.contains("where lower(loads.company_name) = lower($1)"));
+            assert!(sql.contains("load_events.event_type = 'load_created'"));
+            assert!(sql.contains("source_label"));
+            assert!(sql.contains("limit $3"));
+            for forbidden in ["demo", "sample", "provider_payload", "margin", "cost"] {
+                assert!(
+                    !sql.contains(forbidden),
+                    "Starter end-to-end SQL leaked {forbidden}"
+                );
+            }
+        }
+    }
+
     #[tokio::test]
     async fn starter_load_summary_requires_authenticated_session() {
         let app = starter_load_summary_routes().with_state(test_state());

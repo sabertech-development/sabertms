@@ -1700,6 +1700,7 @@ mod route_integration_tests {
             "/api/starter-tms/documents/raw-storage",
             "/api/starter-tms/tasks",
             "/api/starter-tms/loads",
+            "/api/starter-tms/how-to",
             "/api/starter-tms/feature-library",
             "/api/starter-tms/admin",
             "/api/starter-tms/provider-webhook",

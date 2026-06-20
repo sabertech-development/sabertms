@@ -39,7 +39,8 @@
     "test:ltl:batch15b": "powershell -ExecutionPolicy Bypass -File scripts/ltl-batch15b-invoice-dispute-rebill-check.ps1",
     "test:ltl:batch15c": "powershell -ExecutionPolicy Bypass -File scripts/ltl-batch15c-pod-osd-reweigh-check.ps1",
     "test:ltl:batch16": "powershell -ExecutionPolicy Bypass -File scripts/ltl-batch16-enterprise-controls-check.ps1",
-    "test:starter-tms:freeze": "powershell -ExecutionPolicy Bypass -File scripts/starter-tms-scope-freeze-check.ps1"
+    "test:starter-tms:freeze": "powershell -ExecutionPolicy Bypass -File scripts/starter-tms-scope-freeze-check.ps1",
+    "test:e2e:starter-tms:navigation": "playwright test e2e/starter_two_hour_gate_smoke.spec.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.56.1"

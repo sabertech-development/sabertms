@@ -3,61 +3,131 @@ import { expect, type Page, test } from '@playwright/test';
 const supportEmail = 'development@sabertechlogistics.com';
 
 test.describe('Saber Launch Starter v1 two-hour production gate', () => {
-  test('keeps /tms customer safe while surfacing blocker panels and verified Starter paths', async ({ page }) => {
-    await installStarterGateApiMocks(page);
+  for (const viewport of [
+    { name: 'desktop', width: 1440, height: 960 },
+    { name: 'mobile', width: 390, height: 844 },
+  ]) {
+    test(`keeps /tms customer safe and wired on ${viewport.name}`, async ({ page }) => {
+      await installStarterGateApiMocks(page);
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
 
-    await page.goto('/tms');
+      await page.goto('/tms');
 
-    await expect(page.locator('main[aria-label="Saber Launch Starter v1"]')).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Build Load / New Load' })).toBeVisible();
-    await expect(page.getByText('Saber Launch Starter v1')).toBeVisible();
+      await expect(page.locator('main[aria-label="Saber Launch Starter v1"]')).toBeVisible();
+      const shellTabs = page.locator('.starter-shell-tabs');
+      await expect(shellTabs).toBeVisible();
+      await expect(page.getByText('Next best action')).toBeVisible();
+      await expect(shellTabs.getByRole('button', { name: /^Build load\b/ })).toBeVisible();
+      await expectNoOverlappingStarterControls(page);
 
-    await page.getByRole('button', { name: /^Plan\b/ }).click();
-    await expect(page.getByText('7 day free trial')).toBeVisible();
-    await expect(page.getByText('Saber Launch', { exact: true })).toBeVisible();
+      for (const tab of [
+        'Start here',
+        'Build load',
+        'Loads',
+        'Push',
+        'Track',
+        'Documents',
+        'Follow-ups',
+        'Rates',
+        'Settings',
+        'Plan',
+        'Support',
+        'How to use',
+      ]) {
+        await shellTabs.getByRole('button', { name: new RegExp(`^${escapeRegex(tab)}\\b`) }).click();
+        await expect(page.locator('.starter-shell-area-panel')).toBeVisible();
+        await expectNoOverlappingStarterControls(page);
+      }
 
-    await page.getByRole('button', { name: /^Settings\b/ }).click();
-    await expect(page.getByRole('group', { name: 'Broker validation' })).toBeVisible();
-    await expect(page.getByText('Action required')).toBeVisible();
-    await expect(page.getByLabel('BOC-3 filing confirmed')).toBeVisible();
+      await shellTabs.getByRole('button', { name: /^Build load\b/ }).click();
+      await expect(page.getByRole('heading', { name: 'Build load' })).toBeVisible();
+      await page.locator('.starter-tms-rail').getByRole('button', { name: /^Docs step\b/ }).click();
+      await expect(page.getByText('Required paperwork can be selected')).toBeVisible();
 
-    await page.getByRole('button', { name: /^Loads\b/ }).click();
-    await expect(page.getByLabel('Created Saber Launch loads')).toBeVisible();
-    await expect(page.getByText('Read-only lifecycle', { exact: true })).toBeVisible();
-    await expect(page.locator('strong').filter({ hasText: 'No statuses yet' })).toBeVisible();
+      await shellTabs.getByRole('button', { name: /^Loads\b/ }).click();
+      await expect(page.getByLabel('Created Saber Launch loads')).toBeVisible();
+      await expect(page.getByText('Status updates appear here')).toBeVisible();
 
-    await page.getByRole('button', { name: /^Tracking\b/ }).click();
-    await expect(page.getByRole('region', { name: 'Starter Tracking Lite' })).toBeVisible();
-    await expect(page.getByLabel('Starter Tracking Lite updates').getByText('In progress')).toBeVisible();
-    await expect(page.getByText('Today 17:00')).toBeVisible();
-    await expect(page.getByText('Driver checked in at pickup.')).toBeVisible();
-    await expect(page.getByText('Watch ETA and check-call updates.')).toBeVisible();
+      await shellTabs.getByRole('button', { name: /^Track\b/ }).click();
+      await expect(page.getByRole('region', { name: 'Saber Launch tracking' })).toBeVisible();
+      await expect(page.getByLabel('Saber Launch tracking updates').getByText('In progress')).toBeVisible();
+      await expect(page.getByText('Today 17:00')).toBeVisible();
 
-    await page.getByRole('button', { name: /^Push\b/ }).click();
-    await expect(page.locator('em').filter({ hasText: 'Ready to post' })).toBeVisible();
-    await expect(page.getByText('BID-SAB-1001')).toBeVisible();
-    await expect(page.getByText('Starter Broker (starter@saber.test)')).toBeVisible();
-    const pushRequestPromise = page.waitForRequest((request) =>
-      request.url().includes('/api/starter-tms/stloads/push') && request.method() === 'POST',
-    );
-    await page.getByRole('button', { name: 'Push to STLoads' }).click();
-    const pushRequest = await pushRequestPromise;
-    expect(pushRequest.headers()['x-sabertms-csrf']).toBe('starter-tms.v1');
-    expect(pushRequest.headers()['idempotency-key']).toBeTruthy();
-    await expect(page.locator('.starter-draft-notice-success', { hasText: 'Queue to STLoads' })).toBeVisible();
-    await expect(page.getByText(supportEmail)).toBeVisible();
+      await shellTabs.getByRole('button', { name: /^Push\b/ }).click();
+      await expect(page.locator('em').filter({ hasText: 'Ready to post' })).toBeVisible();
+      await expect(page.getByText('BID-SAB-1001')).toBeVisible();
+      const pushRequestPromise = page.waitForRequest((request) =>
+        request.url().includes('/api/starter-tms/stloads/push') && request.method() === 'POST',
+      );
+      await page.getByRole('button', { name: 'Push to STLoads' }).click();
+      const pushRequest = await pushRequestPromise;
+      expect(pushRequest.headers()['x-sabertms-csrf']).toBe('starter-tms.v1');
+      expect(pushRequest.headers()['idempotency-key']).toBeTruthy();
+      await expect(page.locator('.starter-draft-notice-success', { hasText: 'Queue to STLoads' })).toBeVisible();
 
-    await page.getByRole('button', { name: /^Follow-ups\b/ }).click();
-    await expect(page.getByText('No customer task queue is enabled')).toBeVisible();
-    await expect(page.getByText('Support-managed for Starter v1')).toBeVisible();
+      await shellTabs.getByRole('button', { name: /^Documents\b/ }).click();
+      await expect(page.getByRole('region', { name: 'Saber Launch documents' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Upload document' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Download packet' })).toBeVisible();
 
-    await page.getByRole('button', { name: /^Build section\b/ }).click();
-    await page.getByRole('button', { name: /^Docs step\b/ }).click();
-    await expect(page.getByText(/Checklist only: required paperwork is checklist, packet, and retention only/i)).toBeVisible();
+      await shellTabs.getByRole('button', { name: /^Follow-ups\b/ }).click();
+      await expect(page.getByText('No follow-ups need attention')).toBeVisible();
+      await expect(page.getByText('Open follow-ups appear after a Saber Launch load')).toBeVisible();
 
-    await expectForbiddenCustomerInternalsToBeHidden(page);
-  });
+      await shellTabs.getByRole('button', { name: /^Settings\b/ }).click();
+      await expect(page.getByRole('group', { name: 'Broker validation' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Save settings' })).toBeVisible();
+
+      await shellTabs.getByRole('button', { name: /^Rates\b/ }).click();
+      await expect(page.getByRole('button', { name: 'Save rates' })).toBeVisible();
+
+      await shellTabs.getByRole('button', { name: /^Plan\b/ }).click();
+      await expect(page.getByRole('button', { name: 'Manage plan' })).toBeVisible();
+
+      await shellTabs.getByRole('button', { name: /^Support\b/ }).click();
+      await expect(page.getByRole('textbox', { name: 'Email' })).toHaveValue(supportEmail);
+      await expect(page.getByRole('link', { name: 'Contact support' })).toHaveAttribute(
+        'href',
+        `mailto:${supportEmail}`,
+      );
+
+      await shellTabs.getByRole('button', { name: /^How to use\b/ }).click();
+      await expect(page.getByText('How to use Saber Launch')).toBeVisible();
+
+      await expectForbiddenCustomerInternalsToBeHidden(page);
+    });
+  }
 });
+
+function escapeRegex(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+async function expectNoOverlappingStarterControls(page: Page) {
+  const badControls = await page.locator(
+    '.starter-shell-tabs button, .starter-tms-rail button, .starter-shell-area-panel button',
+  ).evaluateAll((elements) => {
+    const viewportWidth = window.innerWidth;
+    return elements
+      .map((element) => {
+        const rect = element.getBoundingClientRect();
+        const style = window.getComputedStyle(element);
+        return {
+          text: (element.textContent || '').trim(),
+          width: rect.width,
+          height: rect.height,
+          left: rect.left,
+          right: rect.right,
+          visible: style.visibility !== 'hidden' && style.display !== 'none',
+        };
+      })
+      .filter((item) => item.visible)
+      .filter((item) => item.width < 24 || item.height < 24 || item.left < -1 || item.right > viewportWidth + 1)
+      .map((item) => item.text);
+  });
+
+  expect(badControls, 'Starter controls should be visible, tappable, and within the viewport').toEqual([]);
+}
 
 async function installStarterGateApiMocks(page: Page) {
   await page.route('**/api/auth/session', async (route) => {
@@ -365,6 +435,41 @@ async function installStarterGateApiMocks(page: Page) {
         },
         stable_errors: [],
         audit_evidence: 'session_company_scoped_document_retention_policy',
+      }),
+    });
+  });
+
+  await page.route('**/api/starter-tms/documents**', async (route) => {
+    await route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({
+        source: 'starter_tms',
+        customer_route: '/tms',
+        empty: true,
+        documents: [],
+        upload_intents: [
+          { intent: 'upload_pod', label: 'Upload POD' },
+          { intent: 'upload_rate_confirmation', label: 'Upload rate confirmation' },
+          { intent: 'upload_lumper_receipt', label: 'Upload lumper receipt' },
+          { intent: 'upload_scale_ticket', label: 'Upload scale ticket' },
+          { intent: 'attach_general', label: 'Attach to Starter-created load' },
+        ],
+        stable_errors: [],
+        audit_evidence: 'company_scoped_starter_document_upload_event',
+      }),
+    });
+  });
+
+  await page.route('**/api/starter-tms/follow-ups**', async (route) => {
+    await route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({
+        source: 'starter_tms',
+        customer_route: '/tms',
+        empty: true,
+        follow_ups: [],
+        stable_errors: [],
+        audit_evidence: 'company_scoped_starter_follow_up_event',
       }),
     });
   });
