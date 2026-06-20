@@ -445,12 +445,28 @@ struct StarterDocumentOption {
     detail: &'static str,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct StarterFreightPacketField {
+    label: &'static str,
+    value: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct StarterFreightPacketSection {
+    title: &'static str,
+    fields: Vec<StarterFreightPacketField>,
+    notes: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct StarterFreightPacketDocument {
     kind: &'static str,
     title: &'static str,
     requirement: &'static str,
     subscribed_company_required: bool,
+    completion_state: &'static str,
+    legal_reference: &'static str,
+    sections: Vec<StarterFreightPacketSection>,
 }
 
 const STARTER_DOCUMENT_OPTIONS: &[StarterDocumentOption] = &[
@@ -3738,8 +3754,608 @@ fn starter_freight_packet_documents(
             title: option.label,
             requirement: option.detail,
             subscribed_company_required: true,
+            completion_state: "required",
+            legal_reference: "",
+            sections: Vec::new(),
         })
         .collect()
+}
+
+fn starter_packet_field(
+    label: &'static str,
+    value: impl Into<String>,
+) -> StarterFreightPacketField {
+    StarterFreightPacketField {
+        label,
+        value: value.into(),
+    }
+}
+
+fn starter_packet_section(
+    title: &'static str,
+    fields: Vec<StarterFreightPacketField>,
+    notes: Vec<String>,
+) -> StarterFreightPacketSection {
+    StarterFreightPacketSection {
+        title,
+        fields,
+        notes,
+    }
+}
+
+fn starter_packet_value(value: &str, fallback: &str) -> String {
+    trimmed_or_none(Some(value)).unwrap_or_else(|| fallback.to_string())
+}
+
+fn starter_packet_optional_value(value: Option<&str>, fallback: &str) -> String {
+    trimmed_or_none(value).unwrap_or_else(|| fallback.to_string())
+}
+
+fn starter_packet_yes_no(value: bool) -> String {
+    if value {
+        "Confirmed".to_string()
+    } else {
+        "Not confirmed".to_string()
+    }
+}
+
+fn starter_packet_broker_legal_name(company: &str, settings: &StarterSettingsResponse) -> String {
+    starter_packet_optional_value(
+        settings.broker_compliance.legal_business_name.as_deref(),
+        &starter_packet_optional_value(
+            Some(&settings.company.company_display_name),
+            &starter_freight_packet_company_name(company),
+        ),
+    )
+}
+
+fn starter_packet_broker_contact(settings: &StarterSettingsResponse) -> String {
+    let name = starter_packet_optional_value(
+        settings.company.primary_contact_name.as_deref(),
+        &starter_packet_value(
+            &settings.account.display_name,
+            "Broker contact to be confirmed",
+        ),
+    );
+    let email = starter_packet_optional_value(
+        settings.company.primary_contact_email.as_deref(),
+        &starter_packet_value(&settings.account.email, STARTER_SUPPORT_PRODUCTION_EMAIL),
+    );
+    let phone = starter_packet_optional_value(
+        settings.company.primary_contact_phone.as_deref(),
+        settings
+            .account
+            .phone
+            .as_deref()
+            .unwrap_or("Phone to be confirmed"),
+    );
+    format!("{name} | {email} | {phone}")
+}
+
+fn starter_packet_mileage_value(draft: &StarterTmsDraft) -> String {
+    draft
+        .mileage
+        .estimated_miles
+        .as_deref()
+        .map(|miles| format!("{miles} miles"))
+        .unwrap_or_else(|| "Mileage not estimated".to_string())
+}
+
+fn starter_packet_rate_amount(draft: &StarterTmsDraft, rates: &StarterRatesResponse) -> String {
+    let config = &rates.configuration;
+    match starter_rates_quote_miles(draft)
+        .and_then(|miles| starter_rates_quote_total_cents(config, miles))
+    {
+        Some(total) => starter_money_label(total, &config.currency),
+        None if config.pricing_mode == "manual_quote" => "Manual broker quote".to_string(),
+        None => "Rate to be confirmed".to_string(),
+    }
+}
+
+fn starter_packet_linehaul_basis(rates: &StarterRatesResponse) -> String {
+    let config = &rates.configuration;
+    if config.pricing_mode == "manual_quote" {
+        "Manual quote".to_string()
+    } else {
+        format!(
+            "{} per mile, {} minimum",
+            starter_money_label(config.linehaul_rate_cents_per_mile, &config.currency),
+            starter_money_label(config.minimum_charge_cents, &config.currency)
+        )
+    }
+}
+
+fn starter_packet_fuel_basis(rates: &StarterRatesResponse) -> String {
+    format!(
+        "{:.2}% fuel surcharge",
+        f64::from(rates.configuration.fuel_surcharge_basis_points) / 100.0
+    )
+}
+
+fn starter_packet_terms(rates: &StarterRatesResponse) -> String {
+    starter_packet_optional_value(
+        rates.configuration.customer_quote_terms.as_deref(),
+        "Carrier acceptance required before dispatch.",
+    )
+}
+
+fn starter_packet_accessorial_policy(rates: &StarterRatesResponse) -> String {
+    starter_accessorial_policy_label(&rates.configuration.accessorial_policy).to_string()
+}
+
+fn starter_packet_country_canada(value: &str) -> bool {
+    let normalized = value.to_ascii_lowercase();
+    normalized.contains("canada")
+        || normalized.contains(", ab")
+        || normalized.contains(", bc")
+        || normalized.contains(", mb")
+        || normalized.contains(", nb")
+        || normalized.contains(", nl")
+        || normalized.contains(", ns")
+        || normalized.contains(", nt")
+        || normalized.contains(", nu")
+        || normalized.contains(", on")
+        || normalized.contains(", pe")
+        || normalized.contains(", qc")
+        || normalized.contains(", sk")
+        || normalized.contains(", yt")
+}
+
+fn starter_packet_cross_border_canada(draft: &StarterTmsDraft) -> bool {
+    starter_packet_country_canada(&draft.pickup_location)
+        || starter_packet_country_canada(&draft.dropoff_location)
+}
+
+fn starter_freight_packet_cover_sections(
+    draft: &StarterTmsDraft,
+    company: &str,
+    settings: &StarterSettingsResponse,
+    rates: &StarterRatesResponse,
+    documents: &[StarterFreightPacketDocument],
+) -> Vec<StarterFreightPacketSection> {
+    let mut sections = vec![
+        starter_packet_section(
+            "Broker and readiness",
+            vec![
+                starter_packet_field(
+                    "Subscribed company",
+                    starter_freight_packet_company_name(company),
+                ),
+                starter_packet_field(
+                    "Broker legal name",
+                    starter_packet_broker_legal_name(company, settings),
+                ),
+                starter_packet_field(
+                    "Broker MC number",
+                    starter_packet_optional_value(
+                        settings.broker_compliance.mc_number.as_deref(),
+                        "MC number required before dispatch",
+                    ),
+                ),
+                starter_packet_field(
+                    "Broker authority",
+                    starter_title_case(&settings.broker_compliance.broker_authority_status),
+                ),
+                starter_packet_field(
+                    "BOC-3 filing",
+                    starter_packet_yes_no(settings.broker_compliance.boc3_filing_confirmed),
+                ),
+                starter_packet_field(
+                    "FMCSA profile",
+                    starter_packet_yes_no(settings.broker_compliance.fmcsa_profile_confirmed),
+                ),
+                starter_packet_field(
+                    "KYC certification",
+                    starter_packet_yes_no(settings.broker_compliance.kyc_certification_confirmed),
+                ),
+                starter_packet_field("Broker contact", starter_packet_broker_contact(settings)),
+            ],
+            vec!["Broker readiness must be confirmed before the load is sent.".to_string()],
+        ),
+        starter_packet_section(
+            "Load summary",
+            vec![
+                starter_packet_field("Load reference", starter_freight_packet_reference(draft)),
+                starter_packet_field(
+                    "Customer",
+                    starter_packet_value(&draft.customer_name, "Customer not added"),
+                ),
+                starter_packet_field(
+                    "Pickup",
+                    starter_packet_value(&draft.pickup_location, "Pickup not added"),
+                ),
+                starter_packet_field(
+                    "Pickup date",
+                    starter_packet_value(&draft.pickup_date, "Pickup date not added"),
+                ),
+                starter_packet_field(
+                    "Delivery",
+                    starter_packet_value(&draft.dropoff_location, "Drop-off not added"),
+                ),
+                starter_packet_field(
+                    "Delivery date",
+                    starter_packet_value(&draft.delivery_date, "Delivery date not added"),
+                ),
+                starter_packet_field(
+                    "Equipment",
+                    starter_packet_value(&draft.equipment, "Equipment not added"),
+                ),
+                starter_packet_field(
+                    "Commodity",
+                    starter_packet_value(&draft.commodity, "Commodity not added"),
+                ),
+                starter_packet_field(
+                    "Weight",
+                    starter_packet_value(&draft.weight, "Weight not added"),
+                ),
+                starter_packet_field("Mileage", starter_packet_mileage_value(draft)),
+                starter_packet_field(
+                    "Quoted broker rate",
+                    starter_packet_rate_amount(draft, rates),
+                ),
+            ],
+            vec!["Verify all load details before carrier acceptance.".to_string()],
+        ),
+        starter_packet_section(
+            "Required document index",
+            vec![
+                starter_packet_field("Selected documents", documents.len().to_string()),
+                starter_packet_field(
+                    "Packet documents",
+                    documents
+                        .iter()
+                        .map(|document| document.title)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ),
+            ],
+            vec!["Upload or collect each selected document before closeout.".to_string()],
+        ),
+    ];
+
+    if starter_packet_cross_border_canada(draft) {
+        sections.push(starter_packet_section(
+            "Cross-border readiness",
+            vec![
+                starter_packet_field("Lane", "United States / Canada review required"),
+                starter_packet_field("Commercial invoice", "Required when goods cross the border"),
+                starter_packet_field("Customs broker", "Customs broker contact required"),
+                starter_packet_field("PARS/PAPS or entry reference", "Required when assigned by customs broker"),
+                starter_packet_field("Canada", "Confirm Canadian customs paperwork before dispatch"),
+            ],
+            vec![
+                "Do not treat the freight packet as customs clearance by itself.".to_string(),
+                "Confirm shipper, importer, customs broker, value, currency, and country-of-origin details before movement.".to_string(),
+            ],
+        ));
+    }
+
+    sections
+}
+
+fn starter_legal_freight_packet_documents(
+    draft: &StarterTmsDraft,
+    company: &str,
+    settings: &StarterSettingsResponse,
+    rates: &StarterRatesResponse,
+) -> Vec<StarterFreightPacketDocument> {
+    STARTER_DOCUMENT_OPTIONS
+        .iter()
+        .filter(|option| draft.required_docs.selected(option.kind))
+        .map(|option| {
+            starter_legal_freight_packet_document(option, draft, company, settings, rates)
+        })
+        .collect()
+}
+
+fn starter_legal_freight_packet_document(
+    option: &StarterDocumentOption,
+    draft: &StarterTmsDraft,
+    company: &str,
+    settings: &StarterSettingsResponse,
+    rates: &StarterRatesResponse,
+) -> StarterFreightPacketDocument {
+    let (title, completion_state, legal_reference, sections) = match option.kind {
+        "bol" => (
+            "Bill of Lading",
+            "ready_for_signature",
+            "49 CFR 373.101 bill of lading fields",
+            starter_bol_packet_sections(draft, company),
+        ),
+        "rate_confirmation" => (
+            "Carrier Rate Confirmation",
+            "ready_for_carrier_acceptance",
+            "Broker-carrier rate confirmation template",
+            starter_rate_confirmation_packet_sections(draft, company, settings, rates),
+        ),
+        "pod" => (
+            "Proof of Delivery",
+            "collect_after_delivery",
+            "Delivery receipt and exception evidence",
+            starter_pod_packet_sections(draft),
+        ),
+        "lumper_receipt" => (
+            "Lumper Receipt",
+            "collect_when_applicable",
+            "Accessorial reimbursement evidence",
+            starter_lumper_packet_sections(draft, rates),
+        ),
+        "scale_ticket" => (
+            "Scale Ticket",
+            "collect_when_required",
+            "Weight verification evidence",
+            starter_scale_ticket_packet_sections(draft),
+        ),
+        "hazmat_certification" => (
+            "Hazmat Certification",
+            "blocked_until_completed",
+            "49 CFR 172 Subpart C shipping paper checklist",
+            starter_hazmat_packet_sections(draft),
+        ),
+        _ => (
+            option.label,
+            "required",
+            "Customer-required paperwork",
+            vec![starter_packet_section(
+                "Requirement",
+                vec![starter_packet_field("Requirement", option.detail)],
+                vec!["Collect this document before closeout.".to_string()],
+            )],
+        ),
+    };
+
+    StarterFreightPacketDocument {
+        kind: option.kind,
+        title,
+        requirement: option.detail,
+        subscribed_company_required: true,
+        completion_state,
+        legal_reference,
+        sections,
+    }
+}
+
+fn starter_bol_packet_sections(
+    draft: &StarterTmsDraft,
+    company: &str,
+) -> Vec<StarterFreightPacketSection> {
+    vec![
+        starter_packet_section(
+            "Shipment parties",
+            vec![
+                starter_packet_field("Bill of Lading", starter_freight_packet_reference(draft)),
+                starter_packet_field(
+                    "Subscribed company",
+                    starter_freight_packet_company_name(company),
+                ),
+                starter_packet_field(
+                    "Customer",
+                    starter_packet_value(&draft.customer_name, "Customer not added"),
+                ),
+                starter_packet_field(
+                    "Shipper / pickup",
+                    starter_packet_value(&draft.pickup_location, "Pickup not added"),
+                ),
+                starter_packet_field(
+                    "Consignee / delivery",
+                    starter_packet_value(&draft.dropoff_location, "Drop-off not added"),
+                ),
+            ],
+            vec!["Confirm shipper and consignee names before tendering freight.".to_string()],
+        ),
+        starter_packet_section(
+            "Freight description",
+            vec![
+                starter_packet_field(
+                    "Commodity",
+                    starter_packet_value(&draft.commodity, "Commodity not added"),
+                ),
+                starter_packet_field(
+                    "Weight",
+                    starter_packet_value(&draft.weight, "Weight not added"),
+                ),
+                starter_packet_field(
+                    "Equipment",
+                    starter_packet_value(&draft.equipment, "Equipment not added"),
+                ),
+                starter_packet_field("Packages / pieces", "To be completed at pickup"),
+                starter_packet_field("Seal number", "To be completed at pickup"),
+            ],
+            vec!["Carrier should verify count, condition, weight, and seal at pickup.".to_string()],
+        ),
+        starter_packet_section(
+            "Receipt and delivery signatures",
+            vec![
+                starter_packet_field("Carrier / driver signature", "Required at pickup"),
+                starter_packet_field("Shipper signature", "Required at pickup"),
+                starter_packet_field("Receiver signature", "Required at delivery"),
+                starter_packet_field(
+                    "OS&D / exceptions",
+                    "Note shortage, damage, overage, or refusal here",
+                ),
+            ],
+            vec![
+                "Unsigned or exception-marked BOLs should be reviewed before closeout.".to_string(),
+            ],
+        ),
+    ]
+}
+
+fn starter_rate_confirmation_packet_sections(
+    draft: &StarterTmsDraft,
+    company: &str,
+    settings: &StarterSettingsResponse,
+    rates: &StarterRatesResponse,
+) -> Vec<StarterFreightPacketSection> {
+    vec![
+        starter_packet_section(
+            "Broker",
+            vec![
+                starter_packet_field("Broker legal name", starter_packet_broker_legal_name(company, settings)),
+                starter_packet_field("Subscribed company", starter_freight_packet_company_name(company)),
+                starter_packet_field(
+                    "MC number",
+                    starter_packet_optional_value(settings.broker_compliance.mc_number.as_deref(), "MC number required"),
+                ),
+                starter_packet_field(
+                    "DOT number",
+                    starter_packet_optional_value(settings.broker_compliance.dot_number.as_deref(), "Not provided"),
+                ),
+                starter_packet_field("Broker contact", starter_packet_broker_contact(settings)),
+            ],
+            vec!["Broker information must match the account settings before dispatch.".to_string()],
+        ),
+        starter_packet_section(
+            "Load and lane",
+            vec![
+                starter_packet_field("Load reference", starter_freight_packet_reference(draft)),
+                starter_packet_field("Pickup", starter_packet_value(&draft.pickup_location, "Pickup not added")),
+                starter_packet_field("Pickup date", starter_packet_value(&draft.pickup_date, "Pickup date not added")),
+                starter_packet_field("Delivery", starter_packet_value(&draft.dropoff_location, "Drop-off not added")),
+                starter_packet_field("Delivery date", starter_packet_value(&draft.delivery_date, "Delivery date not added")),
+                starter_packet_field("Equipment", starter_packet_value(&draft.equipment, "Equipment not added")),
+                starter_packet_field("Commodity", starter_packet_value(&draft.commodity, "Commodity not added")),
+                starter_packet_field("Weight", starter_packet_value(&draft.weight, "Weight not added")),
+            ],
+            vec!["Carrier must confirm equipment, timing, and lane before acceptance.".to_string()],
+        ),
+        starter_packet_section(
+            "Rate terms",
+            vec![
+                starter_packet_field("Agreed broker rate", starter_packet_rate_amount(draft, rates)),
+                starter_packet_field("Linehaul basis", starter_packet_linehaul_basis(rates)),
+                starter_packet_field("Fuel", starter_packet_fuel_basis(rates)),
+                starter_packet_field("Accessorial policy", starter_packet_accessorial_policy(rates)),
+                starter_packet_field("Quote expiration", format!("{} days", rates.configuration.quote_expiration_days)),
+                starter_packet_field("Terms", starter_packet_terms(rates)),
+            ],
+            vec![
+                "No double brokering.".to_string(),
+                "Accessorials require broker approval before billing unless the written terms say otherwise.".to_string(),
+                "Final paperwork must include signed BOL/POD and any selected receipts.".to_string(),
+            ],
+        ),
+        starter_packet_section(
+            "Carrier acceptance",
+            vec![
+                starter_packet_field("Carrier legal name", "Carrier to be confirmed"),
+                starter_packet_field("Carrier MC/DOT", "Carrier authority to be confirmed"),
+                starter_packet_field("Dispatcher contact", "Carrier contact to be confirmed"),
+                starter_packet_field("Driver contact", "Driver contact to be confirmed"),
+                starter_packet_field("Authorized carrier signature", "Required before dispatch"),
+            ],
+            vec!["Carrier acceptance confirms the rate, lane, equipment, and document requirements.".to_string()],
+        ),
+    ]
+}
+
+fn starter_pod_packet_sections(draft: &StarterTmsDraft) -> Vec<StarterFreightPacketSection> {
+    vec![starter_packet_section(
+        "Delivery confirmation",
+        vec![
+            starter_packet_field("Load reference", starter_freight_packet_reference(draft)),
+            starter_packet_field(
+                "Consignee / delivery",
+                starter_packet_value(&draft.dropoff_location, "Drop-off not added"),
+            ),
+            starter_packet_field(
+                "Delivery date",
+                starter_packet_value(&draft.delivery_date, "Delivery date not added"),
+            ),
+            starter_packet_field("Receiver printed name", "Required at delivery"),
+            starter_packet_field("Receiver signature", "Required at delivery"),
+            starter_packet_field(
+                "OS&D / exceptions",
+                "Note shortage, damage, overage, or refusal here",
+            ),
+        ],
+        vec!["POD should be collected after delivery before closeout.".to_string()],
+    )]
+}
+
+fn starter_lumper_packet_sections(
+    draft: &StarterTmsDraft,
+    rates: &StarterRatesResponse,
+) -> Vec<StarterFreightPacketSection> {
+    vec![starter_packet_section(
+        "Lumper details",
+        vec![
+            starter_packet_field("Load reference", starter_freight_packet_reference(draft)),
+            starter_packet_field(
+                "Facility",
+                starter_packet_value(&draft.dropoff_location, "Facility not added"),
+            ),
+            starter_packet_field("Amount", "Receipt amount required"),
+            starter_packet_field("Paid by", "Carrier, broker, or customer to be confirmed"),
+            starter_packet_field("Receipt number", "Receipt number required"),
+            starter_packet_field("Approval policy", starter_packet_accessorial_policy(rates)),
+        ],
+        vec!["Collect when unloading fees apply and attach receipt before closeout.".to_string()],
+    )]
+}
+
+fn starter_scale_ticket_packet_sections(
+    draft: &StarterTmsDraft,
+) -> Vec<StarterFreightPacketSection> {
+    vec![starter_packet_section(
+        "Scale details",
+        vec![
+            starter_packet_field("Load reference", starter_freight_packet_reference(draft)),
+            starter_packet_field("Commodity", starter_packet_value(&draft.commodity, "Commodity not added")),
+            starter_packet_field("Declared weight", starter_packet_value(&draft.weight, "Weight not added")),
+            starter_packet_field("Gross weight", "Required from scale ticket"),
+            starter_packet_field("Tare weight", "Required from scale ticket"),
+            starter_packet_field("Net weight", "Required from scale ticket"),
+            starter_packet_field("Scale ticket number", "Required from scale ticket"),
+        ],
+        vec!["Collect when shipper, receiver, customer, or weight-sensitive cargo requires scale evidence.".to_string()],
+    )]
+}
+
+fn starter_hazmat_packet_sections(draft: &StarterTmsDraft) -> Vec<StarterFreightPacketSection> {
+    vec![
+        starter_packet_section(
+            "Hazmat shipping paper checklist",
+            vec![
+                starter_packet_field("Load reference", starter_freight_packet_reference(draft)),
+                starter_packet_field("Commodity", starter_packet_value(&draft.commodity, "Commodity not added")),
+                starter_packet_field("UN/NA number", "Required before dispatch"),
+                starter_packet_field("Proper shipping name", "Required before dispatch"),
+                starter_packet_field("Hazard class", "Required before dispatch"),
+                starter_packet_field("Packing group", "Required when applicable"),
+                starter_packet_field("Quantity and package type", "Required before dispatch"),
+                starter_packet_field("Emergency response phone", "Required before dispatch"),
+                starter_packet_field("Shipper certification", "Required before dispatch"),
+            ],
+            vec![
+                "Fail closed: regulated freight cannot move from this packet until hazmat details are completed by the responsible party.".to_string(),
+                "Confirm any Canada dangerous-goods paperwork before cross-border movement.".to_string(),
+            ],
+        ),
+    ]
+}
+
+fn starter_packet_sections_text(sections: &[StarterFreightPacketSection]) -> String {
+    let mut parts = Vec::new();
+    for section in sections {
+        parts.push(section.title.to_string());
+        for field in &section.fields {
+            parts.push(field.label.to_string());
+            parts.push(field.value.clone());
+        }
+        parts.extend(section.notes.iter().cloned());
+    }
+    parts.join(" | ")
+}
+
+fn starter_packet_document_text(document: &StarterFreightPacketDocument) -> String {
+    [
+        document.title.to_string(),
+        document.requirement.to_string(),
+        document.legal_reference.to_string(),
+        starter_packet_sections_text(&document.sections),
+    ]
+    .join(" | ")
 }
 
 fn starter_freight_packet_company_name(company: &str) -> String {
@@ -6837,6 +7453,8 @@ fn starter_document_readiness_state(checklist: &StarterDocumentChecklist) -> &'s
 fn starter_freight_packet_view(
     draft: RwSignal<StarterTmsDraft>,
     company: RwSignal<String>,
+    starter_settings: RwSignal<StarterSettingsResponse>,
+    starter_rates: RwSignal<StarterRatesResponse>,
 ) -> View {
     view! {
         <section class="starter-freight-packet" aria-label="Freight packet">
@@ -6845,7 +7463,15 @@ fn starter_freight_packet_view(
                     <span>"Freight packet"</span>
                     <strong>{move || {
                         let current = draft.get();
-                        let count = starter_freight_packet_documents(&current.required_docs).len();
+                        let company_name = starter_freight_packet_company_name(&company.get());
+                        let settings = starter_settings.get();
+                        let rates = starter_rates.get();
+                        let count = starter_legal_freight_packet_documents(
+                            &current,
+                            &company_name,
+                            &settings,
+                            &rates,
+                        ).len();
                         match count {
                             0 => "No documents selected".to_string(),
                             1 => "1 document selected".to_string(),
@@ -6867,13 +7493,21 @@ fn starter_freight_packet_view(
                     let current = draft.get();
                     let company_name = starter_freight_packet_company_name(&company.get());
                     let reference = starter_freight_packet_reference(&current);
-                    let documents = starter_freight_packet_documents(&current.required_docs);
-                    let pickup = trimmed_or_none(Some(&current.pickup_location))
-                        .unwrap_or_else(|| "Pickup not added".to_string());
-                    let dropoff = trimmed_or_none(Some(&current.dropoff_location))
-                        .unwrap_or_else(|| "Drop-off not added".to_string());
-                    let customer = trimmed_or_none(Some(&current.customer_name))
-                        .unwrap_or_else(|| "Customer not added".to_string());
+                    let settings = starter_settings.get();
+                    let rates = starter_rates.get();
+                    let documents = starter_legal_freight_packet_documents(
+                        &current,
+                        &company_name,
+                        &settings,
+                        &rates,
+                    );
+                    let cover_sections = starter_freight_packet_cover_sections(
+                        &current,
+                        &company_name,
+                        &settings,
+                        &rates,
+                        &documents,
+                    );
 
                     view! {
                         <article class="starter-freight-packet-cover">
@@ -6882,24 +7516,12 @@ fn starter_freight_packet_view(
                                 <h2>{reference.clone()}</h2>
                                 <p>{format!("Subscribed company: {company_name}")}</p>
                             </header>
-                            <dl>
-                                <div>
-                                    <dt>"Customer"</dt>
-                                    <dd>{customer}</dd>
-                                </div>
-                                <div>
-                                    <dt>"Pickup"</dt>
-                                    <dd>{pickup}</dd>
-                                </div>
-                                <div>
-                                    <dt>"Drop-off"</dt>
-                                    <dd>{dropoff}</dd>
-                                </div>
-                                <div>
-                                    <dt>"Required documents"</dt>
-                                    <dd>{documents.len().to_string()}</dd>
-                                </div>
-                            </dl>
+                            <div class="starter-freight-packet-sections">
+                                {cover_sections
+                                    .into_iter()
+                                    .map(starter_packet_section_view)
+                                    .collect_view()}
+                            </div>
                         </article>
                         <div class="starter-freight-packet-documents">
                             {documents
@@ -6909,28 +7531,27 @@ fn starter_freight_packet_view(
                                         <article
                                             class="starter-freight-packet-document"
                                             data-document=document.kind
+                                            data-state=document.completion_state
                                         >
                                             <header>
                                                 <span>"Required document"</span>
                                                 <h3>{document.title}</h3>
                                                 <p>{format!("Subscribed company: {company_name}")}</p>
+                                                <small>{document.legal_reference}</small>
                                             </header>
-                                            <dl>
-                                                <div>
-                                                    <dt>"Load reference"</dt>
-                                                    <dd>{reference.clone()}</dd>
-                                                </div>
-                                                <div>
-                                                    <dt>"Requirement"</dt>
-                                                    <dd>{document.requirement}</dd>
-                                                </div>
-                                                <div>
-                                                    <dt>"Document status"</dt>
-                                                    <dd>"Required before closeout"</dd>
-                                                </div>
-                                            </dl>
+                                            <div class="starter-freight-packet-sections">
+                                                {document
+                                                    .sections
+                                                    .into_iter()
+                                                    .map(starter_packet_section_view)
+                                                    .collect_view()}
+                                            </div>
                                             <footer>
-                                                "Attach or collect this document when the load workspace is ready."
+                                                {format!(
+                                                    "Requirement: {} Status: {}",
+                                                    document.requirement,
+                                                    starter_title_case(document.completion_state),
+                                                )}
                                             </footer>
                                         </article>
                                     }
@@ -6945,9 +7566,45 @@ fn starter_freight_packet_view(
     .into_view()
 }
 
+fn starter_packet_section_view(section: StarterFreightPacketSection) -> View {
+    view! {
+        <section class="starter-freight-packet-section">
+            <h4>{section.title}</h4>
+            <dl>
+                {section
+                    .fields
+                    .into_iter()
+                    .map(|field| view! {
+                        <div>
+                            <dt>{field.label}</dt>
+                            <dd>{field.value}</dd>
+                        </div>
+                    })
+                    .collect_view()}
+            </dl>
+            {if section.notes.is_empty() {
+                view! {}.into_view()
+            } else {
+                view! {
+                    <ul>
+                        {section
+                            .notes
+                            .into_iter()
+                            .map(|note| view! { <li>{note}</li> })
+                            .collect_view()}
+                    </ul>
+                }.into_view()
+            }}
+        </section>
+    }
+    .into_view()
+}
+
 fn starter_document_readiness_view(
     draft: RwSignal<StarterTmsDraft>,
     company: RwSignal<String>,
+    starter_settings: RwSignal<StarterSettingsResponse>,
+    starter_rates: RwSignal<StarterRatesResponse>,
 ) -> View {
     view! {
         <div class="starter-doc-readiness">
@@ -6995,7 +7652,7 @@ fn starter_document_readiness_view(
                 <p>{STARTER_DOCUMENT_CHECKLIST_ONLY_COPY}</p>
                 <p>"Selected requirements are saved with Create load; use the Documents tab to upload files after the Starter-created load exists."</p>
             </div>
-            {starter_freight_packet_view(draft, company)}
+            {starter_freight_packet_view(draft, company, starter_settings, starter_rates)}
         </div>
     }
     .into_view()
@@ -10821,6 +11478,7 @@ fn starter_section_view(
     load_statuses_state: RwSignal<StarterLoadStatusesState>,
     starter_settings: RwSignal<StarterSettingsResponse>,
     starter_settings_state: RwSignal<StarterSettingsState>,
+    starter_rates: RwSignal<StarterRatesResponse>,
     starter_plan_usage: RwSignal<StarterPlanUsageResponse>,
     starter_plan_usage_state: RwSignal<StarterPlanUsageState>,
     active_area: RwSignal<StarterTmsWorkspaceArea>,
@@ -10897,7 +11555,7 @@ fn starter_section_view(
                 {if section == StarterTmsSection::Review {
                     starter_review_card_view(draft)
                 } else if section == StarterTmsSection::Docs {
-                    starter_document_readiness_view(draft, company)
+                    starter_document_readiness_view(draft, company, starter_settings, starter_rates)
                 } else {
                     view! {
                         <div class="starter-build-load-grid">
@@ -11090,6 +11748,7 @@ fn starter_shell_area_view(
                     load_statuses_state,
                     starter_settings,
                     starter_settings_state,
+                    starter_rates,
                     starter_plan_usage,
                     starter_plan_usage_state,
                     active_area,
@@ -13083,6 +13742,103 @@ mod tests {
             draft.load_reference
         );
         assert!(!starter_freight_packet_export_disabled(&draft));
+    }
+
+    #[test]
+    fn starter_legal_freight_packet_populates_real_document_sections() {
+        let routes = include_str!("../../../apiroutes.md");
+        let mut draft = valid_starter_draft();
+        draft.required_docs = StarterDocumentChecklist::default();
+        draft.required_docs.set("bol", true);
+        draft.required_docs.set("rate_confirmation", true);
+        draft.required_docs.set("hazmat_certification", true);
+        draft.mileage = StarterMileageDraft {
+            estimated_miles: Some("100.0".to_string()),
+            ..draft.mileage
+        };
+        let settings = sample_starter_settings_response();
+        let mut rates = StarterRatesResponse::default();
+        rates.configuration = StarterBrokerRateConfiguration {
+            pricing_mode: "minimum_plus_mileage".to_string(),
+            currency: "USD".to_string(),
+            linehaul_rate_cents_per_mile: 300,
+            minimum_charge_cents: 50000,
+            fuel_surcharge_basis_points: 1000,
+            accessorial_policy: "approval_required".to_string(),
+            quote_expiration_days: 7,
+            rate_confirmation_required: true,
+            customer_quote_terms: Some("Rate valid for seven calendar days.".to_string()),
+        };
+
+        let documents =
+            starter_legal_freight_packet_documents(&draft, "Saber Logistics", &settings, &rates);
+
+        let bol = documents
+            .iter()
+            .find(|document| document.kind == "bol")
+            .expect("BOL document");
+        assert!(starter_packet_document_text(bol).contains("Bill of Lading"));
+        assert!(starter_packet_document_text(bol).contains("Shipper / pickup"));
+        assert!(starter_packet_document_text(bol).contains("Consignee / delivery"));
+        assert!(starter_packet_document_text(bol).contains("Carrier / driver signature"));
+        assert!(starter_packet_document_text(bol).contains("OS&D / exceptions"));
+
+        let rate_confirmation = documents
+            .iter()
+            .find(|document| document.kind == "rate_confirmation")
+            .expect("rate confirmation document");
+        let rate_text = starter_packet_document_text(rate_confirmation);
+        assert!(rate_text.contains("Carrier Rate Confirmation"));
+        assert!(rate_text.contains("Saber Logistics LLC"));
+        assert!(rate_text.contains("MC-123456"));
+        assert!(rate_text.contains("$550.00"));
+        assert!(rate_text.contains("Carrier acceptance"));
+        assert!(rate_text.contains("No double brokering"));
+        assert!(rate_text.contains("Rate valid for seven calendar days."));
+
+        let hazmat = documents
+            .iter()
+            .find(|document| document.kind == "hazmat_certification")
+            .expect("hazmat document");
+        let hazmat_text = starter_packet_document_text(hazmat);
+        assert!(hazmat_text.contains("UN/NA number"));
+        assert!(hazmat_text.contains("Proper shipping name"));
+        assert!(hazmat_text.contains("Emergency response phone"));
+        assert_eq!(hazmat.completion_state, "blocked_until_completed");
+        assert!(routes.contains("Starter Legal Freight Packet route/shell contract"));
+        assert!(routes.contains("Bill of Lading includes shipment parties"));
+        assert!(routes.contains("Carrier Rate Confirmation includes broker legal identity"));
+        assert!(routes.contains("hazmat certification pages fail closed"));
+    }
+
+    #[test]
+    fn starter_legal_freight_packet_marks_cross_border_customs_readiness() {
+        let mut draft = valid_starter_draft();
+        draft.pickup_location = "Buffalo, NY, USA".to_string();
+        draft.dropoff_location = "Toronto, ON, Canada".to_string();
+        draft.required_docs = StarterDocumentChecklist::default();
+        draft.required_docs.set("bol", true);
+        draft.required_docs.set("pod", true);
+        let documents = starter_legal_freight_packet_documents(
+            &draft,
+            "Saber Logistics",
+            &sample_starter_settings_response(),
+            &StarterRatesResponse::default(),
+        );
+        let cover = starter_freight_packet_cover_sections(
+            &draft,
+            "Saber Logistics",
+            &sample_starter_settings_response(),
+            &StarterRatesResponse::default(),
+            &documents,
+        );
+        let cover_text = starter_packet_sections_text(&cover);
+
+        assert!(cover_text.contains("Cross-border readiness"));
+        assert!(cover_text.contains("Commercial invoice"));
+        assert!(cover_text.contains("Customs broker"));
+        assert!(cover_text.contains("PARS/PAPS or entry reference"));
+        assert!(cover_text.contains("Canada"));
     }
 
     #[test]

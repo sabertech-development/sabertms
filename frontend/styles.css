@@ -4041,6 +4041,31 @@ h2 {
   line-height: 1.45;
 }
 
+.starter-freight-packet-document small {
+  color: #5a7180;
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.starter-freight-packet-sections {
+  display: grid;
+  gap: 12px;
+}
+
+.starter-freight-packet-section {
+  display: grid;
+  gap: 10px;
+}
+
+.starter-freight-packet-section h4 {
+  margin: 0;
+  color: #193141;
+  font-size: 1rem;
+  letter-spacing: 0;
+}
+
 .starter-freight-packet-print dl {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -4061,6 +4086,15 @@ h2 {
   color: #10202c;
   font-weight: 760;
   overflow-wrap: anywhere;
+}
+
+.starter-freight-packet-section ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-left: 18px;
+  color: #405563;
+  line-height: 1.45;
 }
 
 .starter-freight-packet-documents {
