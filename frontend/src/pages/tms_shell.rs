@@ -14247,13 +14247,13 @@ mod tests {
                 StarterPlanLimit {
                     key: "document_uploads".to_string(),
                     label: "Document uploads".to_string(),
-                    limit: 0,
+                    limit: 100,
                     used: 0,
-                    remaining: 0,
-                    state: "not_enabled".to_string(),
-                    enabled: false,
+                    remaining: 100,
+                    state: "available".to_string(),
+                    enabled: true,
                     server_enforced: true,
-                    reset: "not_applicable".to_string(),
+                    reset: "monthly".to_string(),
                 },
             ],
             policies: vec![StarterPlanPolicy {
@@ -14278,7 +14278,7 @@ mod tests {
         );
         assert_eq!(
             starter_plan_limit_value(&response.limits[1]),
-            "Not included".to_string()
+            "0 of 100".to_string()
         );
         assert_eq!(starter_plan_trial_label(&response), "Subscribed");
         assert_eq!(starter_plan_tier_state_label(&response.tiers[0]), "Active");
