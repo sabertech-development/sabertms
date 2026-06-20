@@ -9,7 +9,7 @@ use wasm_bindgen_futures::spawn_local;
 pub const TMS_SHELL_READY_MESSAGE: &str =
     "Start a customer-safe load draft from the Saber Launch shell.";
 pub const STARTER_BUILD_LOAD_TITLE: &str = "Build load";
-const SABER_LAUNCH_PRODUCT_NAME: &str = "Saber Launch Starter v1";
+const SABER_LAUNCH_PRODUCT_NAME: &str = "Saber Launch";
 const SABER_LAUNCH_TIER_LABEL: &str = "Saber Launch";
 const STARTER_SUPPORT_PRODUCTION_EMAIL: &str = "development@sabertechlogistics.com";
 const STARTER_SUPPORT_PRODUCTION_MAILTO: &str = "mailto:development@sabertechlogistics.com";
@@ -235,6 +235,95 @@ struct StarterShellAreaNavItem {
     label: &'static str,
     summary: &'static str,
     customer_route: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum UnifiedTmsModuleId {
+    Dashboard,
+    Operations,
+    Search,
+    SearchQuality,
+    NewLoad,
+    Loads,
+    Tasks,
+    LoadBoards,
+    Tracking,
+    LtlOrders,
+    Edi,
+    Customers,
+    Shippers,
+    Assets,
+    Carriers,
+    Locations,
+    Rates,
+    Documents,
+    DocumentTemplates,
+    Reporting,
+    Accounting,
+    Factoring,
+    CarrierPayments,
+    Ifta,
+    Fuel,
+    Settings,
+    Integrations,
+    Compliance,
+    Audit,
+    Help,
+    Messages,
+    ContactLog,
+}
+
+impl UnifiedTmsModuleId {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Dashboard => "dashboard",
+            Self::Operations => "operations",
+            Self::Search => "search",
+            Self::SearchQuality => "search-quality",
+            Self::NewLoad => "new-load",
+            Self::Loads => "loads",
+            Self::Tasks => "tasks",
+            Self::LoadBoards => "load-boards",
+            Self::Tracking => "tracking",
+            Self::LtlOrders => "ltl-orders",
+            Self::Edi => "edi",
+            Self::Customers => "customers",
+            Self::Shippers => "shippers",
+            Self::Assets => "assets",
+            Self::Carriers => "carriers",
+            Self::Locations => "locations",
+            Self::Rates => "rates",
+            Self::Documents => "documents",
+            Self::DocumentTemplates => "document-templates",
+            Self::Reporting => "reporting",
+            Self::Accounting => "accounting",
+            Self::Factoring => "factoring",
+            Self::CarrierPayments => "carrier-payments",
+            Self::Ifta => "ifta",
+            Self::Fuel => "fuel",
+            Self::Settings => "settings",
+            Self::Integrations => "integrations",
+            Self::Compliance => "compliance",
+            Self::Audit => "audit",
+            Self::Help => "help",
+            Self::Messages => "messages",
+            Self::ContactLog => "contact-log",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct UnifiedTmsShellModule {
+    id: UnifiedTmsModuleId,
+    group: &'static str,
+    label: &'static str,
+    summary: &'static str,
+    readiness: &'static str,
+    gating_keys: &'static [&'static str],
+    open_for_review: bool,
+    routes: &'static [&'static str],
+    child_actions: &'static [&'static str],
+    area: Option<StarterTmsWorkspaceArea>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1919,6 +2008,516 @@ fn starter_tms_shell_area_nav_items() -> Vec<StarterShellAreaNavItem> {
             summary: "Guide",
             customer_route: TMS_CUSTOMER_ROUTE,
         },
+    ]
+}
+
+fn unified_tms_shell_modules() -> Vec<UnifiedTmsShellModule> {
+    vec![
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::Dashboard,
+            group: "Command",
+            label: "Dashboard",
+            summary: "Operating summary",
+            readiness: "Open review panel with company-scoped operating summary.",
+            gating_keys: &["dashboard"],
+            open_for_review: true,
+            routes: &["/dashboard"],
+            child_actions: &["Summary", "Load console", "Activity"],
+            area: Some(StarterTmsWorkspaceArea::Home),
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::Operations,
+            group: "Command",
+            label: "Command Center",
+            summary: "Operations control",
+            readiness: "Customer-safe operations readiness without admin controls.",
+            gating_keys: &["operations"],
+            open_for_review: true,
+            routes: &["/operations"],
+            child_actions: &["Workload", "Exceptions", "Shift closeout"],
+            area: None,
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::Search,
+            group: "Command",
+            label: "Search",
+            summary: "Find work",
+            readiness: "Search workspace readiness without exposing raw results internals.",
+            gating_keys: &["search"],
+            open_for_review: true,
+            routes: &["/search"],
+            child_actions: &["Loads", "Customers", "Carriers", "Documents"],
+            area: None,
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::SearchQuality,
+            group: "Command",
+            label: "Search Quality",
+            summary: "Quality checks",
+            readiness: "Search quality review with customer-safe feedback and coverage details.",
+            gating_keys: &["search_quality"],
+            open_for_review: true,
+            routes: &["/search-quality"],
+            child_actions: &["Feedback", "Coverage", "Recovery queue"],
+            area: None,
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::NewLoad,
+            group: "Loads",
+            label: "New Load",
+            summary: "Create load",
+            readiness: "Guided load creation wizard using the production Loads workflow.",
+            gating_keys: &["load_creation"],
+            open_for_review: true,
+            routes: &["/loads/new"],
+            child_actions: &[
+                "Customer",
+                "Route",
+                "Freight",
+                "Documents",
+                "Rate",
+                "Review",
+            ],
+            area: Some(StarterTmsWorkspaceArea::Build),
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::Loads,
+            group: "Loads",
+            label: "Loads",
+            summary: "Current loads",
+            readiness: "Created-load workspace with customer-safe lifecycle and actions.",
+            gating_keys: &["loads", "load_detail"],
+            open_for_review: true,
+            routes: &["/loads", "/loads/:load_id"],
+            child_actions: &[
+                "Current Loads",
+                "Load Detail",
+                "Generate Packet",
+                "Track Status",
+            ],
+            area: Some(StarterTmsWorkspaceArea::Loads),
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::Tasks,
+            group: "Loads",
+            label: "Tasks",
+            summary: "Follow-ups",
+            readiness: "Tasks Lite follow-up panel for open items and safe completion actions.",
+            gating_keys: &["tasks", "task_detail"],
+            open_for_review: true,
+            routes: &["/tasks", "/tasks/:task_id"],
+            child_actions: &["Open Items", "Task Detail", "Mark Done"],
+            area: Some(StarterTmsWorkspaceArea::FollowUps),
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::LoadBoards,
+            group: "Loads",
+            label: "Load Boards",
+            summary: "STLoads",
+            readiness: "STLoads handoff panel with broker review and fail-closed target checks.",
+            gating_keys: &["load_boards", "load_board_detail"],
+            open_for_review: true,
+            routes: &["/load-boards", "/load-boards/:post_id"],
+            child_actions: &["Push to STLoads", "Queue", "Withdraw", "Close"],
+            area: Some(StarterTmsWorkspaceArea::Push),
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::Tracking,
+            group: "Loads",
+            label: "Tracking",
+            summary: "Status",
+            readiness: "Tracking panel with safe ETA, check-call, and next-action labels.",
+            gating_keys: &["tracking"],
+            open_for_review: true,
+            routes: &["/tracking"],
+            child_actions: &["ETA", "Check Call", "Refresh Status"],
+            area: Some(StarterTmsWorkspaceArea::Tracking),
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::LtlOrders,
+            group: "Freight",
+            label: "LTL Orders",
+            summary: "LTL intake",
+            readiness: "LTL order workspace readiness for intake, rating, and detail review.",
+            gating_keys: &["ltl_orders", "ltl_order_detail", "ltl_order_intake"],
+            open_for_review: true,
+            routes: &["/ltl-orders", "/ltl-orders/:order_id", "/ltl-orders/new"],
+            child_actions: &["Order List", "Intake", "Order Detail", "Rating"],
+            area: None,
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::Edi,
+            group: "Freight",
+            label: "EDI / Tenders",
+            summary: "Tender intake",
+            readiness: "Tender review panel with customer-safe connection details.",
+            gating_keys: &["edi"],
+            open_for_review: true,
+            routes: &["/edi"],
+            child_actions: &["Tenders", "Acknowledgments", "Partner Mapping"],
+            area: None,
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::Customers,
+            group: "Network",
+            label: "Customers",
+            summary: "Customer master",
+            readiness: "Customer workspace readiness with contacts and preferences.",
+            gating_keys: &["customers", "customer_detail"],
+            open_for_review: true,
+            routes: &["/customers", "/customers/:customer_id"],
+            child_actions: &["Customer List", "Customer Detail", "Contacts"],
+            area: None,
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::Shippers,
+            group: "Network",
+            label: "Shippers",
+            summary: "Facilities",
+            readiness: "Shipper and facility workspace readiness.",
+            gating_keys: &["shippers"],
+            open_for_review: true,
+            routes: &["/shippers"],
+            child_actions: &["Shipper List", "Pickup Rules", "Appointments"],
+            area: None,
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::Assets,
+            group: "Network",
+            label: "Assets",
+            summary: "Equipment",
+            readiness: "Asset workspace readiness for maintenance and assignments.",
+            gating_keys: &[
+                "assets",
+                "asset_maintenance",
+                "asset_shop_appointments",
+                "asset_assignments",
+            ],
+            open_for_review: true,
+            routes: &[
+                "/assets",
+                "/assets/:asset_id/maintenance",
+                "/assets/:asset_id/shop-appointments",
+                "/assets/:asset_id/assignments",
+            ],
+            child_actions: &[
+                "Asset List",
+                "Maintenance",
+                "Shop Appointments",
+                "Assignments",
+            ],
+            area: None,
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::Carriers,
+            group: "Network",
+            label: "Carriers",
+            summary: "Carrier network",
+            readiness: "Carrier workspace readiness for verification and performance.",
+            gating_keys: &["carriers", "carrier_performance", "carrier_detail"],
+            open_for_review: true,
+            routes: &[
+                "/carriers",
+                "/carriers/:carrier_id/performance",
+                "/carriers/:carrier_id",
+            ],
+            child_actions: &[
+                "Carrier List",
+                "Performance",
+                "Carrier Detail",
+                "Compliance",
+            ],
+            area: None,
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::Locations,
+            group: "Network",
+            label: "Locations",
+            summary: "Places",
+            readiness: "Location workspace readiness for facilities, yards, and geocoding.",
+            gating_keys: &["locations", "location_detail"],
+            open_for_review: true,
+            routes: &["/locations", "/locations/:location_id"],
+            child_actions: &["Location List", "Location Detail", "Facility Rules"],
+            area: None,
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::Rates,
+            group: "Finance",
+            label: "Rates",
+            summary: "Broker rates",
+            readiness: "Broker rate configuration is available for read and write review.",
+            gating_keys: &["rates"],
+            open_for_review: true,
+            routes: &["/rates"],
+            child_actions: &["Linehaul", "Fuel", "Accessorials", "Save Rates"],
+            area: Some(StarterTmsWorkspaceArea::Rates),
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::Documents,
+            group: "Freight",
+            label: "Documents",
+            summary: "Packet and files",
+            readiness: "Documents panel with packet export and upload readiness.",
+            gating_keys: &["documents", "document_detail"],
+            open_for_review: true,
+            routes: &["/documents", "/documents/:document_id"],
+            child_actions: &[
+                "Document List",
+                "Document Detail",
+                "Upload",
+                "Export Packet",
+            ],
+            area: Some(StarterTmsWorkspaceArea::Retention),
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::DocumentTemplates,
+            group: "Freight",
+            label: "Document Templates",
+            summary: "Template library",
+            readiness: "Template workspace readiness for generated document governance.",
+            gating_keys: &["document_templates"],
+            open_for_review: true,
+            routes: &["/document-templates"],
+            child_actions: &["Templates", "Preview", "Release"],
+            area: None,
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::Reporting,
+            group: "Finance",
+            label: "Reporting",
+            summary: "Reports",
+            readiness: "Reporting workspace readiness for saved views and controlled exports.",
+            gating_keys: &["reporting"],
+            open_for_review: true,
+            routes: &["/reporting"],
+            child_actions: &["Reports", "Saved Views", "Exports"],
+            area: None,
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::Accounting,
+            group: "Finance",
+            label: "Accounting",
+            summary: "Invoices",
+            readiness: "Accounting readiness with billing holds and invoice review.",
+            gating_keys: &["accounting", "invoice_detail"],
+            open_for_review: true,
+            routes: &["/accounting", "/accounting/invoices/:invoice_id"],
+            child_actions: &["Billing Holds", "Invoices", "Invoice Detail"],
+            area: None,
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::Factoring,
+            group: "Finance",
+            label: "Factoring",
+            summary: "Funding",
+            readiness: "Factoring workspace readiness for carrier/payment setup.",
+            gating_keys: &["factoring"],
+            open_for_review: true,
+            routes: &["/factoring"],
+            child_actions: &["Funding Status", "Exceptions", "Funding Setup"],
+            area: None,
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::CarrierPayments,
+            group: "Finance",
+            label: "Carrier Payments",
+            summary: "Payables",
+            readiness: "Carrier payment review without private remittance exposure.",
+            gating_keys: &["carrier_payments"],
+            open_for_review: true,
+            routes: &["/carrier-payments"],
+            child_actions: &["Payment Holds", "Approvals", "Releases"],
+            area: None,
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::Ifta,
+            group: "Finance",
+            label: "IFTA",
+            summary: "Tax",
+            readiness: "IFTA workspace readiness for jurisdiction and fuel review.",
+            gating_keys: &["ifta"],
+            open_for_review: true,
+            routes: &["/ifta"],
+            child_actions: &["Jurisdictions", "Recalculate", "Close Period"],
+            area: None,
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::Fuel,
+            group: "Finance",
+            label: "Fuel",
+            summary: "Fuel data",
+            readiness: "Fuel workspace readiness without credential exposure.",
+            gating_keys: &["fuel"],
+            open_for_review: true,
+            routes: &["/fuel"],
+            child_actions: &["Imports", "Reconciliation", "Exceptions"],
+            area: None,
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::Settings,
+            group: "Account",
+            label: "Settings",
+            summary: "Account setup",
+            readiness: "Account, company, broker validation, and notification settings.",
+            gating_keys: &["settings"],
+            open_for_review: true,
+            routes: &["/settings"],
+            child_actions: &[
+                "Account",
+                "Broker Validation",
+                "Notifications",
+                "Save Settings",
+            ],
+            area: Some(StarterTmsWorkspaceArea::Settings),
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::Integrations,
+            group: "Account",
+            label: "Integrations",
+            summary: "Connections",
+            readiness: "Integration health readiness with customer-safe connection status.",
+            gating_keys: &["integrations"],
+            open_for_review: true,
+            routes: &["/integrations"],
+            child_actions: &["Health", "Connection Status", "Support"],
+            area: None,
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::Compliance,
+            group: "Account",
+            label: "Compliance",
+            summary: "Evidence",
+            readiness: "Compliance readiness with customer-safe evidence status.",
+            gating_keys: &["compliance"],
+            open_for_review: true,
+            routes: &["/compliance"],
+            child_actions: &["Broker KYC", "MC Authority", "BOC-3", "FMCSA"],
+            area: None,
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::Audit,
+            group: "Account",
+            label: "Audit",
+            summary: "History",
+            readiness: "Customer-safe audit history and activity review.",
+            gating_keys: &["audit"],
+            open_for_review: true,
+            routes: &["/audit"],
+            child_actions: &["Activity", "Exports", "Retention"],
+            area: None,
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::Help,
+            group: "Support",
+            label: "Help",
+            summary: "Support",
+            readiness: "Support panel routes production questions to Saber TMS support.",
+            gating_keys: &["help"],
+            open_for_review: true,
+            routes: &["/help"],
+            child_actions: &["Guide", "Contact Support", "Blocked State Help"],
+            area: Some(StarterTmsWorkspaceArea::Support),
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::Messages,
+            group: "Support",
+            label: "Messages",
+            summary: "Inbox",
+            readiness: "Messages workspace readiness with customer-safe conversation labels.",
+            gating_keys: &["messages", "message_detail"],
+            open_for_review: true,
+            routes: &["/messages", "/messages/:message_id"],
+            child_actions: &["Inbox", "Message Detail", "Follow Up"],
+            area: None,
+        },
+        UnifiedTmsShellModule {
+            id: UnifiedTmsModuleId::ContactLog,
+            group: "Support",
+            label: "Contact Log",
+            summary: "Contacts",
+            readiness: "Contact log readiness for customer-safe communication history.",
+            gating_keys: &["contact_log", "contact_detail"],
+            open_for_review: true,
+            routes: &["/contact-log", "/contact-log/:contact_id"],
+            child_actions: &["Contact List", "Contact Detail", "Notes"],
+            area: None,
+        },
+    ]
+}
+
+fn unified_tms_module_button_class(active: bool) -> &'static str {
+    if active {
+        "unified-tms-module-button unified-tms-module-button-active"
+    } else {
+        "unified-tms-module-button"
+    }
+}
+
+fn unified_tms_module_for_id(id: UnifiedTmsModuleId) -> UnifiedTmsShellModule {
+    unified_tms_shell_modules()
+        .into_iter()
+        .find(|module| module.id == id)
+        .expect("unified TMS module id must exist")
+}
+
+fn unified_tms_route_inventory() -> Vec<&'static str> {
+    unified_tms_shell_modules()
+        .into_iter()
+        .flat_map(|module| module.routes.iter().copied())
+        .collect()
+}
+
+fn unified_tms_future_gating_keys() -> Vec<&'static str> {
+    vec![
+        "dashboard",
+        "operations",
+        "search",
+        "search_quality",
+        "loads",
+        "load_creation",
+        "load_detail",
+        "tasks",
+        "task_detail",
+        "load_boards",
+        "load_board_detail",
+        "tracking",
+        "ltl_orders",
+        "ltl_order_detail",
+        "ltl_order_intake",
+        "edi",
+        "customers",
+        "customer_detail",
+        "shippers",
+        "assets",
+        "asset_maintenance",
+        "asset_shop_appointments",
+        "asset_assignments",
+        "carriers",
+        "carrier_performance",
+        "carrier_detail",
+        "locations",
+        "location_detail",
+        "rates",
+        "documents",
+        "document_detail",
+        "document_templates",
+        "reporting",
+        "accounting",
+        "invoice_detail",
+        "factoring",
+        "carrier_payments",
+        "ifta",
+        "fuel",
+        "settings",
+        "integrations",
+        "compliance",
+        "audit",
+        "help",
+        "messages",
+        "message_detail",
+        "contact_log",
+        "contact_detail",
     ]
 }
 
@@ -7969,6 +8568,45 @@ fn starter_review_card_view(draft: RwSignal<StarterTmsDraft>) -> View {
     .into_view()
 }
 
+fn starter_build_step_tabs_view(
+    active_section: RwSignal<StarterTmsSection>,
+    draft: RwSignal<StarterTmsDraft>,
+) -> View {
+    view! {
+        <nav class="starter-build-step-tabs" aria-label="New load wizard steps">
+            {starter_tms_nav_items()
+                .into_iter()
+                .map(|item| {
+                    let section = item.section;
+                    let aria_label = starter_nav_aria_label(&item);
+                    view! {
+                        <button
+                            type="button"
+                            class=move || starter_nav_button_class(active_section.get() == section)
+                            aria-label=aria_label.clone()
+                            aria-pressed=move || (active_section.get() == section).to_string()
+                            aria-current=move || if active_section.get() == section { "step" } else { "false" }
+                            data-section=section.id()
+                            on:click=move |_| active_section.set(section)
+                        >
+                            <strong>{item.label}</strong>
+                            <span>{item.summary}</span>
+                            {move || {
+                                let issues = starter_validation_issues(&draft.get());
+                                starter_section_badge_label(&issues, section)
+                                    .map(|label| view! {
+                                        <em class="starter-nav-issue-badge">{label}</em>
+                                    })
+                            }}
+                        </button>
+                    }
+                })
+                .collect_view()}
+        </nav>
+    }
+    .into_view()
+}
+
 fn starter_created_load_card_view(created_load: RwSignal<Option<StarterCreatedLoad>>) -> View {
     view! {
         {move || created_load
@@ -11494,6 +12132,7 @@ fn starter_section_view(
                 <h1 id=STARTER_TMS_PANEL_HEADING_ID>{starter_section_heading(section)}</h1>
                 <p>{starter_section_summary(section)}</p>
             </div>
+            {starter_build_step_tabs_view(active_section, draft)}
             <form
                 class="starter-build-load-form"
                 aria-labelledby=STARTER_TMS_PANEL_HEADING_ID
@@ -11920,6 +12559,160 @@ fn starter_shell_area_view(
     }
 }
 
+fn unified_tms_readiness_panel_view(module: UnifiedTmsShellModule) -> View {
+    view! {
+        <section
+            class="unified-tms-module-panel"
+            data-module=module.id.key()
+            aria-label=format!("{} module readiness", module.label)
+        >
+            <header class="unified-tms-module-hero">
+                <span>{module.group}</span>
+                <h1>{module.label}</h1>
+                <p>{module.summary}</p>
+            </header>
+            <div class="unified-tms-module-grid">
+                <article>
+                    <span>"Workspace state"</span>
+                    <strong>"Open for review"</strong>
+                    <p>{module.readiness}</p>
+                </article>
+                <article>
+                    <span>"Data boundary"</span>
+                    <strong>"Customer safe"</strong>
+                    <p>"Uses authenticated Saber sessions and company-scoped data. Internal diagnostics stay out of the customer shell."</p>
+                </article>
+                <article>
+                    <span>"Plan state"</span>
+                    <strong>{SABER_LAUNCH_TIER_LABEL}</strong>
+                    <p>"Visible during open review with no upgrade prompt in this shell."</p>
+                </article>
+            </div>
+            <section class="unified-tms-action-list" aria-label=format!("{} actions", module.label)>
+                <h2>"Available actions"</h2>
+                <div>
+                    {module
+                        .child_actions
+                        .iter()
+                        .copied()
+                        .map(|action| view! {
+                            <button type="button" aria-label=format!("{}: {}", module.label, action)>
+                                {action}
+                            </button>
+                        })
+                        .collect_view()}
+                </div>
+            </section>
+        </section>
+    }
+    .into_view()
+}
+
+fn unified_tms_shell_module_view(
+    module_id: UnifiedTmsModuleId,
+    company: RwSignal<String>,
+    active_area: RwSignal<StarterTmsWorkspaceArea>,
+    active_section: RwSignal<StarterTmsSection>,
+    draft: RwSignal<StarterTmsDraft>,
+    pickup_suggestions: RwSignal<Vec<StarterPlaceSuggestion>>,
+    dropoff_suggestions: RwSignal<Vec<StarterPlaceSuggestion>>,
+    draft_storage_key: RwSignal<Option<String>>,
+    draft_notice: RwSignal<Option<StarterDraftNotice>>,
+    create_state: RwSignal<StarterLoadCreateState>,
+    created_load: RwSignal<Option<StarterCreatedLoad>>,
+    home_summary: RwSignal<StarterHomeSummaryResponse>,
+    home_summary_state: RwSignal<StarterHomeSummaryState>,
+    load_summary: RwSignal<StarterLoadSummaryResponse>,
+    load_summary_state: RwSignal<StarterLoadSummaryState>,
+    load_statuses: RwSignal<StarterLoadStatusesResponse>,
+    load_statuses_state: RwSignal<StarterLoadStatusesState>,
+    starter_tracking: RwSignal<StarterTrackingResponse>,
+    starter_tracking_state: RwSignal<StarterTrackingState>,
+    starter_settings: RwSignal<StarterSettingsResponse>,
+    starter_settings_state: RwSignal<StarterSettingsState>,
+    starter_rates: RwSignal<StarterRatesResponse>,
+    starter_rates_state: RwSignal<StarterRatesState>,
+    starter_team: RwSignal<StarterTeamResponse>,
+    starter_team_state: RwSignal<StarterTeamState>,
+    starter_support: RwSignal<StarterSupportResponse>,
+    starter_support_state: RwSignal<StarterSupportState>,
+    starter_support_category: RwSignal<String>,
+    starter_support_load_reference: RwSignal<String>,
+    starter_plan_usage: RwSignal<StarterPlanUsageResponse>,
+    starter_plan_usage_state: RwSignal<StarterPlanUsageState>,
+    starter_documents: RwSignal<StarterDocumentsResponse>,
+    starter_documents_state: RwSignal<StarterDocumentsState>,
+    starter_document_upload_state: RwSignal<StarterDocumentUploadState>,
+    starter_document_upload_intent: RwSignal<String>,
+    starter_document_notice: RwSignal<Option<String>>,
+    starter_followups: RwSignal<StarterFollowUpsResponse>,
+    starter_followups_state: RwSignal<StarterFollowUpsState>,
+    starter_followup_action_state: RwSignal<StarterFollowUpActionState>,
+    starter_followup_action_notice: RwSignal<Option<String>>,
+    starter_document_retention: RwSignal<StarterDocumentRetentionResponse>,
+    starter_document_retention_state: RwSignal<StarterDocumentRetentionState>,
+    starter_stloads: RwSignal<StarterStloadsResponse>,
+    starter_stloads_state: RwSignal<StarterStloadsState>,
+    starter_stloads_action_state: RwSignal<StarterStloadsActionState>,
+    starter_stloads_action_notice: RwSignal<Option<String>>,
+    starter_how_to_focus: RwSignal<String>,
+) -> View {
+    let module = unified_tms_module_for_id(module_id);
+    if let Some(area) = module.area {
+        return starter_shell_area_view(
+            area,
+            company,
+            active_area,
+            active_section,
+            draft,
+            pickup_suggestions,
+            dropoff_suggestions,
+            draft_storage_key,
+            draft_notice,
+            create_state,
+            created_load,
+            home_summary,
+            home_summary_state,
+            load_summary,
+            load_summary_state,
+            load_statuses,
+            load_statuses_state,
+            starter_tracking,
+            starter_tracking_state,
+            starter_settings,
+            starter_settings_state,
+            starter_rates,
+            starter_rates_state,
+            starter_team,
+            starter_team_state,
+            starter_support,
+            starter_support_state,
+            starter_support_category,
+            starter_support_load_reference,
+            starter_plan_usage,
+            starter_plan_usage_state,
+            starter_documents,
+            starter_documents_state,
+            starter_document_upload_state,
+            starter_document_upload_intent,
+            starter_document_notice,
+            starter_followups,
+            starter_followups_state,
+            starter_followup_action_state,
+            starter_followup_action_notice,
+            starter_document_retention,
+            starter_document_retention_state,
+            starter_stloads,
+            starter_stloads_state,
+            starter_stloads_action_state,
+            starter_stloads_action_notice,
+            starter_how_to_focus,
+        );
+    }
+
+    unified_tms_readiness_panel_view(module)
+}
+
 #[component]
 pub fn TmsShellPage() -> impl IntoView {
     let navigate = use_navigate();
@@ -11927,6 +12720,7 @@ pub fn TmsShellPage() -> impl IntoView {
     let account = create_rw_signal("Signed in".to_string());
     let loading = create_rw_signal(true);
     let active_area = create_rw_signal(StarterTmsWorkspaceArea::Home);
+    let active_module = create_rw_signal(UnifiedTmsModuleId::Dashboard);
     let active_section = create_rw_signal(StarterTmsSection::BuildLoad);
     let starter_draft = create_rw_signal(StarterTmsDraft::default());
     let starter_draft_storage_key = create_rw_signal(None::<String>);
@@ -12135,77 +12929,60 @@ pub fn TmsShellPage() -> impl IntoView {
                     <button type="button" on:click=sign_out>"Sign out"</button>
                 </div>
             </header>
-            <section class="tms-shell-workspace starter-tms-workspace">
+            <section class="tms-shell-workspace unified-tms-workspace">
                 <aside
-                    class="starter-tms-rail"
+                    class="unified-tms-rail"
                     role="navigation"
-                    aria-label="Build load workflow"
+                    aria-label="Saber TMS product modules"
                 >
-                    {starter_tms_nav_items()
+                    <div class="unified-tms-rail-heading">
+                        <span>"Product"</span>
+                        <strong>"Saber TMS"</strong>
+                        <em>{SABER_LAUNCH_TIER_LABEL}</em>
+                    </div>
+                    {unified_tms_shell_modules()
                         .into_iter()
-                        .map(|item| {
-                            let section = item.section;
-                            let aria_label = starter_nav_aria_label(&item);
+                        .map(|module| {
+                            let module_id = module.id;
                             view! {
                                 <button
                                     type="button"
-                                    class=move || starter_nav_button_class(active_section.get() == section)
-                                    aria-label=aria_label.clone()
-                                    aria-pressed=move || (active_section.get() == section).to_string()
-                                    aria-current=move || if active_section.get() == section { "step" } else { "false" }
-                                    data-section=section.id()
+                                    class=move || unified_tms_module_button_class(
+                                        active_module.get() == module_id,
+                                    )
+                                    aria-label=format!("Open {} module", module.label)
+                                    aria-pressed=move || (active_module.get() == module_id).to_string()
+                                    aria-current=move || if active_module.get() == module_id {
+                                        "page"
+                                    } else {
+                                        "false"
+                                    }
+                                    data-module=module.id.key()
                                     on:click=move |_| {
-                                        active_section.set(section);
-                                        active_area.set(StarterTmsWorkspaceArea::Build);
+                                        active_module.set(module_id);
+                                        if let Some(area) = module.area {
+                                            active_area.set(area);
+                                        }
+                                        if module_id == UnifiedTmsModuleId::NewLoad {
+                                            active_section.set(StarterTmsSection::BuildLoad);
+                                        }
                                     }
                                 >
-                                    <strong>{item.label}</strong>
-                                    <span>{item.summary}</span>
-                                    {move || {
-                                        let issues = starter_validation_issues(&starter_draft.get());
-                                        starter_section_badge_label(&issues, section)
-                                            .map(|label| view! {
-                                                <em class="starter-nav-issue-badge">{label}</em>
-                                            })
-                                    }}
+                                    <small>{module.group}</small>
+                                    <strong>{module.label}</strong>
+                                    <span>{module.summary}</span>
                                 </button>
                             }
                         })
                         .collect_view()}
                 </aside>
                 <section
-                    class="starter-tms-panel"
+                    class="starter-tms-panel unified-tms-stage"
                     aria-labelledby=STARTER_TMS_PANEL_HEADING_ID
                     aria-live="polite"
                 >
-                    <nav
-                        class="starter-shell-tabs"
-                        aria-label="Saber Launch sections"
-                    >
-                        {starter_tms_shell_area_nav_items()
-                            .into_iter()
-                            .map(|item| {
-                                let area = item.area;
-                                view! {
-                                    <button
-                                        type="button"
-                                        class=move || starter_shell_area_button_class(active_area.get() == area)
-                                        aria-label=format!("{} section, {}", item.label, item.summary)
-                                        aria-pressed=move || (active_area.get() == area).to_string()
-                                        aria-current=move || if active_area.get() == area { "page" } else { "false" }
-                                        data-area=area.id()
-                                        data-route=item.customer_route
-                                        on:click=move |_| active_area.set(area)
-                                    >
-                                        <span>{item.label}</span>
-                                        <small>{item.summary}</small>
-                                    </button>
-                                }
-                            })
-                            .collect_view()}
-                    </nav>
-                    {move || starter_shell_area_view(
-                        active_area.get(),
+                    {move || unified_tms_shell_module_view(
+                        active_module.get(),
                         company,
                         active_area,
                         active_section,
@@ -12297,6 +13074,325 @@ mod tests {
         assert!(source.contains(TMS_SHELL_SESSION_ROUTE));
         assert!(source.contains(TMS_SHELL_LOGOUT_ROUTE));
         assert!(source.contains(TMS_SHELL_READY_MESSAGE));
+    }
+
+    #[test]
+    fn unified_tms_shell_covers_registered_enterprise_route_inventory() {
+        let routes = unified_tms_route_inventory();
+        let app_source = include_str!("../app.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+        let expected = vec![
+            "/dashboard",
+            "/operations",
+            "/search",
+            "/search-quality",
+            "/loads",
+            "/loads/new",
+            "/loads/:load_id",
+            "/tasks",
+            "/tasks/:task_id",
+            "/load-boards",
+            "/load-boards/:post_id",
+            "/tracking",
+            "/ltl-orders",
+            "/ltl-orders/:order_id",
+            "/ltl-orders/new",
+            "/edi",
+            "/customers",
+            "/customers/:customer_id",
+            "/shippers",
+            "/assets",
+            "/assets/:asset_id/maintenance",
+            "/assets/:asset_id/shop-appointments",
+            "/assets/:asset_id/assignments",
+            "/carriers",
+            "/carriers/:carrier_id/performance",
+            "/carriers/:carrier_id",
+            "/locations",
+            "/locations/:location_id",
+            "/rates",
+            "/documents",
+            "/documents/:document_id",
+            "/document-templates",
+            "/reporting",
+            "/accounting",
+            "/accounting/invoices/:invoice_id",
+            "/factoring",
+            "/carrier-payments",
+            "/ifta",
+            "/fuel",
+            "/settings",
+            "/integrations",
+            "/compliance",
+            "/audit",
+            "/help",
+            "/messages",
+            "/messages/:message_id",
+            "/contact-log",
+            "/contact-log/:contact_id",
+        ];
+
+        assert_eq!(routes.len(), expected.len());
+        for route in expected {
+            assert!(
+                routes.contains(&route),
+                "unified shell module inventory missing {route}"
+            );
+            assert!(
+                app_source.contains(&format!("path=\"{route}\"")),
+                "app.rs missing registered route {route}"
+            );
+            assert!(
+                route_docs.contains(route),
+                "apiroutes.md missing unified route {route}"
+            );
+        }
+    }
+
+    #[test]
+    fn unified_tms_shell_presents_full_product_modules_without_upgrade_prompts() {
+        let modules = unified_tms_shell_modules();
+        let labels: Vec<_> = modules.iter().map(|module| module.label).collect();
+
+        for required in [
+            "Dashboard",
+            "Command Center",
+            "Search",
+            "Search Quality",
+            "New Load",
+            "Loads",
+            "Tasks",
+            "Load Boards",
+            "Tracking",
+            "LTL Orders",
+            "EDI / Tenders",
+            "Customers",
+            "Shippers",
+            "Assets",
+            "Carriers",
+            "Locations",
+            "Rates",
+            "Documents",
+            "Document Templates",
+            "Reporting",
+            "Accounting",
+            "Factoring",
+            "Carrier Payments",
+            "IFTA",
+            "Fuel",
+            "Settings",
+            "Integrations",
+            "Compliance",
+            "Audit",
+            "Help",
+            "Messages",
+            "Contact Log",
+        ] {
+            assert!(
+                labels.contains(&required),
+                "missing module label {required}"
+            );
+        }
+
+        for module in &modules {
+            assert!(!module.child_actions.is_empty());
+            assert!(!module.readiness.trim().is_empty());
+            assert!(
+                module
+                    .child_actions
+                    .iter()
+                    .all(|action| !action.to_ascii_lowercase().contains("upgrade")),
+                "{} exposed upgrade prompt",
+                module.label
+            );
+        }
+
+        assert_eq!(
+            unified_tms_module_for_id(UnifiedTmsModuleId::NewLoad).area,
+            Some(StarterTmsWorkspaceArea::Build)
+        );
+        assert_eq!(
+            unified_tms_module_for_id(UnifiedTmsModuleId::LoadBoards).area,
+            Some(StarterTmsWorkspaceArea::Push)
+        );
+        assert_eq!(
+            unified_tms_module_for_id(UnifiedTmsModuleId::Documents).area,
+            Some(StarterTmsWorkspaceArea::Retention)
+        );
+    }
+
+    #[test]
+    fn unified_tms_product_registry_has_stable_future_gating_keys() {
+        let keys = unified_tms_future_gating_keys();
+        let expected = vec![
+            "dashboard",
+            "operations",
+            "search",
+            "search_quality",
+            "loads",
+            "load_creation",
+            "load_detail",
+            "tasks",
+            "task_detail",
+            "load_boards",
+            "load_board_detail",
+            "tracking",
+            "ltl_orders",
+            "ltl_order_detail",
+            "ltl_order_intake",
+            "edi",
+            "customers",
+            "customer_detail",
+            "shippers",
+            "assets",
+            "asset_maintenance",
+            "asset_shop_appointments",
+            "asset_assignments",
+            "carriers",
+            "carrier_performance",
+            "carrier_detail",
+            "locations",
+            "location_detail",
+            "rates",
+            "documents",
+            "document_detail",
+            "document_templates",
+            "reporting",
+            "accounting",
+            "invoice_detail",
+            "factoring",
+            "carrier_payments",
+            "ifta",
+            "fuel",
+            "settings",
+            "integrations",
+            "compliance",
+            "audit",
+            "help",
+            "messages",
+            "message_detail",
+            "contact_log",
+            "contact_detail",
+        ];
+
+        assert_eq!(keys, expected);
+        let module_keys: Vec<_> = unified_tms_shell_modules()
+            .into_iter()
+            .flat_map(|module| module.gating_keys.iter().copied())
+            .collect();
+        for key in &expected {
+            assert!(
+                module_keys.contains(key),
+                "future-gating key {key} missing from module registry"
+            );
+        }
+        for module in unified_tms_shell_modules() {
+            assert!(
+                module.open_for_review,
+                "{} must be open for review",
+                module.label
+            );
+            assert!(
+                module.gating_keys.iter().all(|key| expected.contains(key)),
+                "{} has an unapproved future-gating key",
+                module.label
+            );
+        }
+    }
+
+    #[test]
+    fn unified_tms_product_registry_keeps_subscription_and_stripe_external() {
+        for module in unified_tms_shell_modules() {
+            let visible_text = format!(
+                "{} {} {} {}",
+                module.label,
+                module.summary,
+                module.readiness,
+                module.child_actions.join(" ")
+            )
+            .to_ascii_lowercase();
+
+            for forbidden in ["stripe", "checkout", "price id", "secret", "upgrade"] {
+                assert!(
+                    !visible_text.contains(forbidden),
+                    "{} exposed {forbidden}",
+                    module.label
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unified_tms_shell_keeps_branding_and_safe_customer_navigation() {
+        let source = include_str!("tms_shell.rs");
+        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let page_source = production_source
+            .split("pub fn TmsShellPage")
+            .nth(1)
+            .expect("TmsShellPage source");
+
+        for required in [
+            "class=\"tms-shell-brand-wash\"",
+            "\"SABER\"",
+            "\"TMS\"",
+            "SABER_LAUNCH_PRODUCT_NAME",
+            "class=\"unified-tms-rail\"",
+            "aria-label=\"Saber TMS product modules\"",
+            "class=\"starter-tms-panel unified-tms-stage\"",
+            "unified_tms_shell_module_view",
+        ] {
+            assert!(
+                page_source.contains(required),
+                "missing shell marker {required}"
+            );
+        }
+        assert!(production_source.contains("fn starter_build_step_tabs_view"));
+        assert!(production_source.contains("class=\"starter-build-step-tabs\""));
+        assert_eq!(SABER_LAUNCH_PRODUCT_NAME, "Saber Launch");
+
+        for forbidden in [
+            "href=\"/loads\"",
+            "href=\"/load-boards\"",
+            "href=\"/documents\"",
+            "href=\"/tasks\"",
+            "href=\"/dashboard\"",
+            "Feature Library builder",
+            "provider internals",
+            "raw STLoads payload",
+            "Stripe internals",
+            "IBM",
+            "Docker",
+            "git push",
+            "deploy behavior",
+            "data-route=",
+        ] {
+            assert!(
+                !page_source.contains(forbidden),
+                "unified customer shell leaked {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn unified_tms_shell_has_responsive_enterprise_layout_markers() {
+        let styles = include_str!("../../../frontend/styles.css");
+
+        for required in [
+            ".unified-tms-workspace",
+            ".unified-tms-rail",
+            ".unified-tms-module-button",
+            ".unified-tms-module-button-active",
+            ".unified-tms-stage",
+            ".unified-tms-module-grid",
+            ".starter-build-step-tabs",
+            "@media (max-width: 1100px)",
+            "@media (max-width: 820px)",
+            "@media (max-width: 520px)",
+            "grid-template-columns: repeat(2, minmax(0, 1fr))",
+            "grid-template-columns: 1fr",
+        ] {
+            assert!(styles.contains(required), "missing style marker {required}");
+        }
     }
 
     #[test]

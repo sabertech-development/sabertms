@@ -408,6 +408,47 @@ mod tests {
     }
 
     #[test]
+    fn unified_tms_product_registry_keeps_direct_feature_routes_fail_closed_for_normal_users() {
+        let admin_permissions = [SABERTECH_ADMIN_ACCESS_PERMISSION.to_string()];
+
+        assert_eq!(
+            tms_route_decision("/tms", &[]),
+            TmsRouteDecision::CustomerShell
+        );
+        assert_eq!(
+            customer_shell_access_decision(false, &[]),
+            CustomerShellAccessDecision::LoginRequired
+        );
+        assert_eq!(
+            customer_shell_access_decision(true, &[]),
+            CustomerShellAccessDecision::Allowed
+        );
+
+        for route in [
+            "/dashboard",
+            "/loads",
+            "/loads/LD-1001",
+            "/load-boards",
+            "/documents",
+            "/tasks",
+            "/settings",
+            "/integrations",
+            "/audit",
+        ] {
+            assert_eq!(
+                tms_route_decision(route, &[]),
+                TmsRouteDecision::RedirectToCustomerShell,
+                "normal users must stay in the unified shell for {route}"
+            );
+            assert_eq!(
+                tms_route_decision(route, &admin_permissions),
+                TmsRouteDecision::InternalFeature,
+                "internal admins must retain build/test access to {route}"
+            );
+        }
+    }
+
+    #[test]
     fn product_surface_unknown_root_and_session_expiry_routes_are_customer_safe() {
         assert_eq!(authenticated_root_redirect_target(true), Some("/tms"));
         assert_eq!(authenticated_root_redirect_target(false), None);
