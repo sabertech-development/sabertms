@@ -10,10 +10,7 @@ use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use crate::{
-    api::{
-        auth::{api_error, require_user, AuthUser},
-        starter_billing::{require_starter_tms_entitlement, StarterTmsPremiumAction},
-    },
+    api::auth::{api_error, require_user, AuthUser},
     state::AppState,
 };
 
@@ -186,11 +183,6 @@ async fn get_starter_tracking(
         Ok(user) => user,
         Err(response) => return response,
     };
-    if let Err(response) =
-        require_starter_tms_entitlement(&state, &user, StarterTmsPremiumAction::TrackingLite).await
-    {
-        return response;
-    }
     let Some(company_name) = starter_company_scope(&user) else {
         return api_error(StatusCode::FORBIDDEN, "starter_tms_company_scope_required");
     };
@@ -433,8 +425,8 @@ mod tests {
         for required in [
             "load_events.event_type = 'load_created'",
             "STARTER_TRACKING_LOAD_SOURCE_LABEL",
-            "require_starter_tms_entitlement",
-            "StarterTmsPremiumAction::TrackingLite",
+            "require_user",
+            "starter_company_scope",
             "starter_tms_company_scope_required",
             "starter_tms_tracking_query_failed",
             "company_scoped_starter_tracking_lite_snapshot",
@@ -443,6 +435,8 @@ mod tests {
         }
 
         for forbidden in [
+            "require_starter_tms_entitlement",
+            "StarterTmsPremiumAction::TrackingLite",
             "provider_payload",
             "webhook_payload",
             "tracking_provider_id",

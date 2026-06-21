@@ -1,12 +1,12 @@
 # Saber TMS Customer Shell
 
-The customer-facing Saber TMS starts as a clean shell at `/tms`, with `/home` as the same safe shell alias. Normal login and signup route to `/tms`; Saber Tech admin login stays separate at `/saber-admin`.
+The customer-facing Saber TMS is the enterprise TMS shell at `/tms`, with `/home` as the same safe shell alias. Normal login and signup route to `/tms`; Saber Tech admin login stays separate at `/saber-admin`.
 
-The broad module set is preserved as the Saber Feature Library. The customer-facing introductory tier is branded as Saber Launch TMS while the existing internal `starter-tms` API route family remains the stable implementation boundary. Saber Launch starts as a clean shell with a Build Load / New Load draft workflow sourced from the Loads Feature Library record. Subscription gating is backend-enforced for paid Starter actions; opening `/tms` remains available to normal authenticated users.
+The broad module set is preserved as the Saber Feature Library for internal build/review, but those same modules are the Saber TMS of record for customer access. The customer-facing introductory tier is branded as Saber Launch TMS while the existing internal `starter-tms` API route family remains a legacy implementation boundary for some shell panels until routes are renamed. Subscription gating is backend-enforced for paid actions; opening `/tms` remains available to normal authenticated users.
 
-Feature Library access is internal/admin only. Backend permissions remain authoritative for every API, and no Feature Library module is customer-visible unless explicitly enabled through the registry later. Normal users should not see feature-heavy navigation.
+Feature Library access is internal/admin only. Backend permissions remain authoritative for every API. Normal customer users should see the TMS product rail and product routes, not the Feature Library builder or Saber Admin controls.
 
-The clean shell hydrates identity from `GET /api/auth/session` and signs out through `POST /api/auth/logout`. It renders Saber TMS branding, session-backed company/account identity, sign out, and the starter Build Load / New Load workflow. The starter workflow stays inside `/tms`; it does not link ordinary users into `/loads` or `/loads/new`.
+The enterprise TMS shell hydrates identity from `GET /api/auth/session` and signs out through `POST /api/auth/logout`. It renders Saber TMS branding, session-backed company/account identity, sign out, the left product rail, global command search, and New Load access. Feature pages stay in the TMS product shell; Feature Library and Saber Admin remain separate.
 
 Starter TMS professional polish keeps the same API surface while improving the customer presentation. Empty states now say what to do next, gated mileage shows a clear plan/usage CTA before calling the paid distance route, successful load creation shows a confirmation with next steps, the post-create reset action becomes `Build another load`, and the Build action bar stays visually anchored. Plan, status, and retention panels use customer-ready labels instead of internal implementation language. The shell still does not expose raw API labels, provider payloads, stack traces, Stripe ids, price ids, internal entitlement names, permission constants, hidden Feature Library navigation, direct `/loads` links, fake rows, demo rows, margin, or cost.
 
@@ -46,20 +46,9 @@ Starter TMS Batch 15 adds a compact customer-safe home summary inside `/tms` and
 
 Starter TMS Batch 16 makes the Documents Lite retention boundary route-backed. The shell reads `GET /api/starter-tms/document-retention` and shows a customer-safe retention policy: 90-day plan policy metadata, session-company scope, uploads enabled for Starter-created loads, Starter document metadata records, customer-safe scan states, delete/restore/cleanup/legal-hold actions not customer-visible, and no direct enterprise document route. The endpoint accepts no company override and adds no delete, restore, cleanup, legal-hold, direct `/api/documents`, storage-provider, malware-provider, or provider-payload exposure. The panel does not expose storage keys, signed URLs, provider payloads, legal-hold reasons, direct `/api/documents`, direct `/loads`, direct `/documents`, fake file rows, SQL, stack traces, permissions, Stripe ids, or hidden module links.
 
-Customer-visible surfaces must not show operations, network, finance, admin, full support navigation, global command search, dashboard widgets, raw API route labels, provider payloads, stack traces, fake rows, placeholder module cards, Stripe secrets, price ids, or internal entitlement names. Build Load / New Load is allowed as the starter `/tms` draft and create workflow; direct `/loads` or `/loads/new` customer browser links remain hidden until the production Loads module is explicitly enabled for customers.
+Customer-visible surfaces may show operations, network, finance, support, command search, dashboard widgets, and product-module navigation as part of the enterprise TMS of record. They must not show Feature Library builder controls, Saber Admin links, provider payloads, stack traces, fake rows, placeholder module cards, Stripe secrets, price ids, raw integration payloads, webhook internals, SQL, IBM, Docker, deploy, commit, git push behavior, margin, cost, or internal entitlement names.
 
-Future enablement order:
-- Loads
-- Documents
-- Push to STLoads
-- Tracking
-- Tasks
-- Customers
-- Carriers
-- Shippers / Locations
-- Messages / Contact Log
-
-This shell keeps frozen Command Center, Search, Dashboard, Tasks, Load Boards, and Loads scope records intact. Those modules remain preserved for internal/admin build and QA through the Feature Library until a later registry change explicitly enables customer visibility.
+Future plan enablement is a pricing/entitlement decision layered on top of the enterprise TMS shell. The product shell should not be replaced by a separate Starter-only surface.
 
 ## Batch 03 Boundary Hardening
 
@@ -69,18 +58,18 @@ Ordinary customer, broker, dispatcher, operator, trial, and company roles do not
 
 Authenticated normal users opening / redirect to /tms. Unauthenticated visitors can still see the public splash, and `/saber-admin/login` remains the separate admin entry. Unknown customer routes redirect safely to /tms, while expired or revoked sessions redirect safely to /login or /saber-admin/login based on the route family.
 
-Current account access rule: every authenticated account outside the reserved Saber Tech bootstrap `admin` / `Admin` path can access the customer shell at `/tms` and `/home`. Customer-shell entry is not gated by `search_admin`, `search_operator`, `company.admin`, finance/admin-like read permissions, LTL role permissions, or the absence of module permissions. Those permissions may affect hidden module APIs, but they do not block the clean customer shell.
+Current account access rule: every authenticated account outside the reserved Saber Tech bootstrap `admin` / `Admin` path can access the customer TMS shell at `/tms` and `/home`. Customer-shell entry is not gated by `search_admin`, `search_operator`, `company.admin`, finance/admin-like read permissions, LTL role permissions, or the absence of module permissions. Backend API permissions and company scope remain authoritative for data and mutations.
 
-Only the read-only Starter Help panel is customer-visible. Full support navigation remains out of normal customer navigation until it is proven customer-safe, route-backed, non-internal, and free of raw route labels, provider payloads, operational debug details, internal/admin links, placeholder records, and fake support content. Settings remains limited to the customer-safe route-backed account settings panel.
+Help, Messages, Contact Log, Settings, Integrations, Compliance, Audit, and Search Quality are part of the TMS product rail during open review. They must remain customer-safe, route-backed, non-internal in visible copy, and free of raw route labels, provider payloads, operational debug details, Saber Admin links, placeholder records, and fake support content.
 
 No pre-auth flicker is allowed. While `GET /api/auth/session` is loading, hidden feature pages must show only blank-safe or customer-shell-safe loading copy and must not render Operations, Network, Finance, Admin, New Load, Search, Dashboard, Loads, Tasks, raw route labels, user identity, company identity, permissions, tokens, or API response details.
 
-Mobile, collapsed, drawer, keyboard, overflow, cached, and history-restored navigation stay shell-only. Local storage, session storage, remembered last route, browser back/forward, hash fragments, and query strings must not restore hidden navigation, hidden feature pages, global search, New Load, raw route labels, stale company identity, stale user identity, or preserved module links for normal users.
+Mobile, collapsed, drawer, keyboard, overflow, cached, and history-restored navigation must preserve the TMS product rail while keeping Feature Library and Saber Admin hidden. Local storage, session storage, remembered last route, browser back/forward, hash fragments, and query strings must not restore admin builder navigation, raw route labels, stale company identity, stale user identity, or unsafe module links.
 
-Redirects do not preserve next, redirect, return_to, hash, or unsafe query values. Clean-shell links and action hrefs must not expose `/loads`, `/dashboard`, `/tasks`, `/load-boards`, `/tracking`, `/ltl-orders`, `/edi`, `/documents`, `/customers`, `/assets`, `/rates`, `/accounting`, `/settings`, `/messages`, or `/contact-log` unless the registry explicitly enables that feature later.
+Redirects do not preserve next, redirect, return_to, hash, or unsafe query values. Customer TMS links and action hrefs may route to registered TMS product routes, but must not expose `/saber-admin`, `/saber-admin/feature-library`, provider internals, raw STLoads payloads, webhook internals, SQL, stack traces, IBM, Docker, deploy, commit, or git push behavior.
 
 Admin launch-as-customer and impersonation boundary: no customer impersonation launch is implemented in this pass. If added later, it must be clearly labeled, auditable, reversible back to `/saber-admin` or `/saber-admin/feature-library`, and must not confuse real admin identity with customer identity or leak tokens, credentials, provider payloads, cross-company records, or fake customer-visible data.
 
-Admin deep-link regression coverage keeps `/dashboard`, `/loads`, `/tasks`, `/load-boards`, `/tracking`, `/ltl-orders`, `/edi`, `/documents`, `/customers`, `/carriers`, `/assets`, `/locations`, `/rates`, `/accounting`, `/settings`, `/audit`, `/messages`, and `/contact-log` available to internal/admin users with `sabertech.admin.access`.
+Product route regression coverage keeps `/dashboard`, `/loads`, `/tasks`, `/load-boards`, `/tracking`, `/ltl-orders`, `/edi`, `/documents`, `/customers`, `/carriers`, `/assets`, `/locations`, `/rates`, `/accounting`, `/settings`, `/audit`, `/messages`, and `/contact-log` available to authenticated customer users in the TMS product shell. Feature Library regression coverage separately keeps `/saber-admin/feature-library` available only to internal/admin users with `sabertech.admin.access`.
 
 Final product-surface acceptance sweep evidence must confirm the clean shell, root/session behavior, role permission boundary, no hidden desktop/mobile/collapsed/cached/history/deep-link exposure, Help and Settings decisions, Feature Library build/test access, backend-enforced subscription entitlement for paid Starter actions, no browser-side Stripe secret or price leakage, no deleted modules, no fake rows, no placeholder module cards, backend permissions authoritative, and no broken auth.

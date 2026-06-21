@@ -12,10 +12,7 @@ use sqlx::{FromRow, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    api::{
-        auth::{api_error, require_user, AuthUser},
-        starter_billing::{require_starter_tms_entitlement, StarterTmsPremiumAction},
-    },
+    api::auth::{api_error, require_user, AuthUser},
     state::AppState,
 };
 
@@ -308,9 +305,7 @@ async fn starter_documents_user(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<AuthUser, Response> {
-    let user = require_user(state, headers).await?;
-    require_starter_tms_entitlement(state, &user, StarterTmsPremiumAction::DocumentUpload).await?;
-    Ok(user)
+    require_user(state, headers).await
 }
 
 async fn starter_document_rows(

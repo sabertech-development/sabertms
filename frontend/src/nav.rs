@@ -1,5 +1,5 @@
 use crate::features::{
-    customer_shell_features, has_internal_admin_access, visible_features_for_group, Feature,
+    customer_shell_features, customer_tms_features_for_group, has_internal_admin_access, Feature,
     FeatureGroup,
 };
 use gloo_net::http::Request;
@@ -207,7 +207,7 @@ pub fn SideNav() -> impl IntoView {
     });
 
     view! {
-        <aside class="side-nav">
+        <aside class="side-nav" aria-label="Saber TMS product navigation">
             <div class="brand">
                 <div class="brand-mark">"ST"</div>
                 <div>
@@ -231,7 +231,7 @@ pub fn SideNav() -> impl IntoView {
                     <div class="nav-group-heading">
                         <p>{group_label(group)}</p>
                     </div>
-                    {move || visible_features_for_group(group, &permissions.get()).into_iter().map(|feature| view! {
+                    {move || customer_tms_features_for_group(group).into_iter().map(|feature| view! {
                         <A href=feature.browser_route active_class="active">
                             <span class="module-code">{module_code(feature.label)}</span>
                             <span class="nav-label">{feature.label}</span>
@@ -268,14 +268,23 @@ mod tests {
     }
 
     #[test]
-    fn customer_navigation_inventory_stays_shell_only() {
+    fn customer_navigation_inventory_exposes_tms_of_record_modules() {
         let labels: Vec<_> = customer_navigation_features()
             .into_iter()
             .map(|feature| feature.label)
             .collect();
 
         assert_eq!(labels, vec!["Saber TMS"]);
-        for hidden in [
+        let operations_labels: Vec<_> = customer_tms_features_for_group(FeatureGroup::Operations)
+            .into_iter()
+            .map(|feature| feature.label)
+            .collect();
+        let network_labels: Vec<_> = customer_tms_features_for_group(FeatureGroup::Network)
+            .into_iter()
+            .map(|feature| feature.label)
+            .collect();
+
+        for visible in [
             "Command Center",
             "Search",
             "Dashboard",
@@ -285,17 +294,29 @@ mod tests {
             "Tracking",
             "LTL Orders",
             "Documents",
-            "Customers",
-            "Carriers",
-            "Messages",
-            "Contact Log",
+            "Doc Templates",
         ] {
-            assert!(!labels.contains(&hidden));
+            assert!(
+                operations_labels.contains(&visible),
+                "customer TMS rail missing {visible}"
+            );
+        }
+
+        for visible in ["Customers", "Shippers", "Assets", "Carriers", "Locations"] {
+            assert!(
+                network_labels.contains(&visible),
+                "customer TMS rail missing {visible}"
+            );
+        }
+
+        for hidden in ["Feature Library", "Saber Admin"] {
+            assert!(!operations_labels.contains(&hidden));
+            assert!(!network_labels.contains(&hidden));
         }
     }
 
     #[test]
-    fn product_surface_customer_navigation_surfaces_stay_shell_only() {
+    fn product_surface_customer_navigation_surfaces_show_tms_modules() {
         for surface in [
             CustomerNavigationSurface::Desktop,
             CustomerNavigationSurface::Mobile,
@@ -306,26 +327,127 @@ mod tests {
             CustomerNavigationSurface::CachedHistory,
         ] {
             let labels = customer_navigation_labels_for_surface(surface);
-            assert_eq!(labels, vec!["Saber TMS"], "{surface:?} leaked modules");
+            assert_eq!(labels, vec!["Saber TMS"], "{surface:?} entry changed");
+            let operations = customer_tms_features_for_group(FeatureGroup::Operations);
+            assert!(
+                operations
+                    .iter()
+                    .any(|feature| feature.label == "Command Center"),
+                "{surface:?} missing Command Center"
+            );
+            assert!(
+                operations.iter().any(|feature| feature.label == "Loads"),
+                "{surface:?} missing Loads"
+            );
         }
     }
 
     #[test]
-    fn product_surface_help_and_settings_remain_hidden_until_customer_safe() {
-        for surface in [
-            CustomerNavigationSurface::Desktop,
-            CustomerNavigationSurface::Mobile,
-            CustomerNavigationSurface::Collapsed,
-            CustomerNavigationSurface::Drawer,
-            CustomerNavigationSurface::Keyboard,
-            CustomerNavigationSurface::Overflow,
-            CustomerNavigationSurface::CachedHistory,
+    fn unified_tms_batch25_side_nav_is_accessible_and_lists_product_route_families() {
+        let source = include_str!("nav.rs");
+        let styles = include_str!("../styles.css");
+
+        assert!(
+            source.contains("<aside class=\"side-nav\" aria-label=\"Saber TMS product navigation\">"),
+            "side navigation needs an accessible product label for browser smoke"
+        );
+        assert!(source.contains("<A href=feature.browser_route active_class=\"active\">"));
+        assert!(source.contains("nav-badge"));
+        assert!(styles.contains(".side-nav"));
+        assert!(styles.contains("scrollbar-gutter: stable"));
+
+        let visible_routes: Vec<_> = [
+            FeatureGroup::Operations,
+            FeatureGroup::Network,
+            FeatureGroup::Finance,
+            FeatureGroup::Admin,
+            FeatureGroup::Support,
+        ]
+        .into_iter()
+        .flat_map(customer_tms_features_for_group)
+        .map(|feature| feature.browser_route)
+        .collect();
+
+        for required in [
+            "/operations",
+            "/search",
+            "/dashboard",
+            "/loads",
+            "/tasks",
+            "/load-boards",
+            "/tracking",
+            "/ltl-orders",
+            "/edi",
+            "/documents",
+            "/customers",
+            "/shippers",
+            "/assets",
+            "/carriers",
+            "/locations",
+            "/rates",
+            "/reporting",
+            "/accounting",
+            "/factoring",
+            "/carrier-payments",
+            "/ifta",
+            "/fuel",
+            "/settings",
+            "/integrations",
+            "/compliance",
+            "/audit",
+            "/help",
+            "/messages",
+            "/contact-log",
         ] {
-            let labels = customer_navigation_labels_for_surface(surface);
-            assert!(!labels.contains(&"Help"));
-            assert!(!labels.contains(&"Settings"));
-            assert!(!labels.contains(&"New Load"));
+            assert!(
+                visible_routes.contains(&required),
+                "customer side rail missing route family {required}"
+            );
         }
+
+        for forbidden in ["/saber-admin", "/saber-admin/feature-library"] {
+            assert!(
+                !visible_routes.contains(&forbidden),
+                "customer side rail leaked admin route {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn product_surface_help_and_settings_are_tms_modules_not_feature_library() {
+        let support_labels: Vec<_> = customer_tms_features_for_group(FeatureGroup::Support)
+            .into_iter()
+            .map(|feature| feature.label)
+            .collect();
+        let admin_labels: Vec<_> = customer_tms_features_for_group(FeatureGroup::Admin)
+            .into_iter()
+            .map(|feature| feature.label)
+            .collect();
+
+        for visible in ["Help", "Messages", "Contact Log"] {
+            assert!(
+                support_labels.contains(&visible),
+                "customer TMS support rail missing {visible}"
+            );
+        }
+
+        for visible in [
+            "Settings",
+            "Integrations",
+            "Compliance",
+            "Audit",
+            "Search Quality",
+        ] {
+            assert!(
+                admin_labels.contains(&visible),
+                "customer TMS account rail missing {visible}"
+            );
+        }
+
+        assert!(!support_labels.contains(&"Feature Library"));
+        assert!(!admin_labels.contains(&"Feature Library"));
+        assert!(!support_labels.contains(&"Saber Admin"));
+        assert!(!admin_labels.contains(&"Saber Admin"));
     }
 
     #[test]

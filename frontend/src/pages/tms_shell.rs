@@ -57,6 +57,17 @@ const STARTER_LOAD_CREATE_ROUTE: &str = "/api/loadboard/loads";
 const STARTER_LOAD_CREATE_CSRF_HEADER: &str = "x-sabertms-csrf";
 const STARTER_LOAD_CREATE_CSRF_TOKEN: &str = "loads.v1";
 const STARTER_LOAD_CREATE_IDEMPOTENCY_HEADER: &str = "idempotency-key";
+const UNIFIED_TMS_NETWORK_CSRF_HEADER: &str = "x-sabertms-csrf";
+const UNIFIED_TMS_NETWORK_IDEMPOTENCY_HEADER: &str = "idempotency-key";
+const UNIFIED_TMS_SHIPPERS_ROUTE: &str = "/api/shippers?limit=25";
+const UNIFIED_TMS_SHIPPERS_WRITE_ROUTE: &str = "/api/shippers";
+const UNIFIED_TMS_SHIPPERS_CSRF_TOKEN: &str = "shippers.v1";
+const UNIFIED_TMS_CARRIERS_ROUTE: &str = "/api/carriers?limit=25";
+const UNIFIED_TMS_CARRIERS_WRITE_ROUTE: &str = "/api/carriers";
+const UNIFIED_TMS_CARRIERS_CSRF_TOKEN: &str = "carriers.v1";
+const UNIFIED_TMS_ASSETS_ROUTE: &str = "/api/assets?limit=25";
+const UNIFIED_TMS_ASSETS_WRITE_ROUTE: &str = "/api/assets";
+const UNIFIED_TMS_ASSETS_CSRF_TOKEN: &str = "assets.v1";
 const STARTER_TMS_OBSERVABILITY_ROUTE: &str = "/api/starter-tms/observability/events";
 const STARTER_TMS_OBSERVABILITY_CSRF_HEADER: &str = "x-sabertms-csrf";
 const STARTER_TMS_OBSERVABILITY_CSRF_TOKEN: &str = "starter-tms.v1";
@@ -162,17 +173,19 @@ enum StarterTmsSection {
     Route,
     Freight,
     Docs,
+    Rate,
     Review,
 }
 
 impl StarterTmsSection {
     fn id(self) -> &'static str {
         match self {
-            Self::BuildLoad => "build-load",
+            Self::BuildLoad => "customer",
             Self::Route => "route",
             Self::Freight => "freight",
-            Self::Docs => "docs",
-            Self::Review => "review",
+            Self::Docs => "documents",
+            Self::Rate => "rate",
+            Self::Review => "review-create",
         }
     }
 }
@@ -192,6 +205,47 @@ enum StarterTmsWorkspaceArea {
     Plan,
     Retention,
     HowTo,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+enum UnifiedTmsNetworkKind {
+    Shippers,
+    Carriers,
+    Assets,
+}
+
+impl UnifiedTmsNetworkKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Shippers => "Shippers",
+            Self::Carriers => "Carriers",
+            Self::Assets => "Assets",
+        }
+    }
+
+    fn read_route(self) -> &'static str {
+        match self {
+            Self::Shippers => UNIFIED_TMS_SHIPPERS_ROUTE,
+            Self::Carriers => UNIFIED_TMS_CARRIERS_ROUTE,
+            Self::Assets => UNIFIED_TMS_ASSETS_ROUTE,
+        }
+    }
+
+    fn write_route(self) -> &'static str {
+        match self {
+            Self::Shippers => UNIFIED_TMS_SHIPPERS_WRITE_ROUTE,
+            Self::Carriers => UNIFIED_TMS_CARRIERS_WRITE_ROUTE,
+            Self::Assets => UNIFIED_TMS_ASSETS_WRITE_ROUTE,
+        }
+    }
+
+    fn csrf_token(self) -> &'static str {
+        match self {
+            Self::Shippers => UNIFIED_TMS_SHIPPERS_CSRF_TOKEN,
+            Self::Carriers => UNIFIED_TMS_CARRIERS_CSRF_TOKEN,
+            Self::Assets => UNIFIED_TMS_ASSETS_CSRF_TOKEN,
+        }
+    }
 }
 
 impl StarterTmsWorkspaceArea {
@@ -326,6 +380,21 @@ struct UnifiedTmsShellModule {
     area: Option<StarterTmsWorkspaceArea>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct UnifiedTmsOpenModuleContract {
+    module_id: UnifiedTmsModuleId,
+    label: &'static str,
+    summary: &'static str,
+    readiness_state: &'static str,
+    customer_boundary: &'static str,
+    customer_destination: &'static str,
+    routes: Vec<&'static str>,
+    actions: Vec<&'static str>,
+    source_feature_id: &'static str,
+    read_api_route: Option<&'static str>,
+    open_for_review: bool,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct StarterHowToStep {
     key: &'static str,
@@ -445,6 +514,14 @@ enum StarterRatesState {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum UnifiedTmsNetworkState {
+    Loading,
+    Ready,
+    Saving,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum StarterTeamState {
     Loading,
     Ready,
@@ -556,6 +633,60 @@ struct StarterFreightPacketDocument {
     completion_state: &'static str,
     legal_reference: &'static str,
     sections: Vec<StarterFreightPacketSection>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct UnifiedTmsRateDocumentRouteContract {
+    module: UnifiedTmsModuleId,
+    browser_route: &'static str,
+    read_route: &'static str,
+    write_route: Option<&'static str>,
+    upload_route: Option<&'static str>,
+    preview_route: Option<&'static str>,
+    export_route: Option<&'static str>,
+    customer_safe_fields: &'static [&'static str],
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+struct UnifiedTmsLoadRateContext {
+    load_reference: String,
+    source_route: &'static str,
+    write_route: &'static str,
+    pricing_mode: String,
+    currency: String,
+    linehaul_rate_cents_per_mile: i64,
+    minimum_charge_cents: i64,
+    fuel_surcharge_basis_points: i32,
+    accessorial_policy: String,
+    quote_expiration_days: i16,
+    rate_confirmation_required: bool,
+    carrier_facing_total_cents: Option<i64>,
+    load_specific_override_state: &'static str,
+    customer_quote_terms: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct UnifiedTmsPacketBlocker {
+    code: &'static str,
+    label: &'static str,
+    fix_module: UnifiedTmsModuleId,
+    fix_area: StarterTmsWorkspaceArea,
+    fix_section: StarterTmsSection,
+    fix_route: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+struct UnifiedTmsFreightPacketManifest {
+    subscribed_company: String,
+    export_label: &'static str,
+    pdf_export_available: bool,
+    preview_route: &'static str,
+    export_route: &'static str,
+    upload_route: &'static str,
+    selected_documents: Vec<String>,
+    attached_document_count: usize,
+    cross_border_readiness: String,
+    blocker_codes: Vec<&'static str>,
 }
 
 const STARTER_DOCUMENT_OPTIONS: &[StarterDocumentOption] = &[
@@ -768,6 +899,199 @@ struct StarterLoadSummaryItem {
     created_at: String,
     #[serde(default)]
     next_action: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+struct UnifiedCurrentLoadRow {
+    id: String,
+    load_number: String,
+    reference: String,
+    origin: String,
+    destination: String,
+    equipment: String,
+    status: String,
+    mileage: String,
+    rate_readiness: String,
+    document_readiness: String,
+    last_updated: String,
+    next_action: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct UnifiedTmsNetworkFieldSpec {
+    label: &'static str,
+    payload_key: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct UnifiedTmsNetworkSpec {
+    kind: UnifiedTmsNetworkKind,
+    label: &'static str,
+    read_route: &'static str,
+    write_route: &'static str,
+    fields: Vec<UnifiedTmsNetworkFieldSpec>,
+    forbidden_terms: Vec<&'static str>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+struct UnifiedTmsNetworkDraft {
+    primary: String,
+    location: String,
+    contact: String,
+    phone_email: String,
+    authority: String,
+    equipment: String,
+    readiness: String,
+    notes: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+struct UnifiedTmsNetworkRecord {
+    kind: String,
+    id: String,
+    primary: String,
+    location: String,
+    contact: String,
+    phone_email: String,
+    authority: String,
+    equipment: String,
+    readiness: String,
+    notes: String,
+    updated_at: String,
+}
+
+#[derive(Clone, Copy)]
+struct UnifiedTmsNetworkSignals {
+    records: RwSignal<Vec<UnifiedTmsNetworkRecord>>,
+    state: RwSignal<UnifiedTmsNetworkState>,
+    draft: RwSignal<UnifiedTmsNetworkDraft>,
+    selected_id: RwSignal<Option<String>>,
+    notice: RwSignal<Option<String>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct UnifiedTmsNetworkSelection {
+    kind: UnifiedTmsNetworkKind,
+    name: String,
+    location: String,
+    contact: String,
+    equipment: String,
+    readiness: String,
+    notes: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct UnifiedTmsShipperListResponse {
+    #[serde(default)]
+    shippers: Vec<UnifiedTmsShipperApiRecord>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct UnifiedTmsShipperApiRecord {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    primary_pickup_location: Option<String>,
+    #[serde(default)]
+    primary_contact: Option<String>,
+    #[serde(default)]
+    after_hours_contact: Option<String>,
+    #[serde(default)]
+    pickup_instructions: Option<String>,
+    #[serde(default)]
+    driver_facing_instructions: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct UnifiedTmsCarrierListResponse {
+    #[serde(default)]
+    carriers: Vec<UnifiedTmsCarrierApiRecord>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct UnifiedTmsCarrierApiRecord {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    legal_name: Option<String>,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    dispatch_contact: Option<String>,
+    #[serde(default)]
+    after_hours_contact: Option<String>,
+    #[serde(default)]
+    mc_number: Option<String>,
+    #[serde(default)]
+    dot_number: Option<String>,
+    #[serde(default)]
+    authority_state: Option<String>,
+    #[serde(default)]
+    insurance_state: Option<String>,
+    #[serde(default)]
+    equipment_offered: Option<String>,
+    #[serde(default)]
+    equipment_types: Option<String>,
+    #[serde(default)]
+    preferred_lanes: Option<String>,
+    #[serde(default)]
+    capacity_notes: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct UnifiedTmsAssetListResponse {
+    #[serde(default)]
+    assets: Vec<UnifiedTmsAssetApiRecord>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct UnifiedTmsAssetApiRecord {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    unit_number: String,
+    #[serde(default)]
+    asset_type: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    current_location: Option<String>,
+    #[serde(default)]
+    assigned_carrier: Option<String>,
+    #[serde(default)]
+    equipment_class: Option<String>,
+    #[serde(default)]
+    equipment_type: Option<String>,
+    #[serde(default)]
+    weight_capacity: Option<String>,
+    #[serde(default)]
+    available_now: Option<bool>,
+    #[serde(default)]
+    compliance_hold: Option<bool>,
+    #[serde(default)]
+    dispatch_hold: Option<bool>,
+    #[serde(default)]
+    current_load: Option<String>,
+    #[serde(default)]
+    next_planned_load: Option<String>,
+    #[serde(default)]
+    ownership_notes: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -1890,7 +2214,7 @@ fn starter_tms_nav_items() -> Vec<StarterTmsNavItem> {
     vec![
         StarterTmsNavItem {
             section: StarterTmsSection::BuildLoad,
-            label: "Build load",
+            label: "Customer",
             summary: "Customer and reference",
             source_feature_id: source.id,
             customer_route: TMS_CUSTOMER_ROUTE,
@@ -1911,14 +2235,21 @@ fn starter_tms_nav_items() -> Vec<StarterTmsNavItem> {
         },
         StarterTmsNavItem {
             section: StarterTmsSection::Docs,
-            label: "Docs",
+            label: "Documents",
             summary: "Required paperwork",
             source_feature_id: source.id,
             customer_route: TMS_CUSTOMER_ROUTE,
         },
         StarterTmsNavItem {
+            section: StarterTmsSection::Rate,
+            label: "Rate",
+            summary: "Broker pricing",
+            source_feature_id: starter_rates_feature_library_source().id,
+            customer_route: TMS_CUSTOMER_ROUTE,
+        },
+        StarterTmsNavItem {
             section: StarterTmsSection::Review,
-            label: "Review",
+            label: "Review & Create",
             summary: "Check the draft",
             source_feature_id: source.id,
             customer_route: TMS_CUSTOMER_ROUTE,
@@ -2030,7 +2361,7 @@ fn unified_tms_shell_modules() -> Vec<UnifiedTmsShellModule> {
             group: "Command",
             label: "Command Center",
             summary: "Operations control",
-            readiness: "Customer-safe operations readiness without admin controls.",
+            readiness: "Customer-safe operations readiness without internal controls.",
             gating_keys: &["operations"],
             open_for_review: true,
             routes: &["/operations"],
@@ -2042,7 +2373,7 @@ fn unified_tms_shell_modules() -> Vec<UnifiedTmsShellModule> {
             group: "Command",
             label: "Search",
             summary: "Find work",
-            readiness: "Search workspace readiness without exposing raw results internals.",
+            readiness: "Search workspace readiness with customer-safe result handling.",
             gating_keys: &["search"],
             open_for_review: true,
             routes: &["/search"],
@@ -2076,7 +2407,7 @@ fn unified_tms_shell_modules() -> Vec<UnifiedTmsShellModule> {
                 "Freight",
                 "Documents",
                 "Rate",
-                "Review",
+                "Review & Create",
             ],
             area: Some(StarterTmsWorkspaceArea::Build),
         },
@@ -2118,7 +2449,13 @@ fn unified_tms_shell_modules() -> Vec<UnifiedTmsShellModule> {
             gating_keys: &["load_boards", "load_board_detail"],
             open_for_review: true,
             routes: &["/load-boards", "/load-boards/:post_id"],
-            child_actions: &["Push to STLoads", "Queue", "Withdraw", "Close"],
+            child_actions: &[
+                "Load Board Detail",
+                "Push to STLoads",
+                "Queue",
+                "Withdraw",
+                "Close",
+            ],
             area: Some(StarterTmsWorkspaceArea::Push),
         },
         UnifiedTmsShellModule {
@@ -2142,7 +2479,7 @@ fn unified_tms_shell_modules() -> Vec<UnifiedTmsShellModule> {
             gating_keys: &["ltl_orders", "ltl_order_detail", "ltl_order_intake"],
             open_for_review: true,
             routes: &["/ltl-orders", "/ltl-orders/:order_id", "/ltl-orders/new"],
-            child_actions: &["Order List", "Intake", "Order Detail", "Rating"],
+            child_actions: &["Order List", "LTL Intake", "LTL Detail", "Rating"],
             area: None,
         },
         UnifiedTmsShellModule {
@@ -2468,6 +2805,81 @@ fn unified_tms_route_inventory() -> Vec<&'static str> {
         .collect()
 }
 
+fn unified_tms_route_sample(route: &str) -> String {
+    route
+        .split('/')
+        .map(|segment| {
+            if segment.starts_with(':') {
+                "sample-id"
+            } else {
+                segment
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn unified_tms_source_feature_for_module(module: &UnifiedTmsShellModule) -> &'static Feature {
+    let route = module
+        .routes
+        .first()
+        .copied()
+        .expect("unified module route required");
+    let sample = unified_tms_route_sample(route);
+    crate::features::feature_for_browser_path(&sample)
+        .unwrap_or_else(|| panic!("registered feature required for route {route}"))
+}
+
+fn unified_tms_customer_boundary_copy() -> &'static str {
+    "Authenticated Saber session, company-scoped data, permission-safe direct route protection, and redacted customer errors."
+}
+
+fn unified_tms_customer_forbidden_terms() -> &'static [&'static str] {
+    &[
+        "feature library",
+        "provider",
+        "raw payload",
+        "raw stloads",
+        "webhook",
+        "sql",
+        "stack trace",
+        "stripe",
+        "checkout",
+        "price id",
+        "secret",
+        "margin",
+        "cost",
+        "ibm",
+        "docker",
+        "deploy",
+        "commit",
+        "git push",
+        "admin",
+    ]
+}
+
+fn unified_tms_open_module_contracts() -> Vec<UnifiedTmsOpenModuleContract> {
+    unified_tms_shell_modules()
+        .into_iter()
+        .map(|module| {
+            let feature = unified_tms_source_feature_for_module(&module);
+            UnifiedTmsOpenModuleContract {
+                module_id: module.id,
+                label: module.label,
+                summary: module.summary,
+                readiness_state: module.readiness,
+                customer_boundary: unified_tms_customer_boundary_copy(),
+                customer_destination: TMS_CUSTOMER_ROUTE,
+                routes: module.routes.to_vec(),
+                actions: module.child_actions.to_vec(),
+                source_feature_id: feature.id,
+                read_api_route: feature.read_api_route,
+                open_for_review: module.open_for_review,
+            }
+        })
+        .collect()
+}
+
 fn unified_tms_future_gating_keys() -> Vec<&'static str> {
     vec![
         "dashboard",
@@ -2521,6 +2933,510 @@ fn unified_tms_future_gating_keys() -> Vec<&'static str> {
     ]
 }
 
+fn unified_tms_network_module_specs() -> Vec<UnifiedTmsNetworkSpec> {
+    let forbidden_terms = vec![
+        "provider",
+        "accounting",
+        "banking",
+        "tax_id",
+        "raw",
+        "Feature Library",
+        "margin",
+        "cost",
+    ];
+
+    vec![
+        UnifiedTmsNetworkSpec {
+            kind: UnifiedTmsNetworkKind::Shippers,
+            label: "Shippers",
+            read_route: UNIFIED_TMS_SHIPPERS_ROUTE,
+            write_route: UNIFIED_TMS_SHIPPERS_WRITE_ROUTE,
+            fields: vec![
+                UnifiedTmsNetworkFieldSpec {
+                    label: "Shipper name",
+                    payload_key: "name",
+                },
+                UnifiedTmsNetworkFieldSpec {
+                    label: "Facility/location",
+                    payload_key: "primary_pickup_location",
+                },
+                UnifiedTmsNetworkFieldSpec {
+                    label: "Contact",
+                    payload_key: "primary_contact",
+                },
+                UnifiedTmsNetworkFieldSpec {
+                    label: "Phone/email",
+                    payload_key: "after_hours_contact",
+                },
+                UnifiedTmsNetworkFieldSpec {
+                    label: "Pickup instructions",
+                    payload_key: "pickup_instructions",
+                },
+                UnifiedTmsNetworkFieldSpec {
+                    label: "Delivery instructions",
+                    payload_key: "driver_facing_instructions",
+                },
+                UnifiedTmsNetworkFieldSpec {
+                    label: "Account-safe Notes",
+                    payload_key: "driver_facing_instructions",
+                },
+            ],
+            forbidden_terms: forbidden_terms.clone(),
+        },
+        UnifiedTmsNetworkSpec {
+            kind: UnifiedTmsNetworkKind::Carriers,
+            label: "Carriers",
+            read_route: UNIFIED_TMS_CARRIERS_ROUTE,
+            write_route: UNIFIED_TMS_CARRIERS_WRITE_ROUTE,
+            fields: vec![
+                UnifiedTmsNetworkFieldSpec {
+                    label: "Carrier name",
+                    payload_key: "legal_name",
+                },
+                UnifiedTmsNetworkFieldSpec {
+                    label: "Contact",
+                    payload_key: "dispatch_contact",
+                },
+                UnifiedTmsNetworkFieldSpec {
+                    label: "Phone/email",
+                    payload_key: "after_hours_contact",
+                },
+                UnifiedTmsNetworkFieldSpec {
+                    label: "MC/DOT",
+                    payload_key: "mc_number",
+                },
+                UnifiedTmsNetworkFieldSpec {
+                    label: "Authority readiness",
+                    payload_key: "status",
+                },
+                UnifiedTmsNetworkFieldSpec {
+                    label: "Insurance readiness",
+                    payload_key: "status_reason",
+                },
+                UnifiedTmsNetworkFieldSpec {
+                    label: "Preferred lanes",
+                    payload_key: "preferred_regions",
+                },
+                UnifiedTmsNetworkFieldSpec {
+                    label: "Assignment Notes",
+                    payload_key: "capacity_notes",
+                },
+            ],
+            forbidden_terms: forbidden_terms.clone(),
+        },
+        UnifiedTmsNetworkSpec {
+            kind: UnifiedTmsNetworkKind::Assets,
+            label: "Assets",
+            read_route: UNIFIED_TMS_ASSETS_ROUTE,
+            write_route: UNIFIED_TMS_ASSETS_WRITE_ROUTE,
+            fields: vec![
+                UnifiedTmsNetworkFieldSpec {
+                    label: "Asset identifier",
+                    payload_key: "unit_number",
+                },
+                UnifiedTmsNetworkFieldSpec {
+                    label: "Asset type",
+                    payload_key: "asset_type",
+                },
+                UnifiedTmsNetworkFieldSpec {
+                    label: "Availability state",
+                    payload_key: "status",
+                },
+                UnifiedTmsNetworkFieldSpec {
+                    label: "Equipment category",
+                    payload_key: "equipment_class",
+                },
+                UnifiedTmsNetworkFieldSpec {
+                    label: "Capacity notes",
+                    payload_key: "weight_capacity_lbs",
+                },
+                UnifiedTmsNetworkFieldSpec {
+                    label: "Compliance readiness",
+                    payload_key: "compliance_hold",
+                },
+                UnifiedTmsNetworkFieldSpec {
+                    label: "Load assignment Notes",
+                    payload_key: "next_planned_load",
+                },
+            ],
+            forbidden_terms,
+        },
+    ]
+}
+
+fn unified_tms_network_spec(kind: UnifiedTmsNetworkKind) -> UnifiedTmsNetworkSpec {
+    unified_tms_network_module_specs()
+        .into_iter()
+        .find(|spec| spec.kind == kind)
+        .expect("unified network kind must have a spec")
+}
+
+fn unified_tms_network_state_label(state: UnifiedTmsNetworkState) -> &'static str {
+    match state {
+        UnifiedTmsNetworkState::Loading => "Checking",
+        UnifiedTmsNetworkState::Ready => "Ready",
+        UnifiedTmsNetworkState::Saving => "Saving",
+        UnifiedTmsNetworkState::Failed => "Try again",
+    }
+}
+
+fn unified_tms_network_optional(value: &str) -> Option<String> {
+    trimmed_or_none(Some(value))
+}
+
+fn unified_tms_network_authority_parts(authority: &str) -> (Option<String>, Option<String>) {
+    let mut mc = None;
+    let mut dot = None;
+    for token in authority
+        .split(|ch: char| ch == '/' || ch == ',' || ch == ';')
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+    {
+        let lower = token.to_ascii_lowercase();
+        if lower.starts_with("mc") {
+            mc = Some(token.to_string());
+        } else if lower.starts_with("dot") {
+            dot = Some(token.to_string());
+        }
+    }
+    (mc, dot)
+}
+
+fn unified_tms_network_payload(
+    kind: UnifiedTmsNetworkKind,
+    draft: &UnifiedTmsNetworkDraft,
+) -> Value {
+    let mut payload = Map::new();
+    match kind {
+        UnifiedTmsNetworkKind::Shippers => {
+            payload.insert(
+                "name".to_string(),
+                json!(unified_tms_network_optional(&draft.primary)),
+            );
+            payload.insert(
+                "primary_pickup_location".to_string(),
+                json!(unified_tms_network_optional(&draft.location)),
+            );
+            payload.insert(
+                "pickup_location".to_string(),
+                json!(unified_tms_network_optional(&draft.location)),
+            );
+            payload.insert(
+                "primary_contact".to_string(),
+                json!(unified_tms_network_optional(&draft.contact)),
+            );
+            payload.insert(
+                "after_hours_contact".to_string(),
+                json!(unified_tms_network_optional(&draft.phone_email)),
+            );
+            payload.insert(
+                "pickup_instructions".to_string(),
+                json!(unified_tms_network_optional(&draft.notes)),
+            );
+            payload.insert(
+                "driver_facing_instructions".to_string(),
+                json!(unified_tms_network_optional(&draft.notes)),
+            );
+        }
+        UnifiedTmsNetworkKind::Carriers => {
+            let (mc_number, dot_number) = unified_tms_network_authority_parts(&draft.authority);
+            payload.insert(
+                "legal_name".to_string(),
+                json!(unified_tms_network_optional(&draft.primary)),
+            );
+            payload.insert("status".to_string(), json!(Some("active")));
+            payload.insert(
+                "dispatch_contact".to_string(),
+                json!(unified_tms_network_optional(&draft.contact)),
+            );
+            payload.insert(
+                "after_hours_contact".to_string(),
+                json!(unified_tms_network_optional(&draft.phone_email)),
+            );
+            payload.insert("mc_number".to_string(), json!(mc_number));
+            payload.insert("dot_number".to_string(), json!(dot_number));
+            payload.insert(
+                "equipment_offered".to_string(),
+                json!(unified_tms_network_optional(&draft.equipment)),
+            );
+            payload.insert(
+                "preferred_regions".to_string(),
+                json!(unified_tms_network_optional(&draft.location)),
+            );
+            payload.insert(
+                "capacity_notes".to_string(),
+                json!(unified_tms_network_optional(&draft.notes)),
+            );
+            payload.insert(
+                "notes".to_string(),
+                json!(unified_tms_network_optional(&draft.notes)),
+            );
+        }
+        UnifiedTmsNetworkKind::Assets => {
+            payload.insert(
+                "unit_number".to_string(),
+                json!(unified_tms_network_optional(&draft.primary)),
+            );
+            payload.insert(
+                "asset_type".to_string(),
+                json!(unified_tms_network_optional(&draft.equipment)),
+            );
+            payload.insert(
+                "equipment_class".to_string(),
+                json!(unified_tms_network_optional(&draft.equipment)),
+            );
+            payload.insert(
+                "status".to_string(),
+                json!(unified_tms_network_optional(&draft.readiness)
+                    .or_else(|| Some("available".to_string()))),
+            );
+            payload.insert(
+                "current_location".to_string(),
+                json!(unified_tms_network_optional(&draft.location)),
+            );
+            payload.insert(
+                "assigned_carrier".to_string(),
+                json!(unified_tms_network_optional(&draft.contact)),
+            );
+            payload.insert(
+                "owner".to_string(),
+                json!(unified_tms_network_optional(&draft.phone_email)),
+            );
+            payload.insert(
+                "next_planned_load".to_string(),
+                json!(unified_tms_network_optional(&draft.notes)),
+            );
+            payload.insert(
+                "ownership_notes".to_string(),
+                json!(unified_tms_network_optional(&draft.notes)),
+            );
+        }
+    }
+    Value::Object(payload)
+}
+
+fn unified_tms_network_clean(value: Option<&str>, fallback: &str) -> String {
+    trimmed_or_none(value).unwrap_or_else(|| fallback.to_string())
+}
+
+fn unified_tms_shipper_record(record: UnifiedTmsShipperApiRecord) -> UnifiedTmsNetworkRecord {
+    UnifiedTmsNetworkRecord {
+        kind: "shipper".to_string(),
+        id: unified_tms_network_clean(Some(&record.id), "shipper"),
+        primary: unified_tms_network_clean(Some(&record.name), "Unnamed shipper"),
+        location: unified_tms_network_clean(
+            record.primary_pickup_location.as_deref(),
+            "Location not set",
+        ),
+        contact: unified_tms_network_clean(record.primary_contact.as_deref(), "Contact not set"),
+        phone_email: unified_tms_network_clean(
+            record.after_hours_contact.as_deref(),
+            "Phone/email not set",
+        ),
+        authority: unified_tms_network_clean(Some(&record.status), "Open"),
+        equipment: "Shipper facility".to_string(),
+        readiness: unified_tms_network_clean(Some(&record.status), "Open"),
+        notes: unified_tms_network_clean(
+            record
+                .pickup_instructions
+                .as_deref()
+                .or(record.driver_facing_instructions.as_deref())
+                .or(record.notes.as_deref()),
+            "No safe notes yet",
+        ),
+        updated_at: unified_tms_network_clean(
+            record.updated_at.as_deref(),
+            "Update time unavailable",
+        ),
+    }
+}
+
+fn unified_tms_carrier_record(record: UnifiedTmsCarrierApiRecord) -> UnifiedTmsNetworkRecord {
+    let name = record
+        .legal_name
+        .as_deref()
+        .and_then(|value| trimmed_or_none(Some(value)))
+        .unwrap_or_else(|| unified_tms_network_clean(Some(&record.name), "Unnamed carrier"));
+    let authority = [record.mc_number.as_deref(), record.dot_number.as_deref()]
+        .into_iter()
+        .flatten()
+        .filter_map(|value| trimmed_or_none(Some(value)))
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let readiness = format!(
+        "{} / {}",
+        unified_tms_network_clean(record.authority_state.as_deref(), "Authority open"),
+        unified_tms_network_clean(record.insurance_state.as_deref(), "Insurance open")
+    );
+    UnifiedTmsNetworkRecord {
+        kind: "carrier".to_string(),
+        id: record.id.to_string(),
+        primary: name,
+        location: unified_tms_network_clean(record.preferred_lanes.as_deref(), "Lane not set"),
+        contact: unified_tms_network_clean(
+            record.dispatch_contact.as_deref(),
+            "Dispatch contact not set",
+        ),
+        phone_email: unified_tms_network_clean(
+            record.after_hours_contact.as_deref(),
+            "Phone/email not set",
+        ),
+        authority: if authority.is_empty() {
+            "MC/DOT not set".to_string()
+        } else {
+            authority
+        },
+        equipment: unified_tms_network_clean(
+            record
+                .equipment_offered
+                .as_deref()
+                .or(record.equipment_types.as_deref()),
+            "Equipment not set",
+        ),
+        readiness,
+        notes: unified_tms_network_clean(
+            record.capacity_notes.as_deref().or(record.notes.as_deref()),
+            "No safe notes yet",
+        ),
+        updated_at: "Update time unavailable".to_string(),
+    }
+}
+
+fn unified_tms_asset_record(record: UnifiedTmsAssetApiRecord) -> UnifiedTmsNetworkRecord {
+    let readiness = if record.available_now.unwrap_or(false) {
+        "Available".to_string()
+    } else {
+        unified_tms_network_clean(record.status.as_deref(), "Availability open")
+    };
+    UnifiedTmsNetworkRecord {
+        kind: "asset".to_string(),
+        id: unified_tms_network_clean(Some(&record.id), "asset"),
+        primary: unified_tms_network_clean(Some(&record.unit_number), "Unnamed asset"),
+        location: unified_tms_network_clean(record.current_location.as_deref(), "Location not set"),
+        contact: unified_tms_network_clean(
+            record.assigned_carrier.as_deref(),
+            "Carrier not assigned",
+        ),
+        phone_email: "Assignment owner not set".to_string(),
+        authority: if record.compliance_hold.unwrap_or(false)
+            || record.dispatch_hold.unwrap_or(false)
+        {
+            "Hold active".to_string()
+        } else {
+            "Compliance ready".to_string()
+        },
+        equipment: unified_tms_network_clean(
+            record
+                .equipment_class
+                .as_deref()
+                .or(record.equipment_type.as_deref())
+                .or(record.asset_type.as_deref()),
+            "Equipment not set",
+        ),
+        readiness,
+        notes: unified_tms_network_clean(
+            record
+                .next_planned_load
+                .as_deref()
+                .or(record.current_load.as_deref())
+                .or(record.ownership_notes.as_deref()),
+            "No assignment notes yet",
+        ),
+        updated_at: unified_tms_network_clean(
+            record.updated_at.as_deref(),
+            "Update time unavailable",
+        ),
+    }
+}
+
+fn unified_tms_network_record_to_draft(record: &UnifiedTmsNetworkRecord) -> UnifiedTmsNetworkDraft {
+    UnifiedTmsNetworkDraft {
+        primary: record.primary.clone(),
+        location: record.location.clone(),
+        contact: record.contact.clone(),
+        phone_email: record.phone_email.clone(),
+        authority: record.authority.clone(),
+        equipment: record.equipment.clone(),
+        readiness: record.readiness.clone(),
+        notes: record.notes.clone(),
+    }
+}
+
+fn unified_tms_network_selection_from_record(
+    kind: UnifiedTmsNetworkKind,
+    record: &UnifiedTmsNetworkRecord,
+) -> UnifiedTmsNetworkSelection {
+    UnifiedTmsNetworkSelection {
+        kind,
+        name: record.primary.clone(),
+        location: record.location.clone(),
+        contact: record.contact.clone(),
+        equipment: record.equipment.clone(),
+        readiness: record.readiness.clone(),
+        notes: record.notes.clone(),
+    }
+}
+
+fn apply_unified_tms_network_selection_to_draft(
+    draft: &mut StarterTmsDraft,
+    selection: &UnifiedTmsNetworkSelection,
+) {
+    match selection.kind {
+        UnifiedTmsNetworkKind::Shippers => {
+            if draft.customer_name.trim().is_empty() {
+                draft.customer_name = selection.name.clone();
+            }
+            if draft.pickup_location.trim().is_empty() {
+                draft.pickup_location = selection.location.clone();
+                starter_update_mileage_state(draft);
+            }
+            if draft.customer_contact.trim().is_empty() {
+                draft.customer_contact = selection.contact.clone();
+            }
+        }
+        UnifiedTmsNetworkKind::Carriers | UnifiedTmsNetworkKind::Assets => {
+            if draft.equipment.trim().is_empty() && !selection.equipment.trim().is_empty() {
+                draft.equipment = selection.equipment.clone();
+            }
+        }
+    }
+}
+
+fn unified_tms_network_load_context(selections: &[UnifiedTmsNetworkSelection]) -> String {
+    selections
+        .iter()
+        .map(|selection| {
+            format!(
+                "{}: {} ({})",
+                selection.kind.label(),
+                selection.name,
+                unified_tms_network_clean(Some(&selection.readiness), "Open")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+fn unified_tms_network_idempotency_key(
+    kind: UnifiedTmsNetworkKind,
+    selected_id: Option<&str>,
+    draft: &UnifiedTmsNetworkDraft,
+) -> String {
+    let mode = if selected_id.is_some() {
+        "update"
+    } else {
+        "create"
+    };
+    let id = selected_id.unwrap_or("new");
+    format!(
+        "tms-network:{}:{}:{}:{}",
+        starter_observability_safe_code(kind.label()),
+        mode,
+        starter_observability_safe_code(id),
+        starter_observability_safe_code(&draft.primary)
+    )
+}
+
 fn starter_shell_area_button_class(active: bool) -> &'static str {
     if active {
         "starter-shell-tab starter-shell-tab-active"
@@ -2561,7 +3477,10 @@ fn starter_action_destination_allowed(destination: &str) -> bool {
             | "build-section:route"
             | "build-section:freight"
             | "build-section:docs"
+            | "build-section:documents"
+            | "build-section:rate"
             | "build-section:review"
+            | "build-section:review-create"
             | "api:load-create"
             | "api:settings-save"
             | "api:rates-save"
@@ -3415,7 +4334,7 @@ fn starter_how_to_step_target(step_key: &str) -> (StarterTmsWorkspaceArea, Start
             StarterTmsWorkspaceArea::Settings,
             StarterTmsSection::BuildLoad,
         ),
-        "rates" => (StarterTmsWorkspaceArea::Rates, StarterTmsSection::Freight),
+        "rates" => (StarterTmsWorkspaceArea::Build, StarterTmsSection::Rate),
         "build_load" => (StarterTmsWorkspaceArea::Build, StarterTmsSection::BuildLoad),
         "mileage" => (StarterTmsWorkspaceArea::Build, StarterTmsSection::Route),
         "documents" => (StarterTmsWorkspaceArea::Build, StarterTmsSection::Docs),
@@ -3600,23 +4519,29 @@ fn starter_build_load_fields() -> Vec<StarterBuildLoadField> {
 
 fn starter_section_heading(section: StarterTmsSection) -> &'static str {
     match section {
-        StarterTmsSection::BuildLoad => STARTER_BUILD_LOAD_TITLE,
+        StarterTmsSection::BuildLoad => "Customer",
         StarterTmsSection::Route => "Route",
         StarterTmsSection::Freight => "Freight",
-        StarterTmsSection::Docs => "Docs",
-        StarterTmsSection::Review => "Review Draft",
+        StarterTmsSection::Docs => "Documents",
+        StarterTmsSection::Rate => "Rate",
+        StarterTmsSection::Review => "Review & Create",
     }
 }
 
 fn starter_section_summary(section: StarterTmsSection) -> &'static str {
     match section {
-        StarterTmsSection::BuildLoad => TMS_SHELL_READY_MESSAGE,
+        StarterTmsSection::BuildLoad => {
+            "Identify the customer, contact, and reference for this load."
+        }
         StarterTmsSection::Route => "Add pickup and drop-off details with place lookup.",
         StarterTmsSection::Freight => "Capture the equipment and freight basics.",
         StarterTmsSection::Docs => {
-            "Select checklist paperwork, export a packet, and upload later after the Starter load exists."
+            "Select checklist paperwork, packet requirements, and upload expectations."
         }
-        StarterTmsSection::Review => "Check the draft before the load workspace is enabled.",
+        StarterTmsSection::Rate => {
+            "Review broker rate readiness before packet generation or STLoads handoff."
+        }
+        StarterTmsSection::Review => "Check required fields before creating the load.",
     }
 }
 
@@ -3656,11 +4581,19 @@ fn starter_section_cards(section: StarterTmsSection) -> Vec<StarterSectionCard> 
             card("Required docs", "Choose from a controlled checklist."),
             card(
                 "Upload documents",
-                "Documents can be uploaded after a Saber Launch load exists.",
+                "Documents can be uploaded after a load exists.",
             ),
             card(
                 "Packet ready",
                 "Checked and attached docs support the browser-exportable freight packet.",
+            ),
+        ],
+        StarterTmsSection::Rate => vec![
+            card("Linehaul", "Use saved broker rate defaults for this draft."),
+            card("Fuel", "Fuel surcharge is included in the quote preview."),
+            card(
+                "Rate confirmation",
+                "Carrier-facing rate confirmation values stay customer-safe.",
             ),
         ],
         StarterTmsSection::Review => vec![card(
@@ -5928,6 +6861,156 @@ fn starter_load_summary_state_label(state: StarterLoadSummaryState) -> &'static 
     }
 }
 
+fn unified_current_load_actions() -> Vec<&'static str> {
+    vec![
+        "Open",
+        "Edit draft",
+        "Generate packet",
+        "Push to STLoads",
+        "Track status",
+    ]
+}
+
+fn unified_current_load_status<'a>(
+    load: &StarterLoadSummaryItem,
+    statuses: &'a StarterLoadStatusesResponse,
+) -> Option<&'a StarterLoadStatusItem> {
+    let load_id = load.id.trim();
+    let load_number = load.load_number.trim();
+    statuses.statuses.iter().find(|status| {
+        (!load_id.is_empty() && status.id.trim() == load_id)
+            || (!load_number.is_empty() && status.load_number.trim() == load_number)
+    })
+}
+
+fn unified_current_load_mileage_label(draft: &StarterTmsDraft) -> String {
+    draft
+        .mileage
+        .estimated_miles
+        .as_deref()
+        .and_then(|miles| trimmed_or_none(Some(miles)))
+        .map(|miles| format!("{miles} mi"))
+        .unwrap_or_else(|| "Mileage pending".to_string())
+}
+
+fn unified_current_load_rate_readiness(
+    draft: &StarterTmsDraft,
+    rates: &StarterRatesResponse,
+) -> String {
+    let requirement = if rates.configuration.rate_confirmation_required {
+        "Required"
+    } else {
+        "Optional"
+    };
+
+    match starter_rates_quote_miles(draft)
+        .and_then(|miles| starter_rates_quote_total_cents(&rates.configuration, miles))
+    {
+        Some(total) => format!(
+            "{requirement} - {} quote ready",
+            starter_money_label(total, &rates.configuration.currency)
+        ),
+        None => format!("{requirement} - mileage needed"),
+    }
+}
+
+fn unified_current_load_document_readiness(
+    load_id: &str,
+    draft: &StarterTmsDraft,
+    documents: &StarterDocumentsResponse,
+) -> String {
+    let selected = starter_freight_packet_documents(&draft.required_docs).len();
+    let uploaded = documents
+        .documents
+        .iter()
+        .filter(|document| document.load_id.trim() == load_id.trim())
+        .count();
+
+    match (selected, uploaded) {
+        (0, 0) => "No documents selected".to_string(),
+        (selected, 0) => format!("Selected {selected}, none uploaded"),
+        (selected, uploaded) => format!("Selected {selected}, uploaded {uploaded}"),
+    }
+}
+
+fn unified_current_load_rows(
+    summary: &StarterLoadSummaryResponse,
+    statuses: &StarterLoadStatusesResponse,
+    draft: &StarterTmsDraft,
+    rates: &StarterRatesResponse,
+    documents: &StarterDocumentsResponse,
+) -> Vec<UnifiedCurrentLoadRow> {
+    summary
+        .loads
+        .iter()
+        .map(|load| {
+            let status = unified_current_load_status(load, statuses);
+            let load_number = starter_home_text(&load.load_number, "Created load");
+            let reference = starter_home_text(&load.customer_reference, &load_number);
+            let id = starter_home_text(&load.id, &load_number);
+            UnifiedCurrentLoadRow {
+                id: id.clone(),
+                load_number,
+                reference,
+                origin: starter_home_text(&load.pickup_summary, "Pickup pending"),
+                destination: starter_home_text(&load.dropoff_summary, "Drop-off pending"),
+                equipment: starter_home_text(&draft.equipment, "Equipment pending"),
+                status: status
+                    .map(|status| starter_home_text(&status.status, "Created"))
+                    .unwrap_or_else(|| starter_home_text(&load.status, "Created")),
+                mileage: unified_current_load_mileage_label(draft),
+                rate_readiness: unified_current_load_rate_readiness(draft, rates),
+                document_readiness: unified_current_load_document_readiness(&id, draft, documents),
+                last_updated: status
+                    .map(|status| starter_home_text(&status.updated_at, "Update time unavailable"))
+                    .unwrap_or_else(|| {
+                        starter_home_text(&load.created_at, "Update time unavailable")
+                    }),
+                next_action: starter_home_text(
+                    &load.next_action,
+                    "Continue from this Saber TMS shell.",
+                ),
+            }
+        })
+        .collect()
+}
+
+fn unified_current_load_action_target(
+    action: &str,
+) -> (
+    UnifiedTmsModuleId,
+    StarterTmsWorkspaceArea,
+    StarterTmsSection,
+) {
+    match action {
+        "Edit draft" => (
+            UnifiedTmsModuleId::NewLoad,
+            StarterTmsWorkspaceArea::Build,
+            StarterTmsSection::BuildLoad,
+        ),
+        "Generate packet" => (
+            UnifiedTmsModuleId::Documents,
+            StarterTmsWorkspaceArea::Retention,
+            StarterTmsSection::Docs,
+        ),
+        "Push to STLoads" => (
+            UnifiedTmsModuleId::LoadBoards,
+            StarterTmsWorkspaceArea::Push,
+            StarterTmsSection::Review,
+        ),
+        "Track status" => (
+            UnifiedTmsModuleId::Tracking,
+            StarterTmsWorkspaceArea::Tracking,
+            StarterTmsSection::Review,
+        ),
+        _ => (
+            UnifiedTmsModuleId::Loads,
+            StarterTmsWorkspaceArea::Loads,
+            StarterTmsSection::Review,
+        ),
+    }
+}
+
 fn starter_status_lifecycle_state_label(state: StarterLoadStatusesState) -> &'static str {
     match state {
         StarterLoadStatusesState::Loading => "Checking",
@@ -6741,6 +7824,60 @@ fn save_starter_tms_draft(
     }
 }
 
+fn reset_unified_active_load_draft(
+    draft: &mut StarterTmsDraft,
+    suggestions: &mut Vec<StarterPlaceSuggestion>,
+    create_state: &mut StarterLoadCreateState,
+    created_load: &mut Option<StarterCreatedLoad>,
+) -> StarterDraftNotice {
+    *draft = StarterTmsDraft::default();
+    suggestions.clear();
+    *create_state = StarterLoadCreateState::Idle;
+    *created_load = None;
+    starter_draft_notice_message(
+        StarterDraftNoticeKind::Info,
+        "New load draft started. Company setup, rates, documents, and load history stay in place.",
+    )
+}
+
+fn start_unified_new_load_draft(
+    draft_storage_key: RwSignal<Option<String>>,
+    draft: RwSignal<StarterTmsDraft>,
+    pickup_suggestions: RwSignal<Vec<StarterPlaceSuggestion>>,
+    dropoff_suggestions: RwSignal<Vec<StarterPlaceSuggestion>>,
+    draft_notice: RwSignal<Option<StarterDraftNotice>>,
+    create_state: RwSignal<StarterLoadCreateState>,
+    created_load: RwSignal<Option<StarterCreatedLoad>>,
+    active_module: RwSignal<UnifiedTmsModuleId>,
+    active_area: RwSignal<StarterTmsWorkspaceArea>,
+    active_section: RwSignal<StarterTmsSection>,
+) {
+    let mut current_draft = draft.get_untracked();
+    let mut pickup = pickup_suggestions.get_untracked();
+    let mut current_state = create_state.get_untracked();
+    let mut current_created_load = created_load.get_untracked();
+    let notice = reset_unified_active_load_draft(
+        &mut current_draft,
+        &mut pickup,
+        &mut current_state,
+        &mut current_created_load,
+    );
+
+    if let Some(storage_key) = draft_storage_key.get_untracked() {
+        let _ = remove_starter_tms_draft(&storage_key);
+    }
+
+    draft.set(current_draft);
+    pickup_suggestions.set(pickup);
+    dropoff_suggestions.set(Vec::new());
+    create_state.set(current_state);
+    created_load.set(current_created_load);
+    draft_notice.set(Some(notice));
+    active_module.set(UnifiedTmsModuleId::NewLoad);
+    active_area.set(StarterTmsWorkspaceArea::Build);
+    active_section.set(StarterTmsSection::BuildLoad);
+}
+
 fn clear_starter_tms_draft(
     draft_storage_key: RwSignal<Option<String>>,
     draft: RwSignal<StarterTmsDraft>,
@@ -6818,6 +7955,121 @@ fn clear_starter_tms_draft(
         StarterDraftNoticeKind::Success,
         "Draft cleared.",
     )));
+}
+
+fn fetch_unified_tms_network(
+    kind: UnifiedTmsNetworkKind,
+    records: RwSignal<Vec<UnifiedTmsNetworkRecord>>,
+    state: RwSignal<UnifiedTmsNetworkState>,
+) {
+    state.set(UnifiedTmsNetworkState::Loading);
+    spawn_local(async move {
+        let response = Request::get(kind.read_route()).send().await;
+        match response {
+            Ok(response) if response.ok() => {
+                let parsed = match kind {
+                    UnifiedTmsNetworkKind::Shippers => response
+                        .json::<UnifiedTmsShipperListResponse>()
+                        .await
+                        .map(|payload| {
+                            payload
+                                .shippers
+                                .into_iter()
+                                .map(unified_tms_shipper_record)
+                                .collect::<Vec<_>>()
+                        }),
+                    UnifiedTmsNetworkKind::Carriers => response
+                        .json::<UnifiedTmsCarrierListResponse>()
+                        .await
+                        .map(|payload| {
+                            payload
+                                .carriers
+                                .into_iter()
+                                .map(unified_tms_carrier_record)
+                                .collect::<Vec<_>>()
+                        }),
+                    UnifiedTmsNetworkKind::Assets => response
+                        .json::<UnifiedTmsAssetListResponse>()
+                        .await
+                        .map(|payload| {
+                            payload
+                                .assets
+                                .into_iter()
+                                .map(unified_tms_asset_record)
+                                .collect::<Vec<_>>()
+                        }),
+                };
+                match parsed {
+                    Ok(items) => {
+                        records.set(items);
+                        state.set(UnifiedTmsNetworkState::Ready);
+                    }
+                    Err(_) => state.set(UnifiedTmsNetworkState::Failed),
+                }
+            }
+            Ok(_) | Err(_) => state.set(UnifiedTmsNetworkState::Failed),
+        }
+    });
+}
+
+fn save_unified_tms_network_record(
+    kind: UnifiedTmsNetworkKind,
+    records: RwSignal<Vec<UnifiedTmsNetworkRecord>>,
+    state: RwSignal<UnifiedTmsNetworkState>,
+    draft: RwSignal<UnifiedTmsNetworkDraft>,
+    selected_id: RwSignal<Option<String>>,
+    notice: RwSignal<Option<String>>,
+) {
+    let current = draft.get_untracked();
+    if current.primary.trim().is_empty() {
+        notice.set(Some(format!("Add a {} name before saving.", kind.label())));
+        return;
+    }
+    let selected = selected_id.get_untracked();
+    let route = selected
+        .as_deref()
+        .map(|id| format!("{}/{}", kind.write_route(), urlencoding::encode(id)))
+        .unwrap_or_else(|| kind.write_route().to_string());
+    let idempotency_key = unified_tms_network_idempotency_key(kind, selected.as_deref(), &current);
+    let payload = unified_tms_network_payload(kind, &current);
+    state.set(UnifiedTmsNetworkState::Saving);
+    notice.set(Some(format!("Saving {}.", kind.label())));
+
+    spawn_local(async move {
+        let request = if selected.is_some() {
+            Request::patch(&route)
+        } else {
+            Request::post(&route)
+        }
+        .header(UNIFIED_TMS_NETWORK_CSRF_HEADER, kind.csrf_token())
+        .header(UNIFIED_TMS_NETWORK_IDEMPOTENCY_HEADER, &idempotency_key)
+        .json(&payload);
+
+        match request {
+            Ok(request) => match request.send().await {
+                Ok(response) if response.ok() => {
+                    notice.set(Some(format!("{} saved.", kind.label())));
+                    selected_id.set(None);
+                    draft.set(UnifiedTmsNetworkDraft::default());
+                    fetch_unified_tms_network(kind, records, state);
+                }
+                Ok(_) | Err(_) => {
+                    state.set(UnifiedTmsNetworkState::Failed);
+                    notice.set(Some(format!(
+                        "{} could not be saved. Check the visible fields or contact support.",
+                        kind.label()
+                    )));
+                }
+            },
+            Err(_) => {
+                state.set(UnifiedTmsNetworkState::Failed);
+                notice.set(Some(format!(
+                    "{} could not be prepared for saving.",
+                    kind.label()
+                )));
+            }
+        }
+    });
 }
 
 fn fetch_starter_load_summary(
@@ -8049,11 +9301,235 @@ fn starter_document_readiness_state(checklist: &StarterDocumentChecklist) -> &'s
     }
 }
 
+fn unified_tms_rate_document_route_contracts() -> Vec<UnifiedTmsRateDocumentRouteContract> {
+    vec![
+        UnifiedTmsRateDocumentRouteContract {
+            module: UnifiedTmsModuleId::Rates,
+            browser_route: TMS_CUSTOMER_ROUTE,
+            read_route: "GET /api/starter-tms/rates",
+            write_route: Some("PATCH /api/starter-tms/rates"),
+            upload_route: None,
+            preview_route: Some("panel:rates"),
+            export_route: None,
+            customer_safe_fields: &[
+                "linehaul",
+                "fuel",
+                "accessorial_policy",
+                "cargo_equipment_rate_notes",
+                "carrier_facing_rate_confirmation_values",
+                "load_specific_overrides",
+            ],
+        },
+        UnifiedTmsRateDocumentRouteContract {
+            module: UnifiedTmsModuleId::Documents,
+            browser_route: TMS_CUSTOMER_ROUTE,
+            read_route: "GET /api/starter-tms/documents",
+            write_route: Some("POST /api/starter-tms/documents"),
+            upload_route: Some("POST /api/starter-tms/documents"),
+            preview_route: Some("panel:documents"),
+            export_route: Some("browser:packet-export-pdf"),
+            customer_safe_fields: &[
+                "selected_legal_documents",
+                "packet_preview",
+                "pdf_export",
+                "documents_lite_upload",
+                "scan_state",
+                "retention_state",
+            ],
+        },
+    ]
+}
+
+fn unified_tms_load_rate_context(
+    draft: &StarterTmsDraft,
+    rates: &StarterRatesResponse,
+) -> UnifiedTmsLoadRateContext {
+    let config = &rates.configuration;
+    let carrier_facing_total_cents = starter_rates_quote_miles(draft)
+        .and_then(|miles| starter_rates_quote_total_cents(config, miles));
+
+    UnifiedTmsLoadRateContext {
+        load_reference: starter_freight_packet_reference(draft),
+        source_route: "GET /api/starter-tms/rates",
+        write_route: "PATCH /api/starter-tms/rates",
+        pricing_mode: config.pricing_mode.clone(),
+        currency: config.currency.clone(),
+        linehaul_rate_cents_per_mile: config.linehaul_rate_cents_per_mile,
+        minimum_charge_cents: config.minimum_charge_cents,
+        fuel_surcharge_basis_points: config.fuel_surcharge_basis_points,
+        accessorial_policy: config.accessorial_policy.clone(),
+        quote_expiration_days: config.quote_expiration_days,
+        rate_confirmation_required: config.rate_confirmation_required,
+        carrier_facing_total_cents,
+        load_specific_override_state: "draft_rate_context",
+        customer_quote_terms: config.customer_quote_terms.clone(),
+    }
+}
+
+fn starter_document_response_has_rate_confirmation(documents: &StarterDocumentsResponse) -> bool {
+    documents.documents.iter().any(|document| {
+        document
+            .intent
+            .eq_ignore_ascii_case("upload_rate_confirmation")
+            || document.label.eq_ignore_ascii_case("Rate confirmation")
+            || document.file_name.to_ascii_lowercase().contains("rate")
+    })
+}
+
+fn unified_tms_packet_blocker(
+    code: &'static str,
+    label: &'static str,
+    fix_module: UnifiedTmsModuleId,
+    fix_area: StarterTmsWorkspaceArea,
+    fix_section: StarterTmsSection,
+    fix_route: &'static str,
+) -> UnifiedTmsPacketBlocker {
+    UnifiedTmsPacketBlocker {
+        code,
+        label,
+        fix_module,
+        fix_area,
+        fix_section,
+        fix_route,
+    }
+}
+
+fn unified_tms_packet_blockers(
+    draft: &StarterTmsDraft,
+    rates: &StarterRatesResponse,
+    rates_state: StarterRatesState,
+    documents: &StarterDocumentsResponse,
+) -> Vec<UnifiedTmsPacketBlocker> {
+    let mut blockers = Vec::new();
+    if starter_freight_packet_documents(&draft.required_docs).is_empty()
+        && documents.documents.is_empty()
+    {
+        blockers.push(unified_tms_packet_blocker(
+            "required_documents_missing",
+            "Select required documents or attach a load document before exporting the packet.",
+            UnifiedTmsModuleId::Documents,
+            StarterTmsWorkspaceArea::Retention,
+            StarterTmsSection::Docs,
+            "panel:documents",
+        ));
+    }
+
+    if rates_state == StarterRatesState::Failed {
+        blockers.push(unified_tms_packet_blocker(
+            "rates_unavailable",
+            "Rates are temporarily unavailable.",
+            UnifiedTmsModuleId::Rates,
+            StarterTmsWorkspaceArea::Rates,
+            StarterTmsSection::Rate,
+            "panel:rates",
+        ));
+    }
+
+    let payload = starter_rates_update_payload(rates);
+    if starter_rates_update_blocker(&payload).is_some() {
+        blockers.push(unified_tms_packet_blocker(
+            "rate_configuration_invalid",
+            "Complete rate configuration before packet export or STLoads handoff.",
+            UnifiedTmsModuleId::Rates,
+            StarterTmsWorkspaceArea::Rates,
+            StarterTmsSection::Rate,
+            "panel:rates",
+        ));
+    }
+
+    if rates.configuration.pricing_mode != "manual_quote"
+        && starter_rates_quote_miles(draft).is_none()
+    {
+        blockers.push(unified_tms_packet_blocker(
+            "mileage_required",
+            "Estimate mileage before packet export or STLoads handoff.",
+            UnifiedTmsModuleId::NewLoad,
+            StarterTmsWorkspaceArea::Build,
+            StarterTmsSection::Route,
+            "build-section:route",
+        ));
+    }
+
+    if rates.configuration.rate_confirmation_required
+        && !draft.required_docs.rate_confirmation
+        && !starter_document_response_has_rate_confirmation(documents)
+    {
+        blockers.push(unified_tms_packet_blocker(
+            "rate_confirmation_required",
+            "Select or attach the carrier rate confirmation before packet export.",
+            UnifiedTmsModuleId::Documents,
+            StarterTmsWorkspaceArea::Retention,
+            StarterTmsSection::Docs,
+            "panel:documents",
+        ));
+    }
+
+    blockers
+}
+
+fn unified_tms_packet_export_disabled(
+    draft: &StarterTmsDraft,
+    rates: &StarterRatesResponse,
+    rates_state: StarterRatesState,
+    documents: &StarterDocumentsResponse,
+) -> bool {
+    !unified_tms_packet_blockers(draft, rates, rates_state, documents).is_empty()
+}
+
+fn unified_tms_stloads_handoff_blockers(
+    draft: &StarterTmsDraft,
+    rates: &StarterRatesResponse,
+    rates_state: StarterRatesState,
+    documents: &StarterDocumentsResponse,
+) -> Vec<UnifiedTmsPacketBlocker> {
+    unified_tms_packet_blockers(draft, rates, rates_state, documents)
+}
+
+fn unified_tms_freight_packet_manifest(
+    draft: &StarterTmsDraft,
+    company: &str,
+    settings: &StarterSettingsResponse,
+    rates: &StarterRatesResponse,
+    rates_state: StarterRatesState,
+    documents: &StarterDocumentsResponse,
+) -> UnifiedTmsFreightPacketManifest {
+    let selected_documents = starter_legal_freight_packet_documents(
+        draft,
+        &starter_freight_packet_company_name(company),
+        settings,
+        rates,
+    )
+    .into_iter()
+    .map(|document| document.title.to_string())
+    .collect::<Vec<_>>();
+    let blockers = unified_tms_packet_blockers(draft, rates, rates_state, documents);
+    let cross_border_readiness = if starter_packet_cross_border_canada(draft) {
+        "Review required for United States / Canada movement.".to_string()
+    } else {
+        "Review not required for this domestic lane.".to_string()
+    };
+
+    UnifiedTmsFreightPacketManifest {
+        subscribed_company: starter_freight_packet_company_name(company),
+        export_label: "Export PDF",
+        pdf_export_available: blockers.is_empty() && documents.packet_export_enabled,
+        preview_route: "panel:documents",
+        export_route: "browser:packet-export-pdf",
+        upload_route: STARTER_DOCUMENTS_ROUTE,
+        selected_documents,
+        attached_document_count: documents.documents.len(),
+        cross_border_readiness,
+        blocker_codes: blockers.into_iter().map(|blocker| blocker.code).collect(),
+    }
+}
+
 fn starter_freight_packet_view(
     draft: RwSignal<StarterTmsDraft>,
     company: RwSignal<String>,
     starter_settings: RwSignal<StarterSettingsResponse>,
     starter_rates: RwSignal<StarterRatesResponse>,
+    starter_rates_state: RwSignal<StarterRatesState>,
+    starter_documents: RwSignal<StarterDocumentsResponse>,
 ) -> View {
     view! {
         <section class="starter-freight-packet" aria-label="Freight packet">
@@ -8080,13 +9556,47 @@ fn starter_freight_packet_view(
                 </div>
                 <button
                     type="button"
-                    prop:disabled=move || starter_freight_packet_export_disabled(&draft.get())
+                    prop:disabled=move || unified_tms_packet_export_disabled(
+                        &draft.get(),
+                        &starter_rates.get(),
+                        starter_rates_state.get(),
+                        &starter_documents.get(),
+                    )
                     on:click=move |_| print_starter_freight_packet()
                 >
                     "Export PDF"
                 </button>
             </div>
-            <p>{move || starter_freight_packet_empty_copy(&draft.get().required_docs)}</p>
+            {move || {
+                let blockers = unified_tms_packet_blockers(
+                    &draft.get(),
+                    &starter_rates.get(),
+                    starter_rates_state.get(),
+                    &starter_documents.get(),
+                );
+                if blockers.is_empty() {
+                    view! {
+                        <p>{starter_freight_packet_empty_copy(&draft.get().required_docs)}</p>
+                    }.into_view()
+                } else {
+                    view! {
+                        <div class="starter-packet-blocker-list" role="status">
+                            {blockers
+                                .into_iter()
+                                .map(|blocker| view! {
+                                    <div data-blocker=blocker.code data-fix-route=blocker.fix_route>
+                                        <span>{blocker.label}</span>
+                                        <small>{format!(
+                                            "Fix in {}",
+                                            unified_tms_module_for_id(blocker.fix_module).label,
+                                        )}</small>
+                                    </div>
+                                })
+                                .collect_view()}
+                        </div>
+                    }.into_view()
+                }
+            }}
             <div class="starter-freight-packet-print" aria-label="Printable freight packet">
                 {move || {
                     let current = draft.get();
@@ -8204,6 +9714,8 @@ fn starter_document_readiness_view(
     company: RwSignal<String>,
     starter_settings: RwSignal<StarterSettingsResponse>,
     starter_rates: RwSignal<StarterRatesResponse>,
+    starter_rates_state: RwSignal<StarterRatesState>,
+    starter_documents: RwSignal<StarterDocumentsResponse>,
 ) -> View {
     view! {
         <div class="starter-doc-readiness">
@@ -8251,7 +9763,14 @@ fn starter_document_readiness_view(
                 <p>{STARTER_DOCUMENT_CHECKLIST_ONLY_COPY}</p>
                 <p>"Selected requirements are saved with Create load; use the Documents tab to upload files after the Starter-created load exists."</p>
             </div>
-            {starter_freight_packet_view(draft, company, starter_settings, starter_rates)}
+            {starter_freight_packet_view(
+                draft,
+                company,
+                starter_settings,
+                starter_rates,
+                starter_rates_state,
+                starter_documents,
+            )}
         </div>
     }
     .into_view()
@@ -8268,82 +9787,39 @@ fn starter_mileage_action_label(state: StarterMileageEstimateState) -> &'static 
     }
 }
 
-fn starter_mileage_access_allows_estimate(usage: &StarterPlanUsageResponse) -> bool {
-    if usage.admin_build_access {
-        return true;
-    }
-
-    matches!(
-        usage.entitlement_state.trim().to_ascii_lowercase().as_str(),
-        "active" | "trialing"
-    )
+fn starter_mileage_access_allows_estimate(_usage: &StarterPlanUsageResponse) -> bool {
+    true
 }
 
-fn starter_mileage_limit_allows_estimate(usage: &StarterPlanUsageResponse) -> bool {
-    if usage.admin_build_access {
-        return true;
-    }
-
-    let Some(limit) = usage
-        .limits
-        .iter()
-        .find(|limit| limit.key == "monthly_mileage_estimates")
-    else {
-        return true;
-    };
-
-    !(limit.enabled
-        && limit.server_enforced
-        && (limit.state.trim().eq_ignore_ascii_case("at_limit") || limit.remaining <= 0))
+fn starter_mileage_limit_allows_estimate(_usage: &StarterPlanUsageResponse) -> bool {
+    true
 }
 
-fn starter_mileage_usage_allows_estimate(usage: &StarterPlanUsageResponse) -> bool {
-    starter_mileage_access_allows_estimate(usage) && starter_mileage_limit_allows_estimate(usage)
+fn starter_mileage_usage_allows_estimate(_usage: &StarterPlanUsageResponse) -> bool {
+    true
 }
 
 fn starter_mileage_access_notice(
-    usage: &StarterPlanUsageResponse,
-    usage_state: StarterPlanUsageState,
+    _usage: &StarterPlanUsageResponse,
+    _usage_state: StarterPlanUsageState,
 ) -> Option<&'static str> {
-    match usage_state {
-        StarterPlanUsageState::Loading => Some("Checking Saber Launch access before mileage."),
-        StarterPlanUsageState::Failed => Some("Plan access could not be checked. Try again soon."),
-        StarterPlanUsageState::Ready if !starter_mileage_access_allows_estimate(usage) => {
-            Some("Starter plan access is needed before mileage can be estimated.")
-        }
-        StarterPlanUsageState::Ready if !starter_mileage_limit_allows_estimate(usage) => {
-            Some("Monthly mileage estimates are used for this Saber Launch period.")
-        }
-        StarterPlanUsageState::Ready => None,
-    }
+    None
 }
 
 fn starter_mileage_access_cta_label(
-    usage: &StarterPlanUsageResponse,
-    usage_state: StarterPlanUsageState,
+    _usage: &StarterPlanUsageResponse,
+    _usage_state: StarterPlanUsageState,
 ) -> Option<&'static str> {
-    match usage_state {
-        StarterPlanUsageState::Loading => Some("Checking access"),
-        StarterPlanUsageState::Failed => Some("Try again soon"),
-        StarterPlanUsageState::Ready if !starter_mileage_access_allows_estimate(usage) => {
-            Some("Plan required")
-        }
-        StarterPlanUsageState::Ready if !starter_mileage_limit_allows_estimate(usage) => {
-            Some("Usage limit reached")
-        }
-        StarterPlanUsageState::Ready => None,
-    }
+    None
 }
 
 fn starter_mileage_action_disabled(
     draft: &StarterTmsDraft,
-    usage: &StarterPlanUsageResponse,
-    usage_state: StarterPlanUsageState,
+    _usage: &StarterPlanUsageResponse,
+    _usage_state: StarterPlanUsageState,
 ) -> bool {
     draft.mileage.state == StarterMileageEstimateState::Estimating
         || starter_place_distance_route(draft).is_none()
-        || usage_state != StarterPlanUsageState::Ready
-        || !starter_mileage_usage_allows_estimate(usage)
 }
 
 fn starter_mileage_card_view(
@@ -9011,6 +10487,466 @@ fn starter_load_workspace_lifecycle_count(
         .iter()
         .filter(|status| status.id.trim() == load_id.trim())
         .count()
+}
+
+fn unified_current_loads_panel_view(
+    load_summary: RwSignal<StarterLoadSummaryResponse>,
+    load_summary_state: RwSignal<StarterLoadSummaryState>,
+    load_statuses: RwSignal<StarterLoadStatusesResponse>,
+    starter_rates: RwSignal<StarterRatesResponse>,
+    starter_documents: RwSignal<StarterDocumentsResponse>,
+    draft: RwSignal<StarterTmsDraft>,
+    draft_storage_key: RwSignal<Option<String>>,
+    pickup_suggestions: RwSignal<Vec<StarterPlaceSuggestion>>,
+    dropoff_suggestions: RwSignal<Vec<StarterPlaceSuggestion>>,
+    draft_notice: RwSignal<Option<StarterDraftNotice>>,
+    create_state: RwSignal<StarterLoadCreateState>,
+    created_load: RwSignal<Option<StarterCreatedLoad>>,
+    active_module: RwSignal<UnifiedTmsModuleId>,
+    active_area: RwSignal<StarterTmsWorkspaceArea>,
+    active_section: RwSignal<StarterTmsSection>,
+) -> View {
+    view! {
+        <section
+            class="unified-current-loads-panel"
+            aria-label="Current Loads"
+            aria-live="polite"
+            aria-busy=move || (load_summary_state.get() == StarterLoadSummaryState::Loading).to_string()
+        >
+            <div class="starter-load-summary-header">
+                <div>
+                    <span>"Current Loads"</span>
+                    <strong>{move || starter_load_summary_count_label(load_summary.get().loads.len())}</strong>
+                </div>
+                <div class="unified-current-loads-header-actions">
+                    <em>{move || starter_load_summary_state_label(load_summary_state.get())}</em>
+                    <button
+                        type="button"
+                        class="starter-empty-state-action"
+                        on:click=move |_| {
+                            start_unified_new_load_draft(
+                                draft_storage_key,
+                                draft,
+                                pickup_suggestions,
+                                dropoff_suggestions,
+                                draft_notice,
+                                create_state,
+                                created_load,
+                                active_module,
+                                active_area,
+                                active_section,
+                            );
+                        }
+                    >
+                        "Start new load"
+                    </button>
+                </div>
+            </div>
+            {move || match load_summary_state.get() {
+                StarterLoadSummaryState::Loading => view! {
+                    <p class="starter-load-summary-message">
+                        "Checking current loads for this company."
+                    </p>
+                }.into_view(),
+                StarterLoadSummaryState::Failed => view! {
+                    <p class="starter-load-summary-message starter-load-summary-error" role="status">
+                        "Current loads are temporarily unavailable. You can still start a new load from this shell."
+                    </p>
+                }.into_view(),
+                StarterLoadSummaryState::Empty => view! {
+                    <div class="starter-load-summary-message starter-empty-state">
+                        <strong>"No current loads yet"</strong>
+                        <p>"Start a new load to create the first customer-safe Saber TMS load workspace."</p>
+                        <button
+                            type="button"
+                            class="starter-empty-state-action"
+                            on:click=move |_| {
+                                start_unified_new_load_draft(
+                                    draft_storage_key,
+                                    draft,
+                                    pickup_suggestions,
+                                    dropoff_suggestions,
+                                    draft_notice,
+                                    create_state,
+                                    created_load,
+                                    active_module,
+                                    active_area,
+                                    active_section,
+                                );
+                            }
+                        >
+                            "Create another load"
+                        </button>
+                    </div>
+                }.into_view(),
+                StarterLoadSummaryState::Ready => view! {
+                    <div class="unified-current-loads-list" role="list">
+                        {unified_current_load_rows(
+                            &load_summary.get(),
+                            &load_statuses.get(),
+                            &draft.get(),
+                            &starter_rates.get(),
+                            &starter_documents.get(),
+                        )
+                            .into_iter()
+                            .map(|row| {
+                                view! {
+                                    <article class="unified-current-load-row" role="listitem" data-load-id=row.id.clone()>
+                                        <div class="unified-current-load-main">
+                                            <span>{row.reference}</span>
+                                            <strong>{row.load_number}</strong>
+                                            <em>{row.status}</em>
+                                        </div>
+                                        <dl>
+                                            <div>
+                                                <dt>"Origin"</dt>
+                                                <dd>{row.origin}</dd>
+                                            </div>
+                                            <div>
+                                                <dt>"Destination"</dt>
+                                                <dd>{row.destination}</dd>
+                                            </div>
+                                            <div>
+                                                <dt>"Equipment"</dt>
+                                                <dd>{row.equipment}</dd>
+                                            </div>
+                                            <div>
+                                                <dt>"Mileage"</dt>
+                                                <dd>{row.mileage}</dd>
+                                            </div>
+                                            <div>
+                                                <dt>"Rate"</dt>
+                                                <dd>{row.rate_readiness}</dd>
+                                            </div>
+                                            <div>
+                                                <dt>"Documents"</dt>
+                                                <dd>{row.document_readiness}</dd>
+                                            </div>
+                                            <div>
+                                                <dt>"Updated"</dt>
+                                                <dd>{row.last_updated}</dd>
+                                            </div>
+                                        </dl>
+                                        <p>{row.next_action}</p>
+                                        <div class="unified-current-load-actions">
+                                            {unified_current_load_actions()
+                                                .into_iter()
+                                                .map(|action| {
+                                                    view! {
+                                                        <button
+                                                            type="button"
+                                                            on:click=move |_| {
+                                                                let (module, area, section) =
+                                                                    unified_current_load_action_target(action);
+                                                                active_module.set(module);
+                                                                active_area.set(area);
+                                                                active_section.set(section);
+                                                            }
+                                                        >
+                                                            {action}
+                                                        </button>
+                                                    }
+                                                })
+                                                .collect_view()}
+                                        </div>
+                                    </article>
+                                }
+                            })
+                            .collect_view()}
+                    </div>
+                }.into_view(),
+            }}
+        </section>
+    }
+    .into_view()
+}
+
+fn unified_tms_network_primary_label(kind: UnifiedTmsNetworkKind) -> &'static str {
+    match kind {
+        UnifiedTmsNetworkKind::Shippers => "Shipper",
+        UnifiedTmsNetworkKind::Carriers => "Carrier",
+        UnifiedTmsNetworkKind::Assets => "Asset identifier",
+    }
+}
+
+fn unified_tms_network_location_label(kind: UnifiedTmsNetworkKind) -> &'static str {
+    match kind {
+        UnifiedTmsNetworkKind::Shippers => "Facility/location",
+        UnifiedTmsNetworkKind::Carriers => "Preferred lanes",
+        UnifiedTmsNetworkKind::Assets => "Current location",
+    }
+}
+
+fn unified_tms_network_authority_label(kind: UnifiedTmsNetworkKind) -> &'static str {
+    match kind {
+        UnifiedTmsNetworkKind::Shippers => "Status",
+        UnifiedTmsNetworkKind::Carriers => "MC/DOT",
+        UnifiedTmsNetworkKind::Assets => "Compliance",
+    }
+}
+
+fn unified_tms_network_panel_view(
+    kind: UnifiedTmsNetworkKind,
+    records: RwSignal<Vec<UnifiedTmsNetworkRecord>>,
+    state: RwSignal<UnifiedTmsNetworkState>,
+    draft: RwSignal<UnifiedTmsNetworkDraft>,
+    selected_id: RwSignal<Option<String>>,
+    notice: RwSignal<Option<String>>,
+    starter_draft: RwSignal<StarterTmsDraft>,
+    active_module: RwSignal<UnifiedTmsModuleId>,
+    active_area: RwSignal<StarterTmsWorkspaceArea>,
+    active_section: RwSignal<StarterTmsSection>,
+) -> View {
+    let spec = unified_tms_network_spec(kind);
+    let label = spec.label;
+    view! {
+        <section
+            class="unified-tms-network-panel"
+            aria-label=format!("{label} module")
+            aria-live="polite"
+            aria-busy=move || (state.get() == UnifiedTmsNetworkState::Loading
+                || state.get() == UnifiedTmsNetworkState::Saving).to_string()
+        >
+            <header class="starter-load-summary-header">
+                <div>
+                    <span>{label}</span>
+                    <strong>{move || format!(
+                        "{} records",
+                        records.get().len(),
+                    )}</strong>
+                </div>
+                <div class="unified-current-loads-header-actions">
+                    <em>{move || unified_tms_network_state_label(state.get())}</em>
+                    <button
+                        type="button"
+                        on:click=move |_| fetch_unified_tms_network(kind, records, state)
+                    >
+                        "Refresh"
+                    </button>
+                </div>
+            </header>
+            {move || notice
+                .get()
+                .map(|message| view! {
+                    <p class="starter-settings-message" role="status">{message}</p>
+                })}
+            <div class="unified-tms-network-layout">
+                <form
+                    class="unified-tms-network-form"
+                    on:submit=move |event: leptos::ev::SubmitEvent| {
+                        event.prevent_default();
+                        save_unified_tms_network_record(
+                            kind,
+                            records,
+                            state,
+                            draft,
+                            selected_id,
+                            notice,
+                        );
+                    }
+                >
+                    <label>
+                        <span>{unified_tms_network_primary_label(kind)}</span>
+                        <input
+                            type="text"
+                            prop:value=move || draft.get().primary
+                            on:input=move |event| {
+                                let value = event_target_value(&event);
+                                draft.update(|draft| draft.primary = value);
+                            }
+                        />
+                    </label>
+                    <label>
+                        <span>{unified_tms_network_location_label(kind)}</span>
+                        <input
+                            type="text"
+                            prop:value=move || draft.get().location
+                            on:input=move |event| {
+                                let value = event_target_value(&event);
+                                draft.update(|draft| draft.location = value);
+                            }
+                        />
+                    </label>
+                    <label>
+                        <span>"Contact"</span>
+                        <input
+                            type="text"
+                            prop:value=move || draft.get().contact
+                            on:input=move |event| {
+                                let value = event_target_value(&event);
+                                draft.update(|draft| draft.contact = value);
+                            }
+                        />
+                    </label>
+                    <label>
+                        <span>"Phone/email"</span>
+                        <input
+                            type="text"
+                            prop:value=move || draft.get().phone_email
+                            on:input=move |event| {
+                                let value = event_target_value(&event);
+                                draft.update(|draft| draft.phone_email = value);
+                            }
+                        />
+                    </label>
+                    <label>
+                        <span>{unified_tms_network_authority_label(kind)}</span>
+                        <input
+                            type="text"
+                            prop:value=move || draft.get().authority
+                            on:input=move |event| {
+                                let value = event_target_value(&event);
+                                draft.update(|draft| draft.authority = value);
+                            }
+                        />
+                    </label>
+                    <label>
+                        <span>"Equipment"</span>
+                        <input
+                            type="text"
+                            prop:value=move || draft.get().equipment
+                            on:input=move |event| {
+                                let value = event_target_value(&event);
+                                draft.update(|draft| draft.equipment = value);
+                            }
+                        />
+                    </label>
+                    <label>
+                        <span>"Readiness"</span>
+                        <input
+                            type="text"
+                            prop:value=move || draft.get().readiness
+                            on:input=move |event| {
+                                let value = event_target_value(&event);
+                                draft.update(|draft| draft.readiness = value);
+                            }
+                        />
+                    </label>
+                    <label>
+                        <span>"Account-safe notes"</span>
+                        <textarea
+                            rows="4"
+                            prop:value=move || draft.get().notes
+                            on:input=move |event| {
+                                let value = event_target_value(&event);
+                                draft.update(|draft| draft.notes = value);
+                            }
+                        />
+                    </label>
+                    <div class="starter-settings-actions">
+                        <button
+                            type="submit"
+                            prop:disabled=move || state.get() == UnifiedTmsNetworkState::Saving
+                        >
+                            {move || if selected_id.get().is_some() {
+                                "Update"
+                            } else {
+                                "Create"
+                            }}
+                        </button>
+                        <button
+                            type="button"
+                            on:click=move |_| {
+                                selected_id.set(None);
+                                draft.set(UnifiedTmsNetworkDraft::default());
+                                notice.set(None);
+                            }
+                        >
+                            "Clear"
+                        </button>
+                    </div>
+                </form>
+                <div class="unified-tms-network-list" role="list">
+                    {move || {
+                        let items = records.get();
+                        if items.is_empty() {
+                            view! {
+                                <div class="starter-empty-state" role="status">
+                                    <strong>{format!("No {} yet", label.to_ascii_lowercase())}</strong>
+                                    <p>"Create the first record from the form."</p>
+                                </div>
+                            }.into_view()
+                        } else {
+                            view! {
+                                {items
+                                    .into_iter()
+                                    .map(|record| {
+                                        let edit_record = record.clone();
+                                        let select_record = record.clone();
+                                        view! {
+                                            <article class="unified-tms-network-row" role="listitem">
+                                                <div class="unified-current-load-main">
+                                                    <span>{record.kind}</span>
+                                                    <strong>{record.primary}</strong>
+                                                    <em>{record.readiness}</em>
+                                                </div>
+                                                <dl>
+                                                    <div>
+                                                        <dt>{unified_tms_network_location_label(kind)}</dt>
+                                                        <dd>{record.location}</dd>
+                                                    </div>
+                                                    <div>
+                                                        <dt>"Contact"</dt>
+                                                        <dd>{record.contact}</dd>
+                                                    </div>
+                                                    <div>
+                                                        <dt>{unified_tms_network_authority_label(kind)}</dt>
+                                                        <dd>{record.authority}</dd>
+                                                    </div>
+                                                    <div>
+                                                        <dt>"Equipment"</dt>
+                                                        <dd>{record.equipment}</dd>
+                                                    </div>
+                                                    <div>
+                                                        <dt>"Notes"</dt>
+                                                        <dd>{record.notes}</dd>
+                                                    </div>
+                                                    <div>
+                                                        <dt>"Updated"</dt>
+                                                        <dd>{record.updated_at}</dd>
+                                                    </div>
+                                                </dl>
+                                                <div class="unified-current-load-actions">
+                                                    <button
+                                                        type="button"
+                                                        on:click=move |_| {
+                                                            selected_id.set(Some(edit_record.id.clone()));
+                                                            draft.set(unified_tms_network_record_to_draft(&edit_record));
+                                                        }
+                                                    >
+                                                        "Edit"
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        on:click=move |_| {
+                                                            let selection =
+                                                                unified_tms_network_selection_from_record(kind, &select_record);
+                                                            starter_draft.update(|draft| {
+                                                                apply_unified_tms_network_selection_to_draft(
+                                                                    draft,
+                                                                    &selection,
+                                                                );
+                                                            });
+                                                            active_module.set(UnifiedTmsModuleId::NewLoad);
+                                                            active_area.set(StarterTmsWorkspaceArea::Build);
+                                                            active_section.set(StarterTmsSection::BuildLoad);
+                                                        }
+                                                    >
+                                                        "Use in New Load"
+                                                    </button>
+                                                </div>
+                                            </article>
+                                        }
+                                    })
+                                    .collect_view()}
+                            }.into_view()
+                        }
+                    }}
+                </div>
+            </div>
+        </section>
+    }
+    .into_view()
 }
 
 fn starter_load_workspace_view(
@@ -11091,6 +13027,64 @@ fn starter_rates_panel_view(
     .into_view()
 }
 
+fn starter_rate_readiness_view(
+    starter_rates: RwSignal<StarterRatesResponse>,
+    starter_rates_state: RwSignal<StarterRatesState>,
+    draft: RwSignal<StarterTmsDraft>,
+    active_module: RwSignal<UnifiedTmsModuleId>,
+    active_area: RwSignal<StarterTmsWorkspaceArea>,
+) -> View {
+    view! {
+        <section class="starter-rate-readiness" aria-label="Load rate readiness">
+            <div class="starter-settings-header">
+                <div>
+                    <span>"Rate readiness"</span>
+                    <strong>{move || unified_current_load_rate_readiness(
+                        &draft.get(),
+                        &starter_rates.get(),
+                    )}</strong>
+                </div>
+                <em>{move || starter_rates_state_label(starter_rates_state.get())}</em>
+            </div>
+            <div class="starter-settings-boundary starter-rates-summary">
+                <div>
+                    <span>"Mode"</span>
+                    <strong>{move || starter_pricing_mode_label(
+                        &starter_rates.get().configuration.pricing_mode,
+                    )}</strong>
+                </div>
+                <div>
+                    <span>"Rate confirmation"</span>
+                    <strong>{move || if starter_rates.get().configuration.rate_confirmation_required {
+                        "Required"
+                    } else {
+                        "Optional"
+                    }}</strong>
+                </div>
+                <div>
+                    <span>"Quote terms"</span>
+                    <strong>{move || starter_packet_terms(&starter_rates.get())}</strong>
+                </div>
+            </div>
+            <p class="starter-settings-message">
+                "Rate settings are saved in the Rates module and used by packet generation, carrier-facing rate confirmation, and STLoads readiness."
+            </p>
+            <div class="starter-settings-actions">
+                <button
+                    type="button"
+                    on:click=move |_| {
+                        active_module.set(UnifiedTmsModuleId::Rates);
+                        active_area.set(StarterTmsWorkspaceArea::Rates);
+                    }
+                >
+                    "Open Rates"
+                </button>
+            </div>
+        </section>
+    }
+    .into_view()
+}
+
 fn starter_team_panel_view(
     starter_team: RwSignal<StarterTeamResponse>,
     starter_team_state: RwSignal<StarterTeamState>,
@@ -11791,6 +13785,10 @@ fn starter_documents_lite_panel_view(
     created_load: RwSignal<Option<StarterCreatedLoad>>,
     load_summary: RwSignal<StarterLoadSummaryResponse>,
     draft: RwSignal<StarterTmsDraft>,
+    company: RwSignal<String>,
+    starter_settings: RwSignal<StarterSettingsResponse>,
+    starter_rates: RwSignal<StarterRatesResponse>,
+    starter_rates_state: RwSignal<StarterRatesState>,
     starter_documents: RwSignal<StarterDocumentsResponse>,
     starter_documents_state: RwSignal<StarterDocumentsState>,
     starter_document_upload_state: RwSignal<StarterDocumentUploadState>,
@@ -11925,10 +13923,61 @@ fn starter_documents_lite_panel_view(
                     <p class="starter-settings-message">
                         "Download/export packet uses checked requirements and attached Starter documents."
                     </p>
+                    {move || {
+                        let blockers = unified_tms_packet_blockers(
+                            &draft.get(),
+                            &starter_rates.get(),
+                            starter_rates_state.get(),
+                            &starter_documents.get(),
+                        );
+                        if blockers.is_empty() {
+                            view! {
+                                <p class="starter-settings-message" role="status">
+                                    "Packet preview and PDF export are ready."
+                                </p>
+                            }.into_view()
+                        } else {
+                            view! {
+                                <div class="starter-packet-blocker-list" role="status">
+                                    {blockers
+                                        .into_iter()
+                                        .map(|blocker| view! {
+                                            <div data-blocker=blocker.code data-fix-route=blocker.fix_route>
+                                                <span>{blocker.label}</span>
+                                                <small>{format!(
+                                                    "Fix in {}",
+                                                    unified_tms_module_for_id(blocker.fix_module).label,
+                                                )}</small>
+                                            </div>
+                                        })
+                                        .collect_view()}
+                                </div>
+                            }.into_view()
+                        }
+                    }}
                     <button
                         type="button"
-                        disabled=move || starter_documents_packet_disabled(&starter_documents.get(), &draft.get())
-                        on:click=move |_| print_starter_freight_packet()
+                        disabled=move || unified_tms_packet_export_disabled(
+                            &draft.get(),
+                            &starter_rates.get(),
+                            starter_rates_state.get(),
+                            &starter_documents.get(),
+                        )
+                        on:click=move |_| {
+                            let blockers = unified_tms_packet_blockers(
+                                &draft.get_untracked(),
+                                &starter_rates.get_untracked(),
+                                starter_rates_state.get_untracked(),
+                                &starter_documents.get_untracked(),
+                            );
+                            if let Some(blocker) = blockers.first() {
+                                active_area.set(blocker.fix_area);
+                                active_section.set(blocker.fix_section);
+                                starter_document_notice.set(Some(blocker.label.to_string()));
+                            } else {
+                                print_starter_freight_packet();
+                            }
+                        }
                     >
                         "Download packet"
                     </button>
@@ -11988,6 +14037,14 @@ fn starter_documents_lite_panel_view(
                     </div>
                 }.into_view(),
             }}
+            {starter_freight_packet_view(
+                draft,
+                company,
+                starter_settings,
+                starter_rates,
+                starter_rates_state,
+                starter_documents,
+            )}
         </section>
         {starter_document_retention_panel_view(
             starter_document_retention,
@@ -12117,8 +14174,11 @@ fn starter_section_view(
     starter_settings: RwSignal<StarterSettingsResponse>,
     starter_settings_state: RwSignal<StarterSettingsState>,
     starter_rates: RwSignal<StarterRatesResponse>,
+    starter_rates_state: RwSignal<StarterRatesState>,
+    starter_documents: RwSignal<StarterDocumentsResponse>,
     starter_plan_usage: RwSignal<StarterPlanUsageResponse>,
     starter_plan_usage_state: RwSignal<StarterPlanUsageState>,
+    active_module: RwSignal<UnifiedTmsModuleId>,
     active_area: RwSignal<StarterTmsWorkspaceArea>,
     active_section: RwSignal<StarterTmsSection>,
 ) -> View {
@@ -12194,7 +14254,22 @@ fn starter_section_view(
                 {if section == StarterTmsSection::Review {
                     starter_review_card_view(draft)
                 } else if section == StarterTmsSection::Docs {
-                    starter_document_readiness_view(draft, company, starter_settings, starter_rates)
+                    starter_document_readiness_view(
+                        draft,
+                        company,
+                        starter_settings,
+                        starter_rates,
+                        starter_rates_state,
+                        starter_documents,
+                    )
+                } else if section == StarterTmsSection::Rate {
+                    starter_rate_readiness_view(
+                        starter_rates,
+                        starter_rates_state,
+                        draft,
+                        active_module,
+                        active_area,
+                    )
                 } else {
                     view! {
                         <div class="starter-build-load-grid">
@@ -12295,6 +14370,30 @@ fn starter_section_view(
                     </button>
                     <button
                         type="button"
+                        class="starter-secondary-action"
+                        on:click=move |_| {
+                            start_unified_new_load_draft(
+                                draft_storage_key,
+                                draft,
+                                pickup_suggestions,
+                                dropoff_suggestions,
+                                draft_notice,
+                                create_state,
+                                created_load,
+                                active_module,
+                                active_area,
+                                active_section,
+                            );
+                        }
+                    >
+                        {move || if create_state.get() == StarterLoadCreateState::Created {
+                            "Create another load"
+                        } else {
+                            "Start new load"
+                        }}
+                    </button>
+                    <button
+                        type="button"
                         on:click=move |_| {
                             clear_starter_tms_draft(
                                 draft_storage_key,
@@ -12319,6 +14418,7 @@ fn starter_section_view(
 fn starter_shell_area_view(
     area: StarterTmsWorkspaceArea,
     company: RwSignal<String>,
+    active_module: RwSignal<UnifiedTmsModuleId>,
     active_area: RwSignal<StarterTmsWorkspaceArea>,
     active_section: RwSignal<StarterTmsSection>,
     draft: RwSignal<StarterTmsDraft>,
@@ -12388,8 +14488,11 @@ fn starter_shell_area_view(
                     starter_settings,
                     starter_settings_state,
                     starter_rates,
+                    starter_rates_state,
+                    starter_documents,
                     starter_plan_usage,
                     starter_plan_usage_state,
+                    active_module,
                     active_area,
                     active_section,
                 )}
@@ -12411,6 +14514,23 @@ fn starter_shell_area_view(
             <div class="starter-shell-area-panel" data-area="loads">
                 {starter_how_to_context_view("loads", active_area, starter_how_to_focus)}
                 {starter_created_load_card_view(created_load)}
+                {unified_current_loads_panel_view(
+                    load_summary,
+                    load_summary_state,
+                    load_statuses,
+                    starter_rates,
+                    starter_documents,
+                    draft,
+                    draft_storage_key,
+                    pickup_suggestions,
+                    dropoff_suggestions,
+                    draft_notice,
+                    create_state,
+                    created_load,
+                    active_module,
+                    active_area,
+                    active_section,
+                )}
                 {starter_load_workspace_view(
                     created_load,
                     load_summary,
@@ -12537,6 +14657,10 @@ fn starter_shell_area_view(
                     created_load,
                     load_summary,
                     draft,
+                    company,
+                    starter_settings,
+                    starter_rates,
+                    starter_rates_state,
                     starter_documents,
                     starter_documents_state,
                     starter_document_upload_state,
@@ -12596,8 +14720,15 @@ fn unified_tms_readiness_panel_view(module: UnifiedTmsShellModule) -> View {
                         .iter()
                         .copied()
                         .map(|action| view! {
-                            <button type="button" aria-label=format!("{}: {}", module.label, action)>
-                                {action}
+                            <button
+                                type="button"
+                                class="unified-tms-action-disabled"
+                                prop:disabled=true
+                                aria-disabled="true"
+                                aria-label=format!("{}: {} preview action unavailable", module.label, action)
+                            >
+                                <span>{action}</span>
+                                <small>"Open the connected module panel to continue."</small>
                             </button>
                         })
                         .collect_view()}
@@ -12611,6 +14742,7 @@ fn unified_tms_readiness_panel_view(module: UnifiedTmsShellModule) -> View {
 fn unified_tms_shell_module_view(
     module_id: UnifiedTmsModuleId,
     company: RwSignal<String>,
+    active_module: RwSignal<UnifiedTmsModuleId>,
     active_area: RwSignal<StarterTmsWorkspaceArea>,
     active_section: RwSignal<StarterTmsSection>,
     draft: RwSignal<StarterTmsDraft>,
@@ -12656,12 +14788,61 @@ fn unified_tms_shell_module_view(
     starter_stloads_action_state: RwSignal<StarterStloadsActionState>,
     starter_stloads_action_notice: RwSignal<Option<String>>,
     starter_how_to_focus: RwSignal<String>,
+    unified_tms_shippers: UnifiedTmsNetworkSignals,
+    unified_tms_carriers: UnifiedTmsNetworkSignals,
+    unified_tms_assets: UnifiedTmsNetworkSignals,
 ) -> View {
     let module = unified_tms_module_for_id(module_id);
+    match module_id {
+        UnifiedTmsModuleId::Shippers => {
+            return unified_tms_network_panel_view(
+                UnifiedTmsNetworkKind::Shippers,
+                unified_tms_shippers.records,
+                unified_tms_shippers.state,
+                unified_tms_shippers.draft,
+                unified_tms_shippers.selected_id,
+                unified_tms_shippers.notice,
+                draft,
+                active_module,
+                active_area,
+                active_section,
+            );
+        }
+        UnifiedTmsModuleId::Carriers => {
+            return unified_tms_network_panel_view(
+                UnifiedTmsNetworkKind::Carriers,
+                unified_tms_carriers.records,
+                unified_tms_carriers.state,
+                unified_tms_carriers.draft,
+                unified_tms_carriers.selected_id,
+                unified_tms_carriers.notice,
+                draft,
+                active_module,
+                active_area,
+                active_section,
+            );
+        }
+        UnifiedTmsModuleId::Assets => {
+            return unified_tms_network_panel_view(
+                UnifiedTmsNetworkKind::Assets,
+                unified_tms_assets.records,
+                unified_tms_assets.state,
+                unified_tms_assets.draft,
+                unified_tms_assets.selected_id,
+                unified_tms_assets.notice,
+                draft,
+                active_module,
+                active_area,
+                active_section,
+            );
+        }
+        _ => {}
+    }
     if let Some(area) = module.area {
         return starter_shell_area_view(
             area,
             company,
+            active_module,
             active_area,
             active_section,
             draft,
@@ -12763,6 +14944,27 @@ pub fn TmsShellPage() -> impl IntoView {
     let starter_stloads_action_state = create_rw_signal(StarterStloadsActionState::Idle);
     let starter_stloads_action_notice = create_rw_signal(None::<String>);
     let starter_how_to_focus = create_rw_signal("build_load".to_string());
+    let unified_tms_shippers = UnifiedTmsNetworkSignals {
+        records: create_rw_signal(Vec::<UnifiedTmsNetworkRecord>::new()),
+        state: create_rw_signal(UnifiedTmsNetworkState::Loading),
+        draft: create_rw_signal(UnifiedTmsNetworkDraft::default()),
+        selected_id: create_rw_signal(None::<String>),
+        notice: create_rw_signal(None::<String>),
+    };
+    let unified_tms_carriers = UnifiedTmsNetworkSignals {
+        records: create_rw_signal(Vec::<UnifiedTmsNetworkRecord>::new()),
+        state: create_rw_signal(UnifiedTmsNetworkState::Loading),
+        draft: create_rw_signal(UnifiedTmsNetworkDraft::default()),
+        selected_id: create_rw_signal(None::<String>),
+        notice: create_rw_signal(None::<String>),
+    };
+    let unified_tms_assets = UnifiedTmsNetworkSignals {
+        records: create_rw_signal(Vec::<UnifiedTmsNetworkRecord>::new()),
+        state: create_rw_signal(UnifiedTmsNetworkState::Loading),
+        draft: create_rw_signal(UnifiedTmsNetworkDraft::default()),
+        selected_id: create_rw_signal(None::<String>),
+        notice: create_rw_signal(None::<String>),
+    };
     let pickup_suggestions = create_rw_signal(Vec::<StarterPlaceSuggestion>::new());
     let dropoff_suggestions = create_rw_signal(Vec::<StarterPlaceSuggestion>::new());
     let session_navigate = navigate.clone();
@@ -12784,6 +14986,13 @@ pub fn TmsShellPage() -> impl IntoView {
                 starter_followups_state.set(StarterFollowUpsState::Failed);
                 starter_document_retention_state.set(StarterDocumentRetentionState::Failed);
                 starter_stloads_state.set(StarterStloadsState::Failed);
+                unified_tms_shippers
+                    .state
+                    .set(UnifiedTmsNetworkState::Failed);
+                unified_tms_carriers
+                    .state
+                    .set(UnifiedTmsNetworkState::Failed);
+                unified_tms_assets.state.set(UnifiedTmsNetworkState::Failed);
                 loading.set(false);
                 return;
             };
@@ -12801,6 +15010,13 @@ pub fn TmsShellPage() -> impl IntoView {
                 starter_followups_state.set(StarterFollowUpsState::Failed);
                 starter_document_retention_state.set(StarterDocumentRetentionState::Failed);
                 starter_stloads_state.set(StarterStloadsState::Failed);
+                unified_tms_shippers
+                    .state
+                    .set(UnifiedTmsNetworkState::Failed);
+                unified_tms_carriers
+                    .state
+                    .set(UnifiedTmsNetworkState::Failed);
+                unified_tms_assets.state.set(UnifiedTmsNetworkState::Failed);
                 loading.set(false);
                 return;
             }
@@ -12818,6 +15034,13 @@ pub fn TmsShellPage() -> impl IntoView {
                 starter_followups_state.set(StarterFollowUpsState::Failed);
                 starter_document_retention_state.set(StarterDocumentRetentionState::Failed);
                 starter_stloads_state.set(StarterStloadsState::Failed);
+                unified_tms_shippers
+                    .state
+                    .set(UnifiedTmsNetworkState::Failed);
+                unified_tms_carriers
+                    .state
+                    .set(UnifiedTmsNetworkState::Failed);
+                unified_tms_assets.state.set(UnifiedTmsNetworkState::Failed);
                 loading.set(false);
                 return;
             };
@@ -12863,6 +15086,21 @@ pub fn TmsShellPage() -> impl IntoView {
                 starter_document_retention_state,
             );
             fetch_starter_stloads(starter_stloads, starter_stloads_state);
+            fetch_unified_tms_network(
+                UnifiedTmsNetworkKind::Shippers,
+                unified_tms_shippers.records,
+                unified_tms_shippers.state,
+            );
+            fetch_unified_tms_network(
+                UnifiedTmsNetworkKind::Carriers,
+                unified_tms_carriers.records,
+                unified_tms_carriers.state,
+            );
+            fetch_unified_tms_network(
+                UnifiedTmsNetworkKind::Assets,
+                unified_tms_assets.records,
+                unified_tms_assets.state,
+            );
             loading.set(false);
         });
     });
@@ -12984,6 +15222,7 @@ pub fn TmsShellPage() -> impl IntoView {
                     {move || unified_tms_shell_module_view(
                         active_module.get(),
                         company,
+                        active_module,
                         active_area,
                         active_section,
                         starter_draft,
@@ -13029,6 +15268,9 @@ pub fn TmsShellPage() -> impl IntoView {
                         starter_stloads_action_state,
                         starter_stloads_action_notice,
                         starter_how_to_focus,
+                        unified_tms_shippers,
+                        unified_tms_carriers,
+                        unified_tms_assets,
                     )}
                 </section>
             </section>
@@ -13323,6 +15565,192 @@ mod tests {
     }
 
     #[test]
+    fn unified_tms_batch23_opens_remaining_enterprise_modules_and_child_workflows() {
+        let contracts = unified_tms_open_module_contracts();
+        let labels: Vec<_> = contracts.iter().map(|contract| contract.label).collect();
+
+        for required in [
+            "Dashboard",
+            "Command Center",
+            "Search",
+            "Search Quality",
+            "Load Boards",
+            "Tracking",
+            "LTL Orders",
+            "EDI / Tenders",
+            "Customers",
+            "Locations",
+            "Document Templates",
+            "Reporting",
+            "Accounting",
+            "Factoring",
+            "Carrier Payments",
+            "IFTA",
+            "Fuel",
+            "Integrations",
+            "Compliance",
+            "Audit",
+            "Help",
+            "Messages",
+            "Contact Log",
+        ] {
+            assert!(
+                labels.contains(&required),
+                "Batch 23 missing open-review module {required}"
+            );
+        }
+
+        for (label, route, action) in [
+            ("Load Boards", "/load-boards/:post_id", "Load Board Detail"),
+            ("LTL Orders", "/ltl-orders/new", "LTL Intake"),
+            ("LTL Orders", "/ltl-orders/:order_id", "LTL Detail"),
+            ("Customers", "/customers/:customer_id", "Customer Detail"),
+            ("Locations", "/locations/:location_id", "Location Detail"),
+            ("Documents", "/documents/:document_id", "Document Detail"),
+            (
+                "Accounting",
+                "/accounting/invoices/:invoice_id",
+                "Invoice Detail",
+            ),
+            ("Messages", "/messages/:message_id", "Message Detail"),
+            ("Contact Log", "/contact-log/:contact_id", "Contact Detail"),
+        ] {
+            let contract = contracts
+                .iter()
+                .find(|contract| contract.label == label)
+                .unwrap_or_else(|| panic!("missing module contract {label}"));
+            assert!(
+                contract.routes.contains(&route),
+                "{label} missing child route {route}"
+            );
+            assert!(
+                contract.actions.contains(&action),
+                "{label} missing child action {action}"
+            );
+        }
+
+        for contract in contracts {
+            assert!(
+                contract.open_for_review,
+                "{} must stay open for review",
+                contract.label
+            );
+            assert_eq!(contract.customer_destination, TMS_CUSTOMER_ROUTE);
+            assert!(
+                !contract.routes.is_empty(),
+                "{} missing routes",
+                contract.label
+            );
+            assert!(
+                !contract.readiness_state.trim().is_empty(),
+                "{} missing readiness state",
+                contract.label
+            );
+        }
+    }
+
+    #[test]
+    fn unified_tms_batch23_contract_aligns_with_registered_route_surface() {
+        let app_source = include_str!("../app.rs");
+        let contracts = unified_tms_open_module_contracts();
+        let contract_routes: Vec<_> = contracts
+            .iter()
+            .flat_map(|contract| contract.routes.iter().copied())
+            .collect();
+
+        for feature in FEATURES.iter().filter(|feature| {
+            feature.feature_library_visible
+                && feature.internal_admin_only
+                && feature.browser_route != "/saber-admin"
+        }) {
+            assert!(
+                contract_routes.contains(&feature.browser_route),
+                "unified shell missing registered feature route {}",
+                feature.browser_route
+            );
+            assert!(
+                app_source.contains(&format!("path=\"{}\"", feature.browser_route)),
+                "app.rs missing registered route {}",
+                feature.browser_route
+            );
+        }
+
+        for contract in contracts {
+            for route in contract.routes {
+                let sample = unified_tms_route_sample(route);
+                let feature = crate::features::feature_for_browser_path(&sample)
+                    .unwrap_or_else(|| panic!("missing feature for route sample {sample}"));
+                assert_eq!(
+                    feature.id, contract.source_feature_id,
+                    "route {route} mapped to unexpected feature"
+                );
+                assert!(feature.internal_admin_only);
+                assert!(!feature.customer_shell_visible);
+                assert_eq!(
+                    feature.required_admin_permission,
+                    Some(crate::features::SABERTECH_ADMIN_ACCESS_PERMISSION)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unified_tms_batch23_customer_safe_panels_do_not_leak_internal_surfaces() {
+        for contract in unified_tms_open_module_contracts() {
+            let customer_text = format!(
+                "{} {} {} {} {} {}",
+                contract.label,
+                contract.summary,
+                contract.readiness_state,
+                contract.customer_boundary,
+                contract.actions.join(" "),
+                contract.customer_destination,
+            )
+            .to_ascii_lowercase();
+
+            for forbidden in unified_tms_customer_forbidden_terms() {
+                assert!(
+                    !customer_text.contains(&forbidden.to_ascii_lowercase()),
+                    "{} leaked forbidden customer term {forbidden}",
+                    contract.label
+                );
+            }
+            assert!(
+                contract.customer_boundary.contains("company-scoped"),
+                "{} missing company-safe boundary copy",
+                contract.label
+            );
+        }
+    }
+
+    #[test]
+    fn unified_tms_batch23_routes_are_documented_for_open_review() {
+        let docs = include_str!("../../../apiroutes.md");
+        assert!(docs.contains("Unified Batch 23 route contract"));
+        assert!(docs.contains("development@sabertechlogistics.com"));
+
+        for contract in unified_tms_open_module_contracts() {
+            assert!(
+                docs.contains(contract.label),
+                "apiroutes.md missing module label {}",
+                contract.label
+            );
+            for route in contract.routes {
+                assert!(
+                    docs.contains(route),
+                    "apiroutes.md missing Batch 23 route {route}"
+                );
+            }
+            if let Some(read_api_route) = contract.read_api_route {
+                assert!(
+                    docs.contains(read_api_route),
+                    "apiroutes.md missing Batch 23 read API {read_api_route}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn unified_tms_shell_keeps_branding_and_safe_customer_navigation() {
         let source = include_str!("tms_shell.rs");
         let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
@@ -13396,6 +15824,48 @@ mod tests {
     }
 
     #[test]
+    fn unified_tms_batch25_readiness_actions_are_disabled_with_safe_copy() {
+        let source = include_str!("tms_shell.rs");
+        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let readiness_panel = production_source
+            .split("fn unified_tms_readiness_panel_view")
+            .nth(1)
+            .and_then(|section| section.split("fn unified_tms_shell_module_view").next())
+            .expect("unified readiness panel source");
+        let styles = include_str!("../../../frontend/styles.css");
+
+        for required in [
+            "class=\"unified-tms-action-disabled\"",
+            "prop:disabled=true",
+            "aria-disabled=\"true\"",
+            "Open the connected module panel to continue",
+        ] {
+            assert!(
+                readiness_panel.contains(required),
+                "readiness action contract missing {required}"
+            );
+        }
+
+        for required in [
+            ".unified-tms-action-disabled",
+            ".unified-tms-action-disabled small",
+            "cursor: not-allowed",
+            "border-radius: 6px",
+            "min-height: 48px",
+        ] {
+            assert!(
+                styles.contains(required),
+                "readiness action style contract missing {required}"
+            );
+        }
+
+        assert!(
+            !styles.contains("border-radius: 999px;\n  background: #142331;\n  color: #e9f5fb;"),
+            "readiness preview buttons must not look like enabled pill CTAs"
+        );
+    }
+
+    #[test]
     fn starter_build_load_workflow_is_sourced_from_feature_library() {
         let source_feature = starter_tms_feature_library_source();
         let nav_items = starter_tms_nav_items();
@@ -13404,13 +15874,25 @@ mod tests {
         assert_eq!(source_feature.label, "Loads");
         assert_eq!(source_feature.browser_route, "/loads");
         assert_eq!(source_feature.read_api_route, Some("/api/loadboard/loads"));
+        assert_eq!(starter_rates_feature_library_source().id, "rates");
         assert_eq!(
             nav_items.iter().map(|item| item.label).collect::<Vec<_>>(),
-            vec!["Build load", "Route", "Freight", "Docs", "Review"]
+            vec![
+                "Customer",
+                "Route",
+                "Freight",
+                "Documents",
+                "Rate",
+                "Review & Create"
+            ]
         );
-        assert!(nav_items
-            .iter()
-            .all(|item| item.source_feature_id == source_feature.id));
+        assert!(nav_items.iter().all(|item| {
+            if item.section == StarterTmsSection::Rate {
+                item.source_feature_id == starter_rates_feature_library_source().id
+            } else {
+                item.source_feature_id == source_feature.id
+            }
+        }));
         assert!(nav_items.iter().all(|item| item.customer_route == "/tms"));
         assert!(nav_items
             .iter()
@@ -13424,9 +15906,10 @@ mod tests {
             starter_nav_button_class(true),
             "starter-nav-button starter-nav-button-active"
         );
-        assert_eq!(StarterTmsSection::BuildLoad.id(), "build-load");
-        assert_eq!(StarterTmsSection::Docs.id(), "docs");
-        assert_eq!(StarterTmsSection::Review.id(), "review");
+        assert_eq!(StarterTmsSection::BuildLoad.id(), "customer");
+        assert_eq!(StarterTmsSection::Docs.id(), "documents");
+        assert_eq!(StarterTmsSection::Rate.id(), "rate");
+        assert_eq!(StarterTmsSection::Review.id(), "review-create");
     }
 
     #[test]
@@ -14448,13 +16931,15 @@ mod tests {
     }
 
     #[test]
-    fn starter_mileage_access_requires_active_entitlement_or_admin_build() {
+    fn unified_tms_batch24_open_review_mileage_does_not_use_plan_lock() {
         let mut usage = StarterPlanUsageResponse {
             entitlement_state: "none".to_string(),
             ..StarterPlanUsageResponse::default()
         };
 
-        assert!(!starter_mileage_access_allows_estimate(&usage));
+        assert!(starter_mileage_access_allows_estimate(&usage));
+        assert!(starter_mileage_limit_allows_estimate(&usage));
+        assert!(starter_mileage_usage_allows_estimate(&usage));
 
         usage.entitlement_state = "active".to_string();
         assert!(starter_mileage_access_allows_estimate(&usage));
@@ -14463,12 +16948,11 @@ mod tests {
         assert!(starter_mileage_access_allows_estimate(&usage));
 
         usage.entitlement_state = "inactive".to_string();
-        usage.admin_build_access = true;
         assert!(starter_mileage_access_allows_estimate(&usage));
     }
 
     #[test]
-    fn starter_mileage_action_disables_before_paid_route_without_entitlement() {
+    fn starter_mileage_action_uses_route_readiness_not_plan_entitlement() {
         let mut draft = valid_starter_draft();
         draft.pickup_location = "Dallas, TX, USA".to_string();
         draft.dropoff_location = "Austin, TX, USA".to_string();
@@ -14481,12 +16965,12 @@ mod tests {
             ..StarterPlanUsageResponse::default()
         };
 
-        assert!(starter_mileage_action_disabled(
+        assert!(!starter_mileage_action_disabled(
             &draft,
             &inactive_usage,
             StarterPlanUsageState::Ready,
         ));
-        assert!(starter_mileage_action_disabled(
+        assert!(!starter_mileage_action_disabled(
             &draft,
             &active_usage,
             StarterPlanUsageState::Loading,
@@ -14512,7 +16996,7 @@ mod tests {
             }],
             ..StarterPlanUsageResponse::default()
         };
-        assert!(starter_mileage_action_disabled(
+        assert!(!starter_mileage_action_disabled(
             &draft,
             &at_limit_usage,
             StarterPlanUsageState::Ready,
@@ -14667,18 +17151,18 @@ mod tests {
     }
 
     #[test]
-    fn starter_mileage_access_shows_clear_customer_cta() {
+    fn starter_mileage_access_has_no_plan_cta_during_open_review() {
         let inactive_usage = StarterPlanUsageResponse {
             entitlement_state: "none".to_string(),
             ..StarterPlanUsageResponse::default()
         };
         assert_eq!(
             starter_mileage_access_notice(&inactive_usage, StarterPlanUsageState::Ready),
-            Some("Starter plan access is needed before mileage can be estimated.")
+            None
         );
         assert_eq!(
             starter_mileage_access_cta_label(&inactive_usage, StarterPlanUsageState::Ready),
-            Some("Plan required")
+            None
         );
 
         let at_limit_usage = StarterPlanUsageResponse {
@@ -14698,11 +17182,11 @@ mod tests {
         };
         assert_eq!(
             starter_mileage_access_notice(&at_limit_usage, StarterPlanUsageState::Ready),
-            Some("Monthly mileage estimates are used for this Saber Launch period.")
+            None
         );
         assert_eq!(
             starter_mileage_access_cta_label(&at_limit_usage, StarterPlanUsageState::Ready),
-            Some("Usage limit reached")
+            None
         );
     }
 
@@ -16289,6 +18773,518 @@ mod tests {
     }
 
     #[test]
+    fn unified_enterprise_load_wizard_uses_required_batch20_steps_and_routes() {
+        let source = include_str!("tms_shell.rs");
+        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let routes = include_str!("../../../apiroutes.md");
+        let labels: Vec<_> = starter_tms_nav_items()
+            .iter()
+            .map(|item| item.label)
+            .collect();
+        let ids: Vec<_> = starter_tms_nav_items()
+            .iter()
+            .map(|item| item.section.id())
+            .collect();
+
+        assert_eq!(
+            labels,
+            vec![
+                "Customer",
+                "Route",
+                "Freight",
+                "Documents",
+                "Rate",
+                "Review & Create"
+            ]
+        );
+        assert_eq!(
+            ids,
+            vec![
+                "customer",
+                "route",
+                "freight",
+                "documents",
+                "rate",
+                "review-create"
+            ]
+        );
+        assert_eq!(
+            starter_section_heading(StarterTmsSection::BuildLoad),
+            "Customer"
+        );
+        assert_eq!(starter_section_heading(StarterTmsSection::Rate), "Rate");
+        assert_eq!(
+            starter_section_heading(StarterTmsSection::Review),
+            "Review & Create"
+        );
+        assert!(starter_fields_for_section(StarterTmsSection::Rate).is_empty());
+        assert!(production_source.contains("starter_rate_readiness_view"));
+        assert!(production_source.contains("New Load"));
+        assert!(routes.contains("Unified Batch 20 route contract"));
+        assert!(routes.contains("POST /api/starter-tms/load"));
+        assert!(routes.contains("GET /api/places/autocomplete"));
+        assert!(routes.contains("GET /api/places/distance"));
+        assert!(routes.contains("GET/PATCH /api/starter-tms/rates"));
+    }
+
+    #[test]
+    fn unified_enterprise_current_loads_rows_are_customer_safe_and_actionable() {
+        let source = include_str!("tms_shell.rs");
+        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let routes = include_str!("../../../apiroutes.md");
+        let mut draft = valid_starter_draft();
+        draft.mileage.estimated_miles = Some("936.4".to_string());
+        let summary = StarterLoadSummaryResponse {
+            source: "starter_tms".to_string(),
+            customer_route: "/tms".to_string(),
+            empty: false,
+            loads: vec![StarterLoadSummaryItem {
+                id: "load-1".to_string(),
+                load_number: "SBR-1001".to_string(),
+                status: "entered".to_string(),
+                draft_status: "created".to_string(),
+                pickup_summary: "Dallas, TX".to_string(),
+                dropoff_summary: "Denver, CO".to_string(),
+                customer_reference: "REF-1001".to_string(),
+                created_at: "2026-06-20T14:15:00Z".to_string(),
+                next_action: "Review rate and documents before STLoads.".to_string(),
+            }],
+        };
+        let statuses = StarterLoadStatusesResponse {
+            source: "starter_tms".to_string(),
+            customer_route: "/tms".to_string(),
+            mutation_allowed: false,
+            mutation_state: "read_only_deferred".to_string(),
+            empty: false,
+            statuses: vec![StarterLoadStatusItem {
+                id: "load-1".to_string(),
+                load_number: "SBR-1001".to_string(),
+                customer_reference: "REF-1001".to_string(),
+                lifecycle_state: "in_progress".to_string(),
+                status: "In progress".to_string(),
+                read_only: true,
+                mutation_state: "read_only_deferred".to_string(),
+                next_action: "Track the load.".to_string(),
+                support_next_step: "Contact support.".to_string(),
+                audit_evidence: "company_scoped_starter_load_created_event".to_string(),
+                updated_at: "2026-06-20T15:00:00Z".to_string(),
+                created_at: "2026-06-20T14:15:00Z".to_string(),
+            }],
+        };
+        let rates = StarterRatesResponse::default();
+        let documents = StarterDocumentsResponse::default();
+
+        let rows = unified_current_load_rows(&summary, &statuses, &draft, &rates, &documents);
+
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].reference, "REF-1001");
+        assert_eq!(rows[0].origin, "Dallas, TX");
+        assert_eq!(rows[0].destination, "Denver, CO");
+        assert_eq!(rows[0].equipment, "Reefer");
+        assert_eq!(rows[0].status, "In progress");
+        assert_eq!(rows[0].mileage, "936.4 mi");
+        assert_eq!(rows[0].last_updated, "2026-06-20T15:00:00Z");
+        assert!(rows[0].rate_readiness.contains("Required"));
+        assert!(rows[0].document_readiness.contains("Selected"));
+        assert_eq!(
+            unified_current_load_actions(),
+            vec![
+                "Open",
+                "Edit draft",
+                "Generate packet",
+                "Push to STLoads",
+                "Track status"
+            ]
+        );
+        assert!(production_source.contains("unified_current_loads_panel_view"));
+        assert!(routes.contains("GET /api/starter-tms/load-summary"));
+        assert!(routes.contains("GET /api/starter-tms/load-statuses"));
+        assert!(!serde_json::to_string(&rows).unwrap().contains("/loads"));
+        assert!(!serde_json::to_string(&rows).unwrap().contains("margin"));
+        assert!(!serde_json::to_string(&rows)
+            .unwrap()
+            .contains("provider_payload"));
+    }
+
+    #[test]
+    fn unified_enterprise_start_new_load_resets_only_active_draft_state() {
+        let mut draft = valid_starter_draft();
+        let mut suggestions = vec![StarterPlaceSuggestion {
+            place_id: "place-1".to_string(),
+            description: "Dallas, TX, USA".to_string(),
+            main_text: "Dallas".to_string(),
+            secondary_text: "TX, USA".to_string(),
+        }];
+        let mut create_state = StarterLoadCreateState::Created;
+        let mut created_load = Some(StarterCreatedLoad {
+            id: "load-1".to_string(),
+            load_number: "SBR-1001".to_string(),
+            status: "entered".to_string(),
+        });
+        let notice = reset_unified_active_load_draft(
+            &mut draft,
+            &mut suggestions,
+            &mut create_state,
+            &mut created_load,
+        );
+
+        assert_eq!(draft, StarterTmsDraft::default());
+        assert!(suggestions.is_empty());
+        assert_eq!(create_state, StarterLoadCreateState::Idle);
+        assert!(created_load.is_none());
+        assert_eq!(notice.kind, StarterDraftNoticeKind::Info);
+        assert!(notice.message.contains("New load draft"));
+        assert!(!notice.message.contains("company settings"));
+        assert!(!notice.message.contains("loads history"));
+    }
+
+    #[test]
+    fn unified_tms_network_modules_are_route_backed_customer_safe_and_logged() {
+        let source = include_str!("tms_shell.rs");
+        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let routes = include_str!("../../../apiroutes.md");
+        let specs = unified_tms_network_module_specs();
+        let labels: Vec<_> = specs.iter().map(|spec| spec.label).collect();
+
+        assert_eq!(labels, vec!["Shippers", "Carriers", "Assets"]);
+        assert!(production_source.contains("unified_tms_network_panel_view"));
+        assert!(production_source.contains("fetch_unified_tms_network"));
+        assert!(production_source.contains("save_unified_tms_network_record"));
+        assert!(routes.contains("Unified Batch 21 route contract"));
+
+        for spec in specs {
+            assert!(routes.contains(spec.read_route));
+            assert!(routes.contains(spec.write_route));
+            if spec.kind == UnifiedTmsNetworkKind::Assets {
+                assert!(spec
+                    .fields
+                    .iter()
+                    .any(|field| field.label == "Compliance readiness"));
+                assert!(spec
+                    .fields
+                    .iter()
+                    .any(|field| field.label == "Load assignment Notes"));
+            } else {
+                assert!(spec.fields.iter().any(|field| field.label == "Contact"));
+            }
+            assert!(spec
+                .fields
+                .iter()
+                .any(|field| field.label.contains("Notes")));
+            assert!(!spec.forbidden_terms.iter().any(|term| {
+                spec.fields
+                    .iter()
+                    .any(|field| field.label.contains(term) || field.payload_key.contains(term))
+            }));
+        }
+    }
+
+    #[test]
+    fn unified_tms_network_payloads_map_allowed_read_write_fields() {
+        let draft = UnifiedTmsNetworkDraft {
+            primary: "Acme Foods".to_string(),
+            location: "Dallas, TX".to_string(),
+            contact: "Ops Lead".to_string(),
+            phone_email: "ops@example.com".to_string(),
+            authority: "MC-123456 / DOT 7654321".to_string(),
+            equipment: "Reefer".to_string(),
+            readiness: "Ready".to_string(),
+            notes: "Morning pickup, use north dock.".to_string(),
+        };
+
+        let shipper = unified_tms_network_payload(UnifiedTmsNetworkKind::Shippers, &draft);
+        let carrier = unified_tms_network_payload(UnifiedTmsNetworkKind::Carriers, &draft);
+        let asset = unified_tms_network_payload(UnifiedTmsNetworkKind::Assets, &draft);
+        let shipper_json = serde_json::to_string(&shipper).expect("shipper payload");
+        let carrier_json = serde_json::to_string(&carrier).expect("carrier payload");
+        let asset_json = serde_json::to_string(&asset).expect("asset payload");
+
+        assert_eq!(UNIFIED_TMS_SHIPPERS_ROUTE, "/api/shippers?limit=25");
+        assert_eq!(UNIFIED_TMS_CARRIERS_ROUTE, "/api/carriers?limit=25");
+        assert_eq!(UNIFIED_TMS_ASSETS_ROUTE, "/api/assets?limit=25");
+        assert_eq!(UNIFIED_TMS_SHIPPERS_CSRF_TOKEN, "shippers.v1");
+        assert_eq!(UNIFIED_TMS_CARRIERS_CSRF_TOKEN, "carriers.v1");
+        assert_eq!(UNIFIED_TMS_ASSETS_CSRF_TOKEN, "assets.v1");
+        assert!(shipper_json.contains("primary_pickup_location"));
+        assert!(shipper_json.contains("pickup_instructions"));
+        assert!(carrier_json.contains("mc_number"));
+        assert!(carrier_json.contains("dot_number"));
+        assert!(carrier_json.contains("equipment_offered"));
+        assert!(asset_json.contains("unit_number"));
+        assert!(asset_json.contains("equipment_class"));
+        assert!(asset_json.contains("current_location"));
+
+        for forbidden in [
+            "provider",
+            "accounting",
+            "banking",
+            "tax_id",
+            "raw",
+            "Feature Library",
+            "/loads",
+            "/load-boards",
+            "margin",
+            "cost",
+        ] {
+            assert!(!shipper_json.contains(forbidden));
+            assert!(!carrier_json.contains(forbidden));
+            assert!(!asset_json.contains(forbidden));
+        }
+    }
+
+    #[test]
+    fn unified_tms_network_selection_updates_load_context_without_internal_routes() {
+        let mut draft = StarterTmsDraft::default();
+        let shipper = UnifiedTmsNetworkSelection {
+            kind: UnifiedTmsNetworkKind::Shippers,
+            name: "Acme Foods".to_string(),
+            location: "Dallas, TX".to_string(),
+            contact: "Ops Lead".to_string(),
+            equipment: "Reefer".to_string(),
+            readiness: "Ready".to_string(),
+            notes: "Use north dock.".to_string(),
+        };
+        let carrier = UnifiedTmsNetworkSelection {
+            kind: UnifiedTmsNetworkKind::Carriers,
+            name: "Safe Carrier".to_string(),
+            location: "Southwest".to_string(),
+            contact: "Dispatch".to_string(),
+            equipment: "Reefer".to_string(),
+            readiness: "Authority ready / Insurance ready".to_string(),
+            notes: "Preferred lane.".to_string(),
+        };
+        let asset = UnifiedTmsNetworkSelection {
+            kind: UnifiedTmsNetworkKind::Assets,
+            name: "TR-100".to_string(),
+            location: "Dallas yard".to_string(),
+            contact: "Carrier assigned".to_string(),
+            equipment: "Reefer".to_string(),
+            readiness: "Available".to_string(),
+            notes: "Clean trailer.".to_string(),
+        };
+
+        apply_unified_tms_network_selection_to_draft(&mut draft, &shipper);
+        apply_unified_tms_network_selection_to_draft(&mut draft, &carrier);
+        apply_unified_tms_network_selection_to_draft(&mut draft, &asset);
+        let context = unified_tms_network_load_context(&[shipper, carrier, asset]);
+
+        assert_eq!(draft.customer_name, "Acme Foods");
+        assert_eq!(draft.pickup_location, "Dallas, TX");
+        assert_eq!(draft.customer_contact, "Ops Lead");
+        assert_eq!(draft.equipment, "Reefer");
+        assert!(context.contains("Acme Foods"));
+        assert!(context.contains("Safe Carrier"));
+        assert!(context.contains("TR-100"));
+        assert!(!context.contains("/loads"));
+        assert!(!context.contains("provider"));
+        assert!(!context.contains("accounting"));
+    }
+
+    #[test]
+    fn unified_tms_rates_documents_packet_contract_is_route_backed_and_customer_safe() {
+        let source = include_str!("tms_shell.rs");
+        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let routes = include_str!("../../../apiroutes.md");
+        let contracts = unified_tms_rate_document_route_contracts();
+
+        assert!(contracts.iter().any(|contract| {
+            contract.module == UnifiedTmsModuleId::Rates
+                && contract.read_route == "GET /api/starter-tms/rates"
+                && contract.write_route == Some("PATCH /api/starter-tms/rates")
+                && contract.browser_route == "/tms"
+        }));
+        assert!(contracts.iter().any(|contract| {
+            contract.module == UnifiedTmsModuleId::Documents
+                && contract.read_route == "GET /api/starter-tms/documents"
+                && contract.write_route == Some("POST /api/starter-tms/documents")
+                && contract.export_route == Some("browser:packet-export-pdf")
+        }));
+        assert!(production_source.contains("starter_rates_panel_view"));
+        assert!(production_source.contains("starter_documents_lite_panel_view"));
+        assert!(production_source.contains("starter_freight_packet_view"));
+        assert!(routes.contains("Unified Batch 22 route contract"));
+        for contract in contracts {
+            assert!(!contract.customer_safe_fields.iter().any(|field| {
+                field.contains("margin")
+                    || field.contains("cost")
+                    || field.contains("stripe")
+                    || field.contains("provider_payload")
+            }));
+        }
+    }
+
+    #[test]
+    fn unified_tms_rate_payload_supports_load_overrides_without_margin_or_cost() {
+        let mut draft = valid_starter_draft();
+        draft.mileage.estimated_miles = Some("100.0".to_string());
+        draft.required_docs.set("rate_confirmation", true);
+        let rates = StarterRatesResponse {
+            source: "starter_tms".to_string(),
+            customer_route: "/tms".to_string(),
+            configuration: StarterBrokerRateConfiguration {
+                pricing_mode: "minimum_plus_mileage".to_string(),
+                currency: "USD".to_string(),
+                linehaul_rate_cents_per_mile: 300,
+                minimum_charge_cents: 50000,
+                fuel_surcharge_basis_points: 1000,
+                accessorial_policy: "approval_required".to_string(),
+                quote_expiration_days: 10,
+                rate_confirmation_required: true,
+                customer_quote_terms: Some("Carrier acceptance before dispatch.".to_string()),
+            },
+            write_enabled: true,
+            replayed: false,
+            updated_at: Some("2026-06-20T12:00:00Z".to_string()),
+            audit_evidence: "company_scoped_broker_rate_config".to_string(),
+        };
+
+        let context = unified_tms_load_rate_context(&draft, &rates);
+        let context_json = serde_json::to_string(&context).expect("rate context");
+
+        assert_eq!(context.load_reference, draft.load_reference);
+        assert_eq!(context.linehaul_rate_cents_per_mile, 300);
+        assert_eq!(context.fuel_surcharge_basis_points, 1000);
+        assert_eq!(context.carrier_facing_total_cents, Some(55000));
+        assert_eq!(context.load_specific_override_state, "draft_rate_context");
+        assert!(context.rate_confirmation_required);
+        assert!(context_json.contains("carrier_facing_total_cents"));
+        for forbidden in [
+            "margin",
+            "cost",
+            "profit",
+            "/api/finance/rates",
+            "finance.rates",
+            "accounting",
+            "provider_payload",
+            "stripe",
+        ] {
+            assert!(
+                !context_json.contains(forbidden),
+                "rate context leaked {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn unified_tms_packet_readiness_blocks_missing_rates_documents_and_routes_fix_actions() {
+        let mut draft = valid_starter_draft();
+        draft.required_docs = StarterDocumentChecklist::default();
+        draft.mileage.estimated_miles = None;
+        let mut rates = StarterRatesResponse {
+            write_enabled: true,
+            ..StarterRatesResponse::default()
+        };
+        rates.configuration.linehaul_rate_cents_per_mile = 0;
+        let documents = StarterDocumentsResponse::default();
+
+        let blockers =
+            unified_tms_packet_blockers(&draft, &rates, StarterRatesState::Ready, &documents);
+        let codes: Vec<_> = blockers.iter().map(|blocker| blocker.code).collect();
+
+        assert!(codes.contains(&"required_documents_missing"));
+        assert!(codes.contains(&"rate_configuration_invalid"));
+        assert!(codes.contains(&"mileage_required"));
+        assert!(blockers.iter().any(|blocker| {
+            blocker.fix_module == UnifiedTmsModuleId::Documents
+                && blocker.fix_section == StarterTmsSection::Docs
+                && blocker.fix_route == "panel:documents"
+        }));
+        assert!(blockers.iter().any(|blocker| {
+            blocker.fix_module == UnifiedTmsModuleId::Rates
+                && blocker.fix_section == StarterTmsSection::Rate
+                && blocker.fix_route == "panel:rates"
+        }));
+        assert!(unified_tms_packet_export_disabled(
+            &draft,
+            &rates,
+            StarterRatesState::Ready,
+            &documents,
+        ));
+        assert!(unified_tms_stloads_handoff_blockers(
+            &draft,
+            &rates,
+            StarterRatesState::Ready,
+            &documents,
+        )
+        .iter()
+        .any(|blocker| blocker.code == "required_documents_missing"));
+    }
+
+    #[test]
+    fn unified_tms_freight_packet_manifest_includes_pdf_company_and_selected_documents() {
+        let mut draft = valid_starter_draft();
+        draft.mileage.estimated_miles = Some("110.5".to_string());
+        draft.required_docs.set("bol", true);
+        draft.required_docs.set("rate_confirmation", true);
+        draft.required_docs.set("pod", true);
+        draft.required_docs.set("hazmat_certification", true);
+        let mut documents = StarterDocumentsResponse {
+            source: "starter_tms".to_string(),
+            customer_route: "/tms".to_string(),
+            packet_export_enabled: true,
+            audit_evidence: "company_scoped_starter_document_upload_event".to_string(),
+            ..StarterDocumentsResponse::default()
+        };
+        documents.documents.push(StarterDocumentItem {
+            safe_document_ref: "DOC-1".to_string(),
+            load_id: "load-1".to_string(),
+            load_number: "SBR-1001".to_string(),
+            intent: "upload_rate_confirmation".to_string(),
+            label: "Rate confirmation".to_string(),
+            file_name: "rate-confirmation.pdf".to_string(),
+            content_type: "application/pdf".to_string(),
+            file_size_bytes: 1234,
+            scan_state: "scan_clean".to_string(),
+            scan_label: "Scan clean".to_string(),
+            packet_state: "packet_ready".to_string(),
+            retention_state: "retained".to_string(),
+            retention_expires_at: "2026-09-20T00:00:00Z".to_string(),
+            created_at: "2026-06-20T00:00:00Z".to_string(),
+        });
+
+        let manifest = unified_tms_freight_packet_manifest(
+            &draft,
+            "Saber Tech Internal",
+            &sample_starter_settings_response(),
+            &StarterRatesResponse::default(),
+            StarterRatesState::Ready,
+            &documents,
+        );
+        let manifest_json = serde_json::to_string(&manifest).expect("packet manifest");
+
+        assert_eq!(manifest.subscribed_company, "Saber Tech Internal");
+        assert_eq!(manifest.export_label, "Export PDF");
+        assert!(manifest.pdf_export_available);
+        assert_eq!(manifest.attached_document_count, 1);
+        assert!(manifest
+            .selected_documents
+            .iter()
+            .any(|document| document == "Bill of Lading"));
+        assert!(manifest
+            .selected_documents
+            .iter()
+            .any(|document| document == "Carrier Rate Confirmation"));
+        assert!(manifest.cross_border_readiness.contains("Review"));
+        assert!(manifest_json.contains("Saber Tech Internal"));
+        assert!(manifest_json.contains("browser:packet-export-pdf"));
+        for forbidden in [
+            "signed_url",
+            "storage_key",
+            "malware_provider",
+            "provider_payload",
+            "margin",
+            "cost",
+            "stripe",
+            "/documents/",
+        ] {
+            assert!(
+                !manifest_json.contains(forbidden),
+                "packet manifest leaked {forbidden}"
+            );
+        }
+    }
+
+    #[test]
     fn starter_validation_blocks_bad_weight_and_delivery_before_pickup() {
         let mut draft = valid_starter_draft();
 
@@ -16852,11 +19848,11 @@ mod tests {
     }
 
     #[test]
-    fn customer_shell_production_source_excludes_feature_heavy_content() {
+    fn customer_tms_production_source_exposes_tms_of_record_modules() {
         let source = include_str!("tms_shell.rs");
         let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
 
-        for forbidden in [
+        for required in [
             "Load Boards",
             "LTL Orders",
             "EDI",
@@ -16870,17 +19866,26 @@ mod tests {
             "Integrations",
             "Audit",
             "Search Quality",
+        ] {
+            assert!(
+                production_source.contains(required),
+                "customer TMS of record must expose {required}"
+            );
+        }
+        for forbidden in [
+            "Feature Library builder",
+            "provider internals",
+            "raw STLoads payload",
+            "href=\"/saber-admin",
             "sabertech.admin.access",
         ] {
             assert!(
                 !production_source.contains(forbidden),
-                "clean customer shell must not expose {forbidden}"
+                "customer TMS source must not expose {forbidden}"
             );
         }
         assert!(production_source.contains(STARTER_RATES_ROUTE));
         assert!(!production_source.contains("/api/finance/rates"));
-        assert!(!production_source.contains("\"/compliance\""));
-        assert!(!production_source.contains("href=\"/compliance\""));
         assert!(!TMS_SHELL_READY_MESSAGE.contains("/api/"));
     }
 }

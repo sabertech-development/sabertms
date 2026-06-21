@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     api::auth::{api_error, require_user, AuthUser},
-    api::starter_billing::{require_starter_tms_entitlement, StarterTmsPremiumAction},
     middleware::rate_limit::RateLimitTier,
     state::AppState,
 };
@@ -237,12 +236,6 @@ async fn distance_places_for_user(
             "places_api_key_unconfigured",
         );
     };
-    if let Err(response) =
-        require_starter_tms_entitlement(state, user, StarterTmsPremiumAction::Mileage).await
-    {
-        return response;
-    }
-
     let request_body = google_routes_request(&origin, &destination);
     let client = match reqwest::Client::builder()
         .timeout(PLACES_PROVIDER_TIMEOUT)
@@ -649,7 +642,7 @@ mod tests {
     }
 
     #[test]
-    fn place_distance_checks_starter_entitlement_before_provider_call() {
+    fn place_distance_open_review_uses_auth_company_scope_and_rate_limit_without_plan_lock() {
         let source = include_str!("places.rs");
         let section = source
             .split("async fn distance_places_for_user")
@@ -659,11 +652,23 @@ mod tests {
             .next()
             .expect("distance helper section");
 
-        assert!(section.contains("require_starter_tms_entitlement"));
-        assert!(section.contains("StarterTmsPremiumAction::Mileage"));
-        assert!(
-            section.find("require_starter_tms_entitlement") < section.find("google_routes_request")
-        );
+        for required in [
+            "place_company_scope(user)",
+            "check_company_tier(RateLimitTier::LoadsRead",
+            "normalize_distance_endpoint",
+            "places_api_key_unconfigured",
+            "places_distance_unavailable",
+        ] {
+            assert!(section.contains(required), "missing {required}");
+        }
+        for forbidden in [
+            "require_starter_tms_entitlement",
+            "StarterTmsPremiumAction::Mileage",
+            "checkout",
+            "stripe",
+        ] {
+            assert!(!section.contains(forbidden), "found plan lock {forbidden}");
+        }
     }
 
     #[tokio::test]

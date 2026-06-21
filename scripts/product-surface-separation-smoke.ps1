@@ -93,12 +93,13 @@ $BackendBoundaryRoutes = @(
 )
 
 # Route-policy smoke expectations: /, unknown customer routes redirect safely, authenticated root redirects to /tms,
-# expired sessions redirect safely, mobile navigation and collapsed navigation remain shell-only, cached history cannot
-# restore hidden modules, and there is no unsafe next redirect return_to hash query preservation.
+# expired sessions redirect safely, mobile navigation and collapsed navigation preserve the customer TMS rail,
+# cached history cannot restore Feature Library or Saber Admin, Feature Library remains admin-only,
+# and there is no unsafe next redirect return_to hash query preservation.
 [void]$BackendBoundaryRoutes
 
-# Customer checks: /tms, GET /api/auth/session, no feature-heavy nav, no New Load button,
-# no placeholder modules, no fake rows, no auth loop, no raw debug text, and no secrets.
+# Customer checks: /tms, GET /api/auth/session, enterprise TMS rail, New Load,
+# no Feature Library builder, no placeholder modules, no fake rows, no auth loop, no raw debug text, and no secrets.
 $CustomerSession = New-Object Microsoft.PowerShell.Commands.WebRequestSession
 $CustomerLogin = New-LoginPayload `
     -EmailName 'PRODUCT_SURFACE_CUSTOMER_EMAIL' `
@@ -114,16 +115,27 @@ if ($CustomerTmsResponse.StatusCode -ne 200) {
     throw 'Customer /tms did not return 200.'
 }
 
+foreach ($Term in @(
+    'SABER TMS',
+    'Command Center',
+    'Search',
+    'Dashboard',
+    'Loads',
+    'Load Boards',
+    'Tracking',
+    'New Load'
+)) {
+    if ($CustomerTmsResponse.Content -notmatch [regex]::Escape($Term)) {
+        throw "Customer TMS response is missing $Term"
+    }
+}
+
 Assert-ContentAbsent `
     -Content $CustomerTmsResponse.Content `
     -Context 'Customer TMS shell' `
     -Forbidden @(
-        'New Load',
-        'Load Boards',
-        'Tracking',
-        'LTL Orders',
-        'Accounting',
-        'Search Quality',
+        'Feature Library',
+        'Saber Feature Library',
         'placeholder module',
         'fake row',
         'stack trace',

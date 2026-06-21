@@ -1713,6 +1713,155 @@ mod route_integration_tests {
         }
     }
 
+    #[test]
+    fn unified_tms_open_review_removes_plan_entitlement_locks_from_customer_module_backends() {
+        let loadboard = include_str!("loadboard.rs");
+        let open_review_sections = [
+            (
+                "Places mileage",
+                include_str!("places.rs"),
+                "async fn distance_places_for_user",
+                "fn normalize_place_input",
+                &[
+                    "require_starter_tms_entitlement",
+                    "StarterTmsPremiumAction::Mileage",
+                ][..],
+            ),
+            (
+                "Documents Lite",
+                include_str!("starter_documents.rs"),
+                "async fn starter_documents_user",
+                "async fn starter_document_rows",
+                &[
+                    "require_starter_tms_entitlement",
+                    "StarterTmsPremiumAction::DocumentUpload",
+                ][..],
+            ),
+            (
+                "Follow-ups Lite",
+                include_str!("starter_followups.rs"),
+                "async fn starter_followups_user",
+                "async fn starter_followup_load_rows",
+                &[
+                    "require_starter_tms_entitlement",
+                    "StarterTmsPremiumAction::FollowUpsLite",
+                ][..],
+            ),
+            (
+                "Tracking Lite",
+                include_str!("starter_tracking.rs"),
+                "async fn get_starter_tracking",
+                "async fn starter_tracking_rows",
+                &[
+                    "require_starter_tms_entitlement",
+                    "StarterTmsPremiumAction::TrackingLite",
+                ][..],
+            ),
+            (
+                "Starter-created load handoff snapshot",
+                loadboard,
+                "async fn get_starter_stloads_snapshot",
+                "async fn push_starter_stloads_load",
+                &[
+                    "require_starter_tms_entitlement",
+                    "StarterTmsPremiumAction::StloadsPush",
+                ][..],
+            ),
+            (
+                "Starter-created STLoads queue actions",
+                loadboard,
+                "async fn enqueue_starter_stloads_load",
+                "async fn mutate_starter_stloads_load_action",
+                &[
+                    "require_starter_tms_entitlement",
+                    "StarterTmsPremiumAction::StloadsPush",
+                ][..],
+            ),
+            (
+                "Starter-created STLoads lifecycle actions",
+                loadboard,
+                "async fn mutate_starter_stloads_load_action",
+                "fn starter_stloads_queue_route",
+                &[
+                    "require_starter_tms_entitlement",
+                    "StarterTmsPremiumAction::StloadsPush",
+                ][..],
+            ),
+            (
+                "Starter-created load creation",
+                loadboard,
+                "async fn create_load(",
+                "fn create_load_is_starter_tms_request",
+                &[
+                    "require_starter_tms_entitlement",
+                    "StarterTmsPremiumAction::CreateLoad",
+                ][..],
+            ),
+        ];
+
+        for (label, source, start, end, forbidden_terms) in open_review_sections {
+            let section = source_section(source, start, end);
+            for forbidden in forbidden_terms {
+                assert!(
+                    !section.contains(forbidden),
+                    "{label} still has plan-level lock {forbidden}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unified_tms_batch24_backend_enforcement_inventory_is_documented() {
+        let docs = include_str!("../../../apiroutes.md");
+
+        assert!(docs.contains("Unified Batch 24 backend enforcement route contract"));
+        for required in [
+            "GET /api/auth/session",
+            "GET /api/dashboard",
+            "GET /api/operations/command-center",
+            "GET /api/search",
+            "GET /api/loadboard/loads",
+            "POST /api/loadboard/loads",
+            "GET /api/loadboard/search",
+            "POST /api/loadboard/stloads/push?load_id={load_id}",
+            "GET /api/loadboard/loads/tracking",
+            "GET /api/ltl/orders",
+            "GET /api/starter-tms/documents",
+            "POST /api/starter-tms/documents",
+            "GET /api/starter-tms/stloads",
+            "POST /api/starter-tms/stloads/push",
+            "GET /api/places/autocomplete",
+            "GET /api/places/distance",
+            "GET /api/admin/integrations",
+            "GET /api/admin/compliance",
+            "GET /api/admin/audit",
+        ] {
+            assert!(
+                docs.contains(required),
+                "missing Batch 24 route doc {required}"
+            );
+        }
+
+        for required_control in [
+            "authenticated Saber session",
+            "company scope",
+            "route permission",
+            "x-sabertms-csrf",
+            "idempotency-key",
+            "rate limit",
+            "audit evidence",
+            "stable redacted errors",
+            "correlation id",
+            "no plan-level feature entitlement locks",
+            "development@sabertechlogistics.com",
+        ] {
+            assert!(
+                docs.contains(required_control),
+                "missing Batch 24 control doc {required_control}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn task_api_routes_require_authentication_before_task_data_access() {
         let id = Uuid::from_u128(1);
@@ -2011,6 +2160,80 @@ mod route_integration_tests {
         assert_eq!(second, StatusCode::TOO_MANY_REQUESTS);
     }
 
+    #[test]
+    fn unified_tms_batch26_backend_acceptance_gate_keeps_boundaries_fail_closed() {
+        let routes = include_str!("../../../apiroutes.md");
+        let config_source = include_str!("../config.rs");
+        let loadboard_source = include_str!("loadboard.rs");
+        let places_source = include_str!("places.rs");
+        let starter_settings_source = include_str!("starter_settings.rs");
+        let batch26_routes = routes
+            .split("Unified Batch 26 final acceptance gate route inventory")
+            .nth(1)
+            .and_then(|section| section.split("Unified product registry future-gating contract").next())
+            .expect("Batch 26 route docs");
+
+        assert!(routes.contains("Unified Batch 26 final acceptance gate route inventory"));
+        assert!(config_source.contains("REQUIRED_STLOADS_CODE_ENGINE_TARGET"));
+        assert!(config_source.contains(
+            "https://stloads-rust-frontend.28hm0zrfwqqw.us-south.codeengine.appdomain.cloud/"
+        ));
+        assert!(config_source.contains("validate_required_stloads_code_engine_target"));
+        assert!(config_source.contains(
+            "STLoads target must be exactly the approved Code Engine URL"
+        ));
+        assert!(loadboard_source.contains("fn starter_stloads_target_guard"));
+        assert!(loadboard_source.contains("require_starter_tms_broker_readiness"));
+        assert!(loadboard_source.contains("starter_tms_stloads_target_invalid"));
+        assert!(loadboard_source.contains("STARTER_STLOADS_CSRF_TOKEN"));
+        assert!(loadboard_source.contains("idempotency_key"));
+
+        for required in [
+            "pub async fn require_starter_tms_broker_readiness",
+            "starter_tms_broker_readiness_required",
+            "legal_business_name_required",
+            "mc_number_required",
+            "boc3_filing_required",
+            "fmcsa_profile_required",
+            "kyc_certification_required",
+        ] {
+            assert!(
+                starter_settings_source.contains(required),
+                "broker readiness gate missing {required}"
+            );
+        }
+
+        for required in [
+            "places_api_key_unconfigured",
+            "places_provider_unavailable",
+            "places_distance_unavailable",
+            "places_distance_rate_limited",
+            "invalid_places_distance_request",
+            "normalize_distance_endpoint",
+            "google_routes_response_to_place_distance",
+        ] {
+            assert!(
+                places_source.contains(required),
+                "Places safe failure contract missing {required}"
+            );
+        }
+
+        for forbidden in [
+            "stripe_secret",
+            "stripe_sk_",
+            "provider_payload_json",
+            "raw_sql_error",
+            "docker push ",
+            "git push origin",
+            "ibmcloud login",
+        ] {
+            assert!(
+                !batch26_routes.to_ascii_lowercase().contains(forbidden),
+                "Batch 26 route docs leaked {forbidden}"
+            );
+        }
+    }
+
     async fn response_status(
         method: Method,
         uri: &str,
@@ -2049,6 +2272,16 @@ mod route_integration_tests {
         builder
             .body(Body::from(body.unwrap_or_default()))
             .expect("valid route integration request")
+    }
+
+    fn source_section<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
+        source
+            .split(start)
+            .nth(1)
+            .unwrap_or_else(|| panic!("missing section start {start}"))
+            .split(end)
+            .next()
+            .unwrap_or_else(|| panic!("missing section end {end}"))
     }
 
     fn test_state(rate_limit: u32) -> AppState {

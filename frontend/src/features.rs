@@ -702,6 +702,17 @@ pub fn customer_shell_features() -> Vec<&'static Feature> {
         .collect()
 }
 
+pub fn customer_tms_features_for_group(group: FeatureGroup) -> Vec<&'static Feature> {
+    FEATURES
+        .iter()
+        .filter(|feature| {
+            feature.group == group
+                && feature.feature_library_visible
+                && feature.browser_route != "/saber-admin"
+        })
+        .collect()
+}
+
 pub fn feature_library_features(permissions: &[String]) -> Vec<&'static Feature> {
     FEATURES
         .iter()

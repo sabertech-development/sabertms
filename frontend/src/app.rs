@@ -1,6 +1,4 @@
-use crate::features::{
-    feature_for_browser_path, has_internal_admin_access, is_customer_shell_route,
-};
+use crate::features::{feature_for_browser_path, is_customer_shell_route};
 use crate::nav::SideNav;
 use crate::pages::*;
 use gloo_net::http::Request;
@@ -266,23 +264,250 @@ mod tests {
     }
 
     #[test]
-    fn clean_tms_shell_routes_do_not_render_feature_heavy_chrome() {
+    fn customer_tms_routes_render_enterprise_feature_chrome() {
         let tms_policy = browser_shell_policy("/tms");
         assert_eq!(tms_policy.kind, BrowserShellKind::TmsApp);
-        assert!(!tms_policy.renders_side_nav);
-        assert!(!tms_policy.renders_top_command);
-        assert!(!tms_policy.renders_new_load_action);
+        assert!(tms_policy.renders_side_nav);
+        assert!(tms_policy.renders_top_command);
+        assert!(tms_policy.renders_new_load_action);
         assert_eq!(protected_auth_redirect_target("/tms"), "/login");
 
         let home_policy = browser_shell_policy("/home");
         assert_eq!(home_policy.kind, BrowserShellKind::TmsApp);
-        assert!(!home_policy.renders_side_nav);
-        assert!(!home_policy.renders_top_command);
-        assert!(!home_policy.renders_new_load_action);
+        assert!(home_policy.renders_side_nav);
+        assert!(home_policy.renders_top_command);
+        assert!(home_policy.renders_new_load_action);
     }
 
     #[test]
-    fn tms_route_guard_declares_customer_redirect_and_internal_feature_decisions() {
+    fn customer_access_uses_tms_of_record_not_admin_feature_library() {
+        let source = include_str!("app.rs");
+
+        assert!(source.contains("fn TmsProductShell"));
+        assert!(source.contains("<Route path=\"/tms\" view=operations::OperationsPage/>"));
+        assert!(source.contains("<SideNav/>"));
+        assert!(source.contains("<TopCommand/>"));
+        assert_eq!(
+            tms_route_decision("/operations", &[]),
+            TmsRouteDecision::ProductFeature
+        );
+        assert_eq!(
+            tms_route_decision("/saber-admin/feature-library", &[]),
+            TmsRouteDecision::RedirectToCustomerShell
+        );
+    }
+
+    #[test]
+    fn unified_tms_batch25_product_shell_has_working_actions_and_scroll_polish() {
+        let source = include_str!("app.rs");
+        let styles = include_str!("../styles.css");
+        let product_shell = source
+            .split("#[component]\nfn TmsProductShell")
+            .nth(1)
+            .expect("TmsProductShell source");
+        let top_command = source
+            .split("#[component]\nfn TopCommand")
+            .nth(1)
+            .expect("TopCommand source");
+
+        for required in [
+            "<main class=\"app-shell\">",
+            "<SideNav/>",
+            "<TopCommand/>",
+            "<Route path=\"/tms\" view=operations::OperationsPage/>",
+            "<Route path=\"/loads/new\" view=loads::NewLoadPage/>",
+        ] {
+            assert!(
+                product_shell.contains(required),
+                "shared TMS shell missing {required}"
+            );
+        }
+
+        assert!(
+            !product_shell.contains("TmsShellPage"),
+            "/tms must use the TMS of record shell, not the legacy Starter shell"
+        );
+        assert!(
+            top_command.contains("let refresh_current_route"),
+            "Refresh needs a real customer-safe action"
+        );
+        assert!(top_command.contains("on:click=refresh_current_route"));
+        assert!(top_command.contains("type=\"button\""));
+        assert!(top_command.contains("top_new_load_navigate(\"/loads/new\""));
+
+        for required in [
+            ".app-shell",
+            "height: 100vh",
+            "overflow: hidden",
+            ".app-main",
+            "min-height: 0",
+            "overflow: auto",
+            ".side-nav",
+            "scrollbar-gutter: stable",
+            ".top-command",
+            "@media (max-width: 1120px)",
+            "@media (max-width: 640px)",
+        ] {
+            assert!(
+                styles.contains(required),
+                "Batch 25 shared shell style contract missing {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn unified_tms_batch25_route_docs_cover_browser_smoke_inventory() {
+        let routes = include_str!("../../apiroutes.md");
+
+        assert!(routes.contains("Unified Batch 25 professional shell/browser smoke route contract"));
+        for required in [
+            "/tms",
+            "/home",
+            "/loads",
+            "/loads/new",
+            "GET /api/auth/session",
+            "GET /api/search",
+            "GET /api/operations/command-center",
+            "working `Refresh`",
+            "working `New Load`",
+            "desktop, tablet, and mobile",
+            "Legacy unmounted readiness-preview actions are visibly disabled",
+        ] {
+            assert!(
+                routes.contains(required),
+                "Batch 25 route docs missing {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn unified_tms_batch26_frontend_acceptance_gate_is_customer_safe_and_open_for_review() {
+        let source = include_str!("app.rs");
+        let nav_source = include_str!("nav.rs");
+        let shell_source = include_str!("pages/tms_shell.rs");
+        let routes = include_str!("../../apiroutes.md");
+        let product_shell = source
+            .split("#[component]\nfn TmsProductShell")
+            .nth(1)
+            .expect("TmsProductShell source")
+            .split("#[component]\nfn TopCommand")
+            .next()
+            .expect("product shell section");
+        let top_command = source
+            .split("#[component]\nfn TopCommand")
+            .nth(1)
+            .expect("TopCommand source");
+
+        assert!(routes.contains("Unified Batch 26 final acceptance gate route inventory"));
+        assert!(product_shell.contains("<SideNav/>"));
+        assert!(product_shell.contains("<TopCommand/>"));
+        assert!(product_shell.contains("<Route path=\"/tms\" view=operations::OperationsPage/>"));
+        assert!(top_command.contains("top_new_load_navigate(\"/loads/new\""));
+        assert!(top_command.contains("let refresh_current_route"));
+
+        for route in [
+            "/dashboard",
+            "/operations",
+            "/search",
+            "/search-quality",
+            "/loads",
+            "/loads/new",
+            "/loads/:load_id",
+            "/tasks",
+            "/tasks/:task_id",
+            "/load-boards",
+            "/load-boards/:post_id",
+            "/tracking",
+            "/ltl-orders",
+            "/ltl-orders/:order_id",
+            "/ltl-orders/new",
+            "/edi",
+            "/customers",
+            "/customers/:customer_id",
+            "/shippers",
+            "/assets",
+            "/assets/:asset_id/maintenance",
+            "/assets/:asset_id/shop-appointments",
+            "/assets/:asset_id/assignments",
+            "/carriers",
+            "/carriers/:carrier_id/performance",
+            "/carriers/:carrier_id",
+            "/locations",
+            "/locations/:location_id",
+            "/rates",
+            "/documents",
+            "/documents/:document_id",
+            "/document-templates",
+            "/reporting",
+            "/accounting",
+            "/accounting/invoices/:invoice_id",
+            "/factoring",
+            "/carrier-payments",
+            "/ifta",
+            "/fuel",
+            "/settings",
+            "/integrations",
+            "/compliance",
+            "/audit",
+            "/help",
+            "/messages",
+            "/messages/:message_id",
+            "/contact-log",
+            "/contact-log/:contact_id",
+        ] {
+            assert!(
+                product_shell.contains(&format!("path=\"{route}\"")),
+                "product shell missing route {route}"
+            );
+            assert!(routes.contains(route), "route docs missing {route}");
+        }
+
+        for forbidden in [
+            "stripe",
+            "checkout",
+            "price id",
+            "secret",
+            "upgrade",
+            "Feature Library",
+            "provider internals",
+            "raw STLoads",
+            "IBM",
+            "Docker",
+            "git push",
+            "deploy",
+        ] {
+            let lowered_product = product_shell.to_ascii_lowercase();
+            assert!(
+                !lowered_product.contains(&forbidden.to_ascii_lowercase()),
+                "product shell leaked {forbidden}"
+            );
+        }
+
+        assert!(nav_source.contains("customer_tms_features_for_group(group)"));
+        assert!(shell_source.contains("open_for_review: true"));
+        assert!(shell_source.contains("unified_tms_future_gating_keys"));
+        assert!(shell_source.contains("starter_broker_readiness_ready"));
+        assert!(shell_source.contains("starter_load_create_action_disabled"));
+        assert!(shell_source.contains("unified_tms_packet_export_disabled"));
+        assert!(shell_source.contains("starter_place_autocomplete_route"));
+        assert!(shell_source.contains("starter_place_distance_route"));
+        assert!(shell_source.contains("starter_legal_freight_packet_documents"));
+        assert_eq!(
+            tms_route_decision("/saber-admin/feature-library", &[]),
+            TmsRouteDecision::RedirectToCustomerShell
+        );
+        assert_eq!(
+            tms_route_decision("/stripe/checkout", &[]),
+            TmsRouteDecision::RedirectToCustomerShell
+        );
+        assert_eq!(
+            tms_route_decision("/ibm/deploy", &[]),
+            TmsRouteDecision::RedirectToCustomerShell
+        );
+    }
+
+    #[test]
+    fn tms_route_guard_declares_customer_entry_and_product_feature_decisions() {
         assert_eq!(
             tms_route_decision("/tms", &[]),
             TmsRouteDecision::CustomerShell
@@ -293,22 +518,22 @@ mod tests {
         );
         assert_eq!(
             tms_route_decision("/dashboard", &[]),
-            TmsRouteDecision::RedirectToCustomerShell
+            TmsRouteDecision::ProductFeature
         );
         assert_eq!(
             tms_route_decision("/loads/LD-1001", &[]),
-            TmsRouteDecision::RedirectToCustomerShell
+            TmsRouteDecision::ProductFeature
         );
         assert_eq!(
             tms_route_decision("/loads", &[SABERTECH_ADMIN_ACCESS_PERMISSION.to_string()]),
-            TmsRouteDecision::InternalFeature
+            TmsRouteDecision::ProductFeature
         );
         assert_eq!(
             tms_route_decision(
                 "/loads/LD-1001",
                 &[SABERTECH_ADMIN_ACCESS_PERMISSION.to_string()]
             ),
-            TmsRouteDecision::InternalFeature
+            TmsRouteDecision::ProductFeature
         );
     }
 
@@ -345,7 +570,7 @@ mod tests {
     }
 
     #[test]
-    fn product_surface_boundary_preserves_admin_deep_links_for_all_internal_modules() {
+    fn product_surface_boundary_opens_tms_routes_for_customer_access() {
         let admin_permissions = [SABERTECH_ADMIN_ACCESS_PERMISSION.to_string()];
 
         for route in [
@@ -396,19 +621,19 @@ mod tests {
         ] {
             assert_eq!(
                 tms_route_decision(route, &admin_permissions),
-                TmsRouteDecision::InternalFeature,
+                TmsRouteDecision::ProductFeature,
                 "admin deep link {route} must stay available for build and test"
             );
             assert_eq!(
                 tms_route_decision(route, &[]),
-                TmsRouteDecision::RedirectToCustomerShell,
-                "normal users must not open hidden route {route}"
+                TmsRouteDecision::ProductFeature,
+                "normal users must open TMS-of-record route {route}"
             );
         }
     }
 
     #[test]
-    fn unified_tms_product_registry_keeps_direct_feature_routes_fail_closed_for_normal_users() {
+    fn unified_tms_product_registry_keeps_feature_library_admin_only_for_normal_users() {
         let admin_permissions = [SABERTECH_ADMIN_ACCESS_PERMISSION.to_string()];
 
         assert_eq!(
@@ -437,15 +662,23 @@ mod tests {
         ] {
             assert_eq!(
                 tms_route_decision(route, &[]),
-                TmsRouteDecision::RedirectToCustomerShell,
-                "normal users must stay in the unified shell for {route}"
+                TmsRouteDecision::ProductFeature,
+                "normal users must access TMS-of-record route {route}"
             );
             assert_eq!(
                 tms_route_decision(route, &admin_permissions),
-                TmsRouteDecision::InternalFeature,
+                TmsRouteDecision::ProductFeature,
                 "internal admins must retain build/test access to {route}"
             );
         }
+        assert_eq!(
+            browser_shell_kind("/saber-admin/feature-library"),
+            BrowserShellKind::SaberAdmin
+        );
+        assert_eq!(
+            protected_auth_redirect_target("/saber-admin/feature-library"),
+            "/saber-admin/login"
+        );
     }
 
     #[test]
@@ -510,6 +743,57 @@ mod tests {
             post_auth_redirect_target("/saber-admin/login?next=/loads"),
             "/saber-admin"
         );
+    }
+
+    #[test]
+    fn unified_tms_batch24_keeps_product_routes_open_and_blocks_internal_browser_surfaces() {
+        for route in [
+            "/dashboard",
+            "/loads",
+            "/loads/LD-1001",
+            "/load-boards",
+            "/documents",
+            "/tasks",
+            "/settings",
+            "/integrations",
+            "/compliance",
+            "/audit",
+        ] {
+            assert_eq!(
+                tms_route_decision(route, &[]),
+                TmsRouteDecision::ProductFeature,
+                "{route} must remain open in the customer TMS product shell"
+            );
+        }
+
+        for internal_route in [
+            "/saber-admin",
+            "/saber-admin/feature-library",
+            "/admin/provider-webhook",
+            "/provider/stloads/raw",
+            "/webhooks/stloads",
+            "/api/loadboard/stloads/events/raw",
+            "/sql",
+            "/stripe/checkout",
+            "/ibm/deploy",
+            "/docker/build",
+        ] {
+            assert_eq!(
+                tms_route_decision(internal_route, &[]),
+                TmsRouteDecision::RedirectToCustomerShell,
+                "{internal_route} must not render as a customer product feature"
+            );
+        }
+
+        assert_eq!(
+            browser_shell_kind("/saber-admin/feature-library"),
+            BrowserShellKind::SaberAdmin
+        );
+        assert_eq!(
+            protected_auth_redirect_target("/saber-admin/feature-library"),
+            "/saber-admin/login"
+        );
+        assert_eq!(tms_route_gate_copy(), "Opening Saber TMS");
     }
 
     #[test]
@@ -630,17 +914,14 @@ fn browser_shell_policy(path: &str) -> BrowserShellPolicy {
             accepts_tms_launch_link: true,
             auth_redirect: "/saber-admin/login",
         },
-        BrowserShellKind::TmsApp => {
-            let clean_customer_shell = is_customer_shell_route(path);
-            BrowserShellPolicy {
-                kind: BrowserShellKind::TmsApp,
-                renders_side_nav: !clean_customer_shell,
-                renders_top_command: !clean_customer_shell,
-                renders_new_load_action: !clean_customer_shell,
-                accepts_tms_launch_link: false,
-                auth_redirect: "/login",
-            }
-        }
+        BrowserShellKind::TmsApp => BrowserShellPolicy {
+            kind: BrowserShellKind::TmsApp,
+            renders_side_nav: true,
+            renders_top_command: true,
+            renders_new_load_action: true,
+            accepts_tms_launch_link: false,
+            auth_redirect: "/login",
+        },
     }
 }
 
@@ -692,17 +973,26 @@ fn customer_shell_access_decision(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TmsRouteDecision {
     CustomerShell,
-    InternalFeature,
+    ProductFeature,
     RedirectToCustomerShell,
 }
 
-fn tms_route_decision(path: &str, permissions: &[String]) -> TmsRouteDecision {
+fn tms_route_decision(path: &str, _permissions: &[String]) -> TmsRouteDecision {
+    if path
+        .split('?')
+        .next()
+        .unwrap_or(path)
+        .starts_with("/saber-admin")
+    {
+        return TmsRouteDecision::RedirectToCustomerShell;
+    }
+
     if is_customer_shell_route(path) {
         return TmsRouteDecision::CustomerShell;
     }
 
-    if has_internal_admin_access(permissions) && feature_for_browser_path(path).is_some() {
-        return TmsRouteDecision::InternalFeature;
+    if feature_for_browser_path(path).is_some() {
+        return TmsRouteDecision::ProductFeature;
     }
 
     TmsRouteDecision::RedirectToCustomerShell
@@ -863,7 +1153,7 @@ fn TmsProtectedShell() -> impl IntoView {
             }
 
             match tms_route_decision(&requested_path, &permissions) {
-                TmsRouteDecision::CustomerShell | TmsRouteDecision::InternalFeature => {
+                TmsRouteDecision::CustomerShell | TmsRouteDecision::ProductFeature => {
                     route_session.set(Some(TmsRouteSession {
                         path: requested_path,
                         permissions,
@@ -899,14 +1189,11 @@ fn TmsProtectedShell() -> impl IntoView {
 
             match tms_route_decision(&current_path, &session.permissions) {
                 TmsRouteDecision::CustomerShell => view! {
-                    <Routes>
-                        <Route path="/tms" view=tms_shell::TmsShellPage/>
-                        <Route path="/home" view=tms_shell::TmsShellPage/>
-                    </Routes>
+                    <TmsProductShell/>
                 }
                 .into_view(),
-                TmsRouteDecision::InternalFeature => view! {
-                    <TmsInternalFeatureShell/>
+                TmsRouteDecision::ProductFeature => view! {
+                    <TmsProductShell/>
                 }
                 .into_view(),
                 TmsRouteDecision::RedirectToCustomerShell => view! {
@@ -921,13 +1208,15 @@ fn TmsProtectedShell() -> impl IntoView {
 }
 
 #[component]
-fn TmsInternalFeatureShell() -> impl IntoView {
+fn TmsProductShell() -> impl IntoView {
     view! {
         <main class="app-shell">
             <SideNav/>
             <section class="app-main">
                 <TopCommand/>
                 <Routes>
+                    <Route path="/tms" view=operations::OperationsPage/>
+                    <Route path="/home" view=operations::OperationsPage/>
                     <Route path="/dashboard" view=dashboard::DashboardPage/>
                     <Route path="/operations" view=operations::OperationsPage/>
                     <Route path="/search" view=search::SearchPage/>
@@ -1003,6 +1292,12 @@ fn TopCommand() -> impl IntoView {
         preview_open.set(false);
         selected_index.set(None);
     });
+
+    let refresh_current_route = move |_| {
+        if let Some(window) = web_sys::window() {
+            let _ = window.location().reload();
+        }
+    };
 
     let fetch_preview = Rc::new(move |term: String, request_token: u64| {
         let trimmed = term.trim().to_string();
@@ -1245,7 +1540,7 @@ fn TopCommand() -> impl IntoView {
                 <span>"SABER TMS"</span>
             </div>
             <div class="top-actions">
-                <button>"Refresh"</button>
+                <button type="button" on:click=refresh_current_route>"Refresh"</button>
                 <button
                     class="primary-action"
                     type="button"

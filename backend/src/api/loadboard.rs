@@ -25,10 +25,7 @@ use crate::{
         has_permission, SEARCH_ACCOUNTING, SEARCH_DOCUMENTS, SEARCH_LOADS, SEARCH_READ,
     },
     api::search_types::{SearchResponse, SearchWarning},
-    api::{
-        starter_billing::{require_starter_tms_entitlement, StarterTmsPremiumAction},
-        starter_settings::require_starter_tms_broker_readiness,
-    },
+    api::starter_settings::require_starter_tms_broker_readiness,
     config::validate_required_stloads_code_engine_target,
     middleware::rate_limit::RateLimitTier,
     search::audit::{
@@ -7653,12 +7650,6 @@ async fn get_starter_stloads_snapshot(
         return response;
     }
 
-    if let Err(response) =
-        require_starter_tms_entitlement(&state, &user, StarterTmsPremiumAction::StloadsPush).await
-    {
-        return response;
-    }
-
     let company_name = match required_company_scope(&user) {
         Ok(company_name) => company_name,
         Err(response) => return response,
@@ -7792,11 +7783,6 @@ async fn enqueue_starter_stloads_load(
         return response;
     }
     if let Err(response) = starter_stloads_require_csrf(&headers) {
-        return response;
-    }
-    if let Err(response) =
-        require_starter_tms_entitlement(&state, &user, StarterTmsPremiumAction::StloadsPush).await
-    {
         return response;
     }
     if let Err(response) = require_starter_tms_broker_readiness(&state, &user).await {
@@ -8006,11 +7992,6 @@ async fn mutate_starter_stloads_load_action(
         return response;
     }
     if let Err(response) = starter_stloads_require_csrf(&headers) {
-        return response;
-    }
-    if let Err(response) =
-        require_starter_tms_entitlement(&state, &user, StarterTmsPremiumAction::StloadsPush).await
-    {
         return response;
     }
     if let Err(response) = require_starter_tms_broker_readiness(&state, &user).await {
@@ -34473,12 +34454,6 @@ async fn create_load(
         return api_error(StatusCode::BAD_REQUEST, error);
     }
     if create_load_is_starter_tms_request(&request) {
-        if let Err(response) =
-            require_starter_tms_entitlement(&state, &user, StarterTmsPremiumAction::CreateLoad)
-                .await
-        {
-            return response;
-        }
         if let Err(response) = require_starter_tms_broker_readiness(&state, &user).await {
             return response;
         }
@@ -84901,8 +84876,6 @@ mod tests {
             "starter_stloads_require_csrf",
             "starter-tms.v1",
             "loads_idempotency_claim",
-            "require_starter_tms_entitlement",
-            "StarterTmsPremiumAction::StloadsPush",
             "require_starter_tms_broker_readiness",
             "starter_stloads_load_exists_for_company",
             "STARTER_TMS_LOAD_SOURCE_LABEL",
