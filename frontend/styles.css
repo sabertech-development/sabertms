@@ -15952,7 +15952,7 @@ dd {
   gap: 6px;
 }
 
-.new-load-header nav a,
+.new-load-header nav button,
 .new-load-actions a,
 .new-load-actions button {
   display: inline-flex;
@@ -15969,12 +15969,80 @@ dd {
   text-transform: uppercase;
 }
 
+.new-load-header nav button {
+  gap: 8px;
+}
+
+.new-load-header nav button.active,
+.new-load-wizard-rail button.active {
+  border-color: #5fc7ad;
+  background: #123632;
+  color: #f1fffb;
+  box-shadow: inset 3px 0 0 #5fc7ad;
+}
+
+.new-load-header nav button span {
+  color: #91b1c4;
+  font-size: 0.62rem;
+  font-weight: 850;
+}
+
 .new-load-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(280px, 360px);
+  grid-template-columns: minmax(190px, 240px) minmax(0, 1fr);
   gap: 12px;
   min-height: 0;
   align-items: start;
+}
+
+.new-load-wizard-rail {
+  position: sticky;
+  top: 84px;
+  display: grid;
+  gap: 8px;
+  max-height: calc(100dvh - 96px);
+  overflow-y: auto;
+  border: 1px solid #243440;
+  background: #0d141b;
+  padding: 10px;
+}
+
+.new-load-wizard-rail button {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  gap: 4px 10px;
+  align-items: center;
+  min-height: 58px;
+  border: 1px solid #263844;
+  background: #101923;
+  color: #e6edf3;
+  padding: 8px;
+  text-align: left;
+}
+
+.new-load-wizard-rail strong {
+  grid-row: span 2;
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border: 1px solid #31576a;
+  color: #9bd7f5;
+  font-size: 0.66rem;
+  font-weight: 900;
+}
+
+.new-load-wizard-rail span {
+  color: #eef7fb;
+  font-size: 0.76rem;
+  font-weight: 900;
+}
+
+.new-load-wizard-rail em {
+  color: #91b1c4;
+  font-size: 0.66rem;
+  font-style: normal;
+  font-weight: 850;
 }
 
 .new-load-form-stack {
@@ -15991,6 +16059,14 @@ dd {
   border: 1px solid #243440;
   background: #0d141b;
   padding: 12px;
+}
+
+.new-load-panel[hidden] {
+  display: none;
+}
+
+.new-load-step-panel {
+  min-height: min(680px, calc(100dvh - 180px));
 }
 
 .new-load-panel[open] {
@@ -16247,12 +16323,9 @@ dd {
 }
 
 .new-load-review {
-  position: sticky;
-  top: 84px;
+  grid-column: 2;
   display: grid;
   gap: 12px;
-  max-height: calc(100dvh - 96px);
-  overflow-y: auto;
   align-self: start;
 }
 
@@ -16327,6 +16400,8 @@ dd {
   border: 1px solid #273845;
   background: #091018;
   padding: 8px;
+  width: 100%;
+  text-align: left;
 }
 
 .new-load-issue-row span {
@@ -16365,6 +16440,7 @@ dd {
   position: sticky;
   bottom: 0;
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
   z-index: 4;

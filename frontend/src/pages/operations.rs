@@ -1242,8 +1242,7 @@ pub fn OperationsPage() -> impl IntoView {
                 Ok(response) if response.ok() => {
                     match response.json::<CommandCenterResponse>().await {
                         Ok(payload) => {
-                            let selected_snapshot =
-                                selected_item.try_get_untracked().flatten();
+                            let selected_snapshot = selected_item.try_get_untracked().flatten();
                             let refreshed_selection = command_center_refresh_selected_item(
                                 selected_snapshot.as_ref(),
                                 &payload.queue,
@@ -1266,12 +1265,13 @@ pub fn OperationsPage() -> impl IntoView {
                             }
                             if refresh_started_by_operator {
                                 if cleared_reason.is_none() {
-                                    let _ = operator_feedback.try_set(Some(operator_action_feedback(
-                                        "saved",
-                                        "Command center refreshed",
-                                        false,
-                                        false,
-                                    )));
+                                    let _ =
+                                        operator_feedback.try_set(Some(operator_action_feedback(
+                                            "saved",
+                                            "Command center refreshed",
+                                            false,
+                                            false,
+                                        )));
                                 }
                             }
                             if refresh_started_by_auto {
@@ -1281,13 +1281,13 @@ pub fn OperationsPage() -> impl IntoView {
                         Err(_) => {
                             if command_center_refresh_should_replace_error_state(has_existing_data)
                             {
-                                let _ = error
-                                    .try_set(Some("Command center unavailable".to_string()));
+                                let _ =
+                                    error.try_set(Some("Command center unavailable".to_string()));
                             }
                             if refresh_started_by_operator {
-                                let _ = operator_feedback.try_set(Some(command_center_refresh_error_feedback(
-                                    "response_failed",
-                                )));
+                                let _ = operator_feedback.try_set(Some(
+                                    command_center_refresh_error_feedback("response_failed"),
+                                ));
                             }
                             if refresh_started_by_auto {
                                 let _ = auto_refresh_pause_reason
@@ -1301,13 +1301,12 @@ pub fn OperationsPage() -> impl IntoView {
                         auth_navigate("/login", Default::default());
                     } else {
                         if command_center_refresh_should_replace_error_state(has_existing_data) {
-                            let _ =
-                                error.try_set(Some("Command center unavailable".to_string()));
+                            let _ = error.try_set(Some("Command center unavailable".to_string()));
                         }
                         if refresh_started_by_operator {
-                            let _ = operator_feedback.try_set(Some(command_center_refresh_error_feedback(
-                                "request_failed",
-                            )));
+                            let _ = operator_feedback.try_set(Some(
+                                command_center_refresh_error_feedback("request_failed"),
+                            ));
                         }
                         if refresh_started_by_auto {
                             let _ = auto_refresh_pause_reason
@@ -1320,9 +1319,9 @@ pub fn OperationsPage() -> impl IntoView {
                         let _ = error.try_set(Some("Command center unavailable".to_string()));
                     }
                     if refresh_started_by_operator {
-                        let _ = operator_feedback.try_set(Some(command_center_refresh_error_feedback(
-                            "request_failed",
-                        )));
+                        let _ = operator_feedback.try_set(Some(
+                            command_center_refresh_error_feedback("request_failed"),
+                        ));
                     }
                     if refresh_started_by_auto {
                         let _ =
@@ -1360,10 +1359,7 @@ pub fn OperationsPage() -> impl IntoView {
                     auto_refresh_enabled.try_get_untracked().unwrap_or(false),
                     refresh_pending.try_get_untracked().unwrap_or(false),
                     auto_refresh_editing.try_get_untracked().unwrap_or(false),
-                    bulk_review_modal
-                        .try_get_untracked()
-                        .flatten()
-                        .is_some(),
+                    bulk_review_modal.try_get_untracked().flatten().is_some(),
                     auto_refresh_keyboard_navigation
                         .try_get_untracked()
                         .unwrap_or(false),
@@ -1372,8 +1368,8 @@ pub fn OperationsPage() -> impl IntoView {
                 if decision.should_refresh {
                     let _ = refresh_trigger.try_set("auto".to_string());
                     let _ = refresh_pending.try_set(true);
-                    let _ = refresh_version
-                        .try_update(|version| *version = version.saturating_add(1));
+                    let _ =
+                        refresh_version.try_update(|version| *version = version.saturating_add(1));
                 }
             });
             *auto_refresh_interval_for_effect.borrow_mut() = Some(handle);
@@ -1402,8 +1398,7 @@ pub fn OperationsPage() -> impl IntoView {
             match Request::get(OPERATIONS_PREFERENCES_ROUTE).send().await {
                 Ok(response) if response.ok() => {
                     if let Ok(preferences) = response.json::<OperationsPreferences>().await {
-                        let _ = sort
-                            .try_set(operations_sort_token(&preferences.sort).to_string());
+                        let _ = sort.try_set(operations_sort_token(&preferences.sort).to_string());
                         let _ = active_saved_view_id.try_set(Some(
                             preferences
                                 .default_view_id
@@ -15698,7 +15693,11 @@ mod tests {
         let preferences_load = operations_page
             .split("Request::get(OPERATIONS_PREFERENCES_ROUTE)")
             .nth(1)
-            .and_then(|section| section.split("Request::get(OPERATIONS_SAVED_VIEWS_ROUTE)").next())
+            .and_then(|section| {
+                section
+                    .split("Request::get(OPERATIONS_SAVED_VIEWS_ROUTE)")
+                    .next()
+            })
             .expect("preferences load async block");
         let saved_views_load = operations_page
             .split("Request::get(OPERATIONS_SAVED_VIEWS_ROUTE)")

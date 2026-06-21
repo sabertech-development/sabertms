@@ -1473,6 +1473,12 @@ struct NewLoadSection {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct NewLoadWizardStep {
+    id: &'static str,
+    label: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct NewLoadRouteContract {
     browser_route: &'static str,
     final_create_route: &'static str,
@@ -2149,6 +2155,55 @@ fn new_load_workspace_sections() -> Vec<NewLoadSection> {
             dense_table: false,
         },
     ]
+}
+
+fn new_load_wizard_steps() -> Vec<NewLoadWizardStep> {
+    new_load_workspace_sections()
+        .into_iter()
+        .map(|section| NewLoadWizardStep {
+            id: section.id,
+            label: section.label,
+        })
+        .collect()
+}
+
+fn new_load_wizard_previous_step(step_id: &str) -> Option<&'static str> {
+    let steps = new_load_wizard_steps();
+    let index = steps.iter().position(|step| step.id == step_id)?;
+    index
+        .checked_sub(1)
+        .and_then(|previous| steps.get(previous))
+        .map(|step| step.id)
+}
+
+fn new_load_wizard_next_step(step_id: &str) -> Option<&'static str> {
+    let steps = new_load_wizard_steps();
+    let index = steps.iter().position(|step| step.id == step_id)?;
+    steps.get(index + 1).map(|step| step.id)
+}
+
+fn new_load_step_hidden(active_step: &str, step_id: &str) -> bool {
+    active_step != step_id
+}
+
+fn new_load_wizard_step_status(
+    draft: &NewLoadDraft,
+    permissions: &[String],
+    step_id: &str,
+) -> String {
+    if matches!(step_id, "notes") {
+        return "Optional".to_string();
+    }
+    let blocker_count = new_load_section_blocker_count(draft, permissions, step_id);
+    if blocker_count == 0 {
+        "Ready".to_string()
+    } else {
+        format!("Needs {blocker_count}")
+    }
+}
+
+fn new_load_go_to_issue_step(item: &NewLoadReviewItem) -> &'static str {
+    item.section
 }
 
 fn new_load_route_contract() -> NewLoadRouteContract {
@@ -16667,6 +16722,7 @@ pub fn NewLoadPage() -> impl IntoView {
     let tender_records = create_rw_signal(Vec::<LoadCustomerTenderRecord>::new());
     let tender_state = create_rw_signal("idle".to_string());
     let document_requirement_config = create_rw_signal(None::<NewLoadRequirementConfig>);
+    let active_wizard_step = create_rw_signal("intake".to_string());
     let navigate = use_navigate();
     install_new_load_beforeunload_guard(draft, submit_state);
     let new_load_correlation_id = create_rw_signal(new_load_observability_correlation_id(None));
@@ -17591,6 +17647,35 @@ pub fn NewLoadPage() -> impl IntoView {
     let run_destination_location_lookup = run_location_lookup.clone();
     let leave_new_load_workspace_for_gate = leave_new_load_workspace.clone();
     let leave_new_load_workspace_for_actions = leave_new_load_workspace.clone();
+    let go_to_previous_step = move |_| {
+        let current = active_wizard_step.get_untracked();
+        if let Some(previous) = new_load_wizard_previous_step(&current) {
+            active_wizard_step.set(previous.to_string());
+        }
+    };
+    let go_to_next_step = move |_| {
+        let current = active_wizard_step.get_untracked();
+        if let Some(next) = new_load_wizard_next_step(&current) {
+            active_wizard_step.set(next.to_string());
+        }
+    };
+    let save_new_load_draft = move |_| {
+        let current_draft = draft.get_untracked();
+        if let Some((email, company)) = draft_recovery_context.get_untracked() {
+            let envelope = new_load_draft_recovery_envelope(
+                &current_draft,
+                &email,
+                &company,
+                NEW_LOAD_BROWSER_ROUTE,
+                &active_wizard_step.get_untracked(),
+                &new_load_draft_saved_at(),
+            );
+            write_new_load_draft_recovery(&draft_key.get_untracked(), &envelope);
+        } else {
+            write_new_load_draft(&draft_key.get_untracked(), &current_draft);
+        }
+        save_state.set("Draft saved".to_string());
+    };
 
     view! {
         <section class=NEW_LOAD_WORKSPACE_CLASSES.join(" ") aria-label="New Load">
@@ -17626,7 +17711,18 @@ pub fn NewLoadPage() -> impl IntoView {
                 </div>
                 <nav aria-label="New Load sections">
                     {new_load_workspace_sections().into_iter().map(|section| {
-                        view! { <a href=format!("#new-load-{}", section.id)>{section.label}</a> }
+                        let step_id = section.id;
+                        view! {
+                            <button
+                                type="button"
+                                class=move || if active_wizard_step.get() == step_id { "active" } else { "" }
+                                aria-current=move || (active_wizard_step.get() == step_id).then_some("step")
+                                on:click=move |_| active_wizard_step.set(step_id.to_string())
+                            >
+                                {section.label}
+                                <span>{move || new_load_wizard_step_status(&draft.get(), &user_permissions.get(), step_id)}</span>
+                            </button>
+                        }
                     }).collect_view()}
                 </nav>
             </header>
@@ -17636,8 +17732,25 @@ pub fn NewLoadPage() -> impl IntoView {
                 aria-label="New Load workspace"
                 hidden=move || !session_ready.get() || !new_load_permission_policy(&user_permissions.get()).can_open_workspace
             >
-                <div class="new-load-form-stack">
-                    <details id="new-load-intake" class=move || new_load_panel_classes(&draft.get(), &user_permissions.get(), "intake") open=true>
+                <aside class="new-load-wizard-rail" aria-label="New Load wizard steps">
+                    {new_load_wizard_steps().into_iter().enumerate().map(|(index, step)| {
+                        let step_id = step.id;
+                        view! {
+                            <button
+                                type="button"
+                                class=move || if active_wizard_step.get() == step_id { "active" } else { "" }
+                                aria-current=move || (active_wizard_step.get() == step_id).then_some("step")
+                                on:click=move |_| active_wizard_step.set(step_id.to_string())
+                            >
+                                <strong>{format!("{:02}", index + 1)}</strong>
+                                <span>{step.label}</span>
+                                <em>{move || new_load_wizard_step_status(&draft.get(), &user_permissions.get(), step_id)}</em>
+                            </button>
+                        }
+                    }).collect_view()}
+                </aside>
+                <div class="new-load-form-stack new-load-step-panel">
+                    <details id="new-load-intake" class=move || new_load_panel_classes(&draft.get(), &user_permissions.get(), "intake") open=move || active_wizard_step.get() == "intake" hidden=move || new_load_step_hidden(&active_wizard_step.get(), "intake")>
                         <summary class="new-load-panel-summary">
                             <h2>"Intake"</h2>
                             <span>{move || new_load_section_summary_state(&draft.get(), &user_permissions.get(), "intake")}</span>
@@ -17710,7 +17823,7 @@ pub fn NewLoadPage() -> impl IntoView {
                         </div>
                     </details>
 
-                    <details id="new-load-identity" class=move || new_load_panel_classes(&draft.get(), &user_permissions.get(), "identity") open=true>
+                    <details id="new-load-identity" class=move || new_load_panel_classes(&draft.get(), &user_permissions.get(), "identity") open=move || active_wizard_step.get() == "identity" hidden=move || new_load_step_hidden(&active_wizard_step.get(), "identity")>
                         <summary class="new-load-panel-summary">
                             <h2>"Identity"</h2>
                             <span>{move || new_load_section_summary_state(&draft.get(), &user_permissions.get(), "identity")}</span>
@@ -17736,7 +17849,7 @@ pub fn NewLoadPage() -> impl IntoView {
                         </label>
                     </details>
 
-                    <details id="new-load-customer" class=move || new_load_panel_classes(&draft.get(), &user_permissions.get(), "customer") open=true>
+                    <details id="new-load-customer" class=move || new_load_panel_classes(&draft.get(), &user_permissions.get(), "customer") open=move || active_wizard_step.get() == "customer" hidden=move || new_load_step_hidden(&active_wizard_step.get(), "customer")>
                         <summary class="new-load-panel-summary">
                             <h2>"Customer"</h2>
                             <span>{move || new_load_section_summary_state(&draft.get(), &user_permissions.get(), "customer")}</span>
@@ -17782,7 +17895,7 @@ pub fn NewLoadPage() -> impl IntoView {
                         </div>
                     </details>
 
-                    <details id="new-load-lane" class=move || new_load_panel_classes(&draft.get(), &user_permissions.get(), "lane") open=true>
+                    <details id="new-load-lane" class=move || new_load_panel_classes(&draft.get(), &user_permissions.get(), "lane") open=move || active_wizard_step.get() == "lane" hidden=move || new_load_step_hidden(&active_wizard_step.get(), "lane")>
                         <summary class="new-load-panel-summary">
                             <h2>"Lane"</h2>
                             <span>{move || new_load_section_summary_state(&draft.get(), &user_permissions.get(), "lane")}</span>
@@ -17876,7 +17989,7 @@ pub fn NewLoadPage() -> impl IntoView {
                         <label>"Facility notes"<textarea prop:value=move || draft.get().facility_notes on:input=move |event| draft.update(|next| next.facility_notes = event_target_value(&event))></textarea></label>
                     </details>
 
-                    <details id="new-load-stops" class=move || new_load_panel_classes(&draft.get(), &user_permissions.get(), "stops") open=true>
+                    <details id="new-load-stops" class=move || new_load_panel_classes(&draft.get(), &user_permissions.get(), "stops") open=move || active_wizard_step.get() == "stops" hidden=move || new_load_step_hidden(&active_wizard_step.get(), "stops")>
                         <summary class="new-load-panel-summary">
                             <h2>"Stops"</h2>
                             <span>{move || new_load_section_summary_state(&draft.get(), &user_permissions.get(), "stops")}</span>
@@ -18031,7 +18144,7 @@ pub fn NewLoadPage() -> impl IntoView {
                         <span id="new-load-error-additional-stops" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "additional_stops").unwrap_or("")}</span>
                     </details>
 
-                    <details id="new-load-equipment" class=move || new_load_panel_classes(&draft.get(), &user_permissions.get(), "equipment") open=true>
+                    <details id="new-load-equipment" class=move || new_load_panel_classes(&draft.get(), &user_permissions.get(), "equipment") open=move || active_wizard_step.get() == "equipment" hidden=move || new_load_step_hidden(&active_wizard_step.get(), "equipment")>
                         <summary class="new-load-panel-summary">
                             <h2>"Equipment"</h2>
                             <span>{move || new_load_section_summary_state(&draft.get(), &user_permissions.get(), "equipment")}</span>
@@ -18062,7 +18175,7 @@ pub fn NewLoadPage() -> impl IntoView {
                         <label>"Special handling"<textarea prop:value=move || draft.get().special_handling on:input=move |event| draft.update(|next| next.special_handling = event_target_value(&event))></textarea></label>
                     </details>
 
-                    <details id="new-load-financials" class=move || new_load_panel_classes(&draft.get(), &user_permissions.get(), "financials") open=true>
+                    <details id="new-load-financials" class=move || new_load_panel_classes(&draft.get(), &user_permissions.get(), "financials") open=move || active_wizard_step.get() == "financials" hidden=move || new_load_step_hidden(&active_wizard_step.get(), "financials")>
                         <summary class="new-load-panel-summary">
                             <h2>"Financials"</h2>
                             <span>{move || new_load_section_summary_state(&draft.get(), &user_permissions.get(), "financials")}</span>
@@ -18105,7 +18218,7 @@ pub fn NewLoadPage() -> impl IntoView {
                         }}
                     </details>
 
-                    <details id="new-load-carrier" class=move || new_load_panel_classes(&draft.get(), &user_permissions.get(), "carrier") open=true>
+                    <details id="new-load-carrier" class=move || new_load_panel_classes(&draft.get(), &user_permissions.get(), "carrier") open=move || active_wizard_step.get() == "carrier" hidden=move || new_load_step_hidden(&active_wizard_step.get(), "carrier")>
                         <summary class="new-load-panel-summary">
                             <h2>"Carrier"</h2>
                             <span>{move || new_load_section_summary_state(&draft.get(), &user_permissions.get(), "carrier")}</span>
@@ -18171,7 +18284,7 @@ pub fn NewLoadPage() -> impl IntoView {
                         </div>
                     </details>
 
-                    <details id="new-load-documents" class=move || new_load_panel_classes(&draft.get(), &user_permissions.get(), "documents") open=true>
+                    <details id="new-load-documents" class=move || new_load_panel_classes(&draft.get(), &user_permissions.get(), "documents") open=move || active_wizard_step.get() == "documents" hidden=move || new_load_step_hidden(&active_wizard_step.get(), "documents")>
                         <summary class="new-load-panel-summary">
                             <h2>"Documents"</h2>
                             <span>{move || new_load_section_summary_state(&draft.get(), &user_permissions.get(), "documents")}</span>
@@ -18234,7 +18347,7 @@ pub fn NewLoadPage() -> impl IntoView {
                         }}
                     </details>
 
-                    <details id="new-load-notes" class=move || new_load_panel_classes(&draft.get(), &user_permissions.get(), "notes") open=true>
+                    <details id="new-load-notes" class=move || new_load_panel_classes(&draft.get(), &user_permissions.get(), "notes") open=move || active_wizard_step.get() == "notes" hidden=move || new_load_step_hidden(&active_wizard_step.get(), "notes")>
                         <summary class="new-load-panel-summary">
                             <h2>"Notes"</h2>
                             <span>{move || new_load_section_summary_state(&draft.get(), &user_permissions.get(), "notes")}</span>
@@ -18244,7 +18357,7 @@ pub fn NewLoadPage() -> impl IntoView {
                 </div>
 
                 <aside class="new-load-review" aria-label="New Load review">
-                    <details id="new-load-review" class=move || new_load_panel_classes(&draft.get(), &user_permissions.get(), "review") open=true>
+                    <details id="new-load-review" class=move || new_load_panel_classes(&draft.get(), &user_permissions.get(), "review") open=move || active_wizard_step.get() == "review" hidden=move || new_load_step_hidden(&active_wizard_step.get(), "review")>
                         <summary class="new-load-panel-summary">
                             <h2>"Review"</h2>
                             <span>{move || new_load_review_status_label(&draft.get(), &user_permissions.get())}</span>
@@ -18340,17 +18453,22 @@ pub fn NewLoadPage() -> impl IntoView {
                                     view! { <div class="new-load-issue-row ready" role="listitem"><span>"Ready"</span><strong>"Ready to create."</strong><em>"Review"</em></div> }.into_view()
                                 } else {
                                     items.into_iter().map(|item| view! {
-                                        <div class=format!("new-load-issue-row {}", item.severity) role="listitem">
+                                        {
+                                            let target_step = new_load_go_to_issue_step(&item);
+                                            view! {
+                                        <button type="button" class=format!("new-load-issue-row {}", item.severity) role="listitem" on:click=move |_| active_wizard_step.set(target_step.to_string())>
                                             <span>{new_load_review_issue_severity_label(item.severity)}</span>
                                             <strong>{new_load_review_issue_label(item.code)}</strong>
                                             <em>{new_load_review_issue_area(&item)}</em>
-                                        </div>
+                                        </button>
+                                            }
+                                        }
                                     }).collect_view().into_view()
                                 }
                             }}
                         </div>
                     </details>
-                    <details id="new-load-submit" class=move || new_load_panel_classes(&draft.get(), &user_permissions.get(), "submit") open=true>
+                    <details id="new-load-submit" class=move || new_load_panel_classes(&draft.get(), &user_permissions.get(), "submit") open=move || active_wizard_step.get() == "submit" hidden=move || new_load_step_hidden(&active_wizard_step.get(), "submit")>
                         <summary class="new-load-panel-summary">
                             <h2>"Submit"</h2>
                             <span>{move || submit_state.get().status}</span>
@@ -18373,6 +18491,9 @@ pub fn NewLoadPage() -> impl IntoView {
                             <div><dt>"After create"</dt><dd>{move || submit_state.get().route_target.unwrap_or_else(|| "Opens the new load.".to_string())}</dd></div>
                         </dl>
                         <div class="new-load-actions">
+                            <button type="button" disabled=move || new_load_wizard_previous_step(&active_wizard_step.get()).is_none() on:click=go_to_previous_step>"Back"</button>
+                            <button type="button" disabled=move || new_load_wizard_next_step(&active_wizard_step.get()).is_none() on:click=go_to_next_step>"Next"</button>
+                            <button type="button" on:click=save_new_load_draft>"Save draft"</button>
                             <button type="button" on:click=move |event| leave_new_load_workspace_for_actions(event)>"Loads"</button>
                             <button type="button" on:click=discard_new_load_draft>"Discard"</button>
                             <button
@@ -18771,6 +18892,95 @@ mod tests {
     }
 
     #[test]
+    fn new_load_wizard_contract_keeps_one_active_step_and_existing_routes() {
+        let source = include_str!("loads.rs");
+        let steps: Vec<&str> = new_load_wizard_steps()
+            .into_iter()
+            .map(|step| step.label)
+            .collect();
+
+        assert_eq!(
+            steps,
+            vec![
+                "Intake",
+                "Identity",
+                "Customer",
+                "Lane",
+                "Stops",
+                "Equipment",
+                "Financials",
+                "Carrier",
+                "Documents",
+                "Notes",
+                "Review",
+                "Submit",
+            ]
+        );
+        assert!(
+            source.contains("let active_wizard_step = create_rw_signal(\"intake\".to_string())")
+        );
+        assert!(source.contains("aria-label=\"New Load wizard steps\""));
+        assert!(source.contains("class=\"new-load-wizard-rail\""));
+        assert!(source.contains("new-load-step-panel"));
+        assert!(source.contains("new_load_step_hidden(&active_wizard_step.get(), \"intake\")"));
+        assert!(source.contains("new_load_go_to_issue_step"));
+        assert!(source.contains(">\"Back\"</button>"));
+        assert!(source.contains(">\"Next\"</button>"));
+        assert!(source.contains(">\"Save draft\"</button>"));
+
+        let contract = new_load_route_contract();
+        assert_eq!(contract.browser_route, "/loads/new");
+        assert_eq!(contract.final_create_route, "POST /api/loadboard/loads");
+        assert_eq!(
+            contract.validation_route,
+            "POST /api/loadboard/loads/import/validate"
+        );
+    }
+
+    #[test]
+    fn new_load_wizard_status_and_navigation_are_blocker_aware() {
+        let permissions = vec!["loads.create".to_string(), "loads.accounting".to_string()];
+        let draft = NewLoadDraft {
+            customer: "Saber Customer".to_string(),
+            po_number: "PO-100".to_string(),
+            origin: "Dallas, TX".to_string(),
+            destination: "Austin, TX".to_string(),
+            pickup_window: "2026-05-25T08:00".to_string(),
+            delivery_window: "2026-05-25T14:00".to_string(),
+            equipment_type: "Dry Van".to_string(),
+            customer_rate: "2500.00".to_string(),
+            ..Default::default()
+        };
+
+        assert_eq!(new_load_wizard_previous_step("intake"), None);
+        assert_eq!(new_load_wizard_next_step("intake"), Some("identity"));
+        assert_eq!(new_load_wizard_previous_step("submit"), Some("review"));
+        assert_eq!(new_load_wizard_next_step("submit"), None);
+        assert_eq!(
+            new_load_wizard_step_status(&draft, &permissions, "identity"),
+            "Needs 1"
+        );
+        assert_eq!(
+            new_load_wizard_step_status(&draft, &permissions, "notes"),
+            "Optional"
+        );
+        assert_eq!(
+            new_load_wizard_step_status(
+                &NewLoadDraft {
+                    load_number: "SBR-100".to_string(),
+                    customer_contact: "dispatch@saber.test".to_string(),
+                    ..draft.clone()
+                },
+                &permissions,
+                "identity"
+            ),
+            "Ready"
+        );
+        assert!(new_load_step_hidden("identity", "intake"));
+        assert!(!new_load_step_hidden("identity", "identity"));
+    }
+
+    #[test]
     fn new_load_accessibility_contract_orders_invalid_focus_and_labels_controls() {
         assert_eq!(
             new_load_required_field_order(),
@@ -18844,13 +19054,18 @@ mod tests {
     #[test]
     fn new_load_responsive_css_keeps_form_review_and_actions_usable() {
         let styles = include_str!("../../styles.css");
+        let source = include_str!("loads.rs");
 
         assert!(styles.contains(".new-load-workspace-scroll {\n  overflow-y: auto;"));
         assert!(styles.contains(".new-load-grid {\n  display: grid;"));
-        assert!(styles.contains("grid-template-columns: minmax(0, 1fr) minmax(280px, 360px);"));
+        assert!(styles.contains("grid-template-columns: minmax(190px, 240px) minmax(0, 1fr);"));
+        assert!(styles.contains(".new-load-wizard-rail {\n  position: sticky;"));
+        assert!(source.contains("aria-label=\"New Load wizard steps\""));
+        assert!(styles.contains(".new-load-panel[hidden] {\n  display: none;"));
+        assert!(styles
+            .contains(".new-load-step-panel {\n  min-height: min(680px, calc(100dvh - 180px));"));
         assert!(styles.contains(".new-load-form-stack {\n  display: grid;"));
-        assert!(styles.contains(".new-load-review {\n  position: sticky;"));
-        assert!(styles.contains("max-height: calc(100dvh - 96px);"));
+        assert!(styles.contains(".new-load-review {\n  grid-column: 2;"));
         assert!(styles.contains(".new-load-actions {\n  position: sticky;"));
         assert!(styles.contains("bottom: 0;"));
         assert!(styles.contains("padding-top: 10px;"));
@@ -23714,7 +23929,9 @@ mod tests {
         assert!(review.export_route.contains("confirmed=true"));
         assert!(items.iter().any(|(label, value)| label == "Confirmation"
             && value.contains("Financial columns included")));
-        assert!(!items.iter().any(|(_, value)| value.contains("restricted_financial_fields")));
+        assert!(!items
+            .iter()
+            .any(|(_, value)| value.contains("restricted_financial_fields")));
         assert!(!items.iter().any(|(_, value)| value.contains("/api/")));
     }
 

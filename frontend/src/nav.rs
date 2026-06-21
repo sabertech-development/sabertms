@@ -348,7 +348,8 @@ mod tests {
         let styles = include_str!("../styles.css");
 
         assert!(
-            source.contains("<aside class=\"side-nav\" aria-label=\"Saber TMS product navigation\">"),
+            source
+                .contains("<aside class=\"side-nav\" aria-label=\"Saber TMS product navigation\">"),
             "side navigation needs an accessible product label for browser smoke"
         );
         assert!(source.contains("<A href=feature.browser_route active_class=\"active\">"));

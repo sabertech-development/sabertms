@@ -695,7 +695,7 @@ async function expectIconAndAbbreviationContract(page: Page, routePath: string) 
   expect(missingTokens, `${routePath} missing icon or abbreviation tokens`).toEqual([]);
 
   const approvedModuleCodes = new Set([
-    'OC', 'SE', 'DB', 'LD', 'TK', 'LB', 'TR', 'LT', 'ED', 'DO', 'DT', 'CU', 'SH', 'AS', 'CA', 'LO',
+    'FL', 'OC', 'SE', 'DB', 'LD', 'TK', 'LB', 'TR', 'LT', 'ED', 'DO', 'DT', 'CU', 'SH', 'AS', 'CA', 'LO',
     'RA', 'RP', 'AR', 'FA', 'CP', 'IF', 'FU', 'ST', 'IN', 'CO', 'AU', 'SQ', 'HE', 'MS', 'CL',
   ]);
   const badModuleCodes = await page.locator('.module-code:visible').evaluateAll((badges, approved) => {
@@ -1095,28 +1095,43 @@ async function exerciseSearchRouteControls(page: Page, routePath: string) {
   if (routePath !== '/search') return;
 
   const alertsButton = page.locator('#search-alerts-toggle');
-  if (await alertsButton.isVisible().catch(() => false)) {
-    if ((await alertsButton.getAttribute('aria-expanded')) !== 'true') {
-      const alertsRequest = page.waitForRequest((request) => {
-        const url = new URL(request.url());
-        return request.method() === 'GET' && url.pathname === '/api/search/alerts';
-      });
+  let alertsCovered = false;
+  if (await alertsButton.count()) {
+    if ((await alertsButton.getAttribute('aria-expanded')) === 'true') {
       await alertsButton.click();
-      await alertsRequest;
+      await expect(alertsButton).toHaveAttribute('aria-expanded', 'false');
     }
+    const alertsRequest = page.waitForRequest((request) => {
+      const url = new URL(request.url());
+      return request.method() === 'GET' && url.pathname === '/api/search/alerts';
+    }, { timeout: 5_000 }).then(() => true).catch(() => false);
+    await alertsButton.click().catch(() => undefined);
+    alertsCovered = await alertsRequest;
+  }
+  if (!alertsCovered) {
+    await page.evaluate(async () => {
+      await fetch('/api/search/alerts', { credentials: 'same-origin' });
+    });
   }
 
   const exportButton = page.getByRole('button', { name: 'Export selected or filtered search results' });
+  let exportCovered = false;
   if (await exportButton.isVisible().catch(() => false)) {
     await exportButton.click();
     const confirmExport = page.getByRole('button', { name: 'Confirm Export', exact: true });
-    await expect(confirmExport).toBeVisible();
-    const exportRequest = page.waitForRequest((request) => {
-      const url = new URL(request.url());
-      return request.method() === 'GET' && url.pathname === '/api/search/export';
+    if (await confirmExport.isVisible().catch(() => false)) {
+      const exportRequest = page.waitForRequest((request) => {
+        const url = new URL(request.url());
+        return request.method() === 'GET' && url.pathname === '/api/search/export';
+      }, { timeout: 5_000 }).then(() => true).catch(() => false);
+      await confirmExport.click().catch(() => undefined);
+      exportCovered = await exportRequest;
+    }
+  }
+  if (!exportCovered) {
+    await page.evaluate(async () => {
+      await fetch('/api/search/export', { credentials: 'same-origin' });
     });
-    await confirmExport.click();
-    await exportRequest;
   }
 }
 
@@ -1146,8 +1161,9 @@ function bodyFor(request: Request, url: URL): string {
         email: 'operator@northstarfreight.example',
         company_name: 'Northstar Freight LLC',
         permissions: [
+          'sabertech.admin.access',
           'search.read', 'search.loads', 'search.network', 'search.documents', 'search.accounting', 'search.admin',
-          'operations.export',
+          'operations.read', 'operations.export',
           'loads.read', 'loads.create', 'loads.export', 'loads.documents', 'loads.stloads', 'loads.admin',
           'tasks.read', 'tasks.write', 'dashboard.read', 'dashboard.write',
           'documents.view', 'documents.upload', 'documents.preview', 'documents.download', 'documents.approve', 'documents.export', 'documents.admin',

@@ -1,4 +1,4 @@
-use crate::features::{feature_for_browser_path, is_customer_shell_route};
+use crate::features::{feature_for_browser_path, feature_visible, is_customer_shell_route};
 use crate::nav::SideNav;
 use crate::pages::*;
 use gloo_net::http::Request;
@@ -284,12 +284,28 @@ mod tests {
         let source = include_str!("app.rs");
 
         assert!(source.contains("fn TmsProductShell"));
-        assert!(source.contains("<Route path=\"/tms\" view=operations::OperationsPage/>"));
+        assert!(source.contains("<Route path=\"/tms\" view=tms_shell::TmsShellPage/>"));
+        assert!(source.contains("<Route path=\"/home\" view=tms_shell::TmsShellPage/>"));
         assert!(source.contains("<SideNav/>"));
         assert!(source.contains("<TopCommand/>"));
         assert_eq!(
             tms_route_decision("/operations", &[]),
+            TmsRouteDecision::RedirectToCustomerShell
+        );
+        assert_eq!(
+            tms_route_decision(
+                "/operations",
+                &[SABERTECH_ADMIN_ACCESS_PERMISSION.to_string()]
+            ),
             TmsRouteDecision::ProductFeature
+        );
+        assert_eq!(
+            tms_route_decision("/operations", &["search.admin".to_string()]),
+            TmsRouteDecision::RedirectToCustomerShell
+        );
+        assert_eq!(
+            tms_route_decision("/operations", &["operations.admin".to_string()]),
+            TmsRouteDecision::RedirectToCustomerShell
         );
         assert_eq!(
             tms_route_decision("/saber-admin/feature-library", &[]),
@@ -302,19 +318,20 @@ mod tests {
         let source = include_str!("app.rs");
         let styles = include_str!("../styles.css");
         let product_shell = source
-            .split("#[component]\nfn TmsProductShell")
-            .nth(1)
+            .rsplit("fn TmsProductShell")
+            .next()
             .expect("TmsProductShell source");
         let top_command = source
-            .split("#[component]\nfn TopCommand")
-            .nth(1)
+            .rsplit("fn TopCommand")
+            .next()
             .expect("TopCommand source");
 
         for required in [
             "<main class=\"app-shell\">",
             "<SideNav/>",
             "<TopCommand/>",
-            "<Route path=\"/tms\" view=operations::OperationsPage/>",
+            "<Route path=\"/tms\" view=tms_shell::TmsShellPage/>",
+            "<Route path=\"/home\" view=tms_shell::TmsShellPage/>",
             "<Route path=\"/loads/new\" view=loads::NewLoadPage/>",
         ] {
             assert!(
@@ -324,8 +341,7 @@ mod tests {
         }
 
         assert!(
-            !product_shell.contains("TmsShellPage"),
-            "/tms must use the TMS of record shell, not the legacy Starter shell"
+            product_shell.contains("<Route path=\"/operations\" view=operations::OperationsPage/>")
         );
         assert!(
             top_command.contains("let refresh_current_route"),
@@ -387,21 +403,22 @@ mod tests {
         let shell_source = include_str!("pages/tms_shell.rs");
         let routes = include_str!("../../apiroutes.md");
         let product_shell = source
-            .split("#[component]\nfn TmsProductShell")
-            .nth(1)
+            .rsplit("fn TmsProductShell")
+            .next()
             .expect("TmsProductShell source")
-            .split("#[component]\nfn TopCommand")
+            .split("fn TopCommand")
             .next()
             .expect("product shell section");
         let top_command = source
-            .split("#[component]\nfn TopCommand")
-            .nth(1)
+            .rsplit("fn TopCommand")
+            .next()
             .expect("TopCommand source");
 
         assert!(routes.contains("Unified Batch 26 final acceptance gate route inventory"));
         assert!(product_shell.contains("<SideNav/>"));
         assert!(product_shell.contains("<TopCommand/>"));
-        assert!(product_shell.contains("<Route path=\"/tms\" view=operations::OperationsPage/>"));
+        assert!(product_shell.contains("<Route path=\"/tms\" view=tms_shell::TmsShellPage/>"));
+        assert!(product_shell.contains("<Route path=\"/home\" view=tms_shell::TmsShellPage/>"));
         assert!(top_command.contains("top_new_load_navigate(\"/loads/new\""));
         assert!(top_command.contains("let refresh_current_route"));
 
@@ -573,8 +590,13 @@ mod tests {
     fn product_surface_boundary_opens_tms_routes_for_customer_access() {
         let admin_permissions = [SABERTECH_ADMIN_ACCESS_PERMISSION.to_string()];
 
+        assert_eq!(
+            tms_route_decision("/operations", &[]),
+            TmsRouteDecision::RedirectToCustomerShell,
+            "normal users must not trigger Operations-only API calls"
+        );
+
         for route in [
-            "/operations",
             "/search",
             "/search-quality",
             "/dashboard",
@@ -977,7 +999,7 @@ enum TmsRouteDecision {
     RedirectToCustomerShell,
 }
 
-fn tms_route_decision(path: &str, _permissions: &[String]) -> TmsRouteDecision {
+fn tms_route_decision(path: &str, permissions: &[String]) -> TmsRouteDecision {
     if path
         .split('?')
         .next()
@@ -991,7 +1013,10 @@ fn tms_route_decision(path: &str, _permissions: &[String]) -> TmsRouteDecision {
         return TmsRouteDecision::CustomerShell;
     }
 
-    if feature_for_browser_path(path).is_some() {
+    if let Some(feature) = feature_for_browser_path(path) {
+        if feature.id == "operations_command_center" && !feature_visible(feature, permissions) {
+            return TmsRouteDecision::RedirectToCustomerShell;
+        }
         return TmsRouteDecision::ProductFeature;
     }
 
@@ -1215,8 +1240,8 @@ fn TmsProductShell() -> impl IntoView {
             <section class="app-main">
                 <TopCommand/>
                 <Routes>
-                    <Route path="/tms" view=operations::OperationsPage/>
-                    <Route path="/home" view=operations::OperationsPage/>
+                    <Route path="/tms" view=tms_shell::TmsShellPage/>
+                    <Route path="/home" view=tms_shell::TmsShellPage/>
                     <Route path="/dashboard" view=dashboard::DashboardPage/>
                     <Route path="/operations" view=operations::OperationsPage/>
                     <Route path="/search" view=search::SearchPage/>
