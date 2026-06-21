@@ -1565,7 +1565,7 @@ pub fn SaberAdminPage() -> impl IntoView {
     });
 
     view! {
-        <section class="feature-page saber-admin-page">
+        <section class="feature-page enterprise-route-shell phase5-route-aligned phase5-finance-admin-route saber-admin-page">
             {move || match access_state.get() {
                 SaberAdminAccessState::Allowed => view! {
                     <>

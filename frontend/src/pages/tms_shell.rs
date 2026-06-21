@@ -6514,6 +6514,51 @@ fn starter_submit_label(
     }
 }
 
+fn starter_submit_readiness_message(
+    draft: &StarterTmsDraft,
+    settings: &StarterSettingsResponse,
+    settings_state: StarterSettingsState,
+) -> String {
+    if !starter_broker_readiness_ready(settings, settings_state) {
+        return "Broker validation needs attention before this load can be created.".to_string();
+    }
+
+    let issues = starter_validation_issues(draft);
+    let blockers = starter_issue_count_by_severity(&issues, StarterValidationSeverity::Blocker);
+    let warnings = starter_issue_count_by_severity(&issues, StarterValidationSeverity::Warning);
+
+    match (blockers, warnings) {
+        (0, 0) => "Ready to create a customer-safe load.".to_string(),
+        (0, 1) => "Ready with 1 item to review.".to_string(),
+        (0, count) => format!("Ready with {count} items to review."),
+        (1, _) => "Needs 1 required item before create load is available.".to_string(),
+        (count, _) => format!("Needs {count} required items before create load is available."),
+    }
+}
+
+fn starter_submit_disabled_reason(
+    draft: &StarterTmsDraft,
+    create_state: StarterLoadCreateState,
+    settings: &StarterSettingsResponse,
+    settings_state: StarterSettingsState,
+) -> String {
+    match create_state {
+        StarterLoadCreateState::Submitting => "Creating load now.".to_string(),
+        StarterLoadCreateState::Created => {
+            "Load created. Start another load when ready.".to_string()
+        }
+        StarterLoadCreateState::Idle | StarterLoadCreateState::Failed => {
+            if !starter_broker_readiness_ready(settings, settings_state) {
+                "Complete broker validation in Settings.".to_string()
+            } else if let Some(issue) = starter_first_blocker(&starter_validation_issues(draft)) {
+                format!("Next required item: {}.", issue.field_label)
+            } else {
+                "All required items are complete.".to_string()
+            }
+        }
+    }
+}
+
 fn starter_issue_class(severity: StarterValidationSeverity) -> &'static str {
     match severity {
         StarterValidationSeverity::Blocker => "starter-field-issue starter-field-issue-blocker",
@@ -9132,6 +9177,35 @@ fn starter_field_issue_id(field_id: &'static str) -> String {
     format!("{field_id}-validation")
 }
 
+fn starter_field_help_id(field_id: &'static str) -> String {
+    format!("{field_id}-help")
+}
+
+fn starter_field_help_text(field_id: &'static str) -> &'static str {
+    match field_id {
+        "customer_name" => "Use the customer name that should appear on the load record.",
+        "customer_contact" => "Add the person, phone, or email your team can use for updates.",
+        "load_reference" => "Enter the customer PO, order, or internal reference if available.",
+        "pickup_location" => "Search and select the pickup city, facility, or full address.",
+        "pickup_date" => "Choose the pickup date promised to the customer.",
+        "dropoff_location" => "Search and select the delivery city, facility, or full address.",
+        "delivery_date" => "Choose the delivery date expected for this lane.",
+        "equipment" => "Enter the equipment type or requirements for dispatch.",
+        "commodity" => "Describe the freight in customer-safe language.",
+        "weight" => "Use pounds and keep the value within legal load limits.",
+        _ => "Enter the value needed for this load.",
+    }
+}
+
+fn starter_field_width_class(field_id: &'static str) -> &'static str {
+    match field_id {
+        "pickup_location" | "dropoff_location" | "customer_name" | "customer_contact"
+        | "commodity" => "starter-field-width-wide",
+        "pickup_date" | "delivery_date" | "weight" => "starter-field-width-short",
+        _ => "starter-field-width-standard",
+    }
+}
+
 fn starter_field_class(draft: &StarterTmsDraft, field_id: &'static str) -> &'static str {
     let issues = starter_validation_issues(draft);
     match starter_field_primary_issue(&issues, field_id).map(|issue| issue.severity) {
@@ -9177,7 +9251,14 @@ fn starter_field_view(
     let field_id = field.id;
     match field.autocomplete_kind {
         StarterAutocompleteKind::Place if field.id == "pickup_location" => view! {
-            <label class=move || starter_field_class(&draft.get(), field_id) for=field.id>
+            <label
+                class=move || format!(
+                    "{} {}",
+                    starter_field_class(&draft.get(), field_id),
+                    starter_field_width_class(field_id),
+                )
+                for=field.id
+            >
                 <span>{field.label}</span>
                 <input
                     id=field.id
@@ -9187,7 +9268,7 @@ fn starter_field_view(
                     autocomplete="off"
                     list=STARTER_PICKUP_DATALIST_ID
                     aria-invalid=move || starter_field_is_blocked(&draft.get(), field_id).to_string()
-                    aria-describedby=starter_field_issue_id(field_id)
+                    aria-describedby=format!("{} {}", starter_field_help_id(field_id), starter_field_issue_id(field_id))
                     prop:value=move || starter_draft_field_value(&draft.get(), field_id)
                     on:input=move |event| {
                         let value = event_target_value(&event);
@@ -9208,13 +9289,23 @@ fn starter_field_view(
                         );
                     }
                 />
+                <p id=starter_field_help_id(field_id) class="starter-build-load-field-help">
+                    {starter_field_help_text(field_id)}
+                </p>
                 {starter_place_datalist_view(STARTER_PICKUP_DATALIST_ID, pickup_suggestions)}
                 {starter_field_issue_view(draft, field_id)}
             </label>
         }
         .into_view(),
         StarterAutocompleteKind::Place if field.id == "dropoff_location" => view! {
-            <label class=move || starter_field_class(&draft.get(), field_id) for=field.id>
+            <label
+                class=move || format!(
+                    "{} {}",
+                    starter_field_class(&draft.get(), field_id),
+                    starter_field_width_class(field_id),
+                )
+                for=field.id
+            >
                 <span>{field.label}</span>
                 <input
                     id=field.id
@@ -9224,7 +9315,7 @@ fn starter_field_view(
                     autocomplete="off"
                     list=STARTER_DROPOFF_DATALIST_ID
                     aria-invalid=move || starter_field_is_blocked(&draft.get(), field_id).to_string()
-                    aria-describedby=starter_field_issue_id(field_id)
+                    aria-describedby=format!("{} {}", starter_field_help_id(field_id), starter_field_issue_id(field_id))
                     prop:value=move || starter_draft_field_value(&draft.get(), field_id)
                     on:input=move |event| {
                         let value = event_target_value(&event);
@@ -9245,13 +9336,23 @@ fn starter_field_view(
                         );
                     }
                 />
+                <p id=starter_field_help_id(field_id) class="starter-build-load-field-help">
+                    {starter_field_help_text(field_id)}
+                </p>
                 {starter_place_datalist_view(STARTER_DROPOFF_DATALIST_ID, dropoff_suggestions)}
                 {starter_field_issue_view(draft, field_id)}
             </label>
         }
         .into_view(),
         _ => view! {
-            <label class=move || starter_field_class(&draft.get(), field_id) for=field.id>
+            <label
+                class=move || format!(
+                    "{} {}",
+                    starter_field_class(&draft.get(), field_id),
+                    starter_field_width_class(field_id),
+                )
+                for=field.id
+            >
                 <span>{field.label}</span>
                 <input
                     id=field.id
@@ -9260,7 +9361,7 @@ fn starter_field_view(
                     placeholder=field.placeholder
                     autocomplete="off"
                     aria-invalid=move || starter_field_is_blocked(&draft.get(), field_id).to_string()
-                    aria-describedby=starter_field_issue_id(field_id)
+                    aria-describedby=format!("{} {}", starter_field_help_id(field_id), starter_field_issue_id(field_id))
                     prop:value=move || starter_draft_field_value(&draft.get(), field_id)
                     on:input=move |event| {
                         let value = event_target_value(&event);
@@ -9269,6 +9370,9 @@ fn starter_field_view(
                         });
                     }
                 />
+                <p id=starter_field_help_id(field_id) class="starter-build-load-field-help">
+                    {starter_field_help_text(field_id)}
+                </p>
                 {starter_field_issue_view(draft, field_id)}
             </label>
         }
@@ -14194,7 +14298,7 @@ fn starter_section_view(
             </div>
             {starter_build_step_tabs_view(active_section, draft)}
             <form
-                class="starter-build-load-form"
+                class="starter-build-load-form enterprise-form-section phase7-form-field-check phase7-density-check"
                 aria-labelledby=STARTER_TMS_PANEL_HEADING_ID
                 aria-describedby=format!(
                     "{STARTER_TMS_FORM_STATUS_ID} {STARTER_TMS_VALIDATION_SUMMARY_ID}",
@@ -14233,6 +14337,19 @@ fn starter_section_view(
                     starter_settings_state,
                     active_area,
                 )}
+                <div class="starter-build-load-section-status" aria-live="polite">
+                    <span>"Section readiness"</span>
+                    <strong>{move || starter_section_badge_label(
+                        &starter_validation_issues(&draft.get()),
+                        active_section.get(),
+                    )
+                        .unwrap_or_else(|| "Ready".to_string())}</strong>
+                    <p>{move || starter_submit_readiness_message(
+                        &draft.get(),
+                        &starter_settings.get(),
+                        starter_settings_state.get(),
+                    )}</p>
+                </div>
                 {starter_validation_summary_view(draft, active_section)}
                 <div class="starter-section-card-grid">
                     {cards
@@ -14297,117 +14414,135 @@ fn starter_section_view(
                     .into_view()
                 }}
                 {starter_created_load_card_view(created_load)}
-                <div class="starter-new-load-actions">
-                    <button
-                        type="button"
-                        class="starter-submit-action"
-                        aria-describedby=format!(
-                            "{STARTER_TMS_VALIDATION_SUMMARY_ID} {STARTER_TMS_FORM_STATUS_ID}",
-                        )
-                        prop:disabled=move || {
-                            starter_load_create_action_disabled(
-                                &draft.get(),
-                                create_state.get(),
-                                &starter_settings.get(),
-                                starter_settings_state.get(),
-                            )
-                        }
-                        on:click=move |_| {
-                            let current_draft = draft.get_untracked();
-                            let current_settings = starter_settings.get_untracked();
-                            let current_settings_state = starter_settings_state.get_untracked();
-                            if starter_load_create_action_disabled(
-                                &current_draft,
-                                create_state.get_untracked(),
-                                &current_settings,
-                                current_settings_state,
-                            ) {
-                                if !starter_broker_readiness_ready(
-                                    &current_settings,
-                                    current_settings_state,
-                                ) {
-                                    active_area.set(StarterTmsWorkspaceArea::Settings);
-                                    draft_notice
-                                        .set(Some(starter_broker_validation_blocked_notice()));
-                                } else if !starter_draft_can_submit(&current_draft) {
-                                    let issues = starter_validation_issues(&current_draft);
-                                    if let Some(issue) = starter_first_blocker(&issues) {
-                                        starter_focus_issue(issue, active_section);
-                                    }
-                                    emit_starter_validation_blocked(&current_draft);
-                                    draft_notice.set(Some(starter_blocked_submit_notice()));
-                                }
-                            } else {
-                                draft_notice.set(Some(starter_submit_ready_notice()));
-                                create_starter_tms_load(
-                                    draft_storage_key,
-                                    draft,
-                                    draft_notice,
-                                    create_state,
-                                    created_load,
-                                    home_summary,
-                                    home_summary_state,
-                                    load_summary,
-                                    load_summary_state,
-                                    load_statuses,
-                                    load_statuses_state,
-                                );
-                            }
-                        }
-                    >
-                        {move || starter_submit_label(
+                <div class="starter-new-load-actions starter-new-load-submit-bar enterprise-submit-bar phase7-form-field-check phase7-feedback-check">
+                    <div class="starter-submit-readiness" aria-live="polite">
+                        <span>"Submit readiness"</span>
+                        <strong>{move || starter_submit_readiness_message(
+                            &draft.get(),
+                            &starter_settings.get(),
+                            starter_settings_state.get(),
+                        )}</strong>
+                        <p>{move || starter_submit_disabled_reason(
                             &draft.get(),
                             create_state.get(),
                             &starter_settings.get(),
                             starter_settings_state.get(),
-                        )}
-                    </button>
-                    <button
-                        type="submit"
-                        prop:disabled=move || create_state.get() == StarterLoadCreateState::Created
-                    >
-                        "Save draft"
-                    </button>
-                    <button
-                        type="button"
-                        class="starter-secondary-action"
-                        on:click=move |_| {
-                            start_unified_new_load_draft(
-                                draft_storage_key,
-                                draft,
-                                pickup_suggestions,
-                                dropoff_suggestions,
-                                draft_notice,
-                                create_state,
-                                created_load,
-                                active_module,
-                                active_area,
-                                active_section,
-                            );
-                        }
-                    >
-                        {move || if create_state.get() == StarterLoadCreateState::Created {
-                            "Create another load"
-                        } else {
-                            "Start new load"
-                        }}
-                    </button>
-                    <button
-                        type="button"
-                        on:click=move |_| {
-                            clear_starter_tms_draft(
-                                draft_storage_key,
-                                draft,
-                                pickup_suggestions,
-                                dropoff_suggestions,
-                                draft_notice,
-                                create_state,
-                                created_load,
-                            );
-                        }
-                    >
-                        {move || starter_clear_label(create_state.get())}
-                    </button>
+                        )}</p>
+                    </div>
+                    <div class="starter-submit-actions">
+                        <button
+                            type="button"
+                            class="starter-submit-action"
+                            aria-describedby=format!(
+                                "{STARTER_TMS_VALIDATION_SUMMARY_ID} {STARTER_TMS_FORM_STATUS_ID}",
+                            )
+                            prop:disabled=move || {
+                                starter_load_create_action_disabled(
+                                    &draft.get(),
+                                    create_state.get(),
+                                    &starter_settings.get(),
+                                    starter_settings_state.get(),
+                                )
+                            }
+                            on:click=move |_| {
+                                let current_draft = draft.get_untracked();
+                                let current_settings = starter_settings.get_untracked();
+                                let current_settings_state = starter_settings_state.get_untracked();
+                                if starter_load_create_action_disabled(
+                                    &current_draft,
+                                    create_state.get_untracked(),
+                                    &current_settings,
+                                    current_settings_state,
+                                ) {
+                                    if !starter_broker_readiness_ready(
+                                        &current_settings,
+                                        current_settings_state,
+                                    ) {
+                                        active_area.set(StarterTmsWorkspaceArea::Settings);
+                                        draft_notice
+                                            .set(Some(starter_broker_validation_blocked_notice()));
+                                    } else if !starter_draft_can_submit(&current_draft) {
+                                        let issues = starter_validation_issues(&current_draft);
+                                        if let Some(issue) = starter_first_blocker(&issues) {
+                                            starter_focus_issue(issue, active_section);
+                                        }
+                                        emit_starter_validation_blocked(&current_draft);
+                                        draft_notice.set(Some(starter_blocked_submit_notice()));
+                                    }
+                                } else {
+                                    draft_notice.set(Some(starter_submit_ready_notice()));
+                                    create_starter_tms_load(
+                                        draft_storage_key,
+                                        draft,
+                                        draft_notice,
+                                        create_state,
+                                        created_load,
+                                        home_summary,
+                                        home_summary_state,
+                                        load_summary,
+                                        load_summary_state,
+                                        load_statuses,
+                                        load_statuses_state,
+                                    );
+                                }
+                            }
+                        >
+                            {move || starter_submit_label(
+                                &draft.get(),
+                                create_state.get(),
+                                &starter_settings.get(),
+                                starter_settings_state.get(),
+                            )}
+                        </button>
+                        <button
+                            type="submit"
+                            class="starter-submit-secondary-action"
+                            prop:disabled=move || create_state.get() == StarterLoadCreateState::Created
+                        >
+                            "Save draft"
+                        </button>
+                        <button
+                            type="button"
+                            class="starter-secondary-action starter-submit-secondary-action"
+                            on:click=move |_| {
+                                start_unified_new_load_draft(
+                                    draft_storage_key,
+                                    draft,
+                                    pickup_suggestions,
+                                    dropoff_suggestions,
+                                    draft_notice,
+                                    create_state,
+                                    created_load,
+                                    active_module,
+                                    active_area,
+                                    active_section,
+                                );
+                            }
+                        >
+                            {move || if create_state.get() == StarterLoadCreateState::Created {
+                                "Create another load"
+                            } else {
+                                "Start new load"
+                            }}
+                        </button>
+                        <button
+                            type="button"
+                            class="starter-submit-secondary-action"
+                            on:click=move |_| {
+                                clear_starter_tms_draft(
+                                    draft_storage_key,
+                                    draft,
+                                    pickup_suggestions,
+                                    dropoff_suggestions,
+                                    draft_notice,
+                                    create_state,
+                                    created_load,
+                                );
+                            }
+                        >
+                            {move || starter_clear_label(create_state.get())}
+                        </button>
+                    </div>
                 </div>
             </form>
         </div>
@@ -17691,9 +17826,7 @@ mod tests {
         assert!(!production_source.contains("STRIPE_SECRET_KEY"));
         assert!(!production_source.contains("STRIPE_STARTER_PRICE_ID"));
         assert!(!production_source.contains("price_"));
-        assert!(
-            !production_source.contains("sk_live_") && !production_source.contains("sk_test_")
-        );
+        assert!(!production_source.contains("sk_live_") && !production_source.contains("sk_test_"));
     }
 
     #[test]
@@ -19438,6 +19571,100 @@ mod tests {
         assert!(!field_ids.contains(&"required_docs"));
         assert!(fields.iter().all(|field| field.input_type != "hidden"));
         assert!(fields.iter().all(|field| field.customer_route == "/tms"));
+    }
+
+    #[test]
+    fn phase3_new_load_form_uses_enterprise_field_section_and_submit_contracts() {
+        let source = include_str!("tms_shell.rs");
+        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let section_source = production_source
+            .split("fn starter_section_view")
+            .nth(1)
+            .and_then(|section| section.split("fn unified_tms_readiness_panel_view").next())
+            .expect("starter section source");
+        let field_source = production_source
+            .split("fn starter_field_view")
+            .nth(1)
+            .and_then(|section| section.split("fn starter_event_target_checked").next())
+            .expect("starter field source");
+        let styles = include_str!("../../../frontend/styles.css");
+
+        for required in [
+            "enterprise-form-section",
+            "starter-build-load-section-status",
+            "starter-build-load-field-help",
+            "starter-field-width-wide",
+            "starter-field-width-short",
+            "starter-new-load-submit-bar",
+            "starter-submit-readiness",
+            "starter-submit-secondary-action",
+        ] {
+            assert!(
+                section_source.contains(required)
+                    || field_source.contains(required)
+                    || styles.contains(required),
+                "Phase 3 New Load form missing {required}"
+            );
+        }
+
+        for required in [
+            "aria-describedby=format!(\"{} {}\", starter_field_help_id(field_id), starter_field_issue_id(field_id))",
+            "starter_field_help_text(field_id)",
+            "starter_field_width_class(field_id)",
+            "starter_submit_readiness_message",
+            "starter_submit_disabled_reason",
+        ] {
+            assert!(
+                production_source.contains(required),
+                "Phase 3 New Load source missing {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn phase3_new_load_field_helpers_are_operator_safe_and_sized_by_domain() {
+        for field_id in [
+            "customer_name",
+            "customer_contact",
+            "load_reference",
+            "pickup_location",
+            "pickup_date",
+            "dropoff_location",
+            "delivery_date",
+            "equipment",
+            "commodity",
+            "weight",
+        ] {
+            let helper = starter_field_help_text(field_id);
+            assert!(!helper.trim().is_empty(), "{field_id} helper copy missing");
+            for forbidden in ["/api/", "database", "enum", "provider", "debug"] {
+                assert!(
+                    !helper.contains(forbidden),
+                    "{field_id} helper leaked {forbidden}"
+                );
+            }
+        }
+
+        assert_eq!(
+            starter_field_width_class("pickup_location"),
+            "starter-field-width-wide"
+        );
+        assert_eq!(
+            starter_field_width_class("dropoff_location"),
+            "starter-field-width-wide"
+        );
+        assert_eq!(
+            starter_field_width_class("pickup_date"),
+            "starter-field-width-short"
+        );
+        assert_eq!(
+            starter_field_width_class("delivery_date"),
+            "starter-field-width-short"
+        );
+        assert_eq!(
+            starter_field_width_class("weight"),
+            "starter-field-width-short"
+        );
     }
 
     #[test]

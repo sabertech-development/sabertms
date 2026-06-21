@@ -1518,7 +1518,7 @@ pub fn OperationsPage() -> impl IntoView {
 
     view! {
         <section
-            class="feature-page operations-visual-contract"
+            class="feature-page operations-visual-contract operations-command-center-cockpit enterprise-route-shell"
             on:focusin=move |event| {
                 if command_center_focus_event_is_editing(&event) {
                     auto_refresh_editing.set(true);
@@ -1608,7 +1608,7 @@ pub fn OperationsPage() -> impl IntoView {
                 }
             }
         >
-            <header class="feature-header">
+            <header class="feature-header enterprise-command-header">
                 <div>
                     <p class="eyebrow">"Operations"</p>
                     <h1>"Command Center"</h1>
@@ -1695,34 +1695,42 @@ pub fn OperationsPage() -> impl IntoView {
                 {move || operator_feedback.get().map(operator_action_feedback_view)}
             </div>
 
-            <section class="operations-export-controls" aria-label="Operations exports">
-                {move || export_states.get().into_iter().map(|control| {
-                    operations_export_control_view(
-                        control,
-                        can_export_operations,
-                        export_states,
-                        operator_feedback,
-                        sort,
-                        active_queue,
-                        active_module,
-                        ownership_filters,
-                        data,
-                    )
-                }).collect_view()}
-            </section>
+            <div class="operations-cockpit-secondary-row">
+                <details class="operations-secondary-surface enterprise-support-details">
+                    <summary>"Export"</summary>
+                    <section class="operations-export-controls" aria-label="Operations exports">
+                        {move || export_states.get().into_iter().map(|control| {
+                            operations_export_control_view(
+                                control,
+                                can_export_operations,
+                                export_states,
+                                operator_feedback,
+                                sort,
+                                active_queue,
+                                active_module,
+                                ownership_filters,
+                                data,
+                            )
+                        }).collect_view()}
+                    </section>
+                </details>
 
-            <section class="operations-workflow-surface" aria-label="Operations workflows">
-                {move || workflow_states.get().into_iter().filter_map(|control| {
-                    operations_workflow_control_view(
-                        control,
-                        operations_permissions,
-                        workflow_states,
-                        operator_feedback,
-                    )
-                }).collect_view()}
-            </section>
+                <details class="operations-secondary-surface enterprise-support-details">
+                    <summary>"More"</summary>
+                    <section class="operations-workflow-surface" aria-label="Operations workflows">
+                        {move || workflow_states.get().into_iter().filter_map(|control| {
+                            operations_workflow_control_view(
+                                control,
+                                operations_permissions,
+                                workflow_states,
+                                operator_feedback,
+                            )
+                        }).collect_view()}
+                    </section>
+                </details>
+            </div>
 
-            <section class="operations-kpi-strip" aria-label="Operations module summary">
+            <section class="operations-kpi-strip enterprise-status-strip" aria-label="Operations module summary">
                 {move || data.get().map(|payload| payload.modules.into_iter().map(|module| module_card(module, active_module)).collect_view()).unwrap_or_else(|| view! {
                     <div class="operations-module-kpi operations-module-card operations-module-card-static operations-state-loading">
                         <span>"Operations"</span>
@@ -1731,9 +1739,9 @@ pub fn OperationsPage() -> impl IntoView {
                 }.into_view())}
             </section>
 
-            <section class="feature-layout operations-layout-stable">
+            <section class="feature-layout operations-layout-stable operations-cockpit-main">
                 <section class="work-area operations-work-area">
-                    <nav class="queue-tabs operations-queue-tabs" aria-label="Operations queues">
+                    <nav class="queue-tabs operations-queue-tabs enterprise-saved-view-tabs" aria-label="Operations queues">
                         {move || operations_queue_tabs_for_permissions(&operations_permissions.get()).into_iter().map(|tab| {
                             let token = tab.token.to_string();
                             let token_for_active = token.clone();
@@ -1842,9 +1850,9 @@ pub fn OperationsPage() -> impl IntoView {
                                 </section>
                             }.into_view())
                     }}
-                    <div class="grid-header">
+                    <div class="grid-header operations-command-grid-header">
                         <h2>"Unified Work Queue"</h2>
-                        <div class="grid-tools">
+                        <div class="grid-tools enterprise-filter-bar">
                             <div class="command-center-saved-view-toolbar" aria-label="Command Center saved view controls">
                                 <span class="command-center-saved-view-active">
                                     {move || {
@@ -2466,7 +2474,7 @@ pub fn OperationsPage() -> impl IntoView {
                     }}
                 </section>
 
-                <aside class="inspector operations-inspector">
+                <aside class="inspector operations-inspector enterprise-right-inspector">
                     {move || operations_inspector(
                         selected_item,
                         selected_hydration,
@@ -2511,7 +2519,7 @@ fn operations_queue_tabs() -> [OperationsQueueTab; 14] {
         },
         OperationsQueueTab {
             token: "manager",
-            label: "Manager",
+            label: "Manager Review",
             sort_token: Some("manager_priority"),
             manager_only: true,
         },
@@ -7939,8 +7947,8 @@ fn command_center_table(
         .collect::<Vec<_>>();
 
     view! {
-        <div class="table-wrap operations-table-scroll">
-            <table class="command-center-table">
+        <div class="table-wrap operations-table-scroll enterprise-work-table-region">
+            <table class="command-center-table enterprise-work-table">
                 <colgroup>
                     <col class="command-center-col-select" />
                     <col class="command-center-col-urgency" />
@@ -7954,10 +7962,10 @@ fn command_center_table(
                 <thead>
                     <tr>
                         <th>"Select"</th>
-                        <th>"Urgency"</th>
+                        <th>"Priority"</th>
                         <th>"Module"</th>
                         <th>"Work"</th>
-                        <th>"Customer"</th>
+                        <th>"Customer / Carrier"</th>
                         <th>"Owner"</th>
                         <th>"Due"</th>
                         <th>"Next Action"</th>
@@ -14042,6 +14050,110 @@ mod tests {
         assert!(route_docs.contains("Operations table readability and layout discipline"));
         assert!(route_docs.contains("Operations shared visual control states"));
         assert!(route_docs.contains("dashboard, command center, loads, tasks, load boards, tracking, EDI, documents, document templates, and network tabs"));
+    }
+
+    #[test]
+    fn phase4_operations_uses_command_center_cockpit_hierarchy() {
+        let source = include_str!("operations.rs");
+        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let styles = include_str!("../../styles.css");
+
+        for required in [
+            "operations-command-center-cockpit",
+            "enterprise-route-shell",
+            "enterprise-command-header",
+            "operations-cockpit-secondary-row",
+            "operations-secondary-surface",
+            "operations-cockpit-main",
+            "enterprise-status-strip",
+            "enterprise-saved-view-tabs",
+            "enterprise-filter-bar",
+            "enterprise-work-table-region",
+            "enterprise-work-table",
+            "enterprise-right-inspector",
+        ] {
+            assert!(
+                production_source.contains(required) || styles.contains(required),
+                "Phase 4 Operations cockpit missing {required}"
+            );
+        }
+
+        for lane in [
+            "My Work",
+            "Unassigned",
+            "Blocked",
+            "Late Risk",
+            "Manager Review",
+        ] {
+            assert!(
+                production_source.contains(lane),
+                "Phase 4 Operations lane missing {lane}"
+            );
+        }
+
+        let table_source = production_source
+            .split("fn command_center_table")
+            .nth(1)
+            .and_then(|section| section.split("fn operations_inspector").next())
+            .expect("command center table source");
+        for column in [
+            "<th>\"Priority\"</th>",
+            "<th>\"Work\"</th>",
+            "<th>\"Customer / Carrier\"</th>",
+            "<th>\"Owner\"</th>",
+            "<th>\"Due\"</th>",
+            "<th>\"Next Action\"</th>",
+        ] {
+            assert!(
+                table_source.contains(column),
+                "Phase 4 Operations table missing default column {column}"
+            );
+        }
+
+        let page_source = production_source
+            .split("pub fn OperationsPage")
+            .nth(1)
+            .and_then(|section| section.split("fn operations_queue_tabs").next())
+            .expect("OperationsPage source");
+        for forbidden in [
+            "Feature Library",
+            "raw route/debug panel",
+            "deployment",
+            "git push",
+            "Docker",
+        ] {
+            assert!(
+                !page_source.contains(forbidden),
+                "Phase 4 Operations cockpit leaked {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn phase4_operations_cockpit_css_preserves_table_inspector_layout() {
+        let styles = include_str!("../../styles.css");
+
+        for required in [
+            ".operations-command-center-cockpit",
+            ".operations-cockpit-secondary-row",
+            ".operations-secondary-surface",
+            ".operations-cockpit-main",
+            ".operations-cockpit-main .operations-work-area",
+            ".operations-cockpit-main .operations-inspector",
+            "grid-template-columns: minmax(0, 1fr) minmax(320px, 380px)",
+            ".operations-cockpit-main .operations-table-scroll",
+            "overflow-x: auto",
+            ".operations-cockpit-main .command-center-table",
+            "min-width: 1040px",
+            ".operations-secondary-surface summary",
+            "@media (max-width: 1100px)",
+            "@media (max-width: 760px)",
+        ] {
+            assert!(
+                styles.contains(required),
+                "Phase 4 Operations cockpit CSS missing {required}"
+            );
+        }
     }
 
     #[test]

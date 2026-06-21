@@ -4,6 +4,8 @@ use leptos::*;
 const TABS: &[&str] = &["Learn", "Support", "Problems", "Requests"];
 const COLUMNS: &[&str] = &["Item", "Type", "Status", "Owner", "Updated"];
 const INSPECTOR: &[&str] = &["Item", "Type", "Status", "Notes"];
+#[allow(dead_code)]
+const PHASE5_ROUTE_ALIGNMENT_CLASS: &str = "phase5-communications-route";
 
 #[component]
 pub fn HelpPage() -> impl IntoView {

@@ -8,6 +8,8 @@ use wasm_bindgen_futures::spawn_local;
 const TABS: &[&str] = &["Messages", "Contact Log", "Check Calls", "Templates"];
 const COLUMNS: &[&str] = &["Thread", "Entity", "Type", "Status", "Owner", "Updated"];
 const INSPECTOR: &[&str] = &["Thread", "Entity", "Participants", "Audit"];
+#[allow(dead_code)]
+const PHASE5_ROUTE_ALIGNMENT_CLASS: &str = "phase5-communications-route";
 
 #[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
@@ -73,8 +75,8 @@ pub fn MessageDetailPage() -> impl IntoView {
     });
 
     view! {
-        <section class="feature-page">
-            <header class="feature-header">
+        <section class="feature-page enterprise-route-shell phase5-route-aligned phase5-communications-route">
+            <header class="feature-header enterprise-command-header">
                 <div>
                     <p class="eyebrow">"Support"</p>
                     <h1>{move || detail.get().map(|record| record.subject).unwrap_or_else(|| "Message".to_string())}</h1>

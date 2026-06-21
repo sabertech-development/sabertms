@@ -3220,7 +3220,7 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
     });
 
     view! {
-        <section class="feature-page document-templates-page">
+        <section class="feature-page enterprise-route-shell phase5-route-aligned phase5-documents-route document-templates-page">
             <header class="feature-header">
                 <div>
                     <p class="eyebrow">"Operations"</p>

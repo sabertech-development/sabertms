@@ -984,7 +984,7 @@ pub fn TasksPage() -> impl IntoView {
     view! {
         <section
             id="tasks-main"
-            class="feature-page tasks-page tasks-visual-contract"
+            class="feature-page enterprise-route-shell phase5-route-aligned phase5-tasks-route tasks-page tasks-visual-contract"
             tabindex="0"
             on:keydown=move |event| {
                 let editing = event_target_is_editable(&event);

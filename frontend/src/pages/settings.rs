@@ -28,6 +28,8 @@ const INSPECTOR: &[&str] = &[
     "Audit",
 ];
 const PRIMARY_ACTION: &str = "Save Changes";
+#[allow(dead_code)]
+const PHASE5_ROUTE_ALIGNMENT_CLASS: &str = "phase5-finance-admin-route";
 
 #[component]
 pub fn SettingsPage() -> impl IntoView {

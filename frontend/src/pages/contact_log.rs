@@ -16,6 +16,8 @@ const COLUMNS: &[&str] = &[
     "Status",
 ];
 const INSPECTOR: &[&str] = &["Entry", "Entity", "Participants", "Body", "Audit"];
+#[allow(dead_code)]
+const PHASE5_ROUTE_ALIGNMENT_CLASS: &str = "phase5-communications-route";
 
 #[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
@@ -81,8 +83,8 @@ pub fn ContactDetailPage() -> impl IntoView {
     });
 
     view! {
-        <section class="feature-page">
-            <header class="feature-header">
+        <section class="feature-page enterprise-route-shell phase5-route-aligned phase5-communications-route">
+            <header class="feature-header enterprise-command-header">
                 <div>
                     <p class="eyebrow">"Support"</p>
                     <h1>{move || detail.get().map(|record| record.name).unwrap_or_else(|| "Contact".to_string())}</h1>

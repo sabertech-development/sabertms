@@ -30,6 +30,8 @@ const INSPECTOR: &[&str] = &[
     "Close",
 ];
 const PRIMARY_ACTION: &str = "Recalculate";
+#[allow(dead_code)]
+const PHASE5_ROUTE_ALIGNMENT_CLASS: &str = "phase5-finance-admin-route";
 
 #[component]
 pub fn IftaPage() -> impl IntoView {

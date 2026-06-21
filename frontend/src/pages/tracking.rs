@@ -2465,8 +2465,8 @@ pub fn TrackingPage() -> impl IntoView {
     });
 
     view! {
-        <section class="feature-page tracking-page">
-            <header class="feature-header">
+        <section class="feature-page enterprise-route-shell phase5-route-aligned phase5-tracking-route tracking-page">
+            <header class="feature-header enterprise-command-header">
                 <div>
                     <p class="eyebrow">"Operations"</p>
                     <h1>"Tracking"</h1>

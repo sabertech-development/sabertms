@@ -8189,7 +8189,7 @@ pub fn ShippersPage() -> impl IntoView {
     });
 
     view! {
-        <section class="feature-page shippers-page" aria-labelledby="shippers-page-title">
+        <section class="feature-page enterprise-route-shell phase5-route-aligned phase5-network-route shippers-page" aria-labelledby="shippers-page-title">
             <p class="shipper-browser-support-notice" role="status">
                 "Unsupported browser: use current Chrome, Edge, Firefox, or Safari for Shippers."
             </p>
@@ -10957,7 +10957,7 @@ mod tests {
         let docs = include_str!("../../../apiroutes.md");
 
         for required in [
-            "class=\"feature-page shippers-page\"",
+            "class=\"feature-page enterprise-route-shell phase5-route-aligned phase5-network-route shippers-page\"",
             "class=\"feature-layout shippers-layout\"",
             "class=\"work-area shippers-work-area\"",
             "class=\"data-panel shippers-data-panel\"",

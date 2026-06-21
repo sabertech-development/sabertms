@@ -3537,7 +3537,7 @@ pub fn AssetsPage() -> impl IntoView {
     });
 
     view! {
-        <section class="feature-page">
+        <section class="feature-page enterprise-route-shell phase5-route-aligned phase5-network-route">
             <p class="asset-browser-support-notice" role="status">
                 "Use a current supported browser for Assets. This browser cannot safely run the Assets workspace."
             </p>

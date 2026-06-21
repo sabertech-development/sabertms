@@ -25,6 +25,8 @@ const INSPECTOR: &[&str] = &[
     "Exports",
     "Redaction",
 ];
+#[allow(dead_code)]
+const PHASE5_ROUTE_ALIGNMENT_CLASS: &str = "phase5-finance-admin-route";
 
 #[component]
 pub fn ReportingPage() -> impl IntoView {

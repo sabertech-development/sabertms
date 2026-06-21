@@ -31,6 +31,8 @@ const INSPECTOR: &[&str] = &[
     "Blockers",
 ];
 const PRIMARY_ACTION: &str = "Import";
+#[allow(dead_code)]
+const PHASE5_ROUTE_ALIGNMENT_CLASS: &str = "phase5-finance-admin-route";
 
 #[component]
 pub fn FuelPage() -> impl IntoView {

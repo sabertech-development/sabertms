@@ -787,8 +787,8 @@ pub fn LocationsPage() -> impl IntoView {
     });
 
     view! {
-        <section class="feature-page">
-            <header class="feature-header">
+        <section class="feature-page enterprise-route-shell phase5-route-aligned phase5-network-route">
+            <header class="feature-header enterprise-command-header">
                 <div>
                     <p class="eyebrow">"Network"</p>
                     <h1>"Locations"</h1>

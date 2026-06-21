@@ -24,6 +24,8 @@ const INSPECTOR: &[&str] = &[
     "Void Audit",
     "Redaction",
 ];
+#[allow(dead_code)]
+const PHASE5_ROUTE_ALIGNMENT_CLASS: &str = "phase5-finance-admin-route";
 
 #[allow(dead_code)]
 #[derive(Clone, Debug, Deserialize)]
@@ -91,8 +93,8 @@ pub fn InvoiceDetailPage() -> impl IntoView {
     });
 
     view! {
-        <section class="feature-page">
-            <header class="feature-header">
+        <section class="feature-page enterprise-route-shell phase5-route-aligned phase5-finance-admin-route">
+            <header class="feature-header enterprise-command-header">
                 <div>
                     <p class="eyebrow">"Finance"</p>
                     <h1>{move || detail.get().map(|record| record.invoice_number).unwrap_or_else(|| "Invoice".to_string())}</h1>

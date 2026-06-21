@@ -6759,7 +6759,7 @@ pub fn LoadsPage() -> impl IntoView {
 
     view! {
         <section
-            class="loads-page feature-page loads-tablet-dispatcher-verified"
+            class="loads-page feature-page enterprise-route-shell phase5-route-aligned phase5-loads-route loads-tablet-dispatcher-verified"
             tabindex="0"
             on:keydown=move |event| {
                 let editing = event_target_is_editable(&event);

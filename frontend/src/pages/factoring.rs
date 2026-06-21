@@ -30,6 +30,8 @@ const INSPECTOR: &[&str] = &[
     "Rejection Reason",
     "Restricted Funding",
 ];
+#[allow(dead_code)]
+const PHASE5_ROUTE_ALIGNMENT_CLASS: &str = "phase5-finance-admin-route";
 
 #[component]
 pub fn FactoringPage() -> impl IntoView {

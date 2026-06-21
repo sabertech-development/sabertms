@@ -24,7 +24,7 @@ Loads planning coverage note:
 
 ## Unified Saber TMS Open Shell Tasks
 
-These tasks replace the Starter-specific shell plan with one enterprise-grade Saber TMS shell. Saber Launch is a plan/entitlement level inside the same product, not a different or less mature product. Complete one batch at a time in file order. Remove each batch only after implementation is complete, `apiroutes.md` documents every browser/API route touched, targeted tests are updated and passing, and the verification result is recorded in the final handoff. In this phase, the full customer-facing TMS product surface must be open in `/tms` for review; feature gating will be added in a later pass after the business decides what belongs in each plan. The `/tms` product inventory must be derived from the registered enterprise route surface in `frontend/src/app.rs`, not from a hand-written shortlist. Do not expose admin, provider internals, raw STLoads payloads, webhook internals, SQL, stack traces, Stripe internals, margin/cost internals, IBM, Docker, deploy, commit, or git push behavior to normal customers.
+These tasks replace the Starter-specific shell plan with one enterprise-grade Saber TMS shell. Saber Launch is a plan/entitlement level inside the same product, not a different or less mature product. Complete one batch at a time in file order. Remove each batch only after implementation is complete, `apiroutes.md` documents every browser/API route touched, targeted tests are updated and passing, and the verification result is recorded in the final handoff. For this work, the full customer-facing TMS product surface must be open in `/tms` for review; feature gating will be added in a later pass after the business decides what belongs in each plan. The `/tms` product inventory must be derived from the registered enterprise route surface in `frontend/src/app.rs`, not from a hand-written shortlist. Do not expose admin, provider internals, raw STLoads payloads, webhook internals, SQL, stack traces, Stripe internals, margin/cost internals, IBM, Docker, deploy, commit, or git push behavior to normal customers.
 
 ## UI/UX Operations Product Surface Direction
 
@@ -298,8 +298,8 @@ Existing route-backed behavior may be reorganized visually, hidden behind cleare
 
 ### UI/UX Implementation Governance
 
-- Implementation must proceed in phased, pull-sized batches. Do not attempt the entire UI/UX cleanup as one broad restyle.
-- A phase is not complete until affected routes pass visual viewport checks, keyboard/focus checks, no-overlap checks, raw-copy checks, and targeted route tests.
+- Implementation must proceed in pull-sized batches. Do not attempt the entire UI/UX cleanup as one broad restyle.
+- A UI/UX batch is not complete until affected routes pass visual viewport checks, keyboard/focus checks, no-overlap checks, raw-copy checks, and targeted route tests.
 - Do not begin broad route-by-route restyling until the shared shell, product rail, and form contracts are stable.
 - Load Boards remains the visual reference. New UI should borrow its dark enterprise density, table-first hierarchy, restrained controls, and contextual inspector pattern before inventing a new language.
 - The left rail is sacred product navigation. Collapse/expand behavior may improve it, but implementation must not remove its route inventory, replace it with route-owned navigation, or bury active-route context.
@@ -307,14 +307,4 @@ Existing route-backed behavior may be reorganized visually, hidden behind cleare
 - No fake production data may be added while polishing empty, loading, skeleton, demo, or sales-ready states.
 - Every unavailable, disabled, locked, or unconfigured control introduced or restyled by this work must have an operator-safe reason.
 - Existing `--ops-*` tokens, route structures, and proven Load Boards patterns must be used first. Add new abstractions only when they reduce drift, reduce meaningful duplication, or create a reusable product pattern.
-- Each phase must preserve tenant boundaries, permission behavior, route-backed data, audit behavior, and STLoads boundaries. Visual polish must not silently change business behavior.
-
-### UI/UX Implementation Phasing
-
-- Phase 1: Product rail collapse/expand. Add the professional rail toggle behavior, preserve the existing rail inventory, and verify keyboard, focus, responsive, and no-overlap behavior.
-- Phase 2: Shared shell patterns. Introduce or align shared route patterns for command headers, status strips, saved views, filters, density controls, work tables, inspectors, empty states, support details, action feedback, modals, sheets, submit bars, and rail toggle behavior.
-- Phase 3: Form field cleanup. Apply the shared form field and form section contract to New Load first, then other enterprise forms that show sparse, misaligned, browser-default, or poorly explained fields.
-- Phase 4: Operations cockpit cleanup. Rework `/operations` into the Command Center cockpit hierarchy while preserving route-backed behavior and moving complexity into inspector or secondary surfaces.
-- Phase 5: Route-by-route alignment. Apply the shared patterns to Loads, Tasks, Tracking, Documents, Network, Finance/Admin, Help, Messages, and Contact Log without changing their backend contracts.
-- Phase 6: Sales-ready polish pass. Verify first-run states, demo-workspace isolation, product naming, freight microcopy, detail-route orientation, locked/unavailable feature treatment, data trust indicators, paper export styling, and the golden buyer workflow.
-- Phase 7: Visual verification. Run targeted visual, accessibility, no-overlap, raw-copy, form-field, modal/drawer, density, feedback, performance, sales-demo, and route-safety checks before claiming completion.
+- Each UI/UX batch must preserve tenant boundaries, permission behavior, route-backed data, audit behavior, and STLoads boundaries. Visual polish must not silently change business behavior.
