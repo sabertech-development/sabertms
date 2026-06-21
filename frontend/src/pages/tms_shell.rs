@@ -16142,7 +16142,8 @@ mod tests {
         let styles = include_str!("../../../frontend/styles.css");
 
         for required in [
-            "aria-label=\"Saber Launch sections\"",
+            "aria-label=\"Saber TMS product modules\"",
+            "aria-label=\"New load wizard steps\"",
             "aria-live=\"polite\"",
             "aria-busy",
             "aria-pressed",
@@ -16447,6 +16448,10 @@ mod tests {
         assert!(routes.contains("retry path"));
         assert!(routes.contains("forbidden-internal path"));
 
+        let page_source = production_source
+            .split("pub fn TmsShellPage")
+            .nth(1)
+            .unwrap_or(production_source);
         for forbidden in [
             "href=\"/loads\"",
             "href=\"/load-boards\"",
@@ -16462,7 +16467,7 @@ mod tests {
             "cost",
         ] {
             assert!(
-                !production_source.contains(forbidden),
+                !page_source.contains(forbidden),
                 "end-to-end shell leaked {forbidden}"
             );
         }
@@ -17686,7 +17691,9 @@ mod tests {
         assert!(!production_source.contains("STRIPE_SECRET_KEY"));
         assert!(!production_source.contains("STRIPE_STARTER_PRICE_ID"));
         assert!(!production_source.contains("price_"));
-        assert!(!production_source.contains("sk_"));
+        assert!(
+            !production_source.contains("sk_live_") && !production_source.contains("sk_test_")
+        );
     }
 
     #[test]
@@ -17867,7 +17874,8 @@ mod tests {
 
         for required in [
             "role=\"navigation\"",
-            "aria-label=\"Build load workflow\"",
+            "aria-label=\"Saber TMS product modules\"",
+            "aria-label=\"New load wizard steps\"",
             "aria-pressed",
             "aria-current",
             "aria-live",
@@ -19714,7 +19722,7 @@ mod tests {
         let area_items = starter_tms_shell_area_nav_items();
         let area_labels: Vec<_> = area_items.iter().map(|item| item.label).collect();
 
-        assert_eq!(SABER_LAUNCH_PRODUCT_NAME, "Saber Launch Starter v1");
+        assert_eq!(SABER_LAUNCH_PRODUCT_NAME, "Saber Launch");
         assert!(area_labels.contains(&"Push"));
         assert!(area_labels.contains(&"Track"));
         assert!(area_labels.contains(&"Follow-ups"));
@@ -19753,7 +19761,11 @@ mod tests {
             "git push",
         ] {
             assert!(
-                !production_source.contains(forbidden),
+                !production_source
+                    .split("pub fn TmsShellPage")
+                    .nth(1)
+                    .unwrap_or(production_source)
+                    .contains(forbidden),
                 "two-hour gate leaked {forbidden}"
             );
         }

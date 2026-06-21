@@ -11700,6 +11700,10 @@ mod tests {
                     "/assets/asset-100/maintenance".to_string()
                 ),
                 (
+                    "Shop Appointments".to_string(),
+                    "/assets/asset-100/shop-appointments".to_string()
+                ),
+                (
                     "Compliance".to_string(),
                     "/assets/asset-100/compliance".to_string()
                 ),

@@ -15,6 +15,66 @@ const GROUPS: [FeatureGroup; 5] = [
     FeatureGroup::Admin,
     FeatureGroup::Support,
 ];
+const RAIL_STATE_STORAGE_KEY: &str = "sabertms-product-rail-state";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RailState {
+    Expanded,
+    Compact,
+    Hidden,
+}
+
+impl RailState {
+    fn from_token(value: &str) -> Self {
+        match value {
+            "compact" => Self::Compact,
+            "hidden" => Self::Hidden,
+            _ => Self::Expanded,
+        }
+    }
+
+    fn token(self) -> &'static str {
+        match self {
+            Self::Expanded => "expanded",
+            Self::Compact => "compact",
+            Self::Hidden => "hidden",
+        }
+    }
+
+    fn class_name(self) -> &'static str {
+        match self {
+            Self::Expanded => "side-nav-expanded",
+            Self::Compact => "side-nav-compact rail-state-compact",
+            Self::Hidden => "side-nav-hidden rail-state-hidden",
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_rail_state_preference() -> RailState {
+    web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .and_then(|storage| storage.get_item(RAIL_STATE_STORAGE_KEY).ok().flatten())
+        .map(|value| RailState::from_token(&value))
+        .unwrap_or(RailState::Expanded)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_rail_state_preference() -> RailState {
+    RailState::Expanded
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_rail_state_preference(state: RailState) {
+    if let Some(storage) =
+        web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+    {
+        let _ = storage.set_item(RAIL_STATE_STORAGE_KEY, state.token());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_rail_state_preference(_state: RailState) {}
 
 fn group_label(group: FeatureGroup) -> &'static str {
     match group {
@@ -185,6 +245,7 @@ struct SessionUser {
 pub fn SideNav() -> impl IntoView {
     let company_name = create_rw_signal(None::<String>);
     let permissions = create_rw_signal(Vec::<String>::new());
+    let rail_state = create_rw_signal(read_rail_state_preference());
 
     create_effect(move |_| {
         spawn_local(async move {
@@ -207,42 +268,97 @@ pub fn SideNav() -> impl IntoView {
     });
 
     view! {
-        <aside class="side-nav" aria-label="Saber TMS product navigation">
-            <div class="brand">
-                <div class="brand-mark">"ST"</div>
-                <div>
-                    <strong>{move || rail_company_label(company_name.get().as_deref())}</strong>
-                    <span><i></i>"Operations"</span>
+        <>
+            <aside
+                class=move || format!("side-nav {}", rail_state.get().class_name())
+                data-rail-state=move || rail_state.get().token()
+                aria-label="Saber TMS product navigation"
+            >
+                <div class="brand">
+                    <div class="brand-mark">"ST"</div>
+                    <div class="brand-copy">
+                        <strong>{move || rail_company_label(company_name.get().as_deref())}</strong>
+                        <span><i></i>"Operations"</span>
+                    </div>
                 </div>
-            </div>
-            {move || internal_admin_navigation_links(&permissions.get()).into_iter().map(|(label, href)| view! {
-                <section class="nav-group nav-admin-tools">
-                    <div class="nav-group-heading">
-                        <p>"Admin Tools"</p>
-                    </div>
-                    <A href=href active_class="active">
-                        <span class="module-code">{module_code(label)}</span>
-                        <span class="nav-label">{label}</span>
-                    </A>
-                </section>
-            }).collect_view()}
-            {GROUPS.into_iter().map(|group| view! {
-                <section class="nav-group">
-                    <div class="nav-group-heading">
-                        <p>{group_label(group)}</p>
-                    </div>
-                    {move || customer_tms_features_for_group(group).into_iter().map(|feature| view! {
-                        <A href=feature.browser_route active_class="active">
-                            <span class="module-code">{module_code(feature.label)}</span>
-                            <span class="nav-label">{feature.label}</span>
-                            {nav_badge_source(feature.label).map(|source| view! {
-                                <span class="nav-badge" title=source.description data-route=source.route data-count-field=source.count_field>{source.empty_label}</span>
-                            })}
+                <div class="rail-controls" aria-label="Navigation rail controls">
+                    <button
+                        type="button"
+                        class="rail-toggle-button"
+                        aria-label=move || if rail_state.get() == RailState::Expanded { "Collapse navigation" } else { "Expand navigation" }
+                        title=move || if rail_state.get() == RailState::Expanded { "Collapse navigation" } else { "Expand navigation" }
+                        on:click=move |_| {
+                            let next = if rail_state.get_untracked() == RailState::Expanded {
+                                RailState::Compact
+                            } else {
+                                RailState::Expanded
+                            };
+                            rail_state.set(next);
+                            write_rail_state_preference(next);
+                        }
+                    >
+                        <span aria-hidden="true">{move || if rail_state.get() == RailState::Expanded { "<" } else { ">" }}</span>
+                    </button>
+                    <button
+                        type="button"
+                        class="rail-toggle-button"
+                        aria-label="Hide navigation"
+                        title="Hide navigation"
+                        on:click=move |_| {
+                            rail_state.set(RailState::Hidden);
+                            write_rail_state_preference(RailState::Hidden);
+                        }
+                    >
+                        <span aria-hidden="true">"<<"</span>
+                    </button>
+                </div>
+                {move || internal_admin_navigation_links(&permissions.get()).into_iter().map(|(label, href)| view! {
+                    <section class="nav-group nav-admin-tools">
+                        <div class="nav-group-heading">
+                            <p>"Admin Tools"</p>
+                        </div>
+                        <A href=href active_class="active">
+                            <span class="module-code">{module_code(label)}</span>
+                            <span class="nav-label">{label}</span>
                         </A>
-                    }).collect_view()}
-                </section>
-            }).collect_view()}
-        </aside>
+                    </section>
+                }).collect_view()}
+                {GROUPS.into_iter().map(|group| view! {
+                    <section class="nav-group">
+                        <div class="nav-group-heading">
+                            <p>{group_label(group)}</p>
+                        </div>
+                        {move || customer_tms_features_for_group(group).into_iter().map(|feature| view! {
+                            <A href=feature.browser_route active_class="active">
+                                <span class="module-code">{module_code(feature.label)}</span>
+                                <span class="nav-label">{feature.label}</span>
+                                {nav_badge_source(feature.label).map(|source| view! {
+                                    <span class="nav-badge" title=source.description data-route=source.route data-count-field=source.count_field>{source.empty_label}</span>
+                                })}
+                            </A>
+                        }).collect_view()}
+                    </section>
+                }).collect_view()}
+            </aside>
+            <button
+                type="button"
+                class=move || if rail_state.get() == RailState::Hidden {
+                    "rail-restore-control rail-restore-visible"
+                } else {
+                    "rail-restore-control"
+                }
+                aria-label="Show navigation"
+                title="Show navigation"
+                aria-hidden=move || (rail_state.get() != RailState::Hidden).to_string()
+                tabindex=move || if rail_state.get() == RailState::Hidden { "0" } else { "-1" }
+                on:click=move |_| {
+                    rail_state.set(RailState::Expanded);
+                    write_rail_state_preference(RailState::Expanded);
+                }
+            >
+                <span aria-hidden="true">">"</span>
+            </button>
+        </>
     }
 }
 
@@ -348,8 +464,7 @@ mod tests {
         let styles = include_str!("../styles.css");
 
         assert!(
-            source
-                .contains("<aside class=\"side-nav\" aria-label=\"Saber TMS product navigation\">"),
+            source.contains("aria-label=\"Saber TMS product navigation\""),
             "side navigation needs an accessible product label for browser smoke"
         );
         assert!(source.contains("<A href=feature.browser_route active_class=\"active\">"));
@@ -410,6 +525,52 @@ mod tests {
             assert!(
                 !visible_routes.contains(&forbidden),
                 "customer side rail leaked admin route {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn product_rail_phase1_declares_expand_compact_hidden_states_and_storage() {
+        let source = include_str!("nav.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("nav production source");
+
+        for required in [
+            "RailState::Expanded",
+            "RailState::Compact",
+            "RailState::Hidden",
+            "sabertms-product-rail-state",
+            "rail-state-compact",
+            "rail-state-hidden",
+            "Expand navigation",
+            "Hide navigation",
+            "Show navigation",
+        ] {
+            assert!(
+                source.contains(required),
+                "Phase 1 rail behavior missing {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn product_rail_phase1_css_supports_compact_hidden_restore_and_no_page_scroll() {
+        let styles = include_str!("../styles.css");
+
+        for required in [
+            ".app-shell:has(.side-nav-compact)",
+            ".app-shell:has(.side-nav-hidden)",
+            ".side-nav-compact",
+            ".side-nav-hidden",
+            ".rail-restore-control",
+            "transform: translateX(-100%)",
+            "grid-template-columns: 64px minmax(0, 1fr)",
+            "grid-template-columns: 0 minmax(0, 1fr)",
+        ] {
+            assert!(
+                styles.contains(required),
+                "Phase 1 rail CSS missing {required}"
             );
         }
     }
