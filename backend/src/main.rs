@@ -96,7 +96,7 @@ async fn spa_or_asset(headers: HeaderMap, uri: Uri) -> Response<Body> {
 
 async fn file_response(path: PathBuf, accepts_gzip: bool) -> Response<Body> {
     let gzip_path = gzip_path(&path);
-    let serve_gzip = accepts_gzip && gzip_path.is_file();
+    let serve_gzip = should_serve_gzip(&path, accepts_gzip, gzip_path.is_file());
     let read_path = if serve_gzip { &gzip_path } else { &path };
 
     match tokio::fs::read(read_path).await {
@@ -140,6 +140,14 @@ fn gzip_path(path: &Path) -> PathBuf {
     PathBuf::from(value)
 }
 
+fn should_serve_gzip(path: &Path, accepts_gzip: bool, gzip_exists: bool) -> bool {
+    gzip_exists && (accepts_gzip || is_wasm(path))
+}
+
+fn is_wasm(path: &Path) -> bool {
+    path.extension().and_then(|extension| extension.to_str()) == Some("wasm")
+}
+
 fn cache_control(path: &Path) -> HeaderValue {
     if path.file_name().and_then(|name| name.to_str()) == Some("index.html") {
         HeaderValue::from_static("no-cache")
@@ -162,6 +170,8 @@ fn content_type(path: &Path) -> HeaderValue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::to_bytes;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn accepts_gzip_detects_browser_header() {
@@ -192,5 +202,40 @@ mod tests {
             cache_control(Path::new("frontend/dist/app_bg.wasm")),
             HeaderValue::from_static("public, max-age=31536000, immutable")
         );
+    }
+
+    #[tokio::test]
+    async fn wasm_response_uses_precompressed_asset_when_encoding_header_is_missing() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock should be after Unix epoch")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("broker-wasm-static-test-{unique}"));
+        tokio::fs::create_dir_all(&dir)
+            .await
+            .expect("create static test directory");
+        let wasm_path = dir.join("app_bg.wasm");
+        let gzip_path = dir.join("app_bg.wasm.gz");
+        tokio::fs::write(&wasm_path, b"uncompressed wasm")
+            .await
+            .expect("write wasm");
+        tokio::fs::write(&gzip_path, b"precompressed wasm")
+            .await
+            .expect("write compressed wasm");
+
+        let response = file_response(wasm_path, false).await;
+
+        assert_eq!(
+            response.headers().get(header::CONTENT_ENCODING),
+            Some(&HeaderValue::from_static("gzip"))
+        );
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("read static response body");
+        assert_eq!(&body[..], b"precompressed wasm");
+
+        tokio::fs::remove_dir_all(&dir)
+            .await
+            .expect("remove static test directory");
     }
 }
