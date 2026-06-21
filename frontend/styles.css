@@ -10408,12 +10408,12 @@ tr:focus-visible td {
 
 .command-center-sla-strip button span {
   min-width: 0;
-  overflow: hidden;
+  overflow: visible;
+  overflow-wrap: anywhere;
   color: var(--ops-text-muted);
   font-size: 0.78rem;
   line-height: 1.15;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .command-center-sla-strip button strong {
@@ -10458,12 +10458,12 @@ tr:focus-visible td {
 
 .command-center-operational-metrics button span {
   min-width: 0;
-  overflow: hidden;
+  overflow: visible;
+  overflow-wrap: anywhere;
   color: var(--ops-text-muted);
   font-size: 0.76rem;
   line-height: 1.15;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .command-center-operational-metrics button strong {

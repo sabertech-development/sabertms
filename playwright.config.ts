@@ -20,7 +20,7 @@ export default defineConfig({
     trace: 'retain-on-failure',
   },
   webServer: usesLocalWebServer ? {
-    command: 'cd frontend && trunk serve --config Trunk.toml --address 127.0.0.1 --port 4173',
+    command: 'powershell -NoProfile -Command "$env:NO_COLOR = \'true\'; Set-Location frontend; trunk serve --config Trunk.toml --address 127.0.0.1 --port 4173"',
     url: baseURL,
     reuseExistingServer: !process.env.CI,
     timeout: webServerTimeout,

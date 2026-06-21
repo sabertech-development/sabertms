@@ -84,6 +84,7 @@ test.describe('Operations protected-route smoke contract', () => {
       }
 
       await exerciseSafeControls(page);
+      await exerciseSearchRouteControls(page, route.path);
       await assertOperationsVisualContract(page, route.path);
       await assertResponsiveDensityContract(page, route.path);
       await expect(page.locator('main, section.feature-page').first()).toBeVisible();
@@ -139,6 +140,41 @@ test.describe('Operations protected-route smoke contract', () => {
     ];
     const missingApiRoutes = requiredApiRoutes.filter((route) => !apiCalls.has(route));
     expect(missingApiRoutes, `missing smoke-covered API routes; saw ${Array.from(apiCalls).sort().join(', ')}`).toEqual([]);
+  });
+
+  test('does not panic when Operations async refresh resolves after route disposal', async ({ page }) => {
+    test.setTimeout(60_000);
+    const clientErrors: string[] = [];
+    page.on('pageerror', (error) => clientErrors.push(error.message));
+    page.on('console', (message) => {
+      if (message.type() === 'error') {
+        clientErrors.push(message.text());
+      }
+    });
+
+    await page.route('**/api/**', async (route, request) => {
+      const url = new URL(request.url());
+      if (url.pathname === '/api/operations/command-center') {
+        await new Promise((resolve) => setTimeout(resolve, 900));
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: contentTypeFor(url.pathname),
+        headers: headersFor(url.pathname),
+        body: bodyFor(request, url),
+      });
+    });
+
+    await gotoProtectedRoute(page, '/operations');
+    await page.waitForSelector('.app-main', { timeout: 15_000 });
+    await navigateWithinProtectedShell(page, '/loads');
+    await waitForProtectedRouteReady(page, 'Loads');
+    await page.waitForTimeout(1_200);
+
+    const lifecyclePanics = clientErrors.filter((message) =>
+      /RwSignal that has been disposed|panicked at .*signal\.rs|RuntimeError: unreachable/i.test(message),
+    );
+    expect(lifecyclePanics, `unexpected disposed-signal panic: ${clientErrors.join('\n')}`).toEqual([]);
   });
 });
 
@@ -841,6 +877,7 @@ async function expectNoOverlappingText(page: Page, routePath: string) {
         const style = window.getComputedStyle(element);
         const rect = element.getBoundingClientRect();
         if (style.visibility === 'hidden' || style.display === 'none' || rect.width === 0 || rect.height === 0) return false;
+        if (element.classList.contains('sr-only') || element.closest('.sr-only')) return false;
         if (element.closest('.operations-table-scroll, .table-scroll, table')) return false;
         if (element.classList.contains('operations-workflow-family')) return false;
         if (element.closest('.keyboard-help')) return false;
@@ -1038,6 +1075,9 @@ async function exerciseSafeControls(page: Page) {
     if (!label || /create|accept|reject|delete|discard|submit|save/i.test(label)) {
       continue;
     }
+    if (/^export$/i.test(label)) {
+      continue;
+    }
     const button = page.getByRole('button', { name: label }).first();
     if ((await button.count()) === 0) {
       continue;
@@ -1048,6 +1088,35 @@ async function exerciseSafeControls(page: Page) {
       continue;
     }
     await button.click({ timeout: 2_000 }).catch(() => undefined);
+  }
+}
+
+async function exerciseSearchRouteControls(page: Page, routePath: string) {
+  if (routePath !== '/search') return;
+
+  const alertsButton = page.locator('#search-alerts-toggle');
+  if (await alertsButton.isVisible().catch(() => false)) {
+    if ((await alertsButton.getAttribute('aria-expanded')) !== 'true') {
+      const alertsRequest = page.waitForRequest((request) => {
+        const url = new URL(request.url());
+        return request.method() === 'GET' && url.pathname === '/api/search/alerts';
+      });
+      await alertsButton.click();
+      await alertsRequest;
+    }
+  }
+
+  const exportButton = page.getByRole('button', { name: 'Export selected or filtered search results' });
+  if (await exportButton.isVisible().catch(() => false)) {
+    await exportButton.click();
+    const confirmExport = page.getByRole('button', { name: 'Confirm Export', exact: true });
+    await expect(confirmExport).toBeVisible();
+    const exportRequest = page.waitForRequest((request) => {
+      const url = new URL(request.url());
+      return request.method() === 'GET' && url.pathname === '/api/search/export';
+    });
+    await confirmExport.click();
+    await exportRequest;
   }
 }
 

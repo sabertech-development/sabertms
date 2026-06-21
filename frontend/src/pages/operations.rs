@@ -1242,30 +1242,31 @@ pub fn OperationsPage() -> impl IntoView {
                 Ok(response) if response.ok() => {
                     match response.json::<CommandCenterResponse>().await {
                         Ok(payload) => {
-                            let selected_snapshot = selected_item.get_untracked();
+                            let selected_snapshot =
+                                selected_item.try_get_untracked().flatten();
                             let refreshed_selection = command_center_refresh_selected_item(
                                 selected_snapshot.as_ref(),
                                 &payload.queue,
                             );
                             let refreshed_selected = refreshed_selection.selected;
                             let cleared_reason = refreshed_selection.cleared_reason;
-                            bulk_selection.update(|selection| {
+                            let _ = bulk_selection.try_update(|selection| {
                                 *selection = command_center_reconcile_bulk_selection(
                                     selection,
                                     &payload.queue,
                                     &filter_signature,
                                 );
                             });
-                            data.set(Some(payload));
-                            selected_item.set(refreshed_selected);
+                            let _ = data.try_set(Some(payload));
+                            let _ = selected_item.try_set(refreshed_selected);
                             if let Some(reason) = cleared_reason {
-                                operator_feedback.set(Some(operator_action_feedback(
+                                let _ = operator_feedback.try_set(Some(operator_action_feedback(
                                     "blocked", reason, false, true,
                                 )));
                             }
                             if refresh_started_by_operator {
                                 if cleared_reason.is_none() {
-                                    operator_feedback.set(Some(operator_action_feedback(
+                                    let _ = operator_feedback.try_set(Some(operator_action_feedback(
                                         "saved",
                                         "Command center refreshed",
                                         false,
@@ -1274,21 +1275,23 @@ pub fn OperationsPage() -> impl IntoView {
                                 }
                             }
                             if refresh_started_by_auto {
-                                auto_refresh_pause_reason.set(None);
+                                let _ = auto_refresh_pause_reason.try_set(None);
                             }
                         }
                         Err(_) => {
                             if command_center_refresh_should_replace_error_state(has_existing_data)
                             {
-                                error.set(Some("Command center unavailable".to_string()));
+                                let _ = error
+                                    .try_set(Some("Command center unavailable".to_string()));
                             }
                             if refresh_started_by_operator {
-                                operator_feedback.set(Some(command_center_refresh_error_feedback(
+                                let _ = operator_feedback.try_set(Some(command_center_refresh_error_feedback(
                                     "response_failed",
                                 )));
                             }
                             if refresh_started_by_auto {
-                                auto_refresh_pause_reason.set(Some("Last auto-refresh failed."));
+                                let _ = auto_refresh_pause_reason
+                                    .try_set(Some("Last auto-refresh failed."));
                             }
                         }
                     }
@@ -1298,29 +1301,32 @@ pub fn OperationsPage() -> impl IntoView {
                         auth_navigate("/login", Default::default());
                     } else {
                         if command_center_refresh_should_replace_error_state(has_existing_data) {
-                            error.set(Some("Command center unavailable".to_string()));
+                            let _ =
+                                error.try_set(Some("Command center unavailable".to_string()));
                         }
                         if refresh_started_by_operator {
-                            operator_feedback.set(Some(command_center_refresh_error_feedback(
+                            let _ = operator_feedback.try_set(Some(command_center_refresh_error_feedback(
                                 "request_failed",
                             )));
                         }
                         if refresh_started_by_auto {
-                            auto_refresh_pause_reason.set(Some("Last auto-refresh failed."));
+                            let _ = auto_refresh_pause_reason
+                                .try_set(Some("Last auto-refresh failed."));
                         }
                     }
                 }
                 Err(_) => {
                     if command_center_refresh_should_replace_error_state(has_existing_data) {
-                        error.set(Some("Command center unavailable".to_string()));
+                        let _ = error.try_set(Some("Command center unavailable".to_string()));
                     }
                     if refresh_started_by_operator {
-                        operator_feedback.set(Some(command_center_refresh_error_feedback(
+                        let _ = operator_feedback.try_set(Some(command_center_refresh_error_feedback(
                             "request_failed",
                         )));
                     }
                     if refresh_started_by_auto {
-                        auto_refresh_pause_reason.set(Some("Last auto-refresh failed."));
+                        let _ =
+                            auto_refresh_pause_reason.try_set(Some("Last auto-refresh failed."));
                     }
                 }
             }
@@ -1328,16 +1334,22 @@ pub fn OperationsPage() -> impl IntoView {
                 refresh_started_by_operator || refresh_started_by_auto,
                 has_existing_data,
             ) {
-                loading.set(false);
+                let _ = loading.try_set(false);
             }
             if refresh_started_by_operator || refresh_started_by_auto {
-                refresh_pending.set(false);
-                refresh_trigger.set("idle".to_string());
+                let _ = refresh_pending.try_set(false);
+                let _ = refresh_trigger.try_set("idle".to_string());
             }
         });
     });
 
     let auto_refresh_interval_for_effect = auto_refresh_interval.clone();
+    let auto_refresh_interval_for_cleanup = auto_refresh_interval.clone();
+    on_cleanup(move || {
+        if let Some(handle) = auto_refresh_interval_for_cleanup.borrow_mut().take() {
+            handle.cancel();
+        }
+    });
     create_effect(move |_| {
         if auto_refresh_enabled.get() {
             if let Some(handle) = auto_refresh_interval_for_effect.borrow_mut().take() {
@@ -1345,17 +1357,23 @@ pub fn OperationsPage() -> impl IntoView {
             }
             let handle = Interval::new(command_center_auto_refresh_interval_ms(), move || {
                 let decision = command_center_auto_refresh_decision(
-                    auto_refresh_enabled.get_untracked(),
-                    refresh_pending.get_untracked(),
-                    auto_refresh_editing.get_untracked(),
-                    bulk_review_modal.get_untracked().is_some(),
-                    auto_refresh_keyboard_navigation.get_untracked(),
+                    auto_refresh_enabled.try_get_untracked().unwrap_or(false),
+                    refresh_pending.try_get_untracked().unwrap_or(false),
+                    auto_refresh_editing.try_get_untracked().unwrap_or(false),
+                    bulk_review_modal
+                        .try_get_untracked()
+                        .flatten()
+                        .is_some(),
+                    auto_refresh_keyboard_navigation
+                        .try_get_untracked()
+                        .unwrap_or(false),
                 );
-                auto_refresh_pause_reason.set(decision.pause_reason);
+                let _ = auto_refresh_pause_reason.try_set(decision.pause_reason);
                 if decision.should_refresh {
-                    refresh_trigger.set("auto".to_string());
-                    refresh_pending.set(true);
-                    refresh_version.update(|version| *version = version.saturating_add(1));
+                    let _ = refresh_trigger.try_set("auto".to_string());
+                    let _ = refresh_pending.try_set(true);
+                    let _ = refresh_version
+                        .try_update(|version| *version = version.saturating_add(1));
                 }
             });
             *auto_refresh_interval_for_effect.borrow_mut() = Some(handle);
@@ -1363,7 +1381,7 @@ pub fn OperationsPage() -> impl IntoView {
             if let Some(handle) = auto_refresh_interval_for_effect.borrow_mut().take() {
                 handle.cancel();
             }
-            auto_refresh_pause_reason.set(None);
+            let _ = auto_refresh_pause_reason.try_set(None);
         }
     });
 
@@ -1384,8 +1402,9 @@ pub fn OperationsPage() -> impl IntoView {
             match Request::get(OPERATIONS_PREFERENCES_ROUTE).send().await {
                 Ok(response) if response.ok() => {
                     if let Ok(preferences) = response.json::<OperationsPreferences>().await {
-                        sort.set(operations_sort_token(&preferences.sort).to_string());
-                        active_saved_view_id.set(Some(
+                        let _ = sort
+                            .try_set(operations_sort_token(&preferences.sort).to_string());
+                        let _ = active_saved_view_id.try_set(Some(
                             preferences
                                 .default_view_id
                                 .unwrap_or_else(command_center_default_saved_view_id),
@@ -1406,16 +1425,17 @@ pub fn OperationsPage() -> impl IntoView {
             match Request::get(OPERATIONS_SAVED_VIEWS_ROUTE).send().await {
                 Ok(response) if response.ok() => {
                     if let Ok(response) = response.json::<OperationsSavedViewsResponse>().await {
-                        saved_views.set(command_center_saved_views_from_response(response));
-                        saved_views_loaded.set(true);
+                        let _ =
+                            saved_views.try_set(command_center_saved_views_from_response(response));
+                        let _ = saved_views_loaded.try_set(true);
                     }
                 }
                 Ok(response) if matches!(response.status(), 401 | 403) => {
                     auth_navigate("/login", Default::default());
                 }
                 _ => {
-                    saved_views.set(Vec::new());
-                    saved_views_loaded.set(true);
+                    let _ = saved_views.try_set(Vec::new());
+                    let _ = saved_views_loaded.try_set(true);
                 }
             }
         });
@@ -1460,17 +1480,17 @@ pub fn OperationsPage() -> impl IntoView {
                             .user
                             .map(|user| user.permissions)
                             .unwrap_or_default();
-                        operations_permissions.set(permissions.clone());
-                        can_export_operations
-                            .set(operations_permissions_allow_export(&permissions));
+                        let _ = operations_permissions.try_set(permissions.clone());
+                        let _ = can_export_operations
+                            .try_set(operations_permissions_allow_export(&permissions));
                     }
                 }
                 Ok(response) if matches!(response.status(), 401 | 403) => {
                     auth_navigate("/login", Default::default());
                 }
                 _ => {
-                    operations_permissions.set(Vec::new());
-                    can_export_operations.set(false);
+                    let _ = operations_permissions.try_set(Vec::new());
+                    let _ = can_export_operations.try_set(false);
                 }
             }
         });
@@ -1490,7 +1510,7 @@ pub fn OperationsPage() -> impl IntoView {
         }));
         spawn_local(async move {
             let hydration = fetch_command_center_selected_hydration(&item_id).await;
-            selected_hydration.update(|current| {
+            let _ = selected_hydration.try_update(|current| {
                 if current
                     .as_ref()
                     .is_some_and(|active| active.item_id == hydration.item_id)
@@ -1898,7 +1918,7 @@ pub fn OperationsPage() -> impl IntoView {
                                             if let Ok(request) = Request::put(OPERATIONS_PREFERENCES_ROUTE).json(&payload) {
                                                 match request.send().await {
                                                     Ok(response) if response.ok() => {
-                                                        operator_feedback.set(Some(operator_action_feedback(
+                                                        let _ = operator_feedback.try_set(Some(operator_action_feedback(
                                                             "saved",
                                                             "Saved view preference saved.",
                                                             false,
@@ -1906,7 +1926,7 @@ pub fn OperationsPage() -> impl IntoView {
                                                         )));
                                                     }
                                                     _ => {
-                                                        operator_feedback.set(Some(operator_action_feedback(
+                                                        let _ = operator_feedback.try_set(Some(operator_action_feedback(
                                                             "failed",
                                                             "Saved view preference not saved. Retry available.",
                                                             true,
@@ -1915,14 +1935,14 @@ pub fn OperationsPage() -> impl IntoView {
                                                     }
                                                 }
                                             } else {
-                                                operator_feedback.set(Some(operator_action_feedback(
+                                                let _ = operator_feedback.try_set(Some(operator_action_feedback(
                                                     "retry",
                                                     "Saved view preference not saved. Retry available.",
                                                     true,
                                                     false,
                                                 )));
                                             }
-                                            preferences_pending.set(false);
+                                            let _ = preferences_pending.try_set(false);
                                         });
                                     }
                                 >
@@ -1987,7 +2007,7 @@ pub fn OperationsPage() -> impl IntoView {
                                             if let Ok(request) = Request::put(OPERATIONS_PREFERENCES_ROUTE).json(&payload) {
                                                 match request.send().await {
                                                     Ok(response) if response.ok() => {
-                                                        operator_feedback.set(Some(operator_action_feedback(
+                                                        let _ = operator_feedback.try_set(Some(operator_action_feedback(
                                                             "saved",
                                                             "Saved view reset.",
                                                             false,
@@ -1995,7 +2015,7 @@ pub fn OperationsPage() -> impl IntoView {
                                                         )));
                                                     }
                                                     _ => {
-                                                        operator_feedback.set(Some(operator_action_feedback(
+                                                        let _ = operator_feedback.try_set(Some(operator_action_feedback(
                                                             "failed",
                                                             "Saved view reset failed. Retry available.",
                                                             true,
@@ -2004,7 +2024,7 @@ pub fn OperationsPage() -> impl IntoView {
                                                     }
                                                 }
                                             }
-                                            preferences_pending.set(false);
+                                            let _ = preferences_pending.try_set(false);
                                         });
                                     }
                                 >
@@ -2069,35 +2089,35 @@ pub fn OperationsPage() -> impl IntoView {
                                                     Ok(response) if response.ok() => {
                                                         match response.json::<OperationsSavedViewMutationResponse>().await {
                                                             Ok(payload) => {
-                                                                saved_views.update(|views| {
+                                                                let _ = saved_views.try_update(|views| {
                                                                     views.retain(|view| view.view_id != payload.view.view_id);
                                                                     views.push(payload.view.clone());
                                                                 });
-                                                                active_saved_view_id.set(Some(payload.view.view_id));
-                                                                operator_feedback.set(Some(operator_action_feedback(
+                                                                let _ = active_saved_view_id.try_set(Some(payload.view.view_id));
+                                                                let _ = operator_feedback.try_set(Some(operator_action_feedback(
                                                                     "saved",
                                                                     "Saved view saved.",
                                                                     false,
                                                                     false,
                                                                 )));
                                                             }
-                                                            Err(_) => operator_feedback.set(Some(operator_action_feedback(
+                                                            Err(_) => { let _ = operator_feedback.try_set(Some(operator_action_feedback(
                                                                 "failed",
                                                                 "Saved view response was unreadable.",
                                                                 true,
                                                                 false,
-                                                            ))),
+                                                            ))); },
                                                         }
                                                     }
-                                                    _ => operator_feedback.set(Some(operator_action_feedback(
+                                                    _ => { let _ = operator_feedback.try_set(Some(operator_action_feedback(
                                                         "failed",
                                                         "Saved view not saved. Retry available.",
                                                         true,
                                                         false,
-                                                    ))),
+                                                    ))); },
                                                 }
                                             }
-                                            preferences_pending.set(false);
+                                            let _ = preferences_pending.try_set(false);
                                         });
                                     }
                                 >
@@ -2164,34 +2184,34 @@ pub fn OperationsPage() -> impl IntoView {
                                                     Ok(response) if response.ok() => {
                                                         match response.json::<OperationsSavedViewMutationResponse>().await {
                                                             Ok(payload) => {
-                                                                saved_views.update(|views| {
+                                                                let _ = saved_views.try_update(|views| {
                                                                     views.retain(|view| view.view_id != payload.view.view_id);
                                                                     views.push(payload.view);
                                                                 });
-                                                                operator_feedback.set(Some(operator_action_feedback(
+                                                                let _ = operator_feedback.try_set(Some(operator_action_feedback(
                                                                     "saved",
                                                                     "Saved view updated.",
                                                                     false,
                                                                     false,
                                                                 )));
                                                             }
-                                                            Err(_) => operator_feedback.set(Some(operator_action_feedback(
+                                                            Err(_) => { let _ = operator_feedback.try_set(Some(operator_action_feedback(
                                                                 "failed",
                                                                 "Saved view response was unreadable.",
                                                                 true,
                                                                 false,
-                                                            ))),
+                                                            ))); },
                                                         }
                                                     }
-                                                    _ => operator_feedback.set(Some(operator_action_feedback(
+                                                    _ => { let _ = operator_feedback.try_set(Some(operator_action_feedback(
                                                         "failed",
                                                         "Saved view not updated. Retry available.",
                                                         true,
                                                         false,
-                                                    ))),
+                                                    ))); },
                                                 }
                                             }
-                                            preferences_pending.set(false);
+                                            let _ = preferences_pending.try_set(false);
                                         });
                                     }
                                 >
@@ -2256,23 +2276,23 @@ pub fn OperationsPage() -> impl IntoView {
                                             {
                                                 Ok(response) if response.ok() => {
                                                     let _ = response.json::<OperationsSavedViewDeleteResponse>().await;
-                                                    saved_views.update(|views| views.retain(|view| view.view_id != view_id));
-                                                    active_saved_view_id.set(Some(command_center_default_saved_view_id()));
-                                                    operator_feedback.set(Some(operator_action_feedback(
+                                                    let _ = saved_views.try_update(|views| views.retain(|view| view.view_id != view_id));
+                                                    let _ = active_saved_view_id.try_set(Some(command_center_default_saved_view_id()));
+                                                    let _ = operator_feedback.try_set(Some(operator_action_feedback(
                                                         "saved",
                                                         "Saved view deleted.",
                                                         false,
                                                         false,
                                                     )));
                                                 }
-                                                _ => operator_feedback.set(Some(operator_action_feedback(
+                                                _ => { let _ = operator_feedback.try_set(Some(operator_action_feedback(
                                                     "failed",
                                                     "Saved view not deleted. Retry available.",
                                                     true,
                                                     false,
-                                                ))),
+                                                ))); },
                                             }
-                                            preferences_pending.set(false);
+                                            let _ = preferences_pending.try_set(false);
                                         });
                                     }
                                 >
@@ -2311,12 +2331,14 @@ pub fn OperationsPage() -> impl IntoView {
                                     spawn_local(async move {
                                         let payload = OperationsPreferences {
                                             sort: selected,
-                                            default_view_id: active_saved_view_id.get_untracked(),
+                                            default_view_id: active_saved_view_id
+                                                .try_get_untracked()
+                                                .flatten(),
                                         };
                                         if let Ok(request) = Request::put(OPERATIONS_PREFERENCES_ROUTE).json(&payload) {
                                             match request.send().await {
                                                 Ok(response) if response.ok() => {
-                                                    operator_feedback.set(Some(operator_action_feedback(
+                                                    let _ = operator_feedback.try_set(Some(operator_action_feedback(
                                                         "saved",
                                                         "Sort preference saved.",
                                                         false,
@@ -2324,7 +2346,7 @@ pub fn OperationsPage() -> impl IntoView {
                                                     )));
                                                 }
                                                 _ => {
-                                                    operator_feedback.set(Some(operator_action_feedback(
+                                                    let _ = operator_feedback.try_set(Some(operator_action_feedback(
                                                         "failed",
                                                         "Sort preference not saved. Retry available.",
                                                         true,
@@ -2333,14 +2355,14 @@ pub fn OperationsPage() -> impl IntoView {
                                                 }
                                             }
                                         } else {
-                                            operator_feedback.set(Some(operator_action_feedback(
+                                            let _ = operator_feedback.try_set(Some(operator_action_feedback(
                                                 "retry",
                                                 "Sort preference not saved. Retry available.",
                                                 true,
                                                 false,
                                             )));
                                         }
-                                        preferences_pending.set(false);
+                                        let _ = preferences_pending.try_set(false);
                                     });
                                 }
                             >
@@ -3532,7 +3554,7 @@ fn operations_workflow_control_view(
                                         OperationsWorkflowState::Ready,
                                         &summary,
                                     );
-                                    operator_feedback.set(Some(operator_action_feedback(
+                                    let _ = operator_feedback.try_set(Some(operator_action_feedback(
                                         "saved",
                                         "Workflow loaded.",
                                         false,
@@ -3546,7 +3568,7 @@ fn operations_workflow_control_view(
                                         OperationsWorkflowState::Failed,
                                         "Retry",
                                     );
-                                    operator_feedback.set(Some(operator_action_feedback(
+                                    let _ = operator_feedback.try_set(Some(operator_action_feedback(
                                         "failed",
                                         "Workflow failed. Retry available.",
                                         true,
@@ -3713,7 +3735,7 @@ fn operations_workflow_set_state(
     state: OperationsWorkflowState,
     summary: &str,
 ) {
-    workflow_states.update(|controls| {
+    let _ = workflow_states.try_update(|controls| {
         if let Some(control) = controls.iter_mut().find(|control| control.id == id) {
             control.state = state;
             control.summary = summary.to_string();
@@ -3848,7 +3870,7 @@ fn operations_export_control_view(
                                     OperationsExportState::Ready,
                                     Some(export.clone()),
                                 );
-                                operator_feedback_for_click.set(Some(operator_action_feedback(
+                                let _ = operator_feedback_for_click.try_set(Some(operator_action_feedback(
                                     "saved",
                                     "Download ready.",
                                     false,
@@ -3857,7 +3879,7 @@ fn operations_export_control_view(
                             }
                             Err(code) if code == "operations_export_not_permitted" => {
                                 operations_export_set_state(export_states_for_click, button_dataset, OperationsExportState::Denied, None);
-                                operator_feedback_for_click.set(Some(operator_action_feedback(
+                                let _ = operator_feedback_for_click.try_set(Some(operator_action_feedback(
                                     "blocked",
                                     "Export not available.",
                                     false,
@@ -3866,7 +3888,7 @@ fn operations_export_control_view(
                             }
                             Err(_) => {
                                 operations_export_set_state(export_states_for_click, button_dataset, OperationsExportState::Failed, None);
-                                operator_feedback_for_click.set(Some(operator_action_feedback(
+                                let _ = operator_feedback_for_click.try_set(Some(operator_action_feedback(
                                     "failed",
                                     "Export failed. Retry available.",
                                     true,
@@ -5295,7 +5317,7 @@ fn apply_command_center_assignment_response(
     selected_item: RwSignal<Option<CommandCenterItem>>,
     response: &CommandCenterAssignOwnerResponse,
 ) {
-    data.update(|payload| {
+    let _ = data.try_update(|payload| {
         if let Some(payload) = payload {
             for item in &mut payload.queue {
                 if item.id == response.item_id || item.record_id == response.record_id {
@@ -5304,7 +5326,7 @@ fn apply_command_center_assignment_response(
             }
         }
     });
-    selected_item.update(|selected| {
+    let _ = selected_item.try_update(|selected| {
         if let Some(item) = selected {
             if item.id == response.item_id || item.record_id == response.record_id {
                 apply_command_center_assignment_to_item(item, response);
@@ -5328,7 +5350,7 @@ fn apply_command_center_review_response(
     selected_item: RwSignal<Option<CommandCenterItem>>,
     response: &CommandCenterMarkReviewedResponse,
 ) {
-    data.update(|payload| {
+    let _ = data.try_update(|payload| {
         if let Some(payload) = payload {
             for item in &mut payload.queue {
                 if item.id == response.item_id || item.record_id == response.record_id {
@@ -5337,7 +5359,7 @@ fn apply_command_center_review_response(
             }
         }
     });
-    selected_item.update(|selected| {
+    let _ = selected_item.try_update(|selected| {
         if let Some(item) = selected {
             if item.id == response.item_id || item.record_id == response.record_id {
                 apply_command_center_review_to_item(item, response);
@@ -5362,7 +5384,7 @@ fn apply_command_center_escalation_response(
     selected_item: RwSignal<Option<CommandCenterItem>>,
     response: &CommandCenterEscalationResponse,
 ) {
-    data.update(|payload| {
+    let _ = data.try_update(|payload| {
         if let Some(payload) = payload {
             for item in &mut payload.queue {
                 if item.id == response.item_id || item.record_id == response.record_id {
@@ -5371,7 +5393,7 @@ fn apply_command_center_escalation_response(
             }
         }
     });
-    selected_item.update(|selected| {
+    let _ = selected_item.try_update(|selected| {
         if let Some(item) = selected {
             if item.id == response.item_id || item.record_id == response.record_id {
                 apply_command_center_escalation_to_item(item, response);
@@ -5398,7 +5420,7 @@ fn apply_command_center_snooze_response(
     selected_item: RwSignal<Option<CommandCenterItem>>,
     response: &CommandCenterSnoozeResponse,
 ) {
-    data.update(|payload| {
+    let _ = data.try_update(|payload| {
         if let Some(payload) = payload {
             for item in &mut payload.queue {
                 if item.id == response.item_id || item.record_id == response.record_id {
@@ -5407,7 +5429,7 @@ fn apply_command_center_snooze_response(
             }
         }
     });
-    selected_item.update(|selected| {
+    let _ = selected_item.try_update(|selected| {
         if let Some(item) = selected {
             if item.id == response.item_id || item.record_id == response.record_id {
                 apply_command_center_snooze_to_item(item, response);
@@ -5431,7 +5453,7 @@ fn apply_command_center_request_update_response(
     selected_item: RwSignal<Option<CommandCenterItem>>,
     response: &CommandCenterRequestUpdateResponse,
 ) {
-    data.update(|payload| {
+    let _ = data.try_update(|payload| {
         if let Some(payload) = payload {
             for item in &mut payload.queue {
                 if item.id == response.item_id || item.record_id == response.record_id {
@@ -5440,7 +5462,7 @@ fn apply_command_center_request_update_response(
             }
         }
     });
-    selected_item.update(|selected| {
+    let _ = selected_item.try_update(|selected| {
         if let Some(item) = selected {
             if item.id == response.item_id || item.record_id == response.record_id {
                 apply_command_center_request_update_to_item(item, response);
@@ -5467,7 +5489,7 @@ fn apply_command_center_resolution_response(
     selected_item: RwSignal<Option<CommandCenterItem>>,
     response: &CommandCenterResolveExceptionResponse,
 ) {
-    data.update(|payload| {
+    let _ = data.try_update(|payload| {
         if let Some(payload) = payload {
             for item in &mut payload.queue {
                 if item.id == response.item_id || item.record_id == response.record_id {
@@ -5476,7 +5498,7 @@ fn apply_command_center_resolution_response(
             }
         }
     });
-    selected_item.update(|selected| {
+    let _ = selected_item.try_update(|selected| {
         if let Some(item) = selected {
             if item.id == response.item_id || item.record_id == response.record_id {
                 apply_command_center_resolution_to_item(item, response);
@@ -5506,7 +5528,7 @@ fn apply_command_center_retry_handoff_response(
     selected_item: RwSignal<Option<CommandCenterItem>>,
     response: &CommandCenterRetryHandoffResponse,
 ) {
-    data.update(|payload| {
+    let _ = data.try_update(|payload| {
         if let Some(payload) = payload {
             for item in &mut payload.queue {
                 if item.id == response.item_id || item.record_id == response.record_id {
@@ -5515,7 +5537,7 @@ fn apply_command_center_retry_handoff_response(
             }
         }
     });
-    selected_item.update(|selected| {
+    let _ = selected_item.try_update(|selected| {
         if let Some(item) = selected {
             if item.id == response.item_id || item.record_id == response.record_id {
                 apply_command_center_retry_handoff_to_item(item, response);
@@ -5544,7 +5566,7 @@ fn apply_command_center_exception_handoff_response(
     selected_item: RwSignal<Option<CommandCenterItem>>,
     response: &CommandCenterExceptionHandoffResponse,
 ) {
-    data.update(|payload| {
+    let _ = data.try_update(|payload| {
         if let Some(payload) = payload {
             for item in &mut payload.queue {
                 if item.id == response.item_id || item.record_id == response.record_id {
@@ -5553,7 +5575,7 @@ fn apply_command_center_exception_handoff_response(
             }
         }
     });
-    selected_item.update(|selected| {
+    let _ = selected_item.try_update(|selected| {
         if let Some(item) = selected {
             if item.id == response.item_id || item.record_id == response.record_id {
                 apply_command_center_exception_handoff_to_item(item, response);
@@ -5588,7 +5610,7 @@ fn apply_command_center_exception_handoff_decision_response(
     selected_item: RwSignal<Option<CommandCenterItem>>,
     response: &CommandCenterExceptionHandoffDecisionResponse,
 ) {
-    data.update(|payload| {
+    let _ = data.try_update(|payload| {
         if let Some(payload) = payload {
             for item in &mut payload.queue {
                 if item.id == response.item_id || item.record_id == response.record_id {
@@ -5597,7 +5619,7 @@ fn apply_command_center_exception_handoff_decision_response(
             }
         }
     });
-    selected_item.update(|selected| {
+    let _ = selected_item.try_update(|selected| {
         if let Some(item) = selected {
             if item.id == response.item_id || item.record_id == response.record_id {
                 apply_command_center_exception_handoff_decision_to_item(item, response);
@@ -5622,7 +5644,7 @@ fn apply_command_center_internal_comment_to_hydration(
     selected_hydration: RwSignal<Option<CommandCenterSelectedHydration>>,
     response: &CommandCenterInternalCommentMutationResponse,
 ) {
-    selected_hydration.update(|hydration| {
+    let _ = selected_hydration.try_update(|hydration| {
         if let Some(hydration) = hydration {
             if hydration.item_id == response.item_id {
                 hydration
@@ -5640,7 +5662,7 @@ fn apply_command_center_create_linked_task_response(
     selected_item: RwSignal<Option<CommandCenterItem>>,
     response: &CommandCenterCreateLinkedTaskResponse,
 ) {
-    data.update(|payload| {
+    let _ = data.try_update(|payload| {
         if let Some(payload) = payload {
             for item in &mut payload.queue {
                 if item.id == response.item_id || item.record_id == response.record_id {
@@ -5649,7 +5671,7 @@ fn apply_command_center_create_linked_task_response(
             }
         }
     });
-    selected_item.update(|selected| {
+    let _ = selected_item.try_update(|selected| {
         if let Some(item) = selected {
             if item.id == response.item_id || item.record_id == response.record_id {
                 apply_command_center_create_linked_task_to_item(item, response);
@@ -5954,7 +5976,7 @@ fn operations_export_set_state(
     state: OperationsExportState,
     response: Option<OperationsExportResponse>,
 ) {
-    export_states.update(|controls| {
+    let _ = export_states.try_update(|controls| {
         if let Some(control) = controls
             .iter_mut()
             .find(|control| control.dataset == dataset)
@@ -7290,7 +7312,7 @@ fn command_center_find_bulk_item(
     data: RwSignal<Option<CommandCenterResponse>>,
     record_id: &str,
 ) -> Option<CommandCenterItem> {
-    data.get_untracked().and_then(|payload| {
+    data.try_get_untracked().flatten().and_then(|payload| {
         payload
             .queue
             .into_iter()
@@ -7725,13 +7747,13 @@ fn command_center_bulk_review_modal_view(
                             spawn_local(async move {
                                 match post_command_center_bulk_review(&request).await {
                                     Ok(response) => {
-                                        bulk_review_modal.update(|modal| {
+                                        let _ = bulk_review_modal.try_update(|modal| {
                                             if let Some(modal) = modal {
                                                 modal.pending = false;
                                                 modal.response = Some(response);
                                             }
                                         });
-                                        operator_feedback.set(Some(operator_action_feedback(
+                                        let _ = operator_feedback.try_set(Some(operator_action_feedback(
                                             "saved",
                                             "Bulk review prepared",
                                             false,
@@ -7740,13 +7762,13 @@ fn command_center_bulk_review_modal_view(
                                     }
                                     Err(code) => {
                                         let message = command_center_bulk_review_error_message(&code).to_string();
-                                        bulk_review_modal.update(|modal| {
+                                        let _ = bulk_review_modal.try_update(|modal| {
                                             if let Some(modal) = modal {
                                                 modal.pending = false;
                                                 modal.error = Some(message);
                                             }
                                         });
-                                        operator_feedback.set(Some(operator_action_feedback(
+                                        let _ = operator_feedback.try_set(Some(operator_action_feedback(
                                             "failed",
                                             "Bulk review could not be prepared.",
                                             true,
@@ -7795,7 +7817,7 @@ fn command_center_bulk_review_modal_view(
                                     .filter(|result| result.state == "succeeded")
                                     .map(|result| result.record_id.clone())
                                     .collect::<BTreeSet<_>>();
-                                bulk_selection.update(|selection| {
+                                let _ = bulk_selection.try_update(|selection| {
                                     for record_id in &succeeded_ids {
                                         selection.selected_ids.remove(record_id);
                                     }
@@ -7806,7 +7828,7 @@ fn command_center_bulk_review_modal_view(
                                 let failed = summary.failed_count;
                                 let blocked = summary.blocked_count;
                                 let stale = summary.stale_count;
-                                bulk_review_modal.update(|modal| {
+                                let _ = bulk_review_modal.try_update(|modal| {
                                     if let Some(modal) = modal {
                                         modal.executing = false;
                                         modal.execution = Some(summary);
@@ -7817,7 +7839,7 @@ fn command_center_bulk_review_modal_view(
                                 } else {
                                     "Bulk action partially executed"
                                 };
-                                operator_feedback.set(Some(operator_action_feedback(
+                                let _ = operator_feedback.try_set(Some(operator_action_feedback(
                                     "saved",
                                     message,
                                     failed > 0 || stale > 0,
@@ -15657,6 +15679,68 @@ mod tests {
         assert!(cleanup_docs.contains("No backend route was added"));
         assert!(
             cleanup_docs.contains("No build, push, deploy, or IBM action is part of this cleanup")
+        );
+    }
+
+    #[test]
+    fn operations_async_continuations_are_safe_after_route_disposal() {
+        let source = include_str!("operations.rs");
+        let operations_page = source
+            .split("pub fn OperationsPage()")
+            .nth(1)
+            .and_then(|section| section.split("fn operations_queue_tabs").next())
+            .expect("OperationsPage source");
+        let command_center_refresh = operations_page
+            .split("spawn_local(async move {")
+            .nth(1)
+            .and_then(|section| section.split("let auto_refresh_interval_for_effect").next())
+            .expect("command center refresh async block");
+        let preferences_load = operations_page
+            .split("Request::get(OPERATIONS_PREFERENCES_ROUTE)")
+            .nth(1)
+            .and_then(|section| section.split("Request::get(OPERATIONS_SAVED_VIEWS_ROUTE)").next())
+            .expect("preferences load async block");
+        let saved_views_load = operations_page
+            .split("Request::get(OPERATIONS_SAVED_VIEWS_ROUTE)")
+            .nth(1)
+            .and_then(|section| section.split("if !saved_views_loaded.get()").next())
+            .expect("saved views load async block");
+        let session_load = operations_page
+            .split("Request::get(OPERATIONS_SESSION_ROUTE)")
+            .nth(1)
+            .and_then(|section| section.split("let selected = selected_item.get()").next())
+            .expect("session load async block");
+        let selected_hydration = operations_page
+            .split("fetch_command_center_selected_hydration(&item_id).await")
+            .nth(1)
+            .and_then(|section| section.split("view!").next())
+            .expect("selected hydration async block");
+
+        assert!(
+            operations_page.contains("on_cleanup(move ||"),
+            "OperationsPage must cancel interval state on route disposal"
+        );
+        assert!(
+            command_center_refresh.contains("try_get_untracked")
+                && command_center_refresh.contains("try_set")
+                && command_center_refresh.contains("try_update"),
+            "command center refresh async continuation must use fallible signal access"
+        );
+        assert!(
+            preferences_load.contains("try_set"),
+            "preferences load continuation must not hard-set disposed page signals"
+        );
+        assert!(
+            saved_views_load.contains("try_set"),
+            "saved views load continuation must not hard-set disposed page signals"
+        );
+        assert!(
+            session_load.contains("try_set"),
+            "session load continuation must not hard-set disposed page signals"
+        );
+        assert!(
+            selected_hydration.contains("try_update"),
+            "selected hydration continuation must not hard-update disposed page signals"
         );
     }
 
