@@ -20430,7 +20430,9 @@ mod tests {
         assert!(source.contains("class=\"new-load-disabled-explanation\""));
         assert!(source.contains("new_load_section_guidance"));
         assert!(styles.contains(".new-load-review {\n  grid-column: 3;"));
-        assert!(styles.contains(".new-load-review {\n  grid-column: 3;\n  position: sticky;"));
+        assert!(styles.contains(
+            ".new-load-review {\n  grid-column: 3;\n  grid-row: 1;\n  position: sticky;"
+        ));
         assert!(styles.contains(".new-load-readiness-card"));
         assert!(styles.contains(".new-load-readiness-list"));
         assert!(styles.contains(".new-load-forming-summary"));
@@ -20484,6 +20486,8 @@ mod tests {
         assert!(styles.contains(".new-load-cockpit-header"));
         assert!(styles.contains(".new-load-cockpit-toggle"));
         assert!(styles.contains(".new-load-cockpit-reveal"));
+        assert!(styles.contains(".new-load-review {\n  grid-column: 3;\n  grid-row: 1;"));
+        assert!(styles.contains(".new-load-cockpit-reveal {\n  grid-column: 3;\n  grid-row: 1;"));
         assert!(source.contains("class=\"new-load-readiness-examples\""));
         assert!(source.contains(">\"Identity\"<"));
         assert!(source.contains(">\"Customer\"<"));

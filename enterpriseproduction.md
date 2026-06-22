@@ -79,18 +79,6 @@ Each task below is UI/UX-only implementation scope. A task is complete only when
 
 #### Load Boards Operations Console Tasks
 
-- [ ] **UX-002:** Replace the current large sync metric grid with a compact first-screen status strip containing `Posted`, `Queued`, `Booked`, `Needs Action`, `Failed`, and `STLoads Reachable`.
-- [ ] **UX-003:** Move secondary diagnostics (`Last Push`, `Last Webhook`, `Credentials`, `Push Latency`, `Failed Events`, repeated freshness, database sync, provider/support internals) into a `Sync details` disclosure, inspector section, or another explicit secondary surface.
-- [ ] **UX-004:** Move the handoff queue/table directly below the status strip so the first useful table rows appear before detailed diagnostics on desktop and laptop viewports.
-- [ ] **UX-005:** Replace stacked Load Boards tab rows with one primary queue row: `All Handoffs`, `Needs Action`, `Failed Sync`, `Queued`, and `Posted`.
-- [ ] **UX-006:** Move `Booked`, `Withdrawn`, `Closed`, `Webhook Issues`, reconciliation variants, and similar secondary states into active filter chips, saved views, or secondary filters.
-- [ ] **UX-007:** Add the empty table state `No load board handoffs` with copy explaining that handoffs appear when loads are posted, booked, failed, withdrawn, or queued for STLoads.
-- [ ] **UX-008:** Add safe empty-state actions limited to existing route-backed behavior, such as `Refresh` and `View sync details`.
-- [ ] **UX-009:** Replace the empty inspector copy with current view, record count, STLoads API status, `No handoffs need attention`, and row-selection guidance.
-- [ ] **UX-010:** Update the selected-row inspector to prioritize related load, posting status, booking state, failure reason, retry eligibility, audit/activity, and safe actions.
-- [ ] **UX-011:** Make `Hide Inspector`, width controls, reset, export, and diagnostics secondary to the queue/table and primary route action.
-- [ ] **UX-012:** Reduce visual noise by reserving strong emphasis for active tab, table frame, selected row, failed/needs-action states, and inspector; health/info cells use softer borders and lower contrast.
-- [ ] **UX-013:** Constrain horizontal scrolling to the handoff table region and verify no page-wide horizontal scroll or inspector collision.
 
 #### Tracking Exceptions Console Tasks
 

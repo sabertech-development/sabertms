@@ -1373,25 +1373,11 @@ pub fn LoadBoardsPage() -> impl IntoView {
                 </div>
             </header>
 
-            <section class="loadboards-overview" aria-label="Load board overview">
-                {move || load_board_metrics(loads.get()).into_iter().map(|metric| view! {
+            <section class="loadboards-status-strip" aria-label="Load board status strip">
+                {move || load_board_metrics(loads.get(), webhook_error.get()).into_iter().map(|metric| view! {
                     <div class=metric.class_name>
                         <span>{metric.label}</span>
                         <strong>{metric.value}</strong>
-                    </div>
-                }).collect_view()}
-            </section>
-
-            <section class="loadboards-health-strip" aria-label="STLoads operational health">
-                {move || load_board_operational_health_indicators(
-                    &loads.get(),
-                    &webhook_events.get(),
-                    webhook_error.get(),
-                    error.get(),
-                ).into_iter().map(|indicator| view! {
-                    <div class=indicator.class_name>
-                        <span>{indicator.label}</span>
-                        <strong>{indicator.value}</strong>
                     </div>
                 }).collect_view()}
             </section>
@@ -1466,12 +1452,18 @@ pub fn LoadBoardsPage() -> impl IntoView {
                 style=move || load_board_layout_style(inspector_width.get())
             >
                 <section class="loadboards-panel">
-                    <nav class="loadboards-saved-views" aria-label="Load board saved views">
-                        {builtin_load_board_saved_views().into_iter().map(|saved_view| {
+                    <nav class="loadboards-tabs" aria-label="Load board views">
+                        {load_board_primary_queue_views().into_iter().map(|saved_view| {
+                            let view_id = saved_view.view;
                             let saved_id = saved_view.id.to_string();
                             let saved_id_for_class = saved_id.clone();
                             let saved_id_for_pressed = saved_id.clone();
                             let saved_view_for_click = saved_view.clone();
+                            let count = if view_id == LoadBoardView::WebhookEvents {
+                                webhook_events.get().len()
+                            } else {
+                                loads.get().iter().filter(|load| view_id.includes(load)).count()
+                            };
                             view! {
                                 <button
                                     type="button"
@@ -1482,28 +1474,8 @@ pub fn LoadBoardsPage() -> impl IntoView {
                                         filters.set(saved_view_for_click.filters.clone());
                                         selected_saved_view.set(saved_id.clone());
                                     }
-                                >{saved_view.label}</button>
-                            }
-                        }).collect_view()}
-                    </nav>
-                    <nav class="loadboards-tabs" aria-label="Load board views">
-                        {LoadBoardView::all().into_iter().map(|view_id| {
-                            let count = if view_id == LoadBoardView::WebhookEvents {
-                                webhook_events.get().len()
-                            } else {
-                                loads.get().iter().filter(|load| view_id.includes(load)).count()
-                            };
-                            view! {
-                                <button
-                                    type="button"
-                                    class:active=move || selected_view.get() == view_id
-                                    aria-pressed=move || (selected_view.get() == view_id).to_string()
-                                    on:click=move |_| {
-                                        selected_view.set(view_id);
-                                        selected_saved_view.set("custom".to_string());
-                                    }
                                 >
-                                    <span>{view_id.label()}</span>
+                                    <span>{saved_view.label}</span>
                                     <strong>{count}</strong>
                                 </button>
                             }
@@ -1518,34 +1490,39 @@ pub fn LoadBoardsPage() -> impl IntoView {
                             } else {
                                 load_board_page_state(loading.get(), refreshing.get(), visible_loads.get().len(), next_cursor.get())
                             }}</span>
-                            <button
-                                type="button"
-                                class="loadboards-panel-toggle"
-                                aria-pressed=move || inspector_open.get().to_string()
-                                on:click=move |_| inspector_open.update(|open| *open = !*open)
-                            >
-                                {load_board_icon_view(LoadBoardIcon::Inspector)}
-                                <span>{move || if inspector_open.get() { "Hide Inspector" } else { "Show Inspector" }}</span>
-                            </button>
-                            <button
-                                type="button"
-                                class="loadboards-panel-toggle"
-                                on:click=move |_| {
-                                    let reset = load_board_reset_preferences();
-                                    selected_saved_view.set(reset.selected_saved_view);
-                                    selected_view.set(LoadBoardView::All);
-                                    filters.set(reset.filters);
-                                    density.set(reset.density);
-                                    handoff_columns.set(reset.handoff_columns);
-                                    webhook_columns.set(reset.webhook_columns);
-                                    inspector_width.set(reset.inspector_width_px);
-                                    inspector_open.set(reset.inspector_open);
-                                    action_message.set(Some("Preferences reset".to_string()));
-                                }
-                            >
-                                {load_board_icon_view(LoadBoardIcon::Reset)}
-                                <span>"Reset"</span>
-                            </button>
+                            <details class="loadboards-secondary-tools">
+                                <summary>"View options"</summary>
+                                <div>
+                                    <button
+                                        type="button"
+                                        class="loadboards-panel-toggle"
+                                        aria-pressed=move || inspector_open.get().to_string()
+                                        on:click=move |_| inspector_open.update(|open| *open = !*open)
+                                    >
+                                        {load_board_icon_view(LoadBoardIcon::Inspector)}
+                                        <span>{move || if inspector_open.get() { "Hide Inspector" } else { "Show Inspector" }}</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="loadboards-panel-toggle"
+                                        on:click=move |_| {
+                                            let reset = load_board_reset_preferences();
+                                            selected_saved_view.set(reset.selected_saved_view);
+                                            selected_view.set(LoadBoardView::All);
+                                            filters.set(reset.filters);
+                                            density.set(reset.density);
+                                            handoff_columns.set(reset.handoff_columns);
+                                            webhook_columns.set(reset.webhook_columns);
+                                            inspector_width.set(reset.inspector_width_px);
+                                            inspector_open.set(reset.inspector_open);
+                                            action_message.set(Some("Preferences reset".to_string()));
+                                        }
+                                    >
+                                        {load_board_icon_view(LoadBoardIcon::Reset)}
+                                        <span>"Reset"</span>
+                                    </button>
+                                </div>
+                            </details>
                         </div>
                     </div>
                     {load_board_search_bar(filters)}
@@ -1553,7 +1530,7 @@ pub fn LoadBoardsPage() -> impl IntoView {
                     {move || if selected_view.get() == LoadBoardView::WebhookEvents {
                         view! { <></> }.into_view()
                     } else {
-                        load_board_filter_bar(filters, selected_saved_view)
+                        load_board_filter_bar(filters, selected_saved_view, selected_view)
                     }}
 
                     {move || if selected_view.get() == LoadBoardView::WebhookEvents {
@@ -1597,13 +1574,6 @@ pub fn LoadBoardsPage() -> impl IntoView {
                             {load_board_column_controls(
                                 if selected_view.get() == LoadBoardView::SyncErrors { "Sync error columns" } else { "Handoff columns" },
                                 handoff_columns,
-                            )}
-                            {load_board_bulk_export_controls(
-                                visible_loads.get(),
-                                filters.get(),
-                                selected_view.get(),
-                                permissions.get(),
-                                loading.get() || refreshing.get(),
                             )}
                             {load_board_bulk_queue_controls(
                                 visible_loads.get(),
@@ -1665,6 +1635,7 @@ pub fn LoadBoardsPage() -> impl IntoView {
                                             selected_load_ids,
                                             permissions.get(),
                                             handoff_columns.get(),
+                                            refresh_tick,
                                         )}
                                     </tbody>
                                 </table>
@@ -1675,30 +1646,54 @@ pub fn LoadBoardsPage() -> impl IntoView {
                                 loads,
                                 session_company,
                             )}
+                            <div class="loadboards-table-secondary-actions">
+                                {load_board_bulk_export_controls(
+                                    visible_loads.get(),
+                                    filters.get(),
+                                    selected_view.get(),
+                                    permissions.get(),
+                                    loading.get() || refreshing.get(),
+                                )}
+                            </div>
                         }.into_view()
                     }}
                 </section>
 
                 <aside class="loadboards-inspector" aria-label="Load board inspector">
-                    <div class="loadboards-inspector-preferences" aria-label="Inspector width">
-                        <button
-                            type="button"
-                            class:active=move || inspector_width.get() == LOAD_BOARD_INSPECTOR_WIDTH_MIN
-                            on:click=move |_| inspector_width.set(LOAD_BOARD_INSPECTOR_WIDTH_MIN)
-                        >"Narrow"</button>
-                        <button
-                            type="button"
-                            class:active=move || inspector_width.get() == LOAD_BOARD_INSPECTOR_WIDTH_DEFAULT
-                            on:click=move |_| inspector_width.set(LOAD_BOARD_INSPECTOR_WIDTH_DEFAULT)
-                        >"Standard"</button>
-                        <button
-                            type="button"
-                            class:active=move || inspector_width.get() == LOAD_BOARD_INSPECTOR_WIDTH_MAX
-                            on:click=move |_| inspector_width.set(LOAD_BOARD_INSPECTOR_WIDTH_MAX)
-                        >"Wide"</button>
-                    </div>
+                    <details class="loadboards-inspector-secondary-tools">
+                        <summary>"Inspector width"</summary>
+                        <div class="loadboards-inspector-preferences" aria-label="Inspector width">
+                            <button
+                                type="button"
+                                class:active=move || inspector_width.get() == LOAD_BOARD_INSPECTOR_WIDTH_MIN
+                                on:click=move |_| inspector_width.set(LOAD_BOARD_INSPECTOR_WIDTH_MIN)
+                            >"Narrow"</button>
+                            <button
+                                type="button"
+                                class:active=move || inspector_width.get() == LOAD_BOARD_INSPECTOR_WIDTH_DEFAULT
+                                on:click=move |_| inspector_width.set(LOAD_BOARD_INSPECTOR_WIDTH_DEFAULT)
+                            >"Standard"</button>
+                            <button
+                                type="button"
+                                class:active=move || inspector_width.get() == LOAD_BOARD_INSPECTOR_WIDTH_MAX
+                                on:click=move |_| inspector_width.set(LOAD_BOARD_INSPECTOR_WIDTH_MAX)
+                            >"Wide"</button>
+                        </div>
+                    </details>
                     {move || load_board_inspector(
                         selected_load.get(),
+                        selected_view.get(),
+                        if selected_view.get() == LoadBoardView::WebhookEvents {
+                            visible_webhook_events.get().len()
+                        } else {
+                            visible_loads.get().len()
+                        },
+                        load_board_command_header_status(
+                            stloads_health.get().as_ref(),
+                            stloads_health_error.get().as_deref(),
+                        )
+                        .label
+                        .to_string(),
                         selected_events.get(),
                         selected_events_loading.get(),
                         selected_events_error.get(),
@@ -1709,6 +1704,28 @@ pub fn LoadBoardsPage() -> impl IntoView {
                     )}
                 </aside>
             </section>
+
+            <details id="loadboards-sync-details" class="loadboards-sync-details">
+                <summary class="loadboards-sync-details-summary">
+                    <span>"Sync details"</span>
+                    <strong>"STLoads diagnostics"</strong>
+                </summary>
+                <div class="loadboards-sync-details-body">
+                    <section class="loadboards-health-strip" aria-label="STLoads operational health">
+                        {move || load_board_operational_health_indicators(
+                            &loads.get(),
+                            &webhook_events.get(),
+                            webhook_error.get(),
+                            error.get(),
+                        ).into_iter().map(|indicator| view! {
+                            <div class=indicator.class_name>
+                                <span>{indicator.label}</span>
+                                <strong>{indicator.value}</strong>
+                            </div>
+                        }).collect_view()}
+                    </section>
+                </div>
+            </details>
         </section>
     }
 }
@@ -1755,6 +1772,7 @@ fn load_board_rows(
     selected_load_ids: RwSignal<Vec<String>>,
     permissions: Vec<String>,
     columns: Vec<LoadBoardColumnPreference>,
+    refresh_tick: RwSignal<usize>,
 ) -> View {
     let colspan = load_board_visible_column_count(&columns).to_string();
     if loading {
@@ -1774,6 +1792,13 @@ fn load_board_rows(
                     <div class="loadboards-empty-state">
                         <strong>{empty_state.title}</strong>
                         <span>{empty_state.message}</span>
+                        <div class="loadboards-empty-actions">
+                            <button type="button" on:click=move |_| refresh_tick.update(|tick| *tick += 1)>
+                                {load_board_icon_view(LoadBoardIcon::Refresh)}
+                                <span>"Refresh"</span>
+                            </button>
+                            <a href="#loadboards-sync-details">"View sync details"</a>
+                        </div>
                     </div>
                 </td>
             </tr>
@@ -1920,10 +1945,41 @@ fn load_board_load_more_controls(
 fn load_board_filter_bar(
     filters: RwSignal<LoadBoardFilters>,
     selected_saved_view: RwSignal<String>,
+    selected_view: RwSignal<LoadBoardView>,
 ) -> View {
     view! {
         <section class="loadboards-filter-shell" aria-label="Load board filters">
             <div class="loadboards-filter-bar">
+                <select
+                    class="loadboards-secondary-view-filter"
+                    aria-label="Secondary load board view"
+                    prop:value=move || {
+                        let current = selected_saved_view.get();
+                        if load_board_secondary_saved_views()
+                            .iter()
+                            .any(|view| view.id == current)
+                        {
+                            current
+                        } else {
+                            String::new()
+                        }
+                    }
+                    on:change=move |event| {
+                        let saved_id = event_target_value(&event);
+                        if saved_id.is_empty() {
+                            return;
+                        }
+                        let saved_view = load_board_saved_view_by_id(&saved_id);
+                        selected_view.set(saved_view.view);
+                        filters.set(saved_view.filters);
+                        selected_saved_view.set(saved_id);
+                    }
+                >
+                    <option value="">"More views"</option>
+                    {load_board_secondary_saved_views().into_iter().map(|saved_view| view! {
+                        <option value=saved_view.id>{saved_view.label}</option>
+                    }).collect_view()}
+                </select>
                 <select
                     aria-label="Board status"
                     prop:value=move || filters.get().board_status
@@ -2137,6 +2193,30 @@ fn builtin_load_board_saved_views() -> Vec<LoadBoardSavedView> {
     ]
 }
 
+fn load_board_primary_queue_views() -> Vec<LoadBoardSavedView> {
+    builtin_load_board_saved_views()
+        .into_iter()
+        .filter(|view| {
+            matches!(
+                view.id,
+                "all-handoffs" | "needs-action" | "failed-sync" | "queued" | "posted"
+            )
+        })
+        .collect()
+}
+
+fn load_board_secondary_saved_views() -> Vec<LoadBoardSavedView> {
+    builtin_load_board_saved_views()
+        .into_iter()
+        .filter(|view| {
+            matches!(
+                view.id,
+                "reconciliation" | "booked" | "failed" | "withdrawn" | "closed" | "webhook-issues"
+            )
+        })
+        .collect()
+}
+
 fn load_board_saved_view(
     id: &'static str,
     label: &'static str,
@@ -2198,7 +2278,7 @@ fn load_board_bulk_export_controls(
 ) -> View {
     let export = load_board_bulk_export(&rows, &filters, view, &permissions, loading);
     view! {
-        <div class="loadboards-bulk-bar">
+        <div class="loadboards-bulk-bar loadboards-export-secondary">
             <div>
                 <strong>"Export"</strong>
                 <span>{load_board_bulk_export_summary(&export)}</span>
@@ -2896,6 +2976,9 @@ fn load_board_webhook_event_rows(
 
 fn load_board_inspector(
     load: Option<LoadBoardLoad>,
+    view: LoadBoardView,
+    record_count: usize,
+    stloads_api_status: String,
     events: Vec<LoadBoardEvent>,
     events_loading: bool,
     events_error: Option<String>,
@@ -2905,20 +2988,14 @@ fn load_board_inspector(
     loads: RwSignal<Vec<LoadBoardLoad>>,
 ) -> View {
     let Some(load) = load else {
-        return view! {
-            <div class="loadboards-inspector-empty">
-                <p class="eyebrow">"Inspector"</p>
-                <h2>"No selection"</h2>
-                <span>"Select a load board record."</span>
-            </div>
-        }
-        .into_view();
+        return load_board_empty_inspector(view, record_count, stloads_api_status);
     };
 
     let next_action = load_board_next_action(&load);
     let last_request = load_board_last_request(&events);
     let last_response = load_board_last_response(&events);
     let stloads_record_route = load_board_stloads_record_route(&events);
+    let related_load_href = format!("/loads/{}", load.id.clone());
     view! {
         <div class="loadboards-inspector-shell">
             <div class="loadboards-inspector-header">
@@ -2926,55 +3003,66 @@ fn load_board_inspector(
                 <h2>{load.load_number.clone()}</h2>
                 <span class=load_board_status_class(&load)>{load_board_status_label(&load)}</span>
             </div>
-            <div class="loadboards-inspector-actions">
-                <a href=format!("/loads/{}", load.id)>
-                    {load_board_icon_view(LoadBoardIcon::Open)}
-                    <span>"Open Load"</span>
-                </a>
-                <a href=load_board_related_tasks_route(&load)>
-                    {load_board_icon_view(LoadBoardIcon::Task)}
-                    <span>"Related Tasks"</span>
-                </a>
-                <a href=stloads_record_route target="_blank" rel="noreferrer">
-                    {load_board_icon_view(LoadBoardIcon::Open)}
-                    <span>"Open STLoads"</span>
-                </a>
-                {[
-                    LoadBoardReconciliationAction::AcceptStloadsState,
-                    LoadBoardReconciliationAction::ResendSaberState,
-                    LoadBoardReconciliationAction::MarkResolved,
-                ].into_iter().map(|action| {
-                    load_board_reconciliation_action_button(
-                        action,
-                        &load,
-                        &events,
-                        &permissions,
+            <dl class="loadboards-inspector-priority">
+                <div><dt>"Related load"</dt><dd><a href=related_load_href>{load.load_number.clone()}</a></dd></div>
+                <div><dt>"Posting status"</dt><dd>{load_board_status_label(&load)}</dd></div>
+                <div><dt>"Booking state"</dt><dd>{load_board_booking_state(&load)}</dd></div>
+                <div><dt>"Failure reason"</dt><dd>{sync_error_reason(&load)}</dd></div>
+                <div><dt>"Retry eligibility"</dt><dd>{sync_error_retry_state(&load)}</dd></div>
+                <div><dt>"Next safe step"</dt><dd>{next_action}</dd></div>
+            </dl>
+            <section class="loadboards-inspector-safe-actions">
+                <h3>"Safe actions"</h3>
+                <div class="loadboards-inspector-actions">
+                    <a href=format!("/loads/{}", load.id)>
+                        {load_board_icon_view(LoadBoardIcon::Open)}
+                        <span>"Open Load"</span>
+                    </a>
+                    <a href=load_board_related_tasks_route(&load)>
+                        {load_board_icon_view(LoadBoardIcon::Task)}
+                        <span>"Related Tasks"</span>
+                    </a>
+                    <a href=stloads_record_route target="_blank" rel="noreferrer">
+                        {load_board_icon_view(LoadBoardIcon::Open)}
+                        <span>"Open STLoads"</span>
+                    </a>
+                    {[
+                        LoadBoardReconciliationAction::AcceptStloadsState,
+                        LoadBoardReconciliationAction::ResendSaberState,
+                        LoadBoardReconciliationAction::MarkResolved,
+                    ].into_iter().map(|action| {
+                        load_board_reconciliation_action_button(
+                            action,
+                            &load,
+                            &events,
+                            &permissions,
+                            action_message,
+                            refresh_tick,
+                        )
+                    }).collect_view()}
+                    {load_board_follow_up_task_button(
+                        load.clone(),
+                        events.clone(),
+                        permissions.clone(),
                         action_message,
-                        refresh_tick,
-                    )
-                }).collect_view()}
-                {load_board_follow_up_task_button(
-                    load.clone(),
-                    events.clone(),
-                    permissions.clone(),
-                    action_message,
-                )}
-                {[
-                    LoadBoardOperatorAction::Push,
-                    LoadBoardOperatorAction::Withdraw,
-                    LoadBoardOperatorAction::Close,
-                    LoadBoardOperatorAction::Requeue,
-                ].into_iter().map(|action| {
-                    load_board_operator_action_button(
-                        action,
-                        &load,
-                        &permissions,
-                        action_message,
-                        refresh_tick,
-                        loads,
-                    )
-                }).collect_view()}
-            </div>
+                    )}
+                    {[
+                        LoadBoardOperatorAction::Push,
+                        LoadBoardOperatorAction::Withdraw,
+                        LoadBoardOperatorAction::Close,
+                        LoadBoardOperatorAction::Requeue,
+                    ].into_iter().map(|action| {
+                        load_board_operator_action_button(
+                            action,
+                            &load,
+                            &permissions,
+                            action_message,
+                            refresh_tick,
+                            loads,
+                        )
+                    }).collect_view()}
+                </div>
+            </section>
             {move || action_message.get().map(|message| view! {
                 <p class="loadboards-inspector-note">{message}</p>
             })}
@@ -3001,15 +3089,12 @@ fn load_board_inspector(
                 <div><dt>"Resolution"</dt><dd>{sync_error_resolution_state(&load)}</dd></div>
             </dl>
             <div class="loadboards-inspector-section">
-                <h3>"STLoads Event Timeline"</h3>
+                <h3>"Activity and audit"</h3>
+                <h4>"STLoads Event Timeline"</h4>
                 {load_board_event_timeline(events.clone(), events_loading, events_error.clone())}
-            </div>
-            <div class="loadboards-inspector-section">
-                <h3>"Retry History"</h3>
+                <h4>"Retry History"</h4>
                 {load_board_retry_history(&events)}
-            </div>
-            <div class="loadboards-inspector-section">
-                <h3>"Audit Trail"</h3>
+                <h4>"Audit Trail"</h4>
                 {load_board_audit_trail(&events)}
             </div>
             {if load_board_can_view_technical_details(&permissions) {
@@ -3022,6 +3107,35 @@ fn load_board_inspector(
             } else {
                 view! { <></> }.into_view()
             }}
+        </div>
+    }
+    .into_view()
+}
+
+fn load_board_empty_inspector(
+    view: LoadBoardView,
+    record_count: usize,
+    stloads_api_status: String,
+) -> View {
+    view! {
+        <div class="loadboards-inspector-empty">
+            <p class="eyebrow">"Inspector"</p>
+            <h2>"No handoffs need attention"</h2>
+            <dl class="loadboards-inspector-kpis">
+                <div>
+                    <dt>"Current view"</dt>
+                    <dd>{view.label()}</dd>
+                </div>
+                <div>
+                    <dt>"Records"</dt>
+                    <dd>{record_count.to_string()}</dd>
+                </div>
+                <div>
+                    <dt>"STLoads API"</dt>
+                    <dd>{stloads_api_status}</dd>
+                </div>
+            </dl>
+            <span>"Select a handoff row to review posting status, booking state, failures, audit, and available actions."</span>
         </div>
     }
     .into_view()
@@ -5404,8 +5518,8 @@ fn load_board_empty_state(
             message: "Failed handoffs, retryable sync issues, and provider rejections appear here when they need review.",
         },
         _ => LoadBoardEmptyState {
-            title: "No handoffs",
-            message: "Saber loads appear here after they are queued, posted, booked, withdrawn, or closed on STLoads.",
+            title: "No load board handoffs",
+            message: "Handoffs appear here when loads are posted, booked, failed, withdrawn, or queued for STLoads.",
         },
     }
 }
@@ -5642,14 +5756,10 @@ fn load_board_freshness_display_rule(
         .expect("freshness display rule exists")
 }
 
-fn load_board_metrics(loads: Vec<LoadBoardLoad>) -> Vec<LoadBoardMetric> {
-    let freshness = load_board_freshness_health_at(&loads, browser_utc_now());
-    let freshness_class = match freshness.label {
-        "Refresh required" => "loadboards-metric loadboards-metric-risk",
-        "Stale" => "loadboards-metric loadboards-metric-attention",
-        _ => "loadboards-metric",
-    };
-
+fn load_board_metrics(
+    loads: Vec<LoadBoardLoad>,
+    webhook_error: Option<String>,
+) -> Vec<LoadBoardMetric> {
     vec![
         LoadBoardMetric {
             label: "Posted",
@@ -5658,7 +5768,7 @@ fn load_board_metrics(loads: Vec<LoadBoardLoad>) -> Vec<LoadBoardMetric> {
                 .filter(|load| board_state_is(load, "posted"))
                 .count()
                 .to_string(),
-            class_name: "loadboards-metric",
+            class_name: "loadboards-status-card loadboards-status-card-info",
         },
         LoadBoardMetric {
             label: "Queued",
@@ -5667,7 +5777,7 @@ fn load_board_metrics(loads: Vec<LoadBoardLoad>) -> Vec<LoadBoardMetric> {
                 .filter(|load| board_state_is(load, "queued"))
                 .count()
                 .to_string(),
-            class_name: "loadboards-metric",
+            class_name: "loadboards-status-card loadboards-status-card-info",
         },
         LoadBoardMetric {
             label: "Booked",
@@ -5676,7 +5786,7 @@ fn load_board_metrics(loads: Vec<LoadBoardLoad>) -> Vec<LoadBoardMetric> {
                 .filter(|load| board_state_is(load, "booked"))
                 .count()
                 .to_string(),
-            class_name: "loadboards-metric",
+            class_name: "loadboards-status-card loadboards-status-card-info",
         },
         LoadBoardMetric {
             label: "Needs Action",
@@ -5685,7 +5795,7 @@ fn load_board_metrics(loads: Vec<LoadBoardLoad>) -> Vec<LoadBoardMetric> {
                 .filter(|load| load_board_needs_action(load))
                 .count()
                 .to_string(),
-            class_name: "loadboards-metric loadboards-metric-attention",
+            class_name: "loadboards-status-card loadboards-status-card-attention",
         },
         LoadBoardMetric {
             label: "Failed",
@@ -5694,64 +5804,18 @@ fn load_board_metrics(loads: Vec<LoadBoardLoad>) -> Vec<LoadBoardMetric> {
                 .filter(|load| board_state_is(load, "failed"))
                 .count()
                 .to_string(),
-            class_name: "loadboards-metric loadboards-metric-risk",
+            class_name: "loadboards-status-card loadboards-status-card-risk",
         },
         LoadBoardMetric {
-            label: "Withdrawn",
-            value: loads
-                .iter()
-                .filter(|load| board_state_is(load, "withdrawn"))
-                .count()
-                .to_string(),
-            class_name: "loadboards-metric",
-        },
-        LoadBoardMetric {
-            label: "Closed",
-            value: loads
-                .iter()
-                .filter(|load| board_state_is(load, "closed"))
-                .count()
-                .to_string(),
-            class_name: "loadboards-metric",
-        },
-        LoadBoardMetric {
-            label: "Sync Health",
-            value: load_board_sync_health(&loads),
-            class_name: load_board_sync_health_class(&loads),
-        },
-        LoadBoardMetric {
-            label: "Last STLoads",
-            value: load_board_last_success(&loads),
-            class_name: "loadboards-metric",
-        },
-        LoadBoardMetric {
-            label: "Freshness",
-            value: freshness.value,
-            class_name: freshness_class,
+            label: "STLoads Reachable",
+            value: load_board_api_reachability(webhook_error.as_deref()),
+            class_name: if webhook_error.is_some() {
+                "loadboards-status-card loadboards-status-card-risk"
+            } else {
+                "loadboards-status-card loadboards-status-card-info"
+            },
         },
     ]
-}
-
-fn load_board_sync_health(loads: &[LoadBoardLoad]) -> String {
-    if loads.iter().any(|load| board_state_is(load, "failed")) {
-        "Needs attention".to_string()
-    } else if loads.iter().any(|load| {
-        ["queued", "posted", "booked", "withdrawn", "closed"]
-            .iter()
-            .any(|state| board_state_is(load, state))
-    }) {
-        "Connected".to_string()
-    } else {
-        "No activity".to_string()
-    }
-}
-
-fn load_board_sync_health_class(loads: &[LoadBoardLoad]) -> &'static str {
-    if loads.iter().any(|load| board_state_is(load, "failed")) {
-        "loadboards-metric loadboards-metric-risk"
-    } else {
-        "loadboards-metric"
-    }
 }
 
 fn load_board_last_success(loads: &[LoadBoardLoad]) -> String {
@@ -5782,12 +5846,12 @@ fn load_board_operational_health_indicators(
         LoadBoardHealthIndicator {
             label: "Last push",
             value: load_board_last_success(loads),
-            class_name: "loadboards-health",
+            class_name: "loadboards-health loadboards-health-info",
         },
         LoadBoardHealthIndicator {
             label: "Last webhook",
             value: load_board_last_webhook(webhook_events),
-            class_name: "loadboards-health",
+            class_name: "loadboards-health loadboards-health-info",
         },
         LoadBoardHealthIndicator {
             label: "Failed events",
@@ -5795,7 +5859,7 @@ fn load_board_operational_health_indicators(
             class_name: if load_board_failed_event_count(loads, webhook_events) > 0 {
                 "loadboards-health loadboards-health-risk"
             } else {
-                "loadboards-health"
+                "loadboards-health loadboards-health-info"
             },
         },
         LoadBoardHealthIndicator {
@@ -5920,7 +5984,7 @@ fn load_board_latency_health(
         return LoadBoardLatencyHealth {
             label: "Latency clear",
             value: "-".to_string(),
-            class_name: "loadboards-health",
+            class_name: "loadboards-health loadboards-health-info",
         };
     };
 
@@ -5953,7 +6017,7 @@ fn load_board_latency_health(
         LoadBoardLatencyHealth {
             label: "Latency normal",
             value: format!("{latency_minutes}m"),
-            class_name: "loadboards-health",
+            class_name: "loadboards-health loadboards-health-info",
         }
     }
 }
@@ -5970,7 +6034,7 @@ fn load_board_freshness_health_at(
         return LoadBoardFreshnessHealth {
             label: "Unknown",
             value: "-".to_string(),
-            class_name: "loadboards-health",
+            class_name: "loadboards-health loadboards-health-info",
         };
     };
 
@@ -6304,7 +6368,7 @@ fn load_board_database_sync_health(load_error: Option<&str>) -> String {
 
 fn load_board_health_class(healthy: bool) -> &'static str {
     if healthy {
-        "loadboards-health"
+        "loadboards-health loadboards-health-info"
     } else {
         "loadboards-health loadboards-health-risk"
     }
@@ -6972,6 +7036,18 @@ fn load_board_action_state(load: &LoadBoardLoad) -> &'static str {
         "closed" => "Closed",
         _ if load_board_needs_action(load) => "Blocked",
         _ => "Push available",
+    }
+}
+
+fn load_board_booking_state(load: &LoadBoardLoad) -> &'static str {
+    match normalized_board_state(load.stloads_state.as_deref(), &load.status) {
+        "booked" => "Carrier booked on STLoads",
+        "posted" => "Open for booking",
+        "queued" => "Not posted yet",
+        "withdrawn" => "Withdrawn before booking",
+        "closed" => "Closed",
+        "failed" => "Blocked by failure",
+        _ => "Not booked",
     }
 }
 
@@ -8586,8 +8662,8 @@ mod tests {
         assert_eq!(
             load_board_empty_state(LoadBoardView::All, 0, &default_filters),
             LoadBoardEmptyState {
-                title: "No handoffs",
-                message: "Saber loads appear here after they are queued, posted, booked, withdrawn, or closed on STLoads.",
+                title: "No load board handoffs",
+                message: "Handoffs appear here when loads are posted, booked, failed, withdrawn, or queued for STLoads.",
             }
         );
         assert_eq!(
@@ -8631,6 +8707,149 @@ mod tests {
                 message: "STLoads booked, cancelled, closed, message, status, rate, and document updates appear here after they are received.",
             }
         );
+    }
+
+    #[test]
+    fn load_board_empty_state_actions_use_existing_safe_controls() {
+        let source = include_str!("load_boards.rs");
+        let production_source = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source before tests");
+
+        assert!(production_source.contains("class=\"loadboards-empty-actions\""));
+        assert!(production_source.contains("refresh_tick.update(|tick| *tick += 1)"));
+        assert!(production_source.contains("<span>\"Refresh\"</span>"));
+        assert!(production_source.contains("href=\"#loadboards-sync-details\""));
+        assert!(production_source.contains("\"View sync details\""));
+        assert!(production_source.contains("id=\"loadboards-sync-details\""));
+        assert!(!production_source.contains("href=\"/load-boards/sync-details\""));
+    }
+
+    #[test]
+    fn load_board_empty_inspector_summarizes_current_view_and_safe_guidance() {
+        let source = include_str!("load_boards.rs");
+        let production_source = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source before tests");
+
+        assert!(production_source.contains("load_board_empty_inspector("));
+        assert!(production_source.contains("selected_view.get()"));
+        assert!(production_source.contains("visible_loads.get().len()"));
+        assert!(production_source.contains("load_board_command_header_status("));
+        assert!(production_source.contains("class=\"loadboards-inspector-kpis\""));
+        assert!(production_source.contains("<dt>\"Current view\"</dt>"));
+        assert!(production_source.contains("<dt>\"Records\"</dt>"));
+        assert!(production_source.contains("<dt>\"STLoads API\"</dt>"));
+        assert!(production_source.contains("\"No handoffs need attention\""));
+        assert!(production_source.contains("Select a handoff row to review posting status, booking state, failures, audit, and available actions."));
+    }
+
+    #[test]
+    fn selected_load_inspector_prioritizes_status_audit_and_safe_actions() {
+        let source = include_str!("load_boards.rs");
+        let styles = include_str!("../../styles.css");
+        let production_source = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source before tests");
+
+        let priority_index = production_source
+            .find("class=\"loadboards-inspector-priority\"")
+            .expect("selected inspector priority summary exists");
+        let safe_actions_index = production_source
+            .find("class=\"loadboards-inspector-safe-actions\"")
+            .expect("safe actions block exists");
+        let activity_index = production_source
+            .find("<h3>\"Activity and audit\"</h3>")
+            .expect("activity and audit section exists");
+        let technical_index = production_source
+            .find("<h3>\"Technical Detail\"</h3>")
+            .expect("technical detail section exists");
+
+        assert!(priority_index < safe_actions_index);
+        assert!(safe_actions_index < activity_index);
+        assert!(activity_index < technical_index);
+        assert!(production_source.contains("<dt>\"Related load\"</dt>"));
+        assert!(production_source.contains("<dt>\"Posting status\"</dt>"));
+        assert!(production_source.contains("<dt>\"Booking state\"</dt>"));
+        assert!(production_source.contains("<dt>\"Failure reason\"</dt>"));
+        assert!(production_source.contains("<dt>\"Retry eligibility\"</dt>"));
+        assert!(production_source.contains("<h3>\"Safe actions\"</h3>"));
+        assert!(production_source.contains("load_board_event_timeline(events.clone()"));
+        assert!(production_source.contains("load_board_audit_trail(&events)"));
+        assert!(styles.contains(".loadboards-inspector-priority"));
+        assert!(styles.contains(".loadboards-inspector-safe-actions"));
+    }
+
+    #[test]
+    fn load_board_secondary_controls_stay_below_queue_and_primary_action() {
+        let source = include_str!("load_boards.rs");
+        let styles = include_str!("../../styles.css");
+        let production_source = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source before tests");
+
+        let primary_action_index = production_source
+            .find("class=\"primary-action\"")
+            .expect("primary route action exists");
+        let table_index = production_source
+            .find("<caption class=\"sr-only\">\"Load board handoffs table\"</caption>")
+            .expect("handoff table exists");
+        let export_index = production_source
+            .find("class=\"loadboards-table-secondary-actions\"")
+            .expect("secondary table actions exist");
+        let diagnostics_index = production_source
+            .find("class=\"loadboards-sync-details\"")
+            .expect("sync diagnostics disclosure exists");
+
+        assert!(primary_action_index < table_index);
+        assert!(table_index < export_index);
+        assert!(export_index < diagnostics_index);
+        assert!(production_source.contains("class=\"loadboards-secondary-tools\""));
+        assert!(production_source.contains("<summary>\"View options\"</summary>"));
+        assert!(production_source.contains("class=\"loadboards-inspector-secondary-tools\""));
+        assert!(production_source.contains("<summary>\"Inspector width\"</summary>"));
+        assert!(production_source.contains("loadboards-export-secondary"));
+        assert!(styles.contains(".loadboards-secondary-tools"));
+        assert!(styles.contains(".loadboards-table-secondary-actions"));
+        assert!(styles.contains(".loadboards-inspector-secondary-tools"));
+        assert!(styles.contains(".loadboards-export-secondary"));
+    }
+
+    #[test]
+    fn load_boards_visual_emphasis_reserves_strong_treatment_for_work_surfaces() {
+        let styles = include_str!("../../styles.css");
+
+        assert!(styles.contains(".loadboards-status-card-info"));
+        assert!(styles.contains(".loadboards-health-info"));
+        assert!(styles.contains(".loadboards-status-card-info strong"));
+        assert!(styles.contains(".loadboards-health-info strong"));
+        assert!(styles.contains(".loadboards-table-scroll {\n  border: 1px solid #365063;"));
+        assert!(styles.contains(".loadboards-tabs button.active"));
+        assert!(styles.contains(".loadboards-table tbody tr.loadboards-row-selected td"));
+        assert!(styles.contains(".loadboards-status-card-attention"));
+        assert!(styles.contains(".loadboards-status-card-risk"));
+        assert!(styles.contains(".loadboards-inspector {"));
+        assert!(styles.contains("box-shadow: inset 3px 0 0 rgba(117, 196, 230, 0.5);"));
+    }
+
+    #[test]
+    fn load_boards_horizontal_scroll_stays_inside_handoff_table_region() {
+        let styles = include_str!("../../styles.css");
+
+        assert!(styles.contains(".loadboards-page {\n  overflow-x: clip;"));
+        assert!(styles.contains(".loadboards-layout {\n  overflow-x: clip;"));
+        assert!(
+            styles.contains(".loadboards-panel,\n.loadboards-inspector {\n  contain: inline-size;")
+        );
+        assert!(styles.contains(".loadboards-panel {\n  overflow-x: clip;"));
+        assert!(styles.contains(".loadboards-inspector {\n  overflow-x: clip;"));
+        assert!(styles.contains(".loadboards-table-scroll {\n  border: 1px solid #365063;\n  width: 100%;\n  max-width: 100%;\n  overflow-x: auto;"));
+        assert!(styles.contains(".loadboards-table {\n  width: max-content;"));
+        assert!(styles.contains("@media (max-width: 1100px) {\n  .loadboards-layout {\n    grid-template-columns: minmax(0, 1fr);"));
     }
 
     #[test]
@@ -8858,16 +9077,37 @@ mod tests {
 
     #[test]
     fn load_board_metrics_count_operator_states() {
-        let metrics = load_board_metrics(vec![
-            load_with_state(Some("posted")),
-            load_with_state(Some("queued")),
-            load_with_state(Some("failed")),
-        ]);
+        let metrics = load_board_metrics(
+            vec![
+                load_with_state(Some("posted")),
+                load_with_state(Some("queued")),
+                load_with_state(Some("failed")),
+            ],
+            None,
+        );
 
+        assert_eq!(metrics.len(), 6);
+        assert_eq!(
+            metrics
+                .iter()
+                .map(|metric| metric.label)
+                .collect::<Vec<_>>(),
+            vec![
+                "Posted",
+                "Queued",
+                "Booked",
+                "Needs Action",
+                "Failed",
+                "STLoads Reachable"
+            ]
+        );
         assert_eq!(metric_value(&metrics, "Posted"), "1");
         assert_eq!(metric_value(&metrics, "Queued"), "1");
         assert_eq!(metric_value(&metrics, "Failed"), "1");
-        assert_eq!(metric_value(&metrics, "Sync Health"), "Needs attention");
+        assert_eq!(metric_value(&metrics, "STLoads Reachable"), "Reachable");
+        assert!(!metrics.iter().any(|metric| metric.label == "Sync Health"));
+        assert!(!metrics.iter().any(|metric| metric.label == "Last STLoads"));
+        assert!(!metrics.iter().any(|metric| metric.label == "Freshness"));
         assert!(LoadBoardView::PostingQueue.includes(&load_with_state(Some("queued"))));
         assert!(LoadBoardView::PostingQueue.includes(&load_with_state(Some("failed"))));
         assert!(LoadBoardView::SyncErrors.includes(&load_with_state(Some("failed"))));
@@ -8926,6 +9166,47 @@ mod tests {
         assert_eq!(health_value(&indicators, "Push latency"), "10m");
         assert_eq!(health_value(&indicators, "Credentials"), "Invalid");
         assert_eq!(health_value(&indicators, "Database sync"), "Healthy");
+    }
+
+    #[test]
+    fn load_board_secondary_diagnostics_live_in_sync_details_disclosure() {
+        let source = include_str!("load_boards.rs");
+        let styles = include_str!("../../styles.css");
+
+        assert!(source.contains("class=\"loadboards-sync-details\""));
+        assert!(source.contains("<summary class=\"loadboards-sync-details-summary\">"));
+        assert!(source.contains("\"Sync details\""));
+        assert!(source.contains("class=\"loadboards-sync-details-body\""));
+        assert!(source.contains("aria-label=\"STLoads operational health\""));
+        assert!(styles.contains(".loadboards-sync-details"));
+        assert!(styles.contains(".loadboards-sync-details-summary"));
+        assert!(styles.contains(".loadboards-sync-details-body"));
+    }
+
+    #[test]
+    fn load_board_handoff_queue_appears_before_sync_details() {
+        let source = include_str!("load_boards.rs");
+        let status_index = source
+            .find("class=\"loadboards-status-strip\"")
+            .expect("status strip exists");
+        let layout_index = source
+            .find("class=move || load_board_layout_class(inspector_open.get())")
+            .expect("handoff layout exists");
+        let sync_details_index = source
+            .find("class=\"loadboards-sync-details\"")
+            .expect("sync details exists");
+
+        assert!(
+            status_index < layout_index,
+            "status strip should appear before the handoff queue"
+        );
+        assert!(
+            layout_index < sync_details_index,
+            "handoff queue should appear before secondary sync diagnostics"
+        );
+        assert!(
+            source.contains("<caption class=\"sr-only\">\"Load board handoffs table\"</caption>")
+        );
     }
 
     #[test]
@@ -11124,6 +11405,82 @@ mod tests {
             load_board_saved_view_by_id("webhook-issues").view,
             LoadBoardView::WebhookEvents
         );
+    }
+
+    #[test]
+    fn load_boards_primary_queue_row_uses_five_operator_tabs() {
+        let primary = load_board_primary_queue_views();
+        let labels = primary.iter().map(|view| view.label).collect::<Vec<_>>();
+
+        assert_eq!(
+            labels,
+            vec![
+                "All Handoffs",
+                "Needs Action",
+                "Failed Sync",
+                "Queued",
+                "Posted"
+            ]
+        );
+        assert_eq!(
+            primary.iter().map(|view| view.view).collect::<Vec<_>>(),
+            vec![
+                LoadBoardView::All,
+                LoadBoardView::NeedsAction,
+                LoadBoardView::SyncErrors,
+                LoadBoardView::Queued,
+                LoadBoardView::Posted
+            ]
+        );
+
+        let source = include_str!("load_boards.rs");
+        let production_source = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source before tests");
+        assert!(production_source.contains("load_board_primary_queue_views().into_iter().map"));
+        assert!(!production_source.contains("<nav class=\"loadboards-saved-views\""));
+        assert!(!production_source.contains("LoadBoardView::all().into_iter().map"));
+    }
+
+    #[test]
+    fn load_boards_secondary_states_move_to_secondary_saved_view_filter() {
+        let secondary = load_board_secondary_saved_views();
+        let labels = secondary.iter().map(|view| view.label).collect::<Vec<_>>();
+
+        assert_eq!(
+            labels,
+            vec![
+                "Reconciliation",
+                "Booked",
+                "Failed",
+                "Withdrawn",
+                "Closed",
+                "Webhook Issues"
+            ]
+        );
+        assert_eq!(
+            secondary.iter().map(|view| view.view).collect::<Vec<_>>(),
+            vec![
+                LoadBoardView::Reconciliation,
+                LoadBoardView::Booked,
+                LoadBoardView::Failed,
+                LoadBoardView::Withdrawn,
+                LoadBoardView::Closed,
+                LoadBoardView::WebhookEvents
+            ]
+        );
+
+        let source = include_str!("load_boards.rs");
+        let styles = include_str!("../../styles.css");
+        let production_source = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source before tests");
+        assert!(production_source.contains("load_board_secondary_saved_views().into_iter().map"));
+        assert!(production_source.contains("class=\"loadboards-secondary-view-filter\""));
+        assert!(production_source.contains("aria-label=\"Secondary load board view\""));
+        assert!(styles.contains(".loadboards-secondary-view-filter"));
     }
 
     #[test]
