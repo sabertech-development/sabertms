@@ -49,6 +49,7 @@ const NEW_LOAD_DOCUMENTS_DELETE_CONTRACT: &str =
 const NEW_LOAD_CSRF_HEADER: &str = "x-sabertms-csrf: loads.v1";
 const NEW_LOAD_IDEMPOTENCY_HEADER: &str = "idempotency-key";
 const NEW_LOAD_WORKSPACE_CLASSES: &[&str] = &["new-load-workspace", "new-load-workspace-scroll"];
+const NEW_LOAD_COCKPIT_STORAGE_KEY: &str = "sabertms-new-load-cockpit";
 const NEW_LOAD_OBSERVABILITY_EVENTS: &[&str] = &[
     "new_load.open",
     "new_load.validation",
@@ -14904,6 +14905,60 @@ impl LoadDensity {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NewLoadCockpitState {
+    Expanded,
+    Collapsed,
+}
+
+impl NewLoadCockpitState {
+    fn from_storage(raw: Option<&str>) -> Self {
+        match raw.unwrap_or_default().trim().to_ascii_lowercase().as_str() {
+            "collapsed" => Self::Collapsed,
+            _ => Self::Expanded,
+        }
+    }
+
+    fn storage_value(self) -> &'static str {
+        match self {
+            Self::Expanded => "expanded",
+            Self::Collapsed => "collapsed",
+        }
+    }
+
+    fn toggle_label(self) -> &'static str {
+        match self {
+            Self::Expanded => "Hide cockpit",
+            Self::Collapsed => "Show cockpit",
+        }
+    }
+
+    fn aria_expanded(self) -> &'static str {
+        match self {
+            Self::Expanded => "true",
+            Self::Collapsed => "false",
+        }
+    }
+
+    fn is_expanded(self) -> bool {
+        self == Self::Expanded
+    }
+
+    fn toggle(self) -> Self {
+        match self {
+            Self::Expanded => Self::Collapsed,
+            Self::Collapsed => Self::Expanded,
+        }
+    }
+}
+
+fn new_load_cockpit_grid_class(state: NewLoadCockpitState) -> &'static str {
+    match state {
+        NewLoadCockpitState::Expanded => "new-load-grid",
+        NewLoadCockpitState::Collapsed => "new-load-grid cockpit-collapsed",
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LoadVirtualWindow {
     start: usize,
     end: usize,
@@ -17211,6 +17266,33 @@ fn write_load_sort(_key: &str, sort: &str) {
     let _ = normalize_load_sort(Some(sort));
 }
 
+#[cfg(target_arch = "wasm32")]
+fn read_new_load_cockpit_state(key: &str) -> NewLoadCockpitState {
+    let raw = web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .and_then(|storage| storage.get_item(key).ok().flatten());
+    NewLoadCockpitState::from_storage(raw.as_deref())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_new_load_cockpit_state(_key: &str) -> NewLoadCockpitState {
+    NewLoadCockpitState::Expanded
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_new_load_cockpit_state(key: &str, state: NewLoadCockpitState) {
+    if let Some(storage) =
+        web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+    {
+        let _ = storage.set_item(key, state.storage_value());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_new_load_cockpit_state(_key: &str, state: NewLoadCockpitState) {
+    let _ = state.storage_value();
+}
+
 fn event_target_checked(event: &ev::Event) -> bool {
     event
         .target()
@@ -17343,6 +17425,7 @@ pub fn NewLoadPage() -> impl IntoView {
     let tender_state = create_rw_signal("idle".to_string());
     let document_requirement_config = create_rw_signal(None::<NewLoadRequirementConfig>);
     let active_wizard_step = create_rw_signal("intake".to_string());
+    let cockpit_state = create_rw_signal(read_new_load_cockpit_state(NEW_LOAD_COCKPIT_STORAGE_KEY));
     let navigate = use_navigate();
     install_new_load_beforeunload_guard(draft, submit_state);
     let new_load_correlation_id = create_rw_signal(new_load_observability_correlation_id(None));
@@ -17462,6 +17545,10 @@ pub fn NewLoadPage() -> impl IntoView {
         if let Ok(config) = response.json::<NewLoadRequirementConfig>().await {
             let _ = document_requirement_config.try_set(Some(config));
         }
+    });
+
+    create_effect(move |_| {
+        write_new_load_cockpit_state(NEW_LOAD_COCKPIT_STORAGE_KEY, cockpit_state.get());
     });
 
     create_effect(move |_| {
@@ -18423,7 +18510,7 @@ pub fn NewLoadPage() -> impl IntoView {
             </div>
 
             <form
-                class="new-load-grid"
+                class=move || new_load_cockpit_grid_class(cockpit_state.get())
                 aria-label="New Load cockpit"
                 hidden=move || !session_ready.get() || !new_load_permission_policy(&user_permissions.get()).can_open_workspace
             >
@@ -19241,9 +19328,36 @@ pub fn NewLoadPage() -> impl IntoView {
                     </details>
                 </div>
 
-                <aside class="new-load-review" aria-label="New Load review">
+                <button
+                    type="button"
+                    class="new-load-cockpit-reveal"
+                    hidden=move || cockpit_state.get().is_expanded()
+                    aria-controls="new-load-build-cockpit"
+                    aria-expanded=move || cockpit_state.get().aria_expanded()
+                    on:click=move |_| cockpit_state.set(NewLoadCockpitState::Expanded)
+                >
+                    {move || cockpit_state.get().toggle_label()}
+                </button>
+
+                <aside
+                    id="new-load-build-cockpit"
+                    class="new-load-review"
+                    aria-label="New Load review"
+                    hidden=move || !cockpit_state.get().is_expanded()
+                >
                     <section class="new-load-readiness-card" aria-label="New Load readiness">
-                        <span>"Load build cockpit"</span>
+                        <div class="new-load-cockpit-header">
+                            <span>"Load build cockpit"</span>
+                            <button
+                                type="button"
+                                class="new-load-cockpit-toggle"
+                                aria-controls="new-load-build-cockpit"
+                                aria-expanded=move || cockpit_state.get().aria_expanded()
+                                on:click=move |_| cockpit_state.update(|state| *state = state.toggle())
+                            >
+                                {move || cockpit_state.get().toggle_label()}
+                            </button>
+                        </div>
                         <h2>"Ready to submit?"</h2>
                         <strong>{move || {
                             let current = draft.get();
@@ -20331,6 +20445,45 @@ mod tests {
         assert!(source.contains("class=\"new-load-submit-disabled-reason\""));
         assert!(source.contains("Ready to submit?"));
         assert!(source.contains("Ready to submit? Needs"));
+        assert_eq!(
+            NewLoadCockpitState::from_storage(Some("collapsed")),
+            NewLoadCockpitState::Collapsed
+        );
+        assert_eq!(
+            NewLoadCockpitState::from_storage(Some("expanded")),
+            NewLoadCockpitState::Expanded
+        );
+        assert_eq!(
+            NewLoadCockpitState::from_storage(Some("bad")),
+            NewLoadCockpitState::Expanded
+        );
+        assert_eq!(
+            new_load_cockpit_grid_class(NewLoadCockpitState::Expanded),
+            "new-load-grid"
+        );
+        assert_eq!(
+            new_load_cockpit_grid_class(NewLoadCockpitState::Collapsed),
+            "new-load-grid cockpit-collapsed"
+        );
+        assert_eq!(NewLoadCockpitState::Expanded.toggle_label(), "Hide cockpit");
+        assert_eq!(
+            NewLoadCockpitState::Collapsed.toggle_label(),
+            "Show cockpit"
+        );
+        assert_eq!(NewLoadCockpitState::Expanded.aria_expanded(), "true");
+        assert_eq!(NewLoadCockpitState::Collapsed.aria_expanded(), "false");
+        assert!(source.contains("new_load_cockpit_grid_class(cockpit_state.get())"));
+        assert!(source.contains("class=\"new-load-cockpit-header\""));
+        assert!(source.contains("class=\"new-load-cockpit-toggle\""));
+        assert!(source.contains("class=\"new-load-cockpit-reveal\""));
+        assert!(source.contains("aria-controls=\"new-load-build-cockpit\""));
+        assert!(source.contains("id=\"new-load-build-cockpit\""));
+        assert!(source.contains("read_new_load_cockpit_state"));
+        assert!(source.contains("write_new_load_cockpit_state"));
+        assert!(styles.contains(".new-load-grid.cockpit-collapsed"));
+        assert!(styles.contains(".new-load-cockpit-header"));
+        assert!(styles.contains(".new-load-cockpit-toggle"));
+        assert!(styles.contains(".new-load-cockpit-reveal"));
         assert!(source.contains("class=\"new-load-readiness-examples\""));
         assert!(source.contains(">\"Identity\"<"));
         assert!(source.contains(">\"Customer\"<"));

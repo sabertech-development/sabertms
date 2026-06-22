@@ -79,7 +79,6 @@ Each task below is UI/UX-only implementation scope. A task is complete only when
 
 #### Load Boards Operations Console Tasks
 
-- [ ] **UX-001:** Implement a compact `Load Boards` command header with route subtitle `STLoads handoffs, posting status, booking changes, and sync exceptions.` and a route-backed `STLoads reachable` style status pill when that state is available.
 - [ ] **UX-002:** Replace the current large sync metric grid with a compact first-screen status strip containing `Posted`, `Queued`, `Booked`, `Needs Action`, `Failed`, and `STLoads Reachable`.
 - [ ] **UX-003:** Move secondary diagnostics (`Last Push`, `Last Webhook`, `Credentials`, `Push Latency`, `Failed Events`, repeated freshness, database sync, provider/support internals) into a `Sync details` disclosure, inspector section, or another explicit secondary surface.
 - [ ] **UX-004:** Move the handoff queue/table directly below the status strip so the first useful table rows appear before detailed diagnostics on desktop and laptop viewports.

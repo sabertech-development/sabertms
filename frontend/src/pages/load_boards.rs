@@ -1326,10 +1326,36 @@ pub fn LoadBoardsPage() -> impl IntoView {
 
     view! {
         <section class="loadboards-page">
-            <header class="feature-header">
-                <div>
+            <header class="loadboards-command-header">
+                <div class="loadboards-command-title">
                     <p class="eyebrow">"Operations"</p>
                     <h1>"Load Boards"</h1>
+                    <p class="loadboards-command-subtitle">
+                        "STLoads handoffs, posting status, booking changes, and sync exceptions."
+                    </p>
+                </div>
+                <div class="loadboards-command-state">
+                    {move || {
+                        let health = stloads_health.get();
+                        let health_error = stloads_health_error.get();
+                        let status = load_board_command_header_status(
+                            health.as_ref(),
+                            health_error.as_deref(),
+                        );
+                        let label = status.label;
+                        let route = status.route;
+                        let class_name = status.class_name;
+                        view! {
+                            <span
+                                class=class_name
+                                data-route=route
+                                role="status"
+                                aria-label=label
+                            >
+                                {label}
+                            </span>
+                        }
+                    }}
                 </div>
                 <div class="loadboards-header-actions">
                     <button type="button" on:click=move |_| refresh_tick.update(|tick| *tick += 1)>
@@ -5441,6 +5467,13 @@ struct LoadBoardHealthIndicator {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+struct LoadBoardCommandHeaderStatus {
+    label: &'static str,
+    route: String,
+    class_name: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct LoadBoardEmptyState {
     title: &'static str,
     message: &'static str,
@@ -5791,6 +5824,32 @@ fn load_board_operational_health_indicators(
             class_name: load_board_health_class(load_error.is_none()),
         },
     ]
+}
+
+fn load_board_command_header_status(
+    health: Option<&StloadsOperationalHealthResponse>,
+    health_error: Option<&str>,
+) -> LoadBoardCommandHeaderStatus {
+    let route = health
+        .and_then(|health| {
+            let route = health.route.trim();
+            (!route.is_empty()).then(|| route.to_string())
+        })
+        .unwrap_or_else(|| format!("GET {STLOADS_OPERATIONAL_HEALTH_ROUTE}"));
+
+    if health_error.is_some() {
+        LoadBoardCommandHeaderStatus {
+            label: "STLoads unavailable",
+            route,
+            class_name: "loadboards-command-status loadboards-command-status-risk",
+        }
+    } else {
+        LoadBoardCommandHeaderStatus {
+            label: "STLoads reachable",
+            route,
+            class_name: "loadboards-command-status loadboards-command-status-reachable",
+        }
+    }
 }
 
 fn load_board_emergency_stop_banner(
@@ -8867,6 +8926,53 @@ mod tests {
         assert_eq!(health_value(&indicators, "Push latency"), "10m");
         assert_eq!(health_value(&indicators, "Credentials"), "Invalid");
         assert_eq!(health_value(&indicators, "Database sync"), "Healthy");
+    }
+
+    #[test]
+    fn load_boards_command_header_shows_route_backed_status_and_subtitle() {
+        let reachable = load_board_command_header_status(None, None);
+        assert_eq!(reachable.label, "STLoads reachable");
+        assert_eq!(reachable.route, "GET /api/loadboard/stloads/health");
+        assert_eq!(
+            reachable.class_name,
+            "loadboards-command-status loadboards-command-status-reachable"
+        );
+
+        let unreachable = load_board_command_header_status(None, Some("Health unavailable"));
+        assert_eq!(unreachable.label, "STLoads unavailable");
+        assert_eq!(unreachable.route, "GET /api/loadboard/stloads/health");
+        assert_eq!(
+            unreachable.class_name,
+            "loadboards-command-status loadboards-command-status-risk"
+        );
+
+        let source = include_str!("load_boards.rs");
+        let styles = include_str!("../../styles.css");
+        for required in [
+            "class=\"loadboards-command-header\"",
+            "STLoads handoffs, posting status, booking changes, and sync exceptions.",
+            "load_board_command_header_status(",
+            "data-route=route",
+            "role=\"status\"",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing command header source contract {required}"
+            );
+        }
+        for required in [
+            ".loadboards-command-header",
+            ".loadboards-command-title",
+            ".loadboards-command-subtitle",
+            ".loadboards-command-status",
+            ".loadboards-command-status-reachable",
+            ".loadboards-command-status-risk",
+        ] {
+            assert!(
+                styles.contains(required),
+                "missing command header style contract {required}"
+            );
+        }
     }
 
     #[test]
