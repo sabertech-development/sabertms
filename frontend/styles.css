@@ -1092,10 +1092,91 @@
   min-width: 0;
 }
 
+.tracking-command-header {
+  align-items: center;
+  gap: 16px;
+}
+
+.tracking-command-title {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.tracking-command-subtitle {
+  margin: 0;
+  color: #aebfcc;
+  font-size: 0.86rem;
+  line-height: 1.35;
+}
+
 .tracking-header-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 10px;
+}
+
+.tracking-command-status {
+  min-height: 34px;
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #2b4252;
+  border-radius: 999px;
+  background: #0d1821;
+  color: #d7e9f2;
+  font-size: 0.74rem;
+  font-weight: 850;
+  padding: 0 12px;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.tracking-status-strip {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(120px, 1fr));
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid #1d2a35;
+  background: linear-gradient(180deg, rgba(13, 24, 33, 0.94), rgba(10, 17, 24, 0.98));
+}
+
+.tracking-status-strip-card {
+  min-width: 0;
+  min-height: 58px;
+  display: grid;
+  align-content: center;
+  gap: 5px;
+  border: 1px solid #2a3c49;
+  border-radius: 6px;
+  background: #0d1720;
+  padding: 10px 12px;
+}
+
+.tracking-status-strip-card span {
+  color: #9bb5c6;
+  font-size: 0.68rem;
+  font-weight: 850;
+  line-height: 1.15;
+  text-transform: uppercase;
+  overflow-wrap: anywhere;
+}
+
+.tracking-status-strip-card strong {
+  color: #f2f8fc;
+  font-size: 1.12rem;
+  line-height: 1;
+}
+
+.tracking-status-strip-card-attention {
+  border-color: rgba(196, 151, 83, 0.55);
+  background: linear-gradient(180deg, rgba(42, 30, 18, 0.72), rgba(16, 22, 28, 0.94));
+}
+
+.tracking-status-strip-card-healthy {
+  border-color: rgba(84, 179, 140, 0.5);
+  background: linear-gradient(180deg, rgba(15, 45, 36, 0.74), rgba(13, 23, 30, 0.94));
 }
 
 .tracking-layout {
@@ -1113,6 +1194,8 @@
 }
 
 .tracking-work-area {
+  display: grid;
+  grid-template-rows: auto minmax(0, auto) auto minmax(260px, 1fr) auto;
   overflow: hidden;
 }
 
@@ -1152,9 +1235,21 @@
   grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
   gap: 8px;
   align-items: center;
+  max-height: 104px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 12px 16px;
   border-bottom: 1px solid #1d2a35;
   background: #0c141b;
+}
+
+.tracking-command-bar::-webkit-scrollbar {
+  width: 8px;
+}
+
+.tracking-command-bar::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: #2e4758;
 }
 
 .tracking-command-bar input,
@@ -1199,6 +1294,50 @@
 
 .tracking-command-bar input[type="search"]:first-child {
   grid-column: span 2;
+}
+
+.tracking-more-filters {
+  position: relative;
+  min-width: 0;
+}
+
+.tracking-more-filters summary {
+  min-height: 34px;
+  display: inline-flex;
+  width: 100%;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #2a3a48;
+  border-radius: 4px;
+  background: #111a23;
+  color: #dbe7ef;
+  cursor: pointer;
+  font-size: 0.82rem;
+  font-weight: 900;
+  list-style: none;
+  padding: 0 12px;
+  white-space: nowrap;
+}
+
+.tracking-more-filters summary::-webkit-details-marker {
+  display: none;
+}
+
+.tracking-more-filters[open] summary {
+  border-color: #4f97bd;
+  color: #ffffff;
+}
+
+.tracking-more-filters-panel {
+  display: grid;
+  grid-column: span 2;
+  grid-template-columns: repeat(3, minmax(140px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+  padding: 10px;
+  border: 1px solid #263847;
+  border-radius: 6px;
+  background: #0a1219;
 }
 
 .tracking-command-bar > * {
@@ -1472,6 +1611,7 @@
 
 .tracking-table-scroll {
   width: 100%;
+  min-height: clamp(260px, 42dvh, 560px);
   overflow-x: auto;
   overflow-y: hidden;
   -webkit-overflow-scrolling: touch;
@@ -2076,6 +2216,10 @@
 
   .tracking-command-bar {
     grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  }
+
+  .tracking-status-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   .tracking-map-body {
@@ -6524,6 +6668,166 @@ h2 {
   gap: 12px;
 }
 
+.starter-tracking-premium-panel {
+  position: relative;
+  gap: 18px;
+  border-color: rgba(92, 168, 190, 0.34);
+  background:
+    linear-gradient(145deg, rgba(18, 42, 54, 0.94), rgba(9, 16, 23, 0.98) 58%),
+    #0b141d;
+  box-shadow:
+    inset 0 1px 0 rgba(189, 235, 249, 0.07),
+    0 22px 48px rgba(0, 0, 0, 0.26);
+  overflow: hidden;
+}
+
+.starter-tracking-premium-panel::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 2px;
+  background: linear-gradient(90deg, rgba(126, 227, 196, 0.75), rgba(105, 208, 228, 0.42), transparent);
+  pointer-events: none;
+}
+
+.starter-tracking-premium-header {
+  position: relative;
+  z-index: 1;
+  padding-bottom: 12px;
+  border-bottom: 1px solid rgba(80, 125, 145, 0.28);
+}
+
+.starter-tracking-premium-header p {
+  margin: 0;
+  color: #bed0da;
+  font-size: 0.86rem;
+  line-height: 1.45;
+}
+
+.starter-tracking-premium-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+}
+
+.starter-tracking-premium-actions em {
+  border: 1px solid rgba(135, 197, 216, 0.42);
+  border-radius: 999px;
+  color: #e7f8ff;
+  font-size: 0.72rem;
+  font-style: normal;
+  font-weight: 840;
+  padding: 6px 10px;
+}
+
+.starter-tracking-guide-link {
+  min-height: 36px;
+  border: 1px solid rgba(105, 208, 228, 0.36);
+  border-radius: 6px;
+  background: rgba(17, 37, 49, 0.82);
+  color: #dff6ff;
+  padding: 0 12px;
+  font-weight: 820;
+  cursor: pointer;
+}
+
+.starter-tracking-guide-link:hover,
+.starter-tracking-guide-link:focus-visible {
+  outline: none;
+  border-color: #69d0e4;
+  box-shadow: 0 0 0 3px rgba(105, 208, 228, 0.16);
+}
+
+.starter-tracking-premium-empty {
+  position: relative;
+  grid-template-columns: minmax(0, 1fr) auto;
+  border-color: rgba(89, 148, 169, 0.48);
+  background:
+    linear-gradient(135deg, rgba(15, 36, 47, 0.94), rgba(9, 20, 28, 0.96)),
+    #0b161f;
+  padding: 22px;
+}
+
+.starter-tracking-premium-empty::after {
+  content: "";
+  position: absolute;
+  inset: 16px auto 16px 0;
+  width: 3px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #7ee3c4, #69d0e4);
+}
+
+.starter-tracking-premium-empty strong {
+  font-size: clamp(1.28rem, 1vw + 1rem, 1.72rem);
+  letter-spacing: 0;
+}
+
+.starter-tracking-premium-empty p {
+  max-width: 780px;
+  font-size: 0.96rem;
+}
+
+.starter-tracking-premium-empty button {
+  min-height: 46px;
+  border-color: #69d0e4;
+  background: linear-gradient(180deg, #19799b, #125f7e);
+  box-shadow: 0 12px 24px rgba(0, 0, 0, 0.2);
+}
+
+.starter-tracking-premium-ready {
+  display: grid;
+  gap: 16px;
+}
+
+.starter-tracking-progress-rail {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(90px, 1fr));
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-x: auto;
+}
+
+.starter-tracking-progress-rail li {
+  position: relative;
+  display: grid;
+  align-items: center;
+  min-height: 44px;
+  border-top: 1px solid rgba(105, 208, 228, 0.28);
+  border-bottom: 1px solid rgba(105, 208, 228, 0.28);
+  background: rgba(8, 18, 26, 0.62);
+  color: #d7edf6;
+  font-size: 0.72rem;
+  font-weight: 840;
+  padding: 0 12px 0 24px;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.starter-tracking-progress-rail li:first-child {
+  border-left: 1px solid rgba(105, 208, 228, 0.28);
+  border-radius: 999px 0 0 999px;
+}
+
+.starter-tracking-progress-rail li:last-child {
+  border-right: 1px solid rgba(105, 208, 228, 0.28);
+  border-radius: 0 999px 999px 0;
+}
+
+.starter-tracking-progress-rail li::before {
+  content: "";
+  position: absolute;
+  left: 9px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #69d0e4;
+  box-shadow: 0 0 18px rgba(105, 208, 228, 0.38);
+}
+
 .starter-stloads-card,
 .starter-tracking-lite-card {
   display: grid;
@@ -7582,6 +7886,25 @@ h2 {
 
   .starter-launch-blocker-card button {
     width: 100%;
+  }
+
+  .starter-tracking-premium-header,
+  .starter-tracking-premium-actions,
+  .starter-tracking-premium-empty {
+    grid-template-columns: 1fr;
+  }
+
+  .starter-tracking-premium-actions {
+    justify-content: stretch;
+  }
+
+  .starter-tracking-guide-link,
+  .starter-tracking-premium-empty button {
+    width: 100%;
+  }
+
+  .starter-tracking-progress-rail {
+    grid-template-columns: repeat(6, minmax(130px, 1fr));
   }
 
   .starter-stloads-card-main,
@@ -20495,18 +20818,27 @@ dd {
   }
 
   .tracking-work-area {
-    overflow: visible;
+    grid-template-rows: auto auto auto minmax(260px, 1fr) auto;
+    overflow: hidden;
   }
 
   .tracking-command-bar {
     grid-template-columns: minmax(0, 1fr);
-    max-height: 52dvh;
+    max-height: 42dvh;
     overflow-y: auto;
     overscroll-behavior: contain;
   }
 
+  .tracking-more-filters-panel {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .tracking-command-bar input[type="search"]:first-child {
     grid-column: auto;
+  }
+
+  .tracking-status-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .tracking-table-scroll {

@@ -7059,7 +7059,7 @@ fn unified_current_load_action_target(
 fn starter_status_lifecycle_state_label(state: StarterLoadStatusesState) -> &'static str {
     match state {
         StarterLoadStatusesState::Loading => "Checking",
-        StarterLoadStatusesState::Empty => "No statuses yet",
+        StarterLoadStatusesState::Empty => "No status records",
         StarterLoadStatusesState::Ready => "Ready",
         StarterLoadStatusesState::Failed => "Try again",
     }
@@ -10516,6 +10516,14 @@ fn starter_load_workspace_current_load(
     load_summary.loads.first().cloned()
 }
 
+fn starter_loads_area_has_created_loads(
+    created_load: &Option<StarterCreatedLoad>,
+    load_summary: &StarterLoadSummaryResponse,
+    load_statuses: &StarterLoadStatusesResponse,
+) -> bool {
+    created_load.is_some() || !load_summary.loads.is_empty() || !load_statuses.statuses.is_empty()
+}
+
 fn starter_load_workspace_count(count: usize, singular: &str, plural: &str) -> String {
     match count {
         0 => format!("No {plural}"),
@@ -10642,7 +10650,7 @@ fn unified_current_loads_panel_view(
                             );
                         }
                     >
-                        "Start new load"
+                        "New Load"
                     </button>
                 </div>
             </div>
@@ -10659,8 +10667,8 @@ fn unified_current_loads_panel_view(
                 }.into_view(),
                 StarterLoadSummaryState::Empty => view! {
                     <div class="starter-load-summary-message starter-empty-state">
-                        <strong>"No current loads yet"</strong>
-                        <p>"Start a new load to create the first customer-safe Saber TMS load workspace."</p>
+                        <strong>"No loads yet"</strong>
+                        <p>"Create your first load to open the workspace, status, tracking, documents, and billing readiness."</p>
                         <button
                             type="button"
                             class="starter-empty-state-action"
@@ -10676,10 +10684,10 @@ fn unified_current_loads_panel_view(
                                     active_module,
                                     active_area,
                                     active_section,
-                                );
-                            }
-                        >
-                            "Create another load"
+                            );
+                        }
+                    >
+                            "New Load"
                         </button>
                     </div>
                 }.into_view(),
@@ -11064,7 +11072,7 @@ fn starter_load_workspace_view(
     starter_rates: RwSignal<StarterRatesResponse>,
     draft: RwSignal<StarterTmsDraft>,
     active_area: RwSignal<StarterTmsWorkspaceArea>,
-    active_section: RwSignal<StarterTmsSection>,
+    _active_section: RwSignal<StarterTmsSection>,
 ) -> View {
     view! {
         <section
@@ -11080,7 +11088,7 @@ fn starter_load_workspace_view(
                         &load_summary.get(),
                     )
                         .map(|load| starter_home_text(&load.load_number, "Created load"))
-                        .unwrap_or_else(|| "No load selected".to_string())}</strong>
+                        .unwrap_or_else(|| "Load workspace".to_string())}</strong>
                 </div>
                 <em>"Customer-safe"</em>
             </div>
@@ -11091,17 +11099,7 @@ fn starter_load_workspace_view(
                 );
                 match current_load {
                     None => view! {
-                        <div class="starter-empty-state">
-                            <strong>"No load workspace yet"</strong>
-                            <p>"Create a Saber Launch load to unlock summary, route, rate, Push, Tracking, Documents, Follow-ups, packet export, support notes, and safe lifecycle history in one place."</p>
-                            <button
-                                type="button"
-                                class="starter-empty-state-action"
-                                on:click=move |_| starter_go_to_build_load(active_area, active_section)
-                            >
-                                "Create a load"
-                            </button>
-                        </div>
+                        <></>
                     }.into_view(),
                     Some(load) => {
                         let load_id = load.id.clone();
@@ -11224,8 +11222,8 @@ fn starter_load_workspace_view(
 fn starter_load_summary_view(
     load_summary: RwSignal<StarterLoadSummaryResponse>,
     load_summary_state: RwSignal<StarterLoadSummaryState>,
-    active_area: RwSignal<StarterTmsWorkspaceArea>,
-    active_section: RwSignal<StarterTmsSection>,
+    _active_area: RwSignal<StarterTmsWorkspaceArea>,
+    _active_section: RwSignal<StarterTmsSection>,
 ) -> View {
     view! {
         <section
@@ -11255,17 +11253,7 @@ fn starter_load_summary_view(
                     </p>
                 }.into_view(),
                 StarterLoadSummaryState::Empty => view! {
-                    <div class="starter-load-summary-message starter-empty-state">
-                        <strong>"No loads created yet"</strong>
-                        <p>"Use Build load to create the first customer-safe Saber Launch load."</p>
-                        <button
-                            type="button"
-                            class="starter-empty-state-action"
-                            on:click=move |_| starter_go_to_build_load(active_area, active_section)
-                        >
-                            "Build load"
-                        </button>
-                    </div>
+                    <></>
                 }.into_view(),
                 StarterLoadSummaryState::Ready => view! {
                     <div class="starter-load-summary-list" role="list">
@@ -11359,8 +11347,8 @@ fn starter_load_summary_view(
 fn starter_load_status_lifecycle_view(
     load_statuses: RwSignal<StarterLoadStatusesResponse>,
     load_statuses_state: RwSignal<StarterLoadStatusesState>,
-    active_area: RwSignal<StarterTmsWorkspaceArea>,
-    active_section: RwSignal<StarterTmsSection>,
+    _active_area: RwSignal<StarterTmsWorkspaceArea>,
+    _active_section: RwSignal<StarterTmsSection>,
 ) -> View {
     view! {
         <section
@@ -11392,15 +11380,8 @@ fn starter_load_status_lifecycle_view(
                 }.into_view(),
                 StarterLoadStatusesState::Empty => view! {
                     <div class="starter-status-lifecycle-message starter-empty-state">
-                        <strong>"No statuses yet"</strong>
-                        <p>"Status updates appear here after a Saber Launch load has been created."</p>
-                        <button
-                            type="button"
-                            class="starter-empty-state-action"
-                            on:click=move |_| starter_go_to_build_load(active_area, active_section)
-                        >
-                            "Create a load"
-                        </button>
+                        <strong>"No status records"</strong>
+                        <p>"Status updates appear here after the selected load has support-managed progress."</p>
                     </div>
                 }.into_view(),
                 StarterLoadStatusesState::Ready => view! {
@@ -11492,23 +11473,39 @@ fn starter_tracking_lite_panel_view(
     starter_tracking_state: RwSignal<StarterTrackingState>,
     active_area: RwSignal<StarterTmsWorkspaceArea>,
     active_section: RwSignal<StarterTmsSection>,
+    starter_how_to_focus: RwSignal<String>,
 ) -> View {
     view! {
         <section
-            class="starter-settings-panel starter-tracking-lite-panel"
+            class="starter-settings-panel starter-tracking-lite-panel starter-tracking-premium-panel"
             data-panel="tracking-lite"
             aria-label="Saber Launch tracking"
         >
-            <div class="starter-settings-header">
+            <div class="starter-settings-header starter-tracking-premium-header">
                 <div>
                     <span>"Track"</span>
                     <strong>"Load status"</strong>
+                    <p>"Customer-safe tracking, carrier movement, and delivery progress."</p>
                 </div>
-                <em>{move || starter_tracking_status_badge(starter_tracking_state.get())}</em>
+                <div class="starter-tracking-premium-actions">
+                    <em>{move || starter_tracking_status_badge(starter_tracking_state.get())}</em>
+                    <button
+                        type="button"
+                        class="starter-tracking-guide-link"
+                        aria-controls="starter-how-to-guide"
+                        on:click=move |_| {
+                            starter_how_to_focus.set("tracking".to_string());
+                            emit_starter_how_to_viewed("tracking");
+                            active_area.set(StarterTmsWorkspaceArea::HowTo);
+                        }
+                    >
+                        "Guide"
+                    </button>
+                </div>
             </div>
             {move || match starter_tracking_state.get() {
                 StarterTrackingState::Loading => view! {
-                    <div class="starter-launch-blocker-card">
+                    <div class="starter-launch-blocker-card starter-tracking-premium-empty">
                         <div>
                             <span>"Loading"</span>
                             <strong>"Checking tracking updates"</strong>
@@ -11517,7 +11514,7 @@ fn starter_tracking_lite_panel_view(
                     </div>
                 }.into_view(),
                 StarterTrackingState::Failed => view! {
-                    <div class="starter-launch-blocker-card">
+                    <div class="starter-launch-blocker-card starter-tracking-premium-empty">
                         <div>
                             <span>"Needs update"</span>
                             <strong>"Tracking is temporarily unavailable"</strong>
@@ -11531,11 +11528,11 @@ fn starter_tracking_lite_panel_view(
                     </div>
                 }.into_view(),
                 StarterTrackingState::Empty => view! {
-                    <div class="starter-launch-blocker-card">
+                    <div class="starter-launch-blocker-card starter-tracking-premium-empty">
                         <div>
                             <span>"No tracking yet"</span>
-                            <strong>"No Starter tracking updates"</strong>
-                            <p>"Build a load first, then customer-safe tracking updates will appear here."</p>
+                            <strong>"No tracking updates yet"</strong>
+                            <p>"Tracking begins after a load is created. Carrier movement, delivery progress, documents, and customer-safe status updates will appear here."</p>
                         </div>
                         <button
                             type="button"
@@ -11544,58 +11541,60 @@ fn starter_tracking_lite_panel_view(
                                 active_area.set(StarterTmsWorkspaceArea::Build);
                             }
                         >
-                            "Build load"
+                            "New Load"
                         </button>
                     </div>
                 }.into_view(),
                 StarterTrackingState::Ready => view! {
-                    <div class="starter-tracking-lite-list" role="list" aria-label="Saber Launch tracking updates">
-                        {starter_tracking.get()
-                            .tracking
-                            .into_iter()
-                            .map(|item| {
-                                let lifecycle = starter_tracking_safe_lifecycle(&item.lifecycle_label).to_string();
-                                let eta = starter_tracking_safe_value(&item.eta);
-                                let check_call = starter_tracking_safe_value(&item.check_call_note);
-                                let next_action = starter_tracking_safe_value(&item.customer_safe_next_action);
-                                let reference = starter_tracking_safe_value(&item.customer_reference);
-                                let load_number = starter_tracking_safe_value(&item.load_number);
-                                view! {
-                                    <article class="starter-tracking-lite-card" role="listitem">
-                                        <div class="starter-tracking-lite-main">
-                                            <span>{reference}</span>
-                                            <strong>{load_number}</strong>
-                                            <em>{lifecycle}</em>
-                                        </div>
-                                        <dl>
-                                            <div>
-                                                <dt>"ETA"</dt>
-                                                <dd>{eta}</dd>
+                    <div class="starter-tracking-premium-ready">
+                        <ol class="starter-tracking-progress-rail" aria-label="Tracking lifecycle">
+                            <li>"Created"</li>
+                            <li>"Submitted"</li>
+                            <li>"Booked"</li>
+                            <li>"In progress"</li>
+                            <li>"Delivered"</li>
+                            <li>"Needs update"</li>
+                        </ol>
+                        <div class="starter-tracking-lite-list" role="list" aria-label="Saber Launch tracking updates">
+                            {starter_tracking.get()
+                                .tracking
+                                .into_iter()
+                                .map(|item| {
+                                    let lifecycle = starter_tracking_safe_lifecycle(&item.lifecycle_label).to_string();
+                                    let eta = starter_tracking_safe_value(&item.eta);
+                                    let check_call = starter_tracking_safe_value(&item.check_call_note);
+                                    let next_action = starter_tracking_safe_value(&item.customer_safe_next_action);
+                                    let reference = starter_tracking_safe_value(&item.customer_reference);
+                                    let load_number = starter_tracking_safe_value(&item.load_number);
+                                    view! {
+                                        <article class="starter-tracking-lite-card" role="listitem">
+                                            <div class="starter-tracking-lite-main">
+                                                <span>{reference}</span>
+                                                <strong>{load_number}</strong>
+                                                <em>{lifecycle}</em>
                                             </div>
-                                            <div>
-                                                <dt>"Check call note"</dt>
-                                                <dd>{check_call}</dd>
-                                            </div>
-                                            <div>
-                                                <dt>"Customer-safe next action"</dt>
-                                                <dd>{next_action}</dd>
-                                            </div>
-                                        </dl>
-                                    </article>
-                                }
-                            })
-                            .collect_view()}
+                                            <dl>
+                                                <div>
+                                                    <dt>"ETA"</dt>
+                                                    <dd>{eta}</dd>
+                                                </div>
+                                                <div>
+                                                    <dt>"Check call note"</dt>
+                                                    <dd>{check_call}</dd>
+                                                </div>
+                                                <div>
+                                                    <dt>"Customer-safe next action"</dt>
+                                                    <dd>{next_action}</dd>
+                                                </div>
+                                            </dl>
+                                        </article>
+                                    }
+                                })
+                                .collect_view()}
+                        </div>
                     </div>
                 }.into_view(),
             }}
-            <ul class="starter-readiness-checklist" aria-label="Tracking status labels">
-                <li>"Created"</li>
-                <li>"Submitted"</li>
-                <li>"Booked"</li>
-                <li>"In progress"</li>
-                <li>"Delivered"</li>
-                <li>"Needs update"</li>
-            </ul>
         </section>
     }
     .into_view()
@@ -14519,11 +14518,7 @@ fn starter_section_view(
                                 );
                             }
                         >
-                            {move || if create_state.get() == StarterLoadCreateState::Created {
-                                "Create another load"
-                            } else {
-                                "Start new load"
-                            }}
+                            "New Load"
                         </button>
                         <button
                             type="button"
@@ -14666,42 +14661,52 @@ fn starter_shell_area_view(
                     active_area,
                     active_section,
                 )}
-                {starter_load_workspace_view(
-                    created_load,
-                    load_summary,
-                    load_statuses,
-                    starter_stloads,
-                    starter_tracking,
-                    starter_documents,
-                    starter_followups,
-                    starter_rates,
-                    draft,
-                    active_area,
-                    active_section,
-                )}
-                {starter_load_summary_view(
-                    load_summary,
-                    load_summary_state,
-                    active_area,
-                    active_section,
-                )}
-                {starter_load_status_lifecycle_view(
-                    load_statuses,
-                    load_statuses_state,
-                    active_area,
-                    active_section,
-                )}
+                {move || if starter_loads_area_has_created_loads(
+                    &created_load.get(),
+                    &load_summary.get(),
+                    &load_statuses.get(),
+                ) {
+                    view! {
+                        {starter_load_workspace_view(
+                            created_load,
+                            load_summary,
+                            load_statuses,
+                            starter_stloads,
+                            starter_tracking,
+                            starter_documents,
+                            starter_followups,
+                            starter_rates,
+                            draft,
+                            active_area,
+                            active_section,
+                        )}
+                        {starter_load_summary_view(
+                            load_summary,
+                            load_summary_state,
+                            active_area,
+                            active_section,
+                        )}
+                        {starter_load_status_lifecycle_view(
+                            load_statuses,
+                            load_statuses_state,
+                            active_area,
+                            active_section,
+                        )}
+                    }.into_view()
+                } else {
+                    view! { <></> }.into_view()
+                }}
             </div>
         }
         .into_view(),
         StarterTmsWorkspaceArea::Tracking => view! {
             <div class="starter-shell-area-panel" data-area="tracking">
-                {starter_how_to_context_view("tracking", active_area, starter_how_to_focus)}
                 {starter_tracking_lite_panel_view(
                     starter_tracking,
                     starter_tracking_state,
                     active_area,
                     active_section,
+                    starter_how_to_focus,
                 )}
             </div>
         }
@@ -16833,7 +16838,6 @@ mod tests {
             "starter_how_to_context_view(\"build_load\"",
             "starter_how_to_context_view(\"loads\"",
             "starter_how_to_context_view(\"push\"",
-            "starter_how_to_context_view(\"tracking\"",
             "starter_how_to_context_view(\"documents\"",
             "starter_how_to_context_view(\"follow_ups\"",
             "starter_how_to_context_view(\"rates\"",
@@ -16849,6 +16853,8 @@ mod tests {
 
         assert!(production_source.contains("StarterTmsWorkspaceArea::HowTo"));
         assert!(production_source.contains("starter_how_to_focus"));
+        assert!(production_source.contains("starter-tracking-guide-link"));
+        assert!(production_source.contains("emit_starter_how_to_viewed(\"tracking\")"));
         assert!(!production_source.contains("href=\"/api/"));
     }
 
@@ -17198,6 +17204,45 @@ mod tests {
             starter_clear_label(StarterLoadCreateState::Created),
             "Build another load"
         );
+    }
+
+    #[test]
+    fn loads_area_uses_one_empty_load_state_and_hides_dependent_empty_sections() {
+        let source = include_str!("tms_shell.rs");
+        let production_source = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source before tests");
+
+        assert!(!starter_loads_area_has_created_loads(
+            &None,
+            &StarterLoadSummaryResponse::default(),
+            &StarterLoadStatusesResponse::default(),
+        ));
+
+        let mut summary = StarterLoadSummaryResponse::default();
+        summary.loads.push(StarterLoadSummaryItem {
+            id: "load-1".to_string(),
+            load_number: "SBR-1".to_string(),
+            ..StarterLoadSummaryItem::default()
+        });
+        assert!(starter_loads_area_has_created_loads(
+            &None,
+            &summary,
+            &StarterLoadStatusesResponse::default(),
+        ));
+
+        assert!(production_source.contains("starter_loads_area_has_created_loads("));
+        assert!(production_source.contains("if starter_loads_area_has_created_loads("));
+        assert!(production_source.contains("\"No loads yet\""));
+        assert!(production_source.contains("\"New Load\""));
+        assert!(!production_source.contains("\"No current loads yet\""));
+        assert!(!production_source.contains("\"Create another load\""));
+        assert!(!production_source.contains("\"No load workspace yet\""));
+        assert!(!production_source.contains("\"No loads created yet\""));
+        assert!(!production_source
+            .contains("\"Use Build load to create the first customer-safe Saber Launch load.\""));
+        assert!(!production_source.contains("\"No statuses yet\""));
     }
 
     #[test]
@@ -20084,6 +20129,58 @@ mod tests {
             "Needs update"
         );
         assert_eq!(starter_tracking_safe_lifecycle("Delivered"), "Delivered");
+    }
+
+    #[test]
+    fn starter_tracking_panel_uses_premium_empty_state_and_guided_progress() {
+        let source = include_str!("tms_shell.rs");
+        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let panel_source = production_source
+            .split("fn starter_tracking_lite_panel_view")
+            .nth(1)
+            .expect("Tracking Lite panel renderer")
+            .split("fn starter_tracking_status_badge")
+            .next()
+            .expect("Tracking Lite panel boundary");
+        let styles = include_str!("../../styles.css");
+
+        for required in [
+            "starter-tracking-premium-panel",
+            "starter-tracking-guide-link",
+            "starter-tracking-premium-empty",
+            "starter-tracking-progress-rail",
+            "No tracking updates yet",
+            "Tracking begins after a load is created. Carrier movement, delivery progress, documents, and customer-safe status updates will appear here.",
+            "New Load",
+        ] {
+            assert!(panel_source.contains(required), "missing {required}");
+        }
+
+        for required_style in [
+            ".starter-tracking-premium-panel",
+            ".starter-tracking-guide-link",
+            ".starter-tracking-premium-empty",
+            ".starter-tracking-progress-rail",
+        ] {
+            assert!(
+                styles.contains(required_style),
+                "missing tracking premium style {required_style}"
+            );
+        }
+
+        for old_copy in [
+            "No Starter tracking updates",
+            "Build a load first, then customer-safe tracking updates will appear here.",
+            "\">Build load<",
+            "starter-readiness-checklist",
+        ] {
+            assert!(
+                !panel_source.contains(old_copy),
+                "Tracking panel still uses old empty-state treatment {old_copy}"
+            );
+        }
+
+        assert!(!production_source.contains("starter_how_to_context_view(\"tracking\""));
     }
 
     #[test]

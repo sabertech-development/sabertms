@@ -82,12 +82,6 @@ Each task below is UI/UX-only implementation scope. A task is complete only when
 
 #### Tracking Exceptions Console Tasks
 
-- [ ] **UX-014:** Implement a compact `Tracking` command header with route actions such as `Refresh` and no first-screen provider diagnostics.
-- [ ] **UX-015:** Add a status strip with `Late Risk`, `Stale Updates`, `No Check Call`, `Appointment Impact`, `Carrier Contact Needed`, and `Tracking Healthy`.
-- [ ] **UX-016:** Rework the route so the tracking queue/table is visible above the fold and is not pushed down by a tall vertical filter stack.
-- [ ] **UX-017:** Convert the filter stack into a dense command row with search, status, date/window, customer, carrier, mode, and `More filters`.
-- [ ] **UX-018:** Move driver, owner, pickup, and delivery into `More filters`, active chips, or saved-view context unless route data proves they are primary controls.
-- [ ] **UX-019:** Add queue tabs `All Tracking`, `Late Risk`, `Stale`, `Needs Check Call`, `Appointment Impact`, and `Resolved`.
 - [ ] **UX-020:** Show active filters as chips and distinguish no-results from truly empty tracking workspaces.
 - [ ] **UX-021:** Configure the tracking table around `Risk`, `Load`, `Customer`, `Carrier`, `Last Update`, `Pickup`, `Delivery`, and `Next Action`.
 - [ ] **UX-022:** Move provider diagnostics, GPS/map state, failed customer updates, and technical tracking dependencies into inspector or `Tracking details`.

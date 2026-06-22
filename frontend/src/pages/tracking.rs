@@ -66,69 +66,33 @@ const TRACKING_STANDARD_REASON_CODES: &[(&str, &str, &str)] = &[
 const TRACKING_BUILT_IN_VIEWS: &[TrackingSavedView] = &[
     TrackingSavedView {
         id: "active",
-        label: "Active Tracking",
+        label: "All Tracking",
         query: "archive_scope=active&sort=updated_desc&limit=50",
     },
     TrackingSavedView {
-        id: "needs_update",
-        label: "Needs Update",
-        query: "tracking_state=missing&archive_scope=active&sort=updated_desc&limit=50",
+        id: "late_risk",
+        label: "Late Risk",
+        query: "tracking_state=late_risk&archive_scope=active&sort=updated_desc&limit=50",
     },
     TrackingSavedView {
-        id: "late_pickup",
-        label: "Late Pickup Risk",
-        query: "tracking_state=late_pickup&archive_scope=active&sort=updated_desc&limit=50",
+        id: "stale",
+        label: "Stale",
+        query: "tracking_state=stale&archive_scope=active&sort=updated_desc&limit=50",
     },
     TrackingSavedView {
-        id: "late_delivery",
-        label: "Late Delivery Risk",
-        query: "tracking_state=late_delivery&archive_scope=active&sort=updated_desc&limit=50",
-    },
-    TrackingSavedView {
-        id: "no_gps",
-        label: "No GPS",
-        query: "tracking_state=no_gps&archive_scope=active&sort=updated_desc&limit=50",
-    },
-    TrackingSavedView {
-        id: "check_call_due",
-        label: "Check Call Due",
+        id: "needs_check_call",
+        label: "Needs Check Call",
         query: "tracking_state=check_call&archive_scope=active&sort=updated_desc&limit=50",
     },
     TrackingSavedView {
-        id: "in_transit",
-        label: "In Transit",
-        query: "status=in_transit&archive_scope=active&sort=updated_desc&limit=50",
+        id: "appointment_impact",
+        label: "Appointment Impact",
+        query: "tracking_state=appointment_impact&archive_scope=active&sort=updated_desc&limit=50",
     },
     TrackingSavedView {
-        id: "delivered_today",
-        label: "Delivered Today",
-        query: "status=delivered&date_range=today&archive_scope=all&sort=updated_desc&limit=50",
-    },
-    TrackingSavedView {
-        id: "customer_escalations",
-        label: "Customer Escalations",
-        query: "tracking_state=customer&archive_scope=active&sort=updated_desc&limit=50",
-    },
-    TrackingSavedView {
-        id: "stloads_visibility",
-        label: "STLoads Visibility Issues",
-        query: "stloads_state=failed&archive_scope=active&sort=updated_desc&limit=50",
-    },
-    TrackingSavedView {
-        id: "sla_breaches",
-        label: "SLA Breaches",
-        query: "tracking_state=sla_overdue&archive_scope=active&sort=updated_desc&limit=50",
-    },
-    TrackingSavedView {
-        id: "customer_requirements",
-        label: "Customer Requirements",
-        query:
-            "tracking_state=customer_requirements&archive_scope=active&sort=updated_desc&limit=50",
-    },
-    TrackingSavedView {
-        id: "shift_handoff",
-        label: "Shift Handoff",
-        query: "tracking_state=shift_handoff&archive_scope=active&sort=updated_desc&limit=50",
+        id: "resolved",
+        label: "Resolved",
+        query: "tracking_state=resolved&archive_scope=active&sort=updated_desc&limit=50",
     },
 ];
 
@@ -2226,6 +2190,13 @@ struct TrackingTableState {
     next_cursor: Option<usize>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingStatusStripItem {
+    label: &'static str,
+    count: usize,
+    tone: &'static str,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct TrackingPreferenceApplyResult {
     selected_view: String,
@@ -2466,15 +2437,28 @@ pub fn TrackingPage() -> impl IntoView {
 
     view! {
         <section class="feature-page enterprise-route-shell phase5-route-aligned phase5-tracking-route tracking-page">
-            <header class="feature-header enterprise-command-header">
-                <div>
+            <header class="feature-header enterprise-command-header tracking-command-header">
+                <div class="tracking-command-title">
                     <p class="eyebrow">"Operations"</p>
                     <h1>"Tracking"</h1>
+                    <p class="tracking-command-subtitle">
+                        "Tracking exceptions, stale updates, and customer-safe movement."
+                    </p>
                 </div>
                 <div class="tracking-header-actions">
+                    <span class="tracking-command-status" aria-live="polite">
+                        {move || {
+                            tracking_panel_status(
+                                tracking_state.get(),
+                                &command_filters.get(),
+                                tracking_loading.get(),
+                            )
+                        }}
+                    </span>
                     <button
                         type="button"
                         class="secondary-action"
+                        aria-label="Refresh tracking results"
                         on:click=move |_| refresh_key.update(|key| *key = key.saturating_add(1))
                     >
                         "Refresh"
@@ -2484,22 +2468,7 @@ pub fn TrackingPage() -> impl IntoView {
 
             <section class="tracking-layout">
                 <section class="tracking-work-area" aria-label="Tracking work area">
-                    <div class="tracking-panel-header">
-                        <div>
-                            <p class="eyebrow">"Load Tracking"</p>
-                            <h2>"Tracking Console"</h2>
-                        </div>
-                        <div class="tracking-panel-status">
-                            {move || {
-                                tracking_panel_status(
-                                    tracking_state.get(),
-                                    &command_filters.get(),
-                                    tracking_loading.get(),
-                                )
-                            }}
-                        </div>
-                    </div>
-
+                    {move || tracking_status_strip_view(tracking_state.get().and_then(Result::ok))}
                     <div class="tracking-command-bar" aria-label="Tracking command bar">
                         <input
                             type="search"
@@ -2591,38 +2560,6 @@ pub fn TrackingPage() -> impl IntoView {
                                 }
                             }
                         />
-                        <input
-                            type="search"
-                            aria-label="Driver"
-                            placeholder="Driver"
-                            disabled=move || !tracking_command_permissions(&permissions.get()).can_filter
-                            prop:value=move || command_filters.get().driver
-                            on:input={
-                                let schedule_tracking_navigation = schedule_tracking_navigation.clone();
-                                move |event| {
-                                    let mut next = command_filters.get_untracked();
-                                    next.driver = event_target_value(&event);
-                                    command_filters.set(next.clone());
-                                    schedule_tracking_navigation(selected_view.get_untracked(), next);
-                                }
-                            }
-                        />
-                        <input
-                            type="search"
-                            aria-label="Owner"
-                            placeholder="Owner"
-                            disabled=move || !tracking_command_permissions(&permissions.get()).can_filter
-                            prop:value=move || command_filters.get().owner
-                            on:input={
-                                let schedule_tracking_navigation = schedule_tracking_navigation.clone();
-                                move |event| {
-                                    let mut next = command_filters.get_untracked();
-                                    next.owner = event_target_value(&event);
-                                    command_filters.set(next.clone());
-                                    schedule_tracking_navigation(selected_view.get_untracked(), next);
-                                }
-                            }
-                        />
                         <select
                             aria-label="Mode"
                             disabled=move || !tracking_command_permissions(&permissions.get()).can_filter
@@ -2643,205 +2580,242 @@ pub fn TrackingPage() -> impl IntoView {
                             <option value="intermodal">"Intermodal"</option>
                             <option value="drayage">"Drayage"</option>
                         </select>
-                        <select
-                            aria-label="Pickup window"
-                            disabled=move || !tracking_command_permissions(&permissions.get()).can_filter
-                            prop:value=move || command_filters.get().pickup_window
-                            on:change={
-                                let navigate = navigate.clone();
-                                move |event| {
-                                    let mut next = command_filters.get_untracked();
-                                    next.pickup_window = event_target_value(&event);
-                                    command_filters.set(next.clone());
-                                    navigate(&tracking_page_url(&selected_view.get_untracked(), &next), Default::default());
-                                }
-                            }
-                        >
-                            <option value="">"Pickup"</option>
-                            <option value="today">"Today"</option>
-                            <option value="tomorrow">"Tomorrow"</option>
-                            <option value="this_week">"This Week"</option>
-                            <option value="past_due">"Past Due"</option>
-                        </select>
-                        <select
-                            aria-label="Delivery window"
-                            disabled=move || !tracking_command_permissions(&permissions.get()).can_filter
-                            prop:value=move || command_filters.get().delivery_window
-                            on:change={
-                                let navigate = navigate.clone();
-                                move |event| {
-                                    let mut next = command_filters.get_untracked();
-                                    next.delivery_window = event_target_value(&event);
-                                    command_filters.set(next.clone());
-                                    navigate(&tracking_page_url(&selected_view.get_untracked(), &next), Default::default());
-                                }
-                            }
-                        >
-                            <option value="">"Delivery"</option>
-                            <option value="today">"Today"</option>
-                            <option value="tomorrow">"Tomorrow"</option>
-                            <option value="this_week">"This Week"</option>
-                            <option value="past_due">"Past Due"</option>
-                        </select>
-                        <select
-                            aria-label="Last update age"
-                            disabled=move || !tracking_command_permissions(&permissions.get()).can_filter
-                            prop:value=move || command_filters.get().last_update_age
-                            on:change={
-                                let navigate = navigate.clone();
-                                move |event| {
-                                    let mut next = command_filters.get_untracked();
-                                    next.last_update_age = event_target_value(&event);
-                                    command_filters.set(next.clone());
-                                    navigate(&tracking_page_url(&selected_view.get_untracked(), &next), Default::default());
-                                }
-                            }
-                        >
-                            <option value="">"Updated"</option>
-                            <option value="stale_2h">"Stale 2h"</option>
-                            <option value="stale_4h">"Stale 4h"</option>
-                            <option value="stale_8h">"Stale 8h"</option>
-                        </select>
-                        <select
-                            aria-label="ETA risk"
-                            disabled=move || !tracking_command_permissions(&permissions.get()).can_filter
-                            prop:value=move || command_filters.get().eta_risk
-                            on:change={
-                                let navigate = navigate.clone();
-                                move |event| {
-                                    let mut next = command_filters.get_untracked();
-                                    next.eta_risk = event_target_value(&event);
-                                    command_filters.set(next.clone());
-                                    navigate(&tracking_page_url(&selected_view.get_untracked(), &next), Default::default());
-                                }
-                            }
-                        >
-                            <option value="">"ETA"</option>
-                            <option value="late_pickup">"Late Pickup"</option>
-                            <option value="late_delivery">"Late Delivery"</option>
-                            <option value="low_confidence">"Low Confidence"</option>
-                        </select>
-                        <select
-                            aria-label="GPS status"
-                            disabled=move || !tracking_command_permissions(&permissions.get()).can_filter
-                            prop:value=move || command_filters.get().gps_status
-                            on:change={
-                                let navigate = navigate.clone();
-                                move |event| {
-                                    let mut next = command_filters.get_untracked();
-                                    next.gps_status = event_target_value(&event);
-                                    command_filters.set(next.clone());
-                                    navigate(&tracking_page_url(&selected_view.get_untracked(), &next), Default::default());
-                                }
-                            }
-                        >
-                            <option value="">"GPS"</option>
-                            <option value="active">"Active"</option>
-                            <option value="missing">"Missing"</option>
-                            <option value="stale">"Stale"</option>
-                            <option value="failed">"Failed"</option>
-                        </select>
-                        <select
-                            aria-label="Exception"
-                            disabled=move || !tracking_command_permissions(&permissions.get()).can_filter
-                            prop:value=move || command_filters.get().exception
-                            on:change={
-                                let navigate = navigate.clone();
-                                move |event| {
-                                    let mut next = command_filters.get_untracked();
-                                    next.exception = event_target_value(&event);
-                                    command_filters.set(next.clone());
-                                    navigate(&tracking_page_url(&selected_view.get_untracked(), &next), Default::default());
-                                }
-                            }
-                        >
-                            <option value="">"Exception"</option>
-                            <option value="open">"Open"</option>
-                            <option value="escalated">"Escalated"</option>
-                            <option value="late_risk">"Late Risk"</option>
-                            <option value="next_stop_risk">"Next Stop Risk"</option>
-                            <option value="stale">"Stale"</option>
-                        </select>
-                        <select
-                            aria-label="Temperature state"
-                            disabled=move || !tracking_command_permissions(&permissions.get()).can_filter
-                            prop:value=move || command_filters.get().temperature_state
-                            on:change={
-                                let navigate = navigate.clone();
-                                move |event| {
-                                    let mut next = command_filters.get_untracked();
-                                    next.temperature_state = event_target_value(&event);
-                                    command_filters.set(next.clone());
-                                    navigate(&tracking_page_url(&selected_view.get_untracked(), &next), Default::default());
-                                }
-                            }
-                        >
-                            <option value="">"Temp"</option>
-                            <option value="ok">"OK"</option>
-                            <option value="watch">"Watch"</option>
-                            <option value="exception">"Exception"</option>
-                        </select>
-                        <select
-                            aria-label="STLoads visibility"
-                            disabled=move || !tracking_command_permissions(&permissions.get()).can_filter
-                            prop:value=move || command_filters.get().stloads_state
-                            on:change={
-                                let navigate = navigate.clone();
-                                move |event| {
-                                    let mut next = command_filters.get_untracked();
-                                    next.stloads_state = event_target_value(&event);
-                                    command_filters.set(next.clone());
-                                    navigate(&tracking_page_url(&selected_view.get_untracked(), &next), Default::default());
-                                }
-                            }
-                        >
-                            <option value="">"STLoads"</option>
-                            <option value="posted">"Posted"</option>
-                            <option value="queued">"Queued"</option>
-                            <option value="failed">"Failed"</option>
-                            <option value="withdrawn">"Withdrawn"</option>
-                        </select>
-                        <select
-                            aria-label="Sort tracking"
-                            disabled=move || !tracking_command_permissions(&permissions.get()).can_filter
-                            prop:value=move || tracking_sort_token(command_filters.get().sort.as_str())
-                            on:change={
-                                let navigate = navigate.clone();
-                                move |event| {
-                                    let mut next = command_filters.get_untracked();
-                                    next.sort = tracking_sort_token(&event_target_value(&event));
-                                    command_filters.set(next.clone());
-                                    navigate(&tracking_page_url(&selected_view.get_untracked(), &next), Default::default());
-                                }
-                            }
-                        >
-                            <option value="updated_desc">"Updated newest"</option>
-                            <option value="updated_asc">"Updated oldest"</option>
-                            <option value="load_asc">"Load A-Z"</option>
-                            <option value="load_desc">"Load Z-A"</option>
-                            <option value="status_asc">"Status A-Z"</option>
-                            <option value="status_desc">"Status Z-A"</option>
-                            <option value="pickup_asc">"Pickup earliest"</option>
-                            <option value="pickup_desc">"Pickup latest"</option>
-                            <option value="delivery_asc">"Delivery earliest"</option>
-                            <option value="delivery_desc">"Delivery latest"</option>
-                            <option value="eta_asc">"ETA earliest"</option>
-                            <option value="eta_desc">"ETA latest"</option>
-                            <option value="eta_confidence_asc">"ETA confidence low"</option>
-                            <option value="eta_confidence_desc">"ETA confidence high"</option>
-                            <option value="next_check_call_asc">"Next call soonest"</option>
-                            <option value="next_check_call_desc">"Next call latest"</option>
-                            <option value="gps_status_asc">"GPS A-Z"</option>
-                            <option value="gps_status_desc">"GPS Z-A"</option>
-                            <option value="exception_asc">"Exception A-Z"</option>
-                            <option value="exception_desc">"Exception Z-A"</option>
-                            <option value="customer_asc">"Customer A-Z"</option>
-                            <option value="customer_desc">"Customer Z-A"</option>
-                            <option value="carrier_asc">"Carrier A-Z"</option>
-                            <option value="carrier_desc">"Carrier Z-A"</option>
-                            <option value="owner_asc">"Owner A-Z"</option>
-                            <option value="owner_desc">"Owner Z-A"</option>
-                        </select>
+                        <details class="tracking-more-filters">
+                            <summary>"More filters"</summary>
+                            <div class="tracking-more-filters-panel" aria-label="Secondary tracking filters">
+                                <input
+                                    type="search"
+                                    aria-label="Driver"
+                                    placeholder="Driver"
+                                    disabled=move || !tracking_command_permissions(&permissions.get()).can_filter
+                                    prop:value=move || command_filters.get().driver
+                                    on:input={
+                                        let schedule_tracking_navigation = schedule_tracking_navigation.clone();
+                                        move |event| {
+                                            let mut next = command_filters.get_untracked();
+                                            next.driver = event_target_value(&event);
+                                            command_filters.set(next.clone());
+                                            schedule_tracking_navigation(selected_view.get_untracked(), next);
+                                        }
+                                    }
+                                />
+                                <input
+                                    type="search"
+                                    aria-label="Owner"
+                                    placeholder="Owner"
+                                    disabled=move || !tracking_command_permissions(&permissions.get()).can_filter
+                                    prop:value=move || command_filters.get().owner
+                                    on:input={
+                                        let schedule_tracking_navigation = schedule_tracking_navigation.clone();
+                                        move |event| {
+                                            let mut next = command_filters.get_untracked();
+                                            next.owner = event_target_value(&event);
+                                            command_filters.set(next.clone());
+                                            schedule_tracking_navigation(selected_view.get_untracked(), next);
+                                        }
+                                    }
+                                />
+                                <select
+                                    aria-label="Pickup window"
+                                    disabled=move || !tracking_command_permissions(&permissions.get()).can_filter
+                                    prop:value=move || command_filters.get().pickup_window
+                                    on:change={
+                                        let navigate = navigate.clone();
+                                        move |event| {
+                                            let mut next = command_filters.get_untracked();
+                                            next.pickup_window = event_target_value(&event);
+                                            command_filters.set(next.clone());
+                                            navigate(&tracking_page_url(&selected_view.get_untracked(), &next), Default::default());
+                                        }
+                                    }
+                                >
+                                    <option value="">"Pickup"</option>
+                                    <option value="today">"Today"</option>
+                                    <option value="tomorrow">"Tomorrow"</option>
+                                    <option value="this_week">"This Week"</option>
+                                    <option value="past_due">"Past Due"</option>
+                                </select>
+                                <select
+                                    aria-label="Delivery window"
+                                    disabled=move || !tracking_command_permissions(&permissions.get()).can_filter
+                                    prop:value=move || command_filters.get().delivery_window
+                                    on:change={
+                                        let navigate = navigate.clone();
+                                        move |event| {
+                                            let mut next = command_filters.get_untracked();
+                                            next.delivery_window = event_target_value(&event);
+                                            command_filters.set(next.clone());
+                                            navigate(&tracking_page_url(&selected_view.get_untracked(), &next), Default::default());
+                                        }
+                                    }
+                                >
+                                    <option value="">"Delivery"</option>
+                                    <option value="today">"Today"</option>
+                                    <option value="tomorrow">"Tomorrow"</option>
+                                    <option value="this_week">"This Week"</option>
+                                    <option value="past_due">"Past Due"</option>
+                                </select>
+                                <select
+                                    aria-label="Last update age"
+                                    disabled=move || !tracking_command_permissions(&permissions.get()).can_filter
+                                    prop:value=move || command_filters.get().last_update_age
+                                    on:change={
+                                        let navigate = navigate.clone();
+                                        move |event| {
+                                            let mut next = command_filters.get_untracked();
+                                            next.last_update_age = event_target_value(&event);
+                                            command_filters.set(next.clone());
+                                            navigate(&tracking_page_url(&selected_view.get_untracked(), &next), Default::default());
+                                        }
+                                    }
+                                >
+                                    <option value="">"Updated"</option>
+                                    <option value="stale_2h">"Stale 2h"</option>
+                                    <option value="stale_4h">"Stale 4h"</option>
+                                    <option value="stale_8h">"Stale 8h"</option>
+                                </select>
+                                <select
+                                    aria-label="ETA risk"
+                                    disabled=move || !tracking_command_permissions(&permissions.get()).can_filter
+                                    prop:value=move || command_filters.get().eta_risk
+                                    on:change={
+                                        let navigate = navigate.clone();
+                                        move |event| {
+                                            let mut next = command_filters.get_untracked();
+                                            next.eta_risk = event_target_value(&event);
+                                            command_filters.set(next.clone());
+                                            navigate(&tracking_page_url(&selected_view.get_untracked(), &next), Default::default());
+                                        }
+                                    }
+                                >
+                                    <option value="">"ETA"</option>
+                                    <option value="late_pickup">"Late Pickup"</option>
+                                    <option value="late_delivery">"Late Delivery"</option>
+                                    <option value="low_confidence">"Low Confidence"</option>
+                                </select>
+                                <select
+                                    aria-label="GPS status"
+                                    disabled=move || !tracking_command_permissions(&permissions.get()).can_filter
+                                    prop:value=move || command_filters.get().gps_status
+                                    on:change={
+                                        let navigate = navigate.clone();
+                                        move |event| {
+                                            let mut next = command_filters.get_untracked();
+                                            next.gps_status = event_target_value(&event);
+                                            command_filters.set(next.clone());
+                                            navigate(&tracking_page_url(&selected_view.get_untracked(), &next), Default::default());
+                                        }
+                                    }
+                                >
+                                    <option value="">"GPS"</option>
+                                    <option value="active">"Active"</option>
+                                    <option value="missing">"Missing"</option>
+                                    <option value="stale">"Stale"</option>
+                                    <option value="failed">"Failed"</option>
+                                </select>
+                                <select
+                                    aria-label="Exception"
+                                    disabled=move || !tracking_command_permissions(&permissions.get()).can_filter
+                                    prop:value=move || command_filters.get().exception
+                                    on:change={
+                                        let navigate = navigate.clone();
+                                        move |event| {
+                                            let mut next = command_filters.get_untracked();
+                                            next.exception = event_target_value(&event);
+                                            command_filters.set(next.clone());
+                                            navigate(&tracking_page_url(&selected_view.get_untracked(), &next), Default::default());
+                                        }
+                                    }
+                                >
+                                    <option value="">"Exception"</option>
+                                    <option value="open">"Open"</option>
+                                    <option value="escalated">"Escalated"</option>
+                                    <option value="late_risk">"Late Risk"</option>
+                                    <option value="next_stop_risk">"Next Stop Risk"</option>
+                                    <option value="stale">"Stale"</option>
+                                </select>
+                                <select
+                                    aria-label="Temperature state"
+                                    disabled=move || !tracking_command_permissions(&permissions.get()).can_filter
+                                    prop:value=move || command_filters.get().temperature_state
+                                    on:change={
+                                        let navigate = navigate.clone();
+                                        move |event| {
+                                            let mut next = command_filters.get_untracked();
+                                            next.temperature_state = event_target_value(&event);
+                                            command_filters.set(next.clone());
+                                            navigate(&tracking_page_url(&selected_view.get_untracked(), &next), Default::default());
+                                        }
+                                    }
+                                >
+                                    <option value="">"Temp"</option>
+                                    <option value="ok">"OK"</option>
+                                    <option value="watch">"Watch"</option>
+                                    <option value="exception">"Exception"</option>
+                                </select>
+                                <select
+                                    aria-label="STLoads visibility"
+                                    disabled=move || !tracking_command_permissions(&permissions.get()).can_filter
+                                    prop:value=move || command_filters.get().stloads_state
+                                    on:change={
+                                        let navigate = navigate.clone();
+                                        move |event| {
+                                            let mut next = command_filters.get_untracked();
+                                            next.stloads_state = event_target_value(&event);
+                                            command_filters.set(next.clone());
+                                            navigate(&tracking_page_url(&selected_view.get_untracked(), &next), Default::default());
+                                        }
+                                    }
+                                >
+                                    <option value="">"STLoads"</option>
+                                    <option value="posted">"Posted"</option>
+                                    <option value="queued">"Queued"</option>
+                                    <option value="failed">"Failed"</option>
+                                    <option value="withdrawn">"Withdrawn"</option>
+                                </select>
+                                <select
+                                    aria-label="Sort tracking"
+                                    disabled=move || !tracking_command_permissions(&permissions.get()).can_filter
+                                    prop:value=move || tracking_sort_token(command_filters.get().sort.as_str())
+                                    on:change={
+                                        let navigate = navigate.clone();
+                                        move |event| {
+                                            let mut next = command_filters.get_untracked();
+                                            next.sort = tracking_sort_token(&event_target_value(&event));
+                                            command_filters.set(next.clone());
+                                            navigate(&tracking_page_url(&selected_view.get_untracked(), &next), Default::default());
+                                        }
+                                    }
+                                >
+                                    <option value="updated_desc">"Updated newest"</option>
+                                    <option value="updated_asc">"Updated oldest"</option>
+                                    <option value="load_asc">"Load A-Z"</option>
+                                    <option value="load_desc">"Load Z-A"</option>
+                                    <option value="status_asc">"Status A-Z"</option>
+                                    <option value="status_desc">"Status Z-A"</option>
+                                    <option value="pickup_asc">"Pickup earliest"</option>
+                                    <option value="pickup_desc">"Pickup latest"</option>
+                                    <option value="delivery_asc">"Delivery earliest"</option>
+                                    <option value="delivery_desc">"Delivery latest"</option>
+                                    <option value="eta_asc">"ETA earliest"</option>
+                                    <option value="eta_desc">"ETA latest"</option>
+                                    <option value="eta_confidence_asc">"ETA confidence low"</option>
+                                    <option value="eta_confidence_desc">"ETA confidence high"</option>
+                                    <option value="next_check_call_asc">"Next call soonest"</option>
+                                    <option value="next_check_call_desc">"Next call latest"</option>
+                                    <option value="gps_status_asc">"GPS A-Z"</option>
+                                    <option value="gps_status_desc">"GPS Z-A"</option>
+                                    <option value="exception_asc">"Exception A-Z"</option>
+                                    <option value="exception_desc">"Exception Z-A"</option>
+                                    <option value="customer_asc">"Customer A-Z"</option>
+                                    <option value="customer_desc">"Customer Z-A"</option>
+                                    <option value="carrier_asc">"Carrier A-Z"</option>
+                                    <option value="carrier_desc">"Carrier Z-A"</option>
+                                    <option value="owner_asc">"Owner A-Z"</option>
+                                    <option value="owner_desc">"Owner Z-A"</option>
+                                </select>
+                            </div>
+                        </details>
                         <button
                             type="button"
                             class="secondary-action"
@@ -4514,6 +4488,208 @@ fn tracking_page_summary(
         }
         None => format!("Loading | {limit} rows"),
     }
+}
+
+fn tracking_status_strip_view(state: Option<TrackingTableState>) -> View {
+    let items = tracking_status_strip_items(state);
+    view! {
+        <section class="tracking-status-strip" aria-label="Tracking status strip">
+            {items.into_iter().map(|item| {
+                let class_name = format!("tracking-status-strip-card tracking-status-strip-card-{}", item.tone);
+                view! {
+                    <article class=class_name>
+                        <span>{item.label}</span>
+                        <strong>{item.count}</strong>
+                    </article>
+                }
+            }).collect_view()}
+        </section>
+    }
+    .into_view()
+}
+
+fn tracking_status_strip_items(state: Option<TrackingTableState>) -> Vec<TrackingStatusStripItem> {
+    let loads = state.map(|state| state.loads).unwrap_or_default();
+    let late_risk = loads
+        .iter()
+        .filter(|load| tracking_status_strip_late_risk(load))
+        .count();
+    let stale_updates = loads
+        .iter()
+        .filter(|load| tracking_status_strip_stale_update(load))
+        .count();
+    let no_check_call = loads
+        .iter()
+        .filter(|load| tracking_status_strip_no_check_call(load))
+        .count();
+    let appointment_impact = loads
+        .iter()
+        .filter(|load| tracking_status_strip_appointment_impact(load))
+        .count();
+    let carrier_contact_needed = loads
+        .iter()
+        .filter(|load| tracking_status_strip_carrier_contact_needed(load))
+        .count();
+    let tracking_healthy = loads
+        .iter()
+        .filter(|load| {
+            !tracking_status_strip_late_risk(load)
+                && !tracking_status_strip_stale_update(load)
+                && !tracking_status_strip_no_check_call(load)
+                && !tracking_status_strip_appointment_impact(load)
+                && !tracking_status_strip_carrier_contact_needed(load)
+        })
+        .count();
+
+    vec![
+        TrackingStatusStripItem {
+            label: "Late Risk",
+            count: late_risk,
+            tone: tracking_status_strip_tone(late_risk),
+        },
+        TrackingStatusStripItem {
+            label: "Stale Updates",
+            count: stale_updates,
+            tone: tracking_status_strip_tone(stale_updates),
+        },
+        TrackingStatusStripItem {
+            label: "No Check Call",
+            count: no_check_call,
+            tone: tracking_status_strip_tone(no_check_call),
+        },
+        TrackingStatusStripItem {
+            label: "Appointment Impact",
+            count: appointment_impact,
+            tone: tracking_status_strip_tone(appointment_impact),
+        },
+        TrackingStatusStripItem {
+            label: "Carrier Contact Needed",
+            count: carrier_contact_needed,
+            tone: tracking_status_strip_tone(carrier_contact_needed),
+        },
+        TrackingStatusStripItem {
+            label: "Tracking Healthy",
+            count: tracking_healthy,
+            tone: if tracking_healthy > 0 {
+                "healthy"
+            } else {
+                "neutral"
+            },
+        },
+    ]
+}
+
+fn tracking_status_strip_tone(count: usize) -> &'static str {
+    if count > 0 {
+        "attention"
+    } else {
+        "neutral"
+    }
+}
+
+fn tracking_status_strip_late_risk(load: &TrackingLoadRecord) -> bool {
+    tracking_status_strip_any_text_contains(
+        [
+            load.tracking.as_deref(),
+            load.exception_state.as_deref(),
+            load.appointment_risk.as_deref(),
+            load.missed_appointment_reason.as_deref(),
+        ],
+        &["late", "eta risk", "delivery risk", "pickup risk"],
+    ) || load.tracking_reason_codes.iter().any(|code| {
+        tracking_status_strip_any_text_contains(
+            [Some(code.code.as_str()), code.category.as_deref()],
+            &["late"],
+        )
+    }) || load.tracking_escalation_events.iter().any(|event| {
+        tracking_status_strip_any_text_contains(
+            [
+                Some(event.condition_key.as_str()),
+                Some(event.state.as_str()),
+            ],
+            &["late"],
+        )
+    })
+}
+
+fn tracking_status_strip_stale_update(load: &TrackingLoadRecord) -> bool {
+    tracking_status_strip_any_text_contains(
+        [
+            load.tracking.as_deref(),
+            load.current_location_freshness.as_deref(),
+            load.gps_status.as_deref(),
+            load.location_service_state.as_deref(),
+            load.customer_update_state.as_deref(),
+        ],
+        &["stale", "expired", "outdated"],
+    ) || load.tracking_source_health.iter().any(|source| {
+        tracking_status_strip_any_text_contains(
+            [Some(source.state.as_str()), source.detail.as_deref()],
+            &["stale", "expired", "outdated"],
+        )
+    })
+}
+
+fn tracking_status_strip_no_check_call(load: &TrackingLoadRecord) -> bool {
+    tracking_status_strip_any_text_contains(
+        [load.tracking.as_deref(), load.exception_state.as_deref()],
+        &["check call", "check_call", "no check"],
+    ) || (load.next_check_call_due.is_some() && load.check_calls.is_empty())
+}
+
+fn tracking_status_strip_appointment_impact(load: &TrackingLoadRecord) -> bool {
+    tracking_status_strip_any_text_contains(
+        [
+            load.appointment_state.as_deref(),
+            load.appointment_risk.as_deref(),
+            load.missed_appointment_reason.as_deref(),
+        ],
+        &[
+            "appointment",
+            "missed",
+            "late",
+            "risk",
+            "impact",
+            "past due",
+        ],
+    ) || load.tracking_stops.iter().any(|stop| {
+        tracking_status_strip_any_text_contains(
+            [
+                stop.exception_state.as_deref(),
+                stop.appointment_start.as_deref(),
+                stop.appointment_end.as_deref(),
+            ],
+            &["missed", "late", "risk", "past due"],
+        )
+    })
+}
+
+fn tracking_status_strip_carrier_contact_needed(load: &TrackingLoadRecord) -> bool {
+    tracking_status_strip_any_text_contains(
+        [
+            load.carrier_response_state.as_deref(),
+            load.exception_state.as_deref(),
+            load.tracking.as_deref(),
+        ],
+        &[
+            "carrier_non_responsive",
+            "non responsive",
+            "no response",
+            "unreachable",
+            "carrier contact",
+            "carrier_unreachable",
+        ],
+    )
+}
+
+fn tracking_status_strip_any_text_contains<const N: usize>(
+    values: [Option<&str>; N],
+    needles: &[&str],
+) -> bool {
+    values.into_iter().flatten().any(|value| {
+        let normalized = value.trim().to_ascii_lowercase().replace(['_', '-'], " ");
+        needles.iter().any(|needle| normalized.contains(needle))
+    })
 }
 
 fn tracking_empty_state_model(
@@ -17572,6 +17748,312 @@ mod tests {
     }
 
     #[test]
+    fn tracking_queue_table_stays_above_fold_when_filters_are_tall() {
+        let styles = include_str!("../../styles.css");
+
+        for expected in [
+            ".tracking-work-area",
+            "display: grid",
+            "grid-template-rows: auto minmax(0, auto) auto minmax(260px, 1fr) auto",
+            ".tracking-command-bar",
+            "max-height: 104px",
+            "overflow-y: auto",
+            ".tracking-command-bar::-webkit-scrollbar",
+            ".tracking-table-scroll",
+            "min-height: clamp(260px, 42dvh, 560px)",
+        ] {
+            assert!(
+                styles.contains(expected),
+                "missing Tracking above-fold queue contract {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_command_bar_uses_dense_primary_row_and_more_filters() {
+        let source = include_str!("tracking.rs");
+        let styles = include_str!("../../styles.css");
+        let command_source = source
+            .split("<div class=\"tracking-command-bar\" aria-label=\"Tracking command bar\">")
+            .nth(1)
+            .expect("Tracking command bar source")
+            .split("<div class=\"tracking-filter-chip-row\"")
+            .next()
+            .expect("Tracking command bar boundary");
+        let primary_source = command_source
+            .split("<details class=\"tracking-more-filters\"")
+            .next()
+            .expect("primary Tracking command row source");
+        let more_filters_source = command_source
+            .split("<details class=\"tracking-more-filters\"")
+            .nth(1)
+            .expect("Tracking more filters source");
+
+        for expected in [
+            "aria-label=\"Tracking search\"",
+            "aria-label=\"Tracking status\"",
+            "aria-label=\"Tracking date range\"",
+            "aria-label=\"Customer\"",
+            "aria-label=\"Carrier\"",
+            "aria-label=\"Mode\"",
+        ] {
+            assert!(
+                primary_source.contains(expected),
+                "missing dense primary Tracking command control {expected}"
+            );
+        }
+        assert!(
+            command_source.contains("More filters"),
+            "missing More filters disclosure trigger"
+        );
+
+        for secondary in [
+            "aria-label=\"Driver\"",
+            "aria-label=\"Owner\"",
+            "aria-label=\"Pickup window\"",
+            "aria-label=\"Delivery window\"",
+            "aria-label=\"Last update age\"",
+            "aria-label=\"ETA risk\"",
+            "aria-label=\"GPS status\"",
+            "aria-label=\"Exception\"",
+            "aria-label=\"Temperature state\"",
+            "aria-label=\"STLoads visibility\"",
+            "aria-label=\"Sort tracking\"",
+        ] {
+            assert!(
+                !primary_source.contains(secondary),
+                "secondary Tracking filter remained in primary row {secondary}"
+            );
+            assert!(
+                more_filters_source.contains(secondary),
+                "secondary Tracking filter missing from More filters {secondary}"
+            );
+        }
+
+        for expected_style in [
+            ".tracking-more-filters",
+            ".tracking-more-filters-panel",
+            ".tracking-more-filters summary",
+            "grid-column: span 2",
+        ] {
+            assert!(
+                styles.contains(expected_style),
+                "missing Tracking more filters style {expected_style}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_driver_owner_pickup_delivery_are_secondary_filters() {
+        let source = include_str!("tracking.rs");
+        let command_source = source
+            .split("<div class=\"tracking-command-bar\" aria-label=\"Tracking command bar\">")
+            .nth(1)
+            .expect("Tracking command bar source")
+            .split("<div class=\"tracking-filter-chip-row\"")
+            .next()
+            .expect("Tracking command bar boundary");
+        let primary_source = command_source
+            .split("<details class=\"tracking-more-filters\"")
+            .next()
+            .expect("primary Tracking command row source");
+        let secondary_source = command_source
+            .split("<details class=\"tracking-more-filters\"")
+            .nth(1)
+            .expect("Tracking secondary filters source");
+
+        assert!(
+            secondary_source.contains("aria-label=\"Secondary tracking filters\""),
+            "More filters panel must be named as secondary filter context"
+        );
+
+        for field in [
+            "aria-label=\"Driver\"",
+            "aria-label=\"Owner\"",
+            "aria-label=\"Pickup window\"",
+            "aria-label=\"Delivery window\"",
+        ] {
+            assert!(
+                !primary_source.contains(field),
+                "{field} should not be in the primary Tracking command row"
+            );
+            assert!(
+                secondary_source.contains(field),
+                "{field} should stay available in More filters"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_route_uses_compact_command_header_without_provider_diagnostics() {
+        let source = include_str!("tracking.rs");
+        let styles = include_str!("../../styles.css");
+        let page_source = source
+            .split("<section class=\"feature-page enterprise-route-shell phase5-route-aligned phase5-tracking-route tracking-page\">")
+            .nth(1)
+            .expect("Tracking page render source")
+            .split("<section class=\"tracking-layout\">")
+            .next()
+            .expect("Tracking command header source");
+        let work_area_source = source
+            .split("<section class=\"tracking-work-area\"")
+            .nth(1)
+            .expect("Tracking work area source")
+            .split("<div class=\"tracking-command-bar\"")
+            .next()
+            .expect("Tracking work area first-screen source");
+
+        for expected in [
+            "tracking-command-header",
+            "tracking-command-title",
+            "tracking-command-subtitle",
+            "tracking-command-status",
+            "aria-live=\"polite\"",
+            "aria-label=\"Refresh tracking results\"",
+            "tracking_panel_status(",
+            "Tracking exceptions, stale updates, and customer-safe movement.",
+        ] {
+            assert!(
+                page_source.contains(expected),
+                "missing compact Tracking command header contract {expected}"
+            );
+        }
+
+        for forbidden in [
+            "provider",
+            "Provider",
+            "GPS",
+            "STLoads",
+            "Tracking Console",
+            "Load Tracking",
+            "tracking-panel-header",
+        ] {
+            assert!(
+                !page_source.contains(forbidden),
+                "Tracking command header leaked first-screen diagnostic {forbidden}"
+            );
+            assert!(
+                !work_area_source.contains(forbidden),
+                "Tracking work-area first screen leaked diagnostic header {forbidden}"
+            );
+        }
+
+        for expected_style in [
+            ".tracking-command-header",
+            ".tracking-command-title",
+            ".tracking-command-subtitle",
+            ".tracking-command-status",
+        ] {
+            assert!(
+                styles.contains(expected_style),
+                "missing compact Tracking command header style {expected_style}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_route_renders_operational_status_strip_from_visible_rows() {
+        let source = include_str!("tracking.rs");
+        let styles = include_str!("../../styles.css");
+        let work_area_source = source
+            .split("<section class=\"tracking-work-area\"")
+            .nth(1)
+            .expect("Tracking work area source")
+            .split("<div class=\"tracking-command-bar\"")
+            .next()
+            .expect("Tracking first-screen status strip source");
+
+        for expected in [
+            "tracking-status-strip",
+            "tracking_status_strip_view(",
+            "tracking_status_strip_items(",
+            "Late Risk",
+            "Stale Updates",
+            "No Check Call",
+            "Appointment Impact",
+            "Carrier Contact Needed",
+            "Tracking Healthy",
+            "aria-label=\"Tracking status strip\"",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing Tracking status strip contract {expected}"
+            );
+        }
+
+        for expected in ["tracking_status_strip_view(tracking_state.get().and_then(Result::ok))"] {
+            assert!(
+                work_area_source.contains(expected),
+                "missing first-screen Tracking status strip placement {expected}"
+            );
+        }
+
+        for expected_style in [
+            ".tracking-status-strip",
+            ".tracking-status-strip-card",
+            ".tracking-status-strip-card strong",
+            ".tracking-status-strip-card span",
+        ] {
+            assert!(
+                styles.contains(expected_style),
+                "missing Tracking status strip style {expected_style}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_status_strip_counts_visible_row_conditions() {
+        let mut late = tracking_test_load_with_id("late");
+        late.tracking = Some("late_delivery_risk".to_string());
+
+        let mut stale = tracking_test_load_with_id("stale");
+        stale.current_location_freshness = Some("stale".to_string());
+
+        let mut check_call = tracking_test_load_with_id("check-call");
+        check_call.next_check_call_due = Some("2026-05-27T14:00:00Z".to_string());
+
+        let mut appointment = tracking_test_load_with_id("appointment");
+        appointment.missed_appointment_reason = Some("Appointment missed".to_string());
+
+        let mut carrier = tracking_test_load_with_id("carrier");
+        carrier.carrier_response_state = Some("carrier_non_responsive".to_string());
+
+        let mut healthy = tracking_test_load_with_id("healthy");
+        healthy.check_calls = vec![TrackingCheckCall {
+            timestamp: "2026-05-27T13:00:00Z".to_string(),
+            caller: Some("Ops".to_string()),
+            contact_method: Some("phone".to_string()),
+            contact_result: Some("answered".to_string()),
+            location: None,
+            eta: None,
+            notes: None,
+            source: Some("manual_check_call".to_string()),
+            audit_id: None,
+        }];
+
+        let items = tracking_status_strip_items(Some(TrackingTableState {
+            loads: vec![late, stale, check_call, appointment, carrier, healthy],
+            next_cursor: None,
+        }));
+        let counts: Vec<_> = items
+            .into_iter()
+            .map(|item| (item.label, item.count, item.tone))
+            .collect();
+
+        assert_eq!(
+            counts,
+            vec![
+                ("Late Risk", 1, "attention"),
+                ("Stale Updates", 1, "attention"),
+                ("No Check Call", 1, "attention"),
+                ("Appointment Impact", 1, "attention"),
+                ("Carrier Contact Needed", 1, "attention"),
+                ("Tracking Healthy", 1, "healthy"),
+            ]
+        );
+    }
+
+    #[test]
     fn tracking_accessibility_contract_covers_table_controls_focus_and_docs() {
         let source = include_str!("tracking.rs");
         let styles = include_str!("../../styles.css");
@@ -25221,12 +25703,12 @@ mod tests {
         };
 
         assert_eq!(
-            tracking_view_data_route("late_delivery", &[], &filters),
-            "/api/loadboard/loads?tracking_state=late_delivery&archive_scope=active&sort=eta_desc&limit=50&q=SBR&status=covered"
+            tracking_view_data_route("late_risk", &[], &filters),
+            "/api/loadboard/loads?tracking_state=late_risk&archive_scope=active&sort=eta_desc&limit=50&q=SBR&status=covered"
         );
         assert_eq!(
-            tracking_export_route("late_delivery", &[], &filters),
-            "/api/loadboard/loads/export?tracking_state=late_delivery&archive_scope=active&sort=eta_desc&limit=50&q=SBR&status=covered"
+            tracking_export_route("late_risk", &[], &filters),
+            "/api/loadboard/loads/export?tracking_state=late_risk&archive_scope=active&sort=eta_desc&limit=50&q=SBR&status=covered"
         );
         assert_eq!(
             tracking_selected_load(&loads, "load-2").map(|load| load.id),
@@ -25409,26 +25891,37 @@ mod tests {
             .collect::<Vec<_>>();
 
         for required in [
-            "Active Tracking",
-            "Needs Update",
-            "Late Pickup Risk",
-            "Late Delivery Risk",
-            "No GPS",
-            "Check Call Due",
-            "In Transit",
-            "Delivered Today",
-            "Customer Escalations",
-            "STLoads Visibility Issues",
+            "All Tracking",
+            "Late Risk",
+            "Stale",
+            "Needs Check Call",
+            "Appointment Impact",
+            "Resolved",
         ] {
             assert!(labels.contains(&required), "missing {required}");
         }
+
+        assert_eq!(TRACKING_BUILT_IN_VIEWS.len(), 6);
+        assert_eq!(TRACKING_BUILT_IN_VIEWS[0].id, TRACKING_DEFAULT_VIEW);
+        assert_eq!(
+            tracking_view_route("late_risk", &[]),
+            "/api/loadboard/loads?tracking_state=late_risk&archive_scope=active&sort=updated_desc&limit=50"
+        );
+        assert_eq!(
+            tracking_view_route("appointment_impact", &[]),
+            "/api/loadboard/loads?tracking_state=appointment_impact&archive_scope=active&sort=updated_desc&limit=50"
+        );
+        assert_eq!(
+            tracking_page_url("resolved", &TrackingCommandFilters::default()),
+            "/tracking?view=resolved"
+        );
     }
 
     #[test]
     fn tracking_view_routes_use_existing_load_endpoint() {
         assert_eq!(
-            tracking_view_route("no_gps", &[]),
-            "/api/loadboard/loads?tracking_state=no_gps&archive_scope=active&sort=updated_desc&limit=50"
+            tracking_view_route("stale", &[]),
+            "/api/loadboard/loads?tracking_state=stale&archive_scope=active&sort=updated_desc&limit=50"
         );
         assert_eq!(tracking_view_route("unknown", &[]), TRACKING_LOADS_ROUTE);
     }
@@ -25459,8 +25952,8 @@ mod tests {
         };
 
         assert_eq!(
-            tracking_page_url("no_gps", &filters),
-            "/tracking?view=no_gps&q=SBR&status=covered&date_range=today&customer=Acme&carrier=Blue%20Line&driver=Maria&owner=ops%40saber.test&mode=truckload&pickup_window=today&delivery_window=tomorrow&last_update_age=stale_4h&eta_risk=late_delivery&gps_status=missing&exception=open&temperature_state=watch&stloads_state=failed&sort=eta_desc&limit=75&cursor=150&selected_id=load-123"
+            tracking_page_url("stale", &filters),
+            "/tracking?view=stale&q=SBR&status=covered&date_range=today&customer=Acme&carrier=Blue%20Line&driver=Maria&owner=ops%40saber.test&mode=truckload&pickup_window=today&delivery_window=tomorrow&last_update_age=stale_4h&eta_risk=late_delivery&gps_status=missing&exception=open&temperature_state=watch&stloads_state=failed&sort=eta_desc&limit=75&cursor=150&selected_id=load-123"
         );
         assert_eq!(
             tracking_filters_from_query_string(
@@ -26245,15 +26738,15 @@ mod tests {
     #[test]
     fn tracking_custom_views_store_base_view_without_route_drift() {
         let custom =
-            tracking_custom_view_from_label("Night Shift", "late_delivery").expect("custom view");
+            tracking_custom_view_from_label("Night Shift", "late_risk").expect("custom view");
         assert_eq!(custom.id, "custom_night_shift");
-        assert_eq!(custom.base_view_id, "late_delivery");
+        assert_eq!(custom.base_view_id, "late_risk");
 
         let mut views = Vec::new();
         upsert_tracking_custom_view(&mut views, custom);
         assert_eq!(
             tracking_view_route("custom_night_shift", &views),
-            "/api/loadboard/loads?tracking_state=late_delivery&archive_scope=active&sort=updated_desc&limit=50"
+            "/api/loadboard/loads?tracking_state=late_risk&archive_scope=active&sort=updated_desc&limit=50"
         );
     }
 
@@ -26285,13 +26778,13 @@ mod tests {
             ..TrackingCommandFilters::default()
         };
         let custom =
-            tracking_custom_view_from_label("Night Shift", "late_delivery").expect("custom view");
+            tracking_custom_view_from_label("Night Shift", "late_risk").expect("custom view");
         let preferences =
-            tracking_preferences_from_state("late_delivery", &[custom.clone()], &filters, true);
+            tracking_preferences_from_state("late_risk", &[custom.clone()], &filters, true);
 
         assert_eq!(preferences.column_visibility.len(), TRACKING_COLUMNS);
         assert_eq!(preferences.density, "compact");
-        assert_eq!(preferences.selected_view, "late_delivery");
+        assert_eq!(preferences.selected_view, "late_risk");
         assert_eq!(preferences.filters.sort, "eta_desc");
         assert_eq!(preferences.filters.limit, "75");
         assert!(preferences.filters.cursor.is_empty());
@@ -26301,7 +26794,7 @@ mod tests {
 
         let restored =
             tracking_apply_user_preferences(Some(&preferences), "", Vec::new(), None, Vec::new());
-        assert_eq!(restored.selected_view, "late_delivery");
+        assert_eq!(restored.selected_view, "late_risk");
         assert_eq!(restored.custom_views, vec![custom]);
         assert_eq!(restored.filters.query, "SBR");
         assert_eq!(restored.filters.customer, "Acme");
@@ -26310,12 +26803,12 @@ mod tests {
         filters.sort = "updated_asc".to_string();
         let linked = tracking_apply_user_preferences(
             Some(&preferences),
-            "view=no_gps&q=linked&sort=updated_asc",
+            "view=stale&q=linked&sort=updated_asc",
             Vec::new(),
             None,
             Vec::new(),
         );
-        assert_eq!(linked.selected_view, "no_gps");
+        assert_eq!(linked.selected_view, "stale");
         assert_eq!(linked.filters.query, "linked");
         assert_eq!(linked.filters.sort, "updated_asc");
 
