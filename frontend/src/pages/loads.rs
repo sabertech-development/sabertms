@@ -30,10 +30,12 @@ const NEW_LOAD_IMPORT_ERROR_REPORT_ROUTE: &str =
 const NEW_LOAD_FINAL_CREATE_CONTRACT: &str = "POST /api/loadboard/loads";
 const NEW_LOAD_IMPORT_VALIDATE_CONTRACT: &str = "POST /api/loadboard/loads/import/validate";
 const NEW_LOAD_TEMPLATE_LIST_ROUTE: &str = "/api/loadboard/loads/templates";
+const NEW_LOAD_TEMPLATE_SETUP_BROWSER_ROUTE: &str = "/document-templates";
 const NEW_LOAD_TEMPLATE_LIST_CONTRACT: &str = "GET /api/loadboard/loads/templates";
 const NEW_LOAD_TEMPLATE_CREATE_CONTRACT: &str =
     "POST /api/loadboard/loads/templates/:template_id/create-load";
 const NEW_LOAD_TENDER_LIST_ROUTE: &str = "/api/loadboard/loads/tenders";
+const NEW_LOAD_TENDER_SETUP_BROWSER_ROUTE: &str = "/edi";
 const NEW_LOAD_TENDER_LIST_CONTRACT: &str = "GET /api/loadboard/loads/tenders";
 const NEW_LOAD_TENDER_ACCEPT_CONTRACT: &str = "POST /api/loadboard/loads/tenders/:tender_id/accept";
 const NEW_LOAD_TENDER_REJECT_CONTRACT: &str = "POST /api/loadboard/loads/tenders/:tender_id/reject";
@@ -1478,6 +1480,15 @@ struct NewLoadWizardStep {
     label: &'static str,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NewLoadSectionGuidance {
+    title: &'static str,
+    instruction: &'static str,
+    status: String,
+    field_groups: Vec<&'static str>,
+    disabled_explanation: &'static str,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct NewLoadRouteContract {
     browser_route: &'static str,
@@ -1933,6 +1944,12 @@ struct NewLoadGeneratedDocumentRow {
     disabled_reason: &'static str,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct NewLoadSourceSetupAction {
+    label: &'static str,
+    route: &'static str,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 struct NewLoadDocumentPreviewField {
     label: String,
@@ -2359,6 +2376,80 @@ fn new_load_source_choice_status_label(kind: &str, state: &str, count: usize) ->
         "error" | "offline" => new_load_source_choice_placeholder(kind, state).to_string(),
         _ => String::new(),
     }
+}
+
+fn new_load_source_choice_disabled_helper(
+    kind: &str,
+    state: &str,
+    count: usize,
+    can_create_load: bool,
+) -> &'static str {
+    let noun = new_load_source_choice_noun(kind);
+    if !can_create_load {
+        return match noun {
+            "tender" => "Load creation permission is required before tenders can be selected.",
+            _ => "Load creation permission is required before templates can be selected.",
+        };
+    }
+    match (new_load_source_choice_kind(kind), state, count) {
+        (_, "loading", _) => "Checking setup before this selector unlocks.",
+        ("tender", "empty", _) => {
+            "Customer tenders will appear after supported tender intake receives them."
+        }
+        (_, "empty", _) => {
+            "Configure load templates in the supported setup area, then return to intake."
+        }
+        ("tender", "unauthorized", _) => "Tender access is unavailable for this operator.",
+        (_, "unauthorized", _) => "Template access is unavailable for this operator.",
+        ("tender", "error" | "offline", _) => {
+            "Tenders are unavailable right now. Continue with manual entry or refresh intake."
+        }
+        (_, "error" | "offline", _) => {
+            "Templates are unavailable right now. Continue with manual entry or refresh intake."
+        }
+        ("tender", "ready", 0) => {
+            "Customer tenders will appear after supported tender intake receives them."
+        }
+        (_, "ready", 0) => {
+            "Configure load templates in the supported setup area, then return to intake."
+        }
+        ("tender", "ready", _) => "Select an available tender to prefill this load.",
+        _ => "Select an available template to prefill this load.",
+    }
+}
+
+fn new_load_source_choice_control_classes(state: &str, disabled: bool) -> String {
+    let status = if disabled { "is-disabled" } else { "is-ready" };
+    format!("new-load-source-select-control {status} source-state-{state}")
+}
+
+fn new_load_source_choice_setup_route_is_safe(route: &str) -> bool {
+    matches!(
+        route,
+        NEW_LOAD_TEMPLATE_SETUP_BROWSER_ROUTE | NEW_LOAD_TENDER_SETUP_BROWSER_ROUTE
+    )
+}
+
+fn new_load_source_choice_setup_action(
+    kind: &str,
+    state: &str,
+    count: usize,
+    can_create_load: bool,
+) -> Option<NewLoadSourceSetupAction> {
+    if !can_create_load || state != "empty" || count != 0 {
+        return None;
+    }
+    let action = match new_load_source_choice_kind(kind) {
+        "tender" => NewLoadSourceSetupAction {
+            label: "Open tenders",
+            route: NEW_LOAD_TENDER_SETUP_BROWSER_ROUTE,
+        },
+        _ => NewLoadSourceSetupAction {
+            label: "Open templates",
+            route: NEW_LOAD_TEMPLATE_SETUP_BROWSER_ROUTE,
+        },
+    };
+    new_load_source_choice_setup_route_is_safe(action.route).then_some(action)
 }
 
 fn new_load_template_governance_error(
@@ -3764,6 +3855,36 @@ fn new_load_generated_document_rows(
         .collect::<Vec<_>>()
 }
 
+fn new_load_document_group_rows(
+    draft: &NewLoadDraft,
+    config: Option<&NewLoadRequirementConfig>,
+    group: &str,
+) -> Vec<NewLoadGeneratedDocumentRow> {
+    new_load_generated_document_rows(draft, config)
+        .into_iter()
+        .filter(|row| match group {
+            "rate_confirmation" => row.kind == "rate_confirmation",
+            "bol" => row.kind == "bol",
+            "pod" => row.kind == "pod",
+            "attachments" => !matches!(row.kind.as_str(), "rate_confirmation" | "bol" | "pod"),
+            _ => true,
+        })
+        .collect()
+}
+
+fn new_load_document_blocker_labels(draft: &NewLoadDraft) -> Vec<String> {
+    let labels = new_load_document_errors(draft)
+        .into_iter()
+        .map(new_load_review_issue_label)
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    if labels.is_empty() {
+        vec!["No document blockers".to_string()]
+    } else {
+        labels
+    }
+}
+
 fn new_load_document_preview_template_available(kind: &str) -> bool {
     matches!(
         kind,
@@ -4868,6 +4989,156 @@ fn new_load_review_issue_area(item: &NewLoadReviewItem) -> String {
     format!("{} - {}", item.section, field)
 }
 
+fn new_load_readiness_missing_sections(
+    draft: &NewLoadDraft,
+    permissions: &[String],
+) -> Vec<String> {
+    let mut sections = Vec::new();
+    for item in new_load_review_items(draft, permissions) {
+        let section = item.section.to_string();
+        if !sections.contains(&section) {
+            sections.push(section);
+        }
+    }
+    sections
+}
+
+fn new_load_readiness_next_action(draft: &NewLoadDraft, permissions: &[String]) -> String {
+    let missing_sections = new_load_readiness_missing_sections(draft, permissions);
+    if missing_sections.iter().any(|section| section == "Customer")
+        && missing_sections.iter().any(|section| section == "Lane")
+    {
+        return "Complete customer and lane".to_string();
+    }
+
+    new_load_review_items(draft, permissions)
+        .into_iter()
+        .next()
+        .map(|item| format!("Complete {}", new_load_review_issue_area(&item)))
+        .unwrap_or_else(|| "Review and create load".to_string())
+}
+
+fn new_load_forming_summary_value(value: &str) -> String {
+    new_load_trimmed_value(value)
+        .map(str::to_string)
+        .unwrap_or_else(|| "Missing".to_string())
+}
+
+fn new_load_forming_dates_summary(draft: &NewLoadDraft) -> String {
+    match (
+        new_load_trimmed_value(&draft.pickup_window),
+        new_load_trimmed_value(&draft.delivery_window),
+    ) {
+        (Some(pickup), Some(delivery)) => format!("Pickup {pickup} | Delivery {delivery}"),
+        (Some(pickup), None) => format!("Pickup {pickup} | Delivery missing"),
+        (None, Some(delivery)) => format!("Pickup missing | Delivery {delivery}"),
+        (None, None) => "Missing".to_string(),
+    }
+}
+
+fn new_load_forming_rate_summary(draft: &NewLoadDraft, permissions: &[String]) -> String {
+    if !new_load_can_view_financials(permissions) {
+        return "Not permitted".to_string();
+    }
+
+    let Some(rate) = new_load_trimmed_value(&draft.customer_rate) else {
+        return "Missing".to_string();
+    };
+    let currency = new_load_currency(&draft.currency).unwrap_or_else(|| "USD".to_string());
+    format!("{rate} {currency}")
+}
+
+fn new_load_forming_documents_summary(
+    draft: &NewLoadDraft,
+    permissions: &[String],
+    document_config: Option<&NewLoadRequirementConfig>,
+) -> String {
+    if !new_load_can_manage_documents(permissions) {
+        return "Not permitted".to_string();
+    }
+
+    let required = new_load_document_requirements(draft, document_config);
+    if required.is_empty() {
+        return "No requirements".to_string();
+    }
+
+    let errors = new_load_document_errors(draft);
+    if errors.is_empty() {
+        format!("{} ready", required.len())
+    } else {
+        format!(
+            "{} required | {} need attention",
+            required.len(),
+            errors.len()
+        )
+    }
+}
+
+fn new_load_forming_billing_summary(draft: &NewLoadDraft, permissions: &[String]) -> String {
+    if !new_load_can_view_financials(permissions) {
+        return "Not permitted".to_string();
+    }
+
+    if new_load_trimmed_value(&draft.customer_rate).is_some()
+        && new_load_trimmed_value(&draft.carrier_cost).is_some()
+        && new_load_financial_errors(draft).is_empty()
+    {
+        "Ready".to_string()
+    } else {
+        "Needs rate".to_string()
+    }
+}
+
+fn new_load_forming_load_summary(
+    draft: &NewLoadDraft,
+    permissions: &[String],
+    document_config: Option<&NewLoadRequirementConfig>,
+) -> Vec<(String, String)> {
+    vec![
+        (
+            "Customer".to_string(),
+            new_load_forming_summary_value(&draft.customer),
+        ),
+        (
+            "Origin".to_string(),
+            new_load_forming_summary_value(&draft.origin),
+        ),
+        (
+            "Destination".to_string(),
+            new_load_forming_summary_value(&draft.destination),
+        ),
+        ("Dates".to_string(), new_load_forming_dates_summary(draft)),
+        (
+            "Equipment".to_string(),
+            new_load_forming_summary_value(&draft.equipment_type),
+        ),
+        (
+            "Carrier".to_string(),
+            new_load_forming_summary_value(&draft.carrier),
+        ),
+        (
+            "Rate".to_string(),
+            new_load_forming_rate_summary(draft, permissions),
+        ),
+        (
+            "Documents".to_string(),
+            new_load_forming_documents_summary(draft, permissions, document_config),
+        ),
+        (
+            "Billing".to_string(),
+            new_load_forming_billing_summary(draft, permissions),
+        ),
+    ]
+}
+
+fn new_load_readiness_next_step(draft: &NewLoadDraft, permissions: &[String]) -> &'static str {
+    new_load_review_items(draft, permissions)
+        .into_iter()
+        .next()
+        .map(|item| new_load_go_to_issue_step(&item))
+        .unwrap_or("review")
+}
+
 fn new_load_review_issue_severity_label(severity: &str) -> &'static str {
     match severity {
         "blocker" => "Required",
@@ -5175,6 +5446,68 @@ fn new_load_submit_disabled(draft: &NewLoadDraft, permissions: &[String]) -> boo
     !new_load_validation_blockers(draft, permissions).is_empty()
 }
 
+fn new_load_submit_disabled_area(issue: &NewLoadReviewItem) -> &'static str {
+    match issue.section {
+        "Customer" => "customer",
+        "Identity"
+            if matches!(
+                issue.field,
+                "customer" | "customer_contact" | "billing_contact"
+            ) =>
+        {
+            "customer"
+        }
+        "Lane" => "lane",
+        "Equipment" => "equipment",
+        _ => "review",
+    }
+}
+
+fn new_load_submit_disabled_area_list(
+    draft: &NewLoadDraft,
+    permissions: &[String],
+) -> Vec<&'static str> {
+    let mut areas = Vec::new();
+    for issue in new_load_validation_blockers(draft, permissions) {
+        let area = new_load_submit_disabled_area(&issue);
+        if !areas.contains(&area) {
+            areas.push(area);
+        }
+    }
+    let preferred = ["customer", "lane", "equipment", "review"];
+    preferred
+        .into_iter()
+        .filter(|area| areas.contains(area))
+        .collect()
+}
+
+fn new_load_join_operator_list(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.to_string(),
+        [left, right] => format!("{left} and {right}"),
+        _ => {
+            let mut label = items[..items.len() - 1].join(", ");
+            label.push_str(", and ");
+            label.push_str(items[items.len() - 1]);
+            label
+        }
+    }
+}
+
+fn new_load_submit_disabled_reason(draft: &NewLoadDraft, permissions: &[String]) -> String {
+    let areas = new_load_submit_disabled_area_list(draft, permissions);
+    if areas.is_empty() {
+        "Ready to create after validation.".to_string()
+    } else {
+        format!(
+            "Submit disabled until {} {} complete.",
+            new_load_join_operator_list(&areas),
+            if areas.len() == 1 { "is" } else { "are" }
+        )
+    }
+}
+
 fn new_load_issue_belongs_to_section(item: &NewLoadReviewItem, section_id: &str) -> bool {
     match section_id {
         "intake" => item.section == "Intake",
@@ -5233,6 +5566,193 @@ fn new_load_section_summary_state(
         1 => "1 blocker".to_string(),
         count => format!("{count} blockers"),
     }
+}
+
+fn new_load_section_static_guidance(
+    section_id: &str,
+) -> (&'static str, &'static str, Vec<&'static str>, &'static str) {
+    match section_id {
+        "intake" => (
+            "Intake",
+            "Choose how this load starts and connect the source record when one exists.",
+            vec!["Entry mode", "Source connection", "Source status"],
+            "Source selectors stay disabled until the source list is loaded and you can create loads.",
+        ),
+        "identity" => (
+            "Identity",
+            "Capture the load number and references operators will use to find this shipment.",
+            vec!["Load identity", "Customer references", "Custom references"],
+            "Identity fields remain blocked when required references are missing or unavailable.",
+        ),
+        "customer" => (
+            "Customer",
+            "Select the bill-to customer and confirm the operating contacts before planning the lane.",
+            vec!["Bill-to account", "Contacts", "Customer readiness"],
+            "Customer lookup and setup actions depend on customer data access and account readiness.",
+        ),
+        "lane" => (
+            "Lane",
+            "Enter the origin, destination, appointment windows, and facility context for dispatch.",
+            vec!["Origin", "Destination", "Pickup and delivery windows"],
+            "Lane actions wait for valid locations and required pickup and delivery timing.",
+        ),
+        "stops" => (
+            "Stops",
+            "Add intermediate stops only when they change the route, appointment, or facility notes.",
+            vec!["Stop order", "Appointment details", "Facility notes"],
+            "Stop controls stay limited until the base lane is clear enough to sequence the route.",
+        ),
+        "equipment" => (
+            "Equipment",
+            "Define equipment, weight, temperature, team, and hazmat requirements for carrier matching.",
+            vec!["Trailer needs", "Weight and dimensions", "Special handling"],
+            "Specialized equipment and hazmat fields must be complete before matching can be trusted.",
+        ),
+        "financials" => (
+            "Financials",
+            "Set customer rate, carrier cost, accessorial expectations, and billing currency.",
+            vec!["Customer billing", "Carrier cost", "Accessorial expectations"],
+            "Financial controls require accounting permission and valid money fields before submit.",
+        ),
+        "carrier" => (
+            "Carrier",
+            "Assign the carrier, driver contact, equipment match, compliance, and dispatch readiness.",
+            vec!["Carrier lookup", "Contacts", "Compliance and assignment"],
+            "Carrier actions wait for carrier access, compliance review, and equipment compatibility.",
+        ),
+        "documents" => (
+            "Documents",
+            "Review required documents and generate draft packets that are available before creation.",
+            vec!["Required documents", "Generated packets", "Preview actions"],
+            "Document actions require document permission and stay disabled until prerequisites are ready.",
+        ),
+        "notes" => (
+            "Notes",
+            "Keep internal operating notes concise so dispatch and billing can scan the load later.",
+            vec!["Internal notes", "Operational context"],
+            "Notes remain internal and should not replace customer, carrier, or billing fields.",
+        ),
+        "review" => (
+            "Review",
+            "Compare the final draft, resolve blockers, and confirm warnings before submission.",
+            vec!["Readiness", "Draft values", "Blocking issues"],
+            "Review actions stay blocked while required fields or permissions are missing.",
+        ),
+        "submit" => (
+            "Submit",
+            "Use the final action area to save, validate, create, or route tender decisions.",
+            vec!["Draft safety", "Validation", "Create actions"],
+            "Submit buttons explain what is blocked before any create or tender action can run.",
+        ),
+        _ => (
+            "Section",
+            "Complete the visible fields before moving forward.",
+            vec!["Fields"],
+            "Controls may be disabled until permissions and required data are available.",
+        ),
+    }
+}
+
+fn new_load_section_guidance(
+    draft: &NewLoadDraft,
+    permissions: &[String],
+    section_id: &str,
+) -> NewLoadSectionGuidance {
+    let (title, instruction, field_groups, disabled_explanation) =
+        new_load_section_static_guidance(section_id);
+    NewLoadSectionGuidance {
+        title,
+        instruction,
+        status: new_load_section_summary_state(draft, permissions, section_id),
+        field_groups,
+        disabled_explanation,
+    }
+}
+
+fn new_load_intake_source_availability(
+    source: &str,
+    state: &str,
+    count: usize,
+    ready_copy: impl Fn(usize) -> String,
+    empty_copy: &'static str,
+) -> String {
+    match state {
+        "ready" if count > 0 => ready_copy(count),
+        "ready" | "empty" => empty_copy.to_string(),
+        "loading" => format!("Checking {source} setup before this selector unlocks."),
+        "unauthorized" => format!("{source} selection requires load source access."),
+        "offline" => format!("{source} availability is temporarily unavailable."),
+        _ => format!("{source} setup is not available in this workspace."),
+    }
+}
+
+fn new_load_intake_helper_items(
+    template_state: &str,
+    template_count: usize,
+    tender_state: &str,
+    tender_count: usize,
+) -> Vec<(String, String)> {
+    vec![
+        (
+            "Manual entry".to_string(),
+            "Start from a blank load when no reusable source is available.".to_string(),
+        ),
+        (
+            "Templates".to_string(),
+            new_load_intake_source_availability(
+                "template",
+                template_state,
+                template_count,
+                |count| {
+                    format!(
+                        "{count} templates available for recurring or preconfigured load starts."
+                    )
+                },
+                "No templates are configured for this workspace.",
+            ),
+        ),
+        (
+            "Tenders".to_string(),
+            new_load_intake_source_availability(
+                "tender",
+                tender_state,
+                tender_count,
+                |count| format!("{count} incoming tenders available for customer or EDI intake."),
+                "No incoming tenders are available for this workspace.",
+            ),
+        ),
+        (
+            "Setup".to_string(),
+            "Template and tender selectors unlock after setup and source data finish loading."
+                .to_string(),
+        ),
+        (
+            "Incoming availability".to_string(),
+            "Incoming tenders appear here after customer or EDI tender intake receives them."
+                .to_string(),
+        ),
+    ]
+}
+
+fn new_load_intake_first_step_path(intake_mode: &str) -> Vec<(String, String)> {
+    let selected = match new_load_intake_mode(intake_mode) {
+        "customer_tender" => (
+            "Tender intake selected",
+            "Review the customer tender source before moving forward.",
+        ),
+        "template" | "recurring_template" => (
+            "Template intake selected",
+            "Confirm the template source before moving forward.",
+        ),
+        _ => ("Manual entry selected", "Start from a clean load shell."),
+    };
+    vec![
+        (selected.0.to_string(), selected.1.to_string()),
+        (
+            "Next: Identity".to_string(),
+            "Add load number, customer identity, and references.".to_string(),
+        ),
+    ]
 }
 
 fn new_load_panel_classes(
@@ -16699,6 +17219,106 @@ fn event_target_checked(event: &ev::Event) -> bool {
 }
 
 #[component]
+fn NewLoadSectionGuidance(
+    draft: RwSignal<NewLoadDraft>,
+    user_permissions: RwSignal<Vec<String>>,
+    section_id: &'static str,
+) -> impl IntoView {
+    let guidance =
+        move || new_load_section_guidance(&draft.get(), &user_permissions.get(), section_id);
+
+    view! {
+        <div class="new-load-section-guidance" aria-label="Active section guidance">
+            <div class="new-load-section-guidance-header">
+                <span class="new-load-active-section-title">{move || guidance().title}</span>
+                <strong>{move || guidance().status}</strong>
+            </div>
+            <p>{move || guidance().instruction}</p>
+            <div class="new-load-field-groups" aria-label="Field groups">
+                {move || guidance().field_groups.into_iter().map(|group| view! {
+                    <span>{group}</span>
+                }).collect_view()}
+            </div>
+            <p class="new-load-disabled-explanation">{move || guidance().disabled_explanation}</p>
+        </div>
+    }
+}
+
+#[component]
+fn NewLoadDocumentGroupTable(
+    draft: RwSignal<NewLoadDraft>,
+    user_permissions: RwSignal<Vec<String>>,
+    document_requirement_config: RwSignal<Option<NewLoadRequirementConfig>>,
+    group: &'static str,
+) -> impl IntoView {
+    view! {
+        <div class="new-load-mini-table new-load-generated-documents" role="table" aria-label="Generated documents">
+            <div role="row"><span role="columnheader">"Document"</span><span role="columnheader">"Source"</span><span role="columnheader">"Status"</span><span role="columnheader">"Last updated"</span><span role="columnheader">"Actions"</span></div>
+            {move || {
+                let config = document_requirement_config.get();
+                let rows = new_load_document_group_rows(&draft.get(), config.as_ref(), group);
+                if rows.is_empty() {
+                    view! {
+                        <div role="row" data-document-kind=group data-document-state="None">
+                            <span role="cell">"None"</span>
+                            <span role="cell">"-"</span>
+                            <span role="cell">"Not required"</span>
+                            <span role="cell">"-"</span>
+                            <span role="cell">"-"</span>
+                        </div>
+                    }.into_view()
+                } else {
+                    rows.into_iter().map(|row| view! {
+                        {
+                            let preview_kind = row.kind.clone();
+                            let preview_kind_for_status = row.kind.clone();
+                            let preview_action = row.action;
+                            let preview_disabled = row.action != "Preview";
+                            let preview_disabled_reason = row.disabled_reason;
+                            let preview_button_label = if preview_disabled_reason.is_empty() {
+                                format!("{} {}", row.action, row.label)
+                            } else {
+                                format!("{} unavailable: {}", row.label, preview_disabled_reason)
+                            };
+                            view! {
+                                <div role="row" data-document-kind=row.kind data-document-state=row.state>
+                                    <span role="cell">{row.label}</span>
+                                    <span role="cell">{row.source}</span>
+                                    <span role="cell">{row.state}</span>
+                                    <span role="cell">{move || new_load_document_preview_status(&draft.get(), &preview_kind_for_status)}</span>
+                                    <span role="cell">
+                                        <button
+                                            type="button"
+                                            disabled=preview_disabled
+                                            title=preview_disabled_reason
+                                            aria-label=preview_button_label
+                                            on:click=move |_| {
+                                                let permissions = user_permissions.get_untracked();
+                                                let config = document_requirement_config.get_untracked();
+                                                draft.update(|next| {
+                                                    let _ = new_load_generate_document_preview(
+                                                        next,
+                                                        &preview_kind,
+                                                        &permissions,
+                                                        config.as_ref(),
+                                                    );
+                                                });
+                                            }
+                                        >
+                                            {preview_action}
+                                        </button>
+                                    </span>
+                                </div>
+                            }
+                        }
+                    }).collect_view().into_view()
+                }
+            }}
+        </div>
+    }
+}
+
+#[component]
 pub fn NewLoadPage() -> impl IntoView {
     let draft_key = create_rw_signal(new_load_draft_storage_key(None));
     let draft =
@@ -17709,27 +18329,102 @@ pub fn NewLoadPage() -> impl IntoView {
                     <p>"LOADS"</p>
                     <h1>"New Load"</h1>
                 </div>
-                <nav aria-label="New Load sections">
-                    {new_load_workspace_sections().into_iter().map(|section| {
-                        let step_id = section.id;
-                        view! {
-                            <button
-                                type="button"
-                                class=move || if active_wizard_step.get() == step_id { "active" } else { "" }
-                                aria-current=move || (active_wizard_step.get() == step_id).then_some("step")
-                                on:click=move |_| active_wizard_step.set(step_id.to_string())
-                            >
-                                {section.label}
-                                <span>{move || new_load_wizard_step_status(&draft.get(), &user_permissions.get(), step_id)}</span>
-                            </button>
-                        }
-                    }).collect_view()}
-                </nav>
+                <div class="new-load-summary-strip" aria-label="New Load readiness summary">
+                    <div class="new-load-summary-metric">
+                        <strong>{move || {
+                            let current = draft.get();
+                            let permissions = user_permissions.get();
+                            new_load_workspace_sections()
+                                .into_iter()
+                                .filter(|section| new_load_wizard_step_status(&current, &permissions, section.id) == "Ready")
+                                .count()
+                        }}</strong>
+                        <span>"ready"</span>
+                    </div>
+                    <div class="new-load-summary-metric">
+                        <strong>{move || {
+                            let current = draft.get();
+                            let permissions = user_permissions.get();
+                            new_load_workspace_sections()
+                                .into_iter()
+                                .filter(|section| new_load_wizard_step_status(&current, &permissions, section.id).starts_with("Needs"))
+                                .count()
+                        }}</strong>
+                        <span>"need attention"</span>
+                    </div>
+                    <div class="new-load-summary-metric">
+                        <strong>{move || {
+                            new_load_validation_blocker_codes(&draft.get(), &user_permissions.get()).len()
+                        }}</strong>
+                        <span>"required fields remaining"</span>
+                    </div>
+                </div>
             </header>
+
+            <div
+                class="new-load-submit-status-bar"
+                aria-label="New Load submit status"
+                hidden=move || !session_ready.get() || !new_load_permission_policy(&user_permissions.get()).can_open_workspace
+            >
+                <div class="new-load-submit-readiness">
+                    <div>
+                        <span>"Required remaining"</span>
+                        <strong>{move || new_load_validation_blocker_codes(&draft.get(), &user_permissions.get()).len()}</strong>
+                    </div>
+                    <div>
+                        <span>"Draft state"</span>
+                        <strong>{move || new_load_draft_state_label(&draft.get(), Some(&submit_state.get()))}</strong>
+                    </div>
+                    <div>
+                        <span>"Submit state"</span>
+                        <strong>{move || submit_state.get().status}</strong>
+                    </div>
+                </div>
+                <p class="new-load-submit-disabled-reason">
+                    {move || new_load_submit_disabled_reason(&draft.get(), &user_permissions.get())}
+                </p>
+                <div class="new-load-submit-actions">
+                    <button type="button" disabled=move || new_load_wizard_previous_step(&active_wizard_step.get()).is_none() on:click=go_to_previous_step>"Back"</button>
+                    <button type="button" disabled=move || new_load_wizard_next_step(&active_wizard_step.get()).is_none() on:click=go_to_next_step>"Next"</button>
+                    <button type="button" on:click=save_new_load_draft>"Save draft"</button>
+                    <button type="button" on:click=move |event| leave_new_load_workspace_for_actions(event)>"Loads"</button>
+                    <button type="button" on:click=discard_new_load_draft>"Discard"</button>
+                    <button
+                        type="button"
+                        disabled=move || submitting.get() || !new_load_permission_policy(&user_permissions.get()).can_create_load
+                        aria-disabled=move || (submitting.get() || !new_load_permission_policy(&user_permissions.get()).can_create_load).to_string()
+                        on:click=validate_new_load
+                    >"Validate"</button>
+                    <button
+                        type="button"
+                        disabled=move || submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_intake_mode(&draft.get().intake_mode) != "template" || !new_load_permission_policy(&user_permissions.get()).can_create_load
+                        aria-disabled=move || (submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_intake_mode(&draft.get().intake_mode) != "template" || !new_load_permission_policy(&user_permissions.get()).can_create_load).to_string()
+                        on:click=create_from_template
+                    >"Use template"</button>
+                    <button
+                        type="button"
+                        disabled=move || submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_intake_mode(&draft.get().intake_mode) != "customer_tender" || draft.get().source_already_created || !new_load_permission_policy(&user_permissions.get()).can_create_load
+                        aria-disabled=move || (submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_intake_mode(&draft.get().intake_mode) != "customer_tender" || draft.get().source_already_created || !new_load_permission_policy(&user_permissions.get()).can_create_load).to_string()
+                        on:click=accept_tender
+                    >"Accept tender"</button>
+                    <button
+                        type="button"
+                        disabled=move || submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_intake_mode(&draft.get().intake_mode) != "customer_tender" || draft.get().source_already_created || !new_load_permission_policy(&user_permissions.get()).can_create_load
+                        aria-disabled=move || (submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_intake_mode(&draft.get().intake_mode) != "customer_tender" || draft.get().source_already_created || !new_load_permission_policy(&user_permissions.get()).can_create_load).to_string()
+                        on:click=reject_tender
+                    >"Decline tender"</button>
+                    <button
+                        type="button"
+                        disabled=move || submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_submit_disabled(&draft.get(), &user_permissions.get())
+                        aria-disabled=move || (submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_submit_disabled(&draft.get(), &user_permissions.get())).to_string()
+                        on:click=submit_new_load
+                    >"Create"</button>
+                </div>
+            </div>
 
             <form
                 class="new-load-grid"
-                aria-label="New Load workspace"
+                aria-label="New Load cockpit"
                 hidden=move || !session_ready.get() || !new_load_permission_policy(&user_permissions.get()).can_open_workspace
             >
                 <aside class="new-load-wizard-rail" aria-label="New Load wizard steps">
@@ -17742,9 +18437,20 @@ pub fn NewLoadPage() -> impl IntoView {
                                 aria-current=move || (active_wizard_step.get() == step_id).then_some("step")
                                 on:click=move |_| active_wizard_step.set(step_id.to_string())
                             >
+                                <span class="new-load-progress-marker" aria-hidden="true"></span>
                                 <strong>{format!("{:02}", index + 1)}</strong>
                                 <span>{step.label}</span>
                                 <em>{move || new_load_wizard_step_status(&draft.get(), &user_permissions.get(), step_id)}</em>
+                                <span class="new-load-step-issue-count">
+                                    {move || {
+                                        let count = new_load_section_blocker_count(
+                                            &draft.get(),
+                                            &user_permissions.get(),
+                                            step_id,
+                                        );
+                                        if count == 0 { "0".to_string() } else { count.to_string() }
+                                    }}
+                                </span>
                             </button>
                         }
                     }).collect_view()}
@@ -17755,71 +18461,135 @@ pub fn NewLoadPage() -> impl IntoView {
                             <h2>"Intake"</h2>
                             <span>{move || new_load_section_summary_state(&draft.get(), &user_permissions.get(), "intake")}</span>
                         </summary>
-                        <div class="new-load-field-grid">
-                            <label>"Mode"<select prop:value=move || draft.get().intake_mode on:change=move |event| draft.update(|next| next.intake_mode = event_target_value(&event))>
-                                <option value="blank">"Manual entry"</option>
-                                <option value="customer_tender">"Customer tender"</option>
-                                <option value="edi_tender">"EDI tender"</option>
-                                <option value="template">"Template"</option>
-                                <option value="recurring_template">"Recurring template"</option>
-                            </select></label>
-                            <label>"Template"<select
-                                prop:value=move || draft.get().source_record_id
-                                disabled=move || submitting.get() || !new_load_permission_policy(&user_permissions.get()).can_create_load || template_state.get() != "ready"
-                                on:change=move |event| {
-                                    let template_id = event_target_value(&event);
-                                    if template_id.trim().is_empty() {
-                                        return;
-                                    }
-                                    if let Some(template) = template_records.get_untracked().into_iter().find(|template| template.id.as_deref() == Some(template_id.as_str())) {
-                                        draft.update(|next| {
-                                            let _ = new_load_apply_template_selection(next, &template, &user_permissions.get_untracked());
-                                        });
-                                    }
-                                }
-                            >
-                                <option value="">{move || new_load_source_choice_placeholder("template", &template_state.get())}</option>
-                                {move || template_records.get().into_iter().map(|template| {
-                                    let id = template.id.clone().unwrap_or_default();
-                                    let name = template.name.clone().unwrap_or_else(|| id.clone());
-                                    view! { <option value=id>{name}</option> }
-                                }).collect_view()}
-                            </select>
-                                <span class="new-load-field-hint">{move || new_load_source_choice_status_label("template", &template_state.get(), template_records.get().len())}</span>
-                            </label>
-                            <label>"Tender"<select
-                                prop:value=move || draft.get().source_record_id
-                                disabled=move || submitting.get() || !new_load_permission_policy(&user_permissions.get()).can_create_load || tender_state.get() != "ready"
-                                on:change=move |event| {
-                                    let tender_id = event_target_value(&event);
-                                    if tender_id.trim().is_empty() {
-                                        return;
-                                    }
-                                    if let Some(tender) = tender_records.get_untracked().into_iter().find(|tender| tender.id.as_deref() == Some(tender_id.as_str())) {
-                                        draft.update(|next| {
-                                            let _ = new_load_apply_tender_selection(next, &tender);
-                                        });
-                                    }
-                                }
-                            >
-                                <option value="">{move || new_load_source_choice_placeholder("tender", &tender_state.get())}</option>
-                                {move || tender_records.get().into_iter().map(|tender| {
-                                    let id = tender.id.clone().unwrap_or_default();
-                                    let customer = tender.customer.clone().unwrap_or_else(|| id.clone());
-                                    let lane = match (tender.origin.clone(), tender.destination.clone()) {
-                                        (Some(origin), Some(destination)) if !origin.trim().is_empty() && !destination.trim().is_empty() => format!("{customer} | {origin} -> {destination}"),
-                                        _ => customer,
-                                    };
-                                    view! { <option value=id>{lane}</option> }
-                                }).collect_view()}
-                            </select>
-                                <span class="new-load-field-hint">{move || new_load_source_choice_status_label("tender", &tender_state.get(), tender_records.get().len())}</span>
-                            </label>
-                            <label>"Source id"<input id="new-load-field-source-record-id" type="text" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "source_record_id") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "source_record_id").unwrap_or_default() prop:value=move || draft.get().source_record_id on:input=move |event| draft.update(|next| next.source_record_id = event_target_value(&event))/>
-                                <span id="new-load-error-source-record-id" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "source_record_id").unwrap_or("")}</span>
-                            </label>
-                            <label>"Source label"<input type="text" autocomplete="off" prop:value=move || draft.get().source_record_label on:input=move |event| draft.update(|next| next.source_record_label = event_target_value(&event))/></label>
-                            <label>"Source used"<input type="checkbox" prop:checked=move || draft.get().source_already_created on:change=move |event| draft.update(|next| next.source_already_created = event_target_checked(&event))/></label>
+                        <NewLoadSectionGuidance draft=draft user_permissions=user_permissions section_id="intake"/>
+                        <div class="new-load-intake-path" aria-label="Intake first step path">
+                            {move || {
+                                new_load_intake_first_step_path(&draft.get().intake_mode)
+                                    .into_iter()
+                                    .map(|(label, copy)| view! {
+                                        <div>
+                                            <strong>{label}</strong>
+                                            <span>{copy}</span>
+                                        </div>
+                                    })
+                                    .collect_view()
+                            }}
+                        </div>
+                        <div class="new-load-intake-helper-copy" aria-label="Intake helper copy">
+                            {move || {
+                                new_load_intake_helper_items(
+                                    &template_state.get(),
+                                    template_records.get().len(),
+                                    &tender_state.get(),
+                                    tender_records.get().len(),
+                                )
+                                .into_iter()
+                                .map(|(label, copy)| view! {
+                                    <div>
+                                        <strong>{label}</strong>
+                                        <span>{copy}</span>
+                                    </div>
+                                })
+                                .collect_view()
+                            }}
+                        </div>
+                        <div class="new-load-intake-field-groups">
+                            <section class="new-load-intake-field-group" aria-label="Entry method">
+                                <h3>"Entry method"</h3>
+                                <div class="new-load-field-grid">
+                                    <label>"Mode"<select prop:value=move || draft.get().intake_mode on:change=move |event| draft.update(|next| next.intake_mode = event_target_value(&event))>
+                                        <option value="blank">"Manual entry"</option>
+                                        <option value="customer_tender">"Customer tender"</option>
+                                        <option value="edi_tender">"EDI tender"</option>
+                                        <option value="template">"Template"</option>
+                                        <option value="recurring_template">"Recurring template"</option>
+                                    </select></label>
+                                </div>
+                            </section>
+                            <section class="new-load-intake-field-group" aria-label="Template / Tender">
+                                <h3>"Template / Tender"</h3>
+                                <div class="new-load-field-grid">
+                                    <label class=move || new_load_source_choice_control_classes(&template_state.get(), submitting.get() || !new_load_permission_policy(&user_permissions.get()).can_create_load || template_state.get() != "ready") aria-disabled=move || submitting.get() || !new_load_permission_policy(&user_permissions.get()).can_create_load || template_state.get() != "ready">"Template"<select
+                                        prop:value=move || draft.get().source_record_id
+                                        disabled=move || submitting.get() || !new_load_permission_policy(&user_permissions.get()).can_create_load || template_state.get() != "ready"
+                                        on:change=move |event| {
+                                            let template_id = event_target_value(&event);
+                                            if template_id.trim().is_empty() {
+                                                return;
+                                            }
+                                            if let Some(template) = template_records.get_untracked().into_iter().find(|template| template.id.as_deref() == Some(template_id.as_str())) {
+                                                draft.update(|next| {
+                                                    let _ = new_load_apply_template_selection(next, &template, &user_permissions.get_untracked());
+                                                });
+                                            }
+                                        }
+                                    >
+                                        <option value="">{move || new_load_source_choice_placeholder("template", &template_state.get())}</option>
+                                        {move || template_records.get().into_iter().map(|template| {
+                                            let id = template.id.clone().unwrap_or_default();
+                                            let name = template.name.clone().unwrap_or_else(|| id.clone());
+                                            view! { <option value=id>{name}</option> }
+                                        }).collect_view()}
+                                    </select>
+                                        <span class="new-load-field-hint">{move || new_load_source_choice_status_label("template", &template_state.get(), template_records.get().len())}</span>
+                                        <span class="new-load-source-select-helper">{move || new_load_source_choice_disabled_helper("template", &template_state.get(), template_records.get().len(), new_load_permission_policy(&user_permissions.get()).can_create_load)}</span>
+                                        {move || match new_load_source_choice_setup_action("template", &template_state.get(), template_records.get().len(), new_load_permission_policy(&user_permissions.get()).can_create_load) {
+                                            Some(action) => view! { <a class="new-load-source-select-action" href=action.route>{action.label}</a> }.into_view(),
+                                            None => view! { <span></span> }.into_view(),
+                                        }}
+                                    </label>
+                                    <label class=move || new_load_source_choice_control_classes(&tender_state.get(), submitting.get() || !new_load_permission_policy(&user_permissions.get()).can_create_load || tender_state.get() != "ready") aria-disabled=move || submitting.get() || !new_load_permission_policy(&user_permissions.get()).can_create_load || tender_state.get() != "ready">"Tender"<select
+                                        prop:value=move || draft.get().source_record_id
+                                        disabled=move || submitting.get() || !new_load_permission_policy(&user_permissions.get()).can_create_load || tender_state.get() != "ready"
+                                        on:change=move |event| {
+                                            let tender_id = event_target_value(&event);
+                                            if tender_id.trim().is_empty() {
+                                                return;
+                                            }
+                                            if let Some(tender) = tender_records.get_untracked().into_iter().find(|tender| tender.id.as_deref() == Some(tender_id.as_str())) {
+                                                draft.update(|next| {
+                                                    let _ = new_load_apply_tender_selection(next, &tender);
+                                                });
+                                            }
+                                        }
+                                    >
+                                        <option value="">{move || new_load_source_choice_placeholder("tender", &tender_state.get())}</option>
+                                        {move || tender_records.get().into_iter().map(|tender| {
+                                            let id = tender.id.clone().unwrap_or_default();
+                                            let customer = tender.customer.clone().unwrap_or_else(|| id.clone());
+                                            let lane = match (tender.origin.clone(), tender.destination.clone()) {
+                                                (Some(origin), Some(destination)) if !origin.trim().is_empty() && !destination.trim().is_empty() => format!("{customer} | {origin} -> {destination}"),
+                                                _ => customer,
+                                            };
+                                            view! { <option value=id>{lane}</option> }
+                                        }).collect_view()}
+                                    </select>
+                                        <span class="new-load-field-hint">{move || new_load_source_choice_status_label("tender", &tender_state.get(), tender_records.get().len())}</span>
+                                        <span class="new-load-source-select-helper">{move || new_load_source_choice_disabled_helper("tender", &tender_state.get(), tender_records.get().len(), new_load_permission_policy(&user_permissions.get()).can_create_load)}</span>
+                                        {move || match new_load_source_choice_setup_action("tender", &tender_state.get(), tender_records.get().len(), new_load_permission_policy(&user_permissions.get()).can_create_load) {
+                                            Some(action) => view! { <a class="new-load-source-select-action" href=action.route>{action.label}</a> }.into_view(),
+                                            None => view! { <span></span> }.into_view(),
+                                        }}
+                                    </label>
+                                </div>
+                            </section>
+                            <section class="new-load-intake-field-group" aria-label="Source tracking">
+                                <h3>"Source tracking"</h3>
+                                <div class="new-load-field-grid">
+                                    <label>"Source id"<input id="new-load-field-source-record-id" type="text" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "source_record_id") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "source_record_id").unwrap_or_default() prop:value=move || draft.get().source_record_id on:input=move |event| draft.update(|next| next.source_record_id = event_target_value(&event))/>
+                                        <span id="new-load-error-source-record-id" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "source_record_id").unwrap_or("")}</span>
+                                    </label>
+                                    <label>"Source label"<input type="text" autocomplete="off" prop:value=move || draft.get().source_record_label on:input=move |event| draft.update(|next| next.source_record_label = event_target_value(&event))/></label>
+                                    <label class="new-load-choice-control">
+                                        <input type="checkbox" prop:checked=move || draft.get().source_already_created on:change=move |event| draft.update(|next| next.source_already_created = event_target_checked(&event))/>
+                                        <span class="new-load-choice-control-mark" aria-hidden="true"></span>
+                                        <span class="new-load-choice-control-copy">
+                                            <strong>"Source used"</strong>
+                                            <span>"Marks the source record as consumed after this load is created."</span>
+                                        </span>
+                                    </label>
+                                </div>
+                            </section>
                         </div>
                     </details>
 
@@ -17828,6 +18598,7 @@ pub fn NewLoadPage() -> impl IntoView {
                             <h2>"Identity"</h2>
                             <span>{move || new_load_section_summary_state(&draft.get(), &user_permissions.get(), "identity")}</span>
                         </summary>
+                        <NewLoadSectionGuidance draft=draft user_permissions=user_permissions section_id="identity"/>
                         <div class="new-load-field-grid">
                             <label>"Load number"<input id="new-load-field-load-number" type="text" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "load_number") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "load_number").unwrap_or_default() prop:value=move || draft.get().load_number on:input=move |event| draft.update(|next| next.load_number = event_target_value(&event))/>
                                 <span id="new-load-error-load-number" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "load_number").unwrap_or("")}</span>
@@ -17854,44 +18625,60 @@ pub fn NewLoadPage() -> impl IntoView {
                             <h2>"Customer"</h2>
                             <span>{move || new_load_section_summary_state(&draft.get(), &user_permissions.get(), "customer")}</span>
                         </summary>
-                        <div class="new-load-field-grid">
-                            <label>"Customer"<input id="new-load-field-customer" type="text" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "customer") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "customer").unwrap_or_default() prop:value=move || draft.get().customer on:input=move |event| {
-                                let value = event_target_value(&event);
-                                draft.update(|next| {
-                                    next.customer = value.clone();
-                                    next.customer_id.clear();
-                                });
-                                run_customer_lookup(value);
-                            }/>
-                                <span id="new-load-error-customer" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "customer").unwrap_or("")}</span>
-                            </label>
-                            <input type="hidden" name="customer_id" prop:value=move || draft.get().customer_id/>
-                            <div class="new-load-lookup-results" aria-live="polite">
-                                {move || {
-                                    let state = customer_lookup_state.get();
-                                    match state.status {
-                                        "loading" => view! { <span>"Loading"</span> }.into_view(),
-                                        "none" => view! { <span>"No customers"</span> }.into_view(),
-                                        "unauthorized" => view! { <span>"Not permitted"</span> }.into_view(),
-                                        "offline" => view! { <span>"Unavailable"</span> }.into_view(),
-                                        "ready" => state.customers.into_iter().map(|customer| {
-                                            let label = customer.name.clone();
-                                            let select_customer = customer.clone();
-                                            view! {
-                                                <button type="button" on:click=move |_| {
-                                                    draft.update(|next| new_load_apply_customer_selection(next, &select_customer));
-                                                    customer_lookup_state.set(NewLoadCustomerLookupState::default());
-                                                }>{label}</button>
+                        <NewLoadSectionGuidance draft=draft user_permissions=user_permissions section_id="customer"/>
+                        <div class="new-load-customer-field-groups">
+                            <section class="new-load-customer-field-group" aria-label="Customer account">
+                                <h3>"Customer"</h3>
+                                <div class="new-load-field-grid">
+                                    <label>"Customer"<input id="new-load-field-customer" type="text" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "customer") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "customer").unwrap_or_default() prop:value=move || draft.get().customer on:input=move |event| {
+                                        let value = event_target_value(&event);
+                                        draft.update(|next| {
+                                            next.customer = value.clone();
+                                            next.customer_id.clear();
+                                        });
+                                        run_customer_lookup(value);
+                                    }/>
+                                        <span id="new-load-error-customer" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "customer").unwrap_or("")}</span>
+                                    </label>
+                                    <input type="hidden" name="customer_id" prop:value=move || draft.get().customer_id/>
+                                    <div class="new-load-lookup-results" aria-live="polite">
+                                        {move || {
+                                            let state = customer_lookup_state.get();
+                                            match state.status {
+                                                "loading" => view! { <span>"Loading"</span> }.into_view(),
+                                                "none" => view! { <span>"No customers"</span> }.into_view(),
+                                                "unauthorized" => view! { <span>"Not permitted"</span> }.into_view(),
+                                                "offline" => view! { <span>"Unavailable"</span> }.into_view(),
+                                                "ready" => state.customers.into_iter().map(|customer| {
+                                                    let label = customer.name.clone();
+                                                    let select_customer = customer.clone();
+                                                    view! {
+                                                        <button type="button" on:click=move |_| {
+                                                            draft.update(|next| new_load_apply_customer_selection(next, &select_customer));
+                                                            customer_lookup_state.set(NewLoadCustomerLookupState::default());
+                                                        }>{label}</button>
+                                                    }
+                                                }).collect_view().into_view(),
+                                                _ => view! { <span></span> }.into_view(),
                                             }
-                                        }).collect_view().into_view(),
-                                        _ => view! { <span></span> }.into_view(),
-                                    }
-                                }}
-                            </div>
-                            <label>"Customer contact"<input id="new-load-field-customer-contact" type="text" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "customer_contact") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "customer_contact").unwrap_or_default() prop:value=move || draft.get().customer_contact on:input=move |event| draft.update(|next| next.customer_contact = event_target_value(&event))/>
-                                <span id="new-load-error-customer-contact" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "customer_contact").unwrap_or("")}</span>
-                            </label>
-                            <label>"Billing contact"<input type="text" autocomplete="off" prop:value=move || draft.get().billing_contact on:input=move |event| draft.update(|next| next.billing_contact = event_target_value(&event))/></label>
+                                        }}
+                                    </div>
+                                </div>
+                            </section>
+                            <section class="new-load-customer-field-group" aria-label="Contact">
+                                <h3>"Contact"</h3>
+                                <div class="new-load-field-grid">
+                                    <label>"Customer contact"<input id="new-load-field-customer-contact" type="text" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "customer_contact") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "customer_contact").unwrap_or_default() prop:value=move || draft.get().customer_contact on:input=move |event| draft.update(|next| next.customer_contact = event_target_value(&event))/>
+                                        <span id="new-load-error-customer-contact" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "customer_contact").unwrap_or("")}</span>
+                                    </label>
+                                </div>
+                            </section>
+                            <section class="new-load-customer-field-group" aria-label="Billing profile">
+                                <h3>"Billing profile"</h3>
+                                <div class="new-load-field-grid">
+                                    <label>"Billing contact"<input type="text" autocomplete="off" prop:value=move || draft.get().billing_contact on:input=move |event| draft.update(|next| next.billing_contact = event_target_value(&event))/></label>
+                                </div>
+                            </section>
                         </div>
                     </details>
 
@@ -17900,93 +18687,114 @@ pub fn NewLoadPage() -> impl IntoView {
                             <h2>"Lane"</h2>
                             <span>{move || new_load_section_summary_state(&draft.get(), &user_permissions.get(), "lane")}</span>
                         </summary>
-                        <div class="new-load-field-grid">
-                            <label>"Origin"<input id="new-load-field-origin" type="text" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "origin") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "origin").unwrap_or_default() prop:value=move || draft.get().origin on:input=move |event| {
-                                let value = event_target_value(&event);
-                                draft.update(|next| {
-                                    next.origin = value.clone();
-                                    next.origin_location_id.clear();
-                                });
-                                run_origin_location_lookup("origin".to_string(), value);
-                            }/>
-                                <span id="new-load-error-origin" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "origin").unwrap_or("")}</span>
-                            </label>
-                            <input type="hidden" name="origin_location_id" prop:value=move || draft.get().origin_location_id/>
-                            <div class="new-load-lookup-results" aria-live="polite">
-                                {move || {
-                                    let state = location_lookup_state.get();
-                                    if state.target != "origin" {
-                                        return view! { <span></span> }.into_view();
-                                    }
-                                    match state.status {
-                                        "loading" => view! { <span>"Loading"</span> }.into_view(),
-                                        "none" => view! { <span>"No locations"</span> }.into_view(),
-                                        "unauthorized" => view! { <span>"Not permitted"</span> }.into_view(),
-                                        "offline" => view! { <span>"Unavailable"</span> }.into_view(),
-                                        "ready" => state.locations.into_iter().map(|location| {
-                                            let label = new_load_location_label(&location);
-                                            let select_location = location.clone();
-                                            view! {
-                                                <button type="button" on:click=move |_| {
-                                                    draft.update(|next| new_load_apply_location_selection(next, "origin", &select_location));
-                                                    location_lookup_state.set(NewLoadLocationLookupState::default());
-                                                }>{label}</button>
+                        <NewLoadSectionGuidance draft=draft user_permissions=user_permissions section_id="lane"/>
+                        <div class="new-load-lane-field-groups">
+                            <section class="new-load-lane-field-group" aria-label="Origin">
+                                <h3>"Origin"</h3>
+                                <div class="new-load-field-grid">
+                                    <label>"Origin"<input id="new-load-field-origin" type="text" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "origin") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "origin").unwrap_or_default() prop:value=move || draft.get().origin on:input=move |event| {
+                                        let value = event_target_value(&event);
+                                        draft.update(|next| {
+                                            next.origin = value.clone();
+                                            next.origin_location_id.clear();
+                                        });
+                                        run_origin_location_lookup("origin".to_string(), value);
+                                    }/>
+                                        <span id="new-load-error-origin" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "origin").unwrap_or("")}</span>
+                                    </label>
+                                    <input type="hidden" name="origin_location_id" prop:value=move || draft.get().origin_location_id/>
+                                    <div class="new-load-lookup-results" aria-live="polite">
+                                        {move || {
+                                            let state = location_lookup_state.get();
+                                            if state.target != "origin" {
+                                                return view! { <span></span> }.into_view();
                                             }
-                                        }).collect_view().into_view(),
-                                        _ => view! { <span></span> }.into_view(),
-                                    }
-                                }}
-                            </div>
-                            <label>"Destination"<input id="new-load-field-destination" type="text" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "destination") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "destination").unwrap_or_default() prop:value=move || draft.get().destination on:input=move |event| {
-                                let value = event_target_value(&event);
-                                draft.update(|next| {
-                                    next.destination = value.clone();
-                                    next.destination_location_id.clear();
-                                });
-                                run_destination_location_lookup("destination".to_string(), value);
-                            }/>
-                                <span id="new-load-error-destination" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "destination").unwrap_or("")}</span>
-                            </label>
-                            <input type="hidden" name="destination_location_id" prop:value=move || draft.get().destination_location_id/>
-                            <div class="new-load-lookup-results" aria-live="polite">
-                                {move || {
-                                    let state = location_lookup_state.get();
-                                    if state.target != "destination" {
-                                        return view! { <span></span> }.into_view();
-                                    }
-                                    match state.status {
-                                        "loading" => view! { <span>"Loading"</span> }.into_view(),
-                                        "none" => view! { <span>"No locations"</span> }.into_view(),
-                                        "unauthorized" => view! { <span>"Not permitted"</span> }.into_view(),
-                                        "offline" => view! { <span>"Unavailable"</span> }.into_view(),
-                                        "ready" => state.locations.into_iter().map(|location| {
-                                            let label = new_load_location_label(&location);
-                                            let select_location = location.clone();
-                                            view! {
-                                                <button type="button" on:click=move |_| {
-                                                    draft.update(|next| new_load_apply_location_selection(next, "destination", &select_location));
-                                                    location_lookup_state.set(NewLoadLocationLookupState::default());
-                                                }>{label}</button>
+                                            match state.status {
+                                                "loading" => view! { <span>"Loading"</span> }.into_view(),
+                                                "none" => view! { <span>"No locations"</span> }.into_view(),
+                                                "unauthorized" => view! { <span>"Not permitted"</span> }.into_view(),
+                                                "offline" => view! { <span>"Unavailable"</span> }.into_view(),
+                                                "ready" => state.locations.into_iter().map(|location| {
+                                                    let label = new_load_location_label(&location);
+                                                    let select_location = location.clone();
+                                                    view! {
+                                                        <button type="button" on:click=move |_| {
+                                                            draft.update(|next| new_load_apply_location_selection(next, "origin", &select_location));
+                                                            location_lookup_state.set(NewLoadLocationLookupState::default());
+                                                        }>{label}</button>
+                                                    }
+                                                }).collect_view().into_view(),
+                                                _ => view! { <span></span> }.into_view(),
                                             }
-                                        }).collect_view().into_view(),
-                                        _ => view! { <span></span> }.into_view(),
-                                    }
-                                }}
-                            </div>
-                            <label>"Pickup window"<input id="new-load-field-pickup-window" type="datetime-local" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "pickup_window") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "pickup_window").unwrap_or_default() prop:value=move || draft.get().pickup_window on:input=move |event| draft.update(|next| next.pickup_window = event_target_value(&event))/>
-                                <span id="new-load-error-pickup-window" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "pickup_window").unwrap_or("")}</span>
-                            </label>
-                            <label>"Delivery window"<input id="new-load-field-delivery-window" type="datetime-local" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "delivery_window") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "delivery_window").unwrap_or_default() prop:value=move || draft.get().delivery_window on:input=move |event| draft.update(|next| next.delivery_window = event_target_value(&event))/>
-                                <span id="new-load-error-delivery-window" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "delivery_window").unwrap_or("")}</span>
-                            </label>
-                            <label>"Facility timezone"<input type="text" autocomplete="off" prop:value=move || draft.get().facility_timezone on:input=move |event| draft.update(|next| next.facility_timezone = event_target_value(&event))/></label>
-                            <label>"Appointment state"<select prop:value=move || draft.get().appointment_state on:change=move |event| draft.update(|next| next.appointment_state = event_target_value(&event))>
-                                <option value=""></option>
-                                <option value="requested">"Requested"</option>
-                                <option value="confirmed">"Confirmed"</option>
-                            </select></label>
+                                        }}
+                                    </div>
+                                </div>
+                            </section>
+                            <section class="new-load-lane-field-group" aria-label="Destination">
+                                <h3>"Destination"</h3>
+                                <div class="new-load-field-grid">
+                                    <label>"Destination"<input id="new-load-field-destination" type="text" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "destination") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "destination").unwrap_or_default() prop:value=move || draft.get().destination on:input=move |event| {
+                                        let value = event_target_value(&event);
+                                        draft.update(|next| {
+                                            next.destination = value.clone();
+                                            next.destination_location_id.clear();
+                                        });
+                                        run_destination_location_lookup("destination".to_string(), value);
+                                    }/>
+                                        <span id="new-load-error-destination" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "destination").unwrap_or("")}</span>
+                                    </label>
+                                    <input type="hidden" name="destination_location_id" prop:value=move || draft.get().destination_location_id/>
+                                    <div class="new-load-lookup-results" aria-live="polite">
+                                        {move || {
+                                            let state = location_lookup_state.get();
+                                            if state.target != "destination" {
+                                                return view! { <span></span> }.into_view();
+                                            }
+                                            match state.status {
+                                                "loading" => view! { <span>"Loading"</span> }.into_view(),
+                                                "none" => view! { <span>"No locations"</span> }.into_view(),
+                                                "unauthorized" => view! { <span>"Not permitted"</span> }.into_view(),
+                                                "offline" => view! { <span>"Unavailable"</span> }.into_view(),
+                                                "ready" => state.locations.into_iter().map(|location| {
+                                                    let label = new_load_location_label(&location);
+                                                    let select_location = location.clone();
+                                                    view! {
+                                                        <button type="button" on:click=move |_| {
+                                                            draft.update(|next| new_load_apply_location_selection(next, "destination", &select_location));
+                                                            location_lookup_state.set(NewLoadLocationLookupState::default());
+                                                        }>{label}</button>
+                                                    }
+                                                }).collect_view().into_view(),
+                                                _ => view! { <span></span> }.into_view(),
+                                            }
+                                        }}
+                                    </div>
+                                </div>
+                            </section>
+                            <section class="new-load-lane-field-group" aria-label="Route / Miles">
+                                <h3>"Route / Miles"</h3>
+                                <div class="new-load-field-grid">
+                                    <label>"Pickup window"<input id="new-load-field-pickup-window" type="datetime-local" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "pickup_window") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "pickup_window").unwrap_or_default() prop:value=move || draft.get().pickup_window on:input=move |event| draft.update(|next| next.pickup_window = event_target_value(&event))/>
+                                        <span id="new-load-error-pickup-window" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "pickup_window").unwrap_or("")}</span>
+                                    </label>
+                                    <label>"Delivery window"<input id="new-load-field-delivery-window" type="datetime-local" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "delivery_window") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "delivery_window").unwrap_or_default() prop:value=move || draft.get().delivery_window on:input=move |event| draft.update(|next| next.delivery_window = event_target_value(&event))/>
+                                        <span id="new-load-error-delivery-window" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "delivery_window").unwrap_or("")}</span>
+                                    </label>
+                                </div>
+                            </section>
+                            <section class="new-load-lane-field-group" aria-label="Lane references">
+                                <h3>"Lane references"</h3>
+                                <div class="new-load-field-grid">
+                                    <label>"Facility timezone"<input type="text" autocomplete="off" prop:value=move || draft.get().facility_timezone on:input=move |event| draft.update(|next| next.facility_timezone = event_target_value(&event))/></label>
+                                    <label>"Appointment state"<select prop:value=move || draft.get().appointment_state on:change=move |event| draft.update(|next| next.appointment_state = event_target_value(&event))>
+                                        <option value=""></option>
+                                        <option value="requested">"Requested"</option>
+                                        <option value="confirmed">"Confirmed"</option>
+                                    </select></label>
+                                </div>
+                                <label>"Facility notes"<textarea prop:value=move || draft.get().facility_notes on:input=move |event| draft.update(|next| next.facility_notes = event_target_value(&event))></textarea></label>
+                            </section>
                         </div>
-                        <label>"Facility notes"<textarea prop:value=move || draft.get().facility_notes on:input=move |event| draft.update(|next| next.facility_notes = event_target_value(&event))></textarea></label>
                     </details>
 
                     <details id="new-load-stops" class=move || new_load_panel_classes(&draft.get(), &user_permissions.get(), "stops") open=move || active_wizard_step.get() == "stops" hidden=move || new_load_step_hidden(&active_wizard_step.get(), "stops")>
@@ -17994,6 +18802,7 @@ pub fn NewLoadPage() -> impl IntoView {
                             <h2>"Stops"</h2>
                             <span>{move || new_load_section_summary_state(&draft.get(), &user_permissions.get(), "stops")}</span>
                         </summary>
+                        <NewLoadSectionGuidance draft=draft user_permissions=user_permissions section_id="stops"/>
                         <div class="new-load-mini-table" role="table" aria-label="Primary stops">
                             <div role="row"><span role="columnheader">"Stop"</span><span role="columnheader">"Location"</span><span role="columnheader">"Window"</span></div>
                             <div role="row"><span role="cell">"Pickup"</span><span role="cell">{move || draft.get().origin}</span><span role="cell">{move || draft.get().pickup_window}</span></div>
@@ -18042,101 +18851,119 @@ pub fn NewLoadPage() -> impl IntoView {
                                                 }>"Remove"</button>
                                             </div>
                                         </div>
-                                        <div class="new-load-field-grid">
-                                            <label>"Type"<select prop:value=stop.stop_type.clone() on:change=move |event| {
-                                                let value = event_target_value(&event);
-                                                draft.update(|next| {
-                                                    if let Some(row) = next.additional_stops.iter_mut().find(|row| row.id == stop_id_for_type) {
-                                                        row.stop_type = value;
-                                                    }
-                                                });
-                                            }>
-                                                <option value="stopoff">"Stop-off"</option>
-                                                <option value="pickup">"Pickup"</option>
-                                                <option value="delivery">"Delivery"</option>
-                                            </select></label>
-                                            <label>"Location"<input type="text" autocomplete="off" prop:value=stop.location.clone() on:input=move |event| {
-                                                let value = event_target_value(&event);
-                                                draft.update(|next| {
-                                                    if let Some(row) = next.additional_stops.iter_mut().find(|row| row.id == stop_id_for_location) {
-                                                        row.location = value.clone();
-                                                        row.location_id.clear();
-                                                    }
-                                                });
-                                                run_stop_location_lookup(format!("stop:{stop_id_for_lookup}"), value);
-                                            }/></label>
-                                            <input type="hidden" name=format!("{}_location_id", stop.id) prop:value=stop.location_id.clone()/>
-                                            <div class="new-load-lookup-results" aria-live="polite">
-                                                {move || {
-                                                    let state = location_lookup_state.get();
-                                                    if state.target != stop_target_for_results {
-                                                        return view! { <span></span> }.into_view();
-                                                    }
-                                                    match state.status {
-                                                        "loading" => view! { <span>"Loading"</span> }.into_view(),
-                                                        "none" => view! { <span>"No locations"</span> }.into_view(),
-                                                        "unauthorized" => view! { <span>"Not permitted"</span> }.into_view(),
-                                                        "offline" => view! { <span>"Unavailable"</span> }.into_view(),
-                                                        "ready" => state.locations.into_iter().map(|location| {
-                                                            let label = new_load_location_label(&location);
-                                                            let select_location = location.clone();
-                                                            let target = stop_target_for_results.clone();
-                                                            view! {
-                                                                <button type="button" on:click=move |_| {
-                                                                    draft.update(|next| new_load_apply_location_selection(next, &target, &select_location));
-                                                                    location_lookup_state.set(NewLoadLocationLookupState::default());
-                                                                }>{label}</button>
+                                        <div class="new-load-stops-field-groups">
+                                            <section class="new-load-stops-field-group" aria-label="Pickup window">
+                                                <h3>"Pickup window"</h3>
+                                                <div class="new-load-field-grid">
+                                                    <label>"Type"<select prop:value=stop.stop_type.clone() on:change=move |event| {
+                                                        let value = event_target_value(&event);
+                                                        draft.update(|next| {
+                                                            if let Some(row) = next.additional_stops.iter_mut().find(|row| row.id == stop_id_for_type) {
+                                                                row.stop_type = value;
                                                             }
-                                                        }).collect_view().into_view(),
-                                                        _ => view! { <span></span> }.into_view(),
-                                                    }
-                                                }}
-                                            </div>
-                                            <label>"Window start"<input type="datetime-local" prop:value=stop.window_start.clone() on:input=move |event| {
-                                                let value = event_target_value(&event);
-                                                draft.update(|next| {
-                                                    if let Some(row) = next.additional_stops.iter_mut().find(|row| row.id == stop_id_for_start) {
-                                                        row.window_start = value;
-                                                    }
-                                                });
-                                            }/></label>
-                                            <label>"Window end"<input type="datetime-local" prop:value=stop.window_end.clone() on:input=move |event| {
-                                                let value = event_target_value(&event);
-                                                draft.update(|next| {
-                                                    if let Some(row) = next.additional_stops.iter_mut().find(|row| row.id == stop_id_for_end) {
-                                                        row.window_end = value;
-                                                    }
-                                                });
-                                            }/></label>
-                                            <label>"Timezone"<input type="text" autocomplete="off" prop:value=stop.facility_timezone.clone() on:input=move |event| {
-                                                let value = event_target_value(&event);
-                                                draft.update(|next| {
-                                                    if let Some(row) = next.additional_stops.iter_mut().find(|row| row.id == stop_id_for_timezone) {
-                                                        row.facility_timezone = value;
-                                                    }
-                                                });
-                                            }/></label>
-                                            <label>"Appointment"<select prop:value=stop.appointment_state.clone() on:change=move |event| {
-                                                let value = event_target_value(&event);
-                                                draft.update(|next| {
-                                                    if let Some(row) = next.additional_stops.iter_mut().find(|row| row.id == stop_id_for_state) {
-                                                        row.appointment_state = value;
-                                                    }
-                                                });
-                                            }>
-                                                <option value=""></option>
-                                                <option value="requested">"Requested"</option>
-                                                <option value="confirmed">"Confirmed"</option>
-                                            </select></label>
+                                                        });
+                                                    }>
+                                                        <option value="stopoff">"Stop-off"</option>
+                                                        <option value="pickup">"Pickup"</option>
+                                                        <option value="delivery">"Delivery"</option>
+                                                    </select></label>
+                                                    <label>"Location"<input type="text" autocomplete="off" prop:value=stop.location.clone() on:input=move |event| {
+                                                        let value = event_target_value(&event);
+                                                        draft.update(|next| {
+                                                            if let Some(row) = next.additional_stops.iter_mut().find(|row| row.id == stop_id_for_location) {
+                                                                row.location = value.clone();
+                                                                row.location_id.clear();
+                                                            }
+                                                        });
+                                                        run_stop_location_lookup(format!("stop:{stop_id_for_lookup}"), value);
+                                                    }/></label>
+                                                    <input type="hidden" name=format!("{}_location_id", stop.id) prop:value=stop.location_id.clone()/>
+                                                    <div class="new-load-lookup-results" aria-live="polite">
+                                                        {move || {
+                                                            let state = location_lookup_state.get();
+                                                            if state.target != stop_target_for_results {
+                                                                return view! { <span></span> }.into_view();
+                                                            }
+                                                            match state.status {
+                                                                "loading" => view! { <span>"Loading"</span> }.into_view(),
+                                                                "none" => view! { <span>"No locations"</span> }.into_view(),
+                                                                "unauthorized" => view! { <span>"Not permitted"</span> }.into_view(),
+                                                                "offline" => view! { <span>"Unavailable"</span> }.into_view(),
+                                                                "ready" => state.locations.into_iter().map(|location| {
+                                                                    let label = new_load_location_label(&location);
+                                                                    let select_location = location.clone();
+                                                                    let target = stop_target_for_results.clone();
+                                                                    view! {
+                                                                        <button type="button" on:click=move |_| {
+                                                                            draft.update(|next| new_load_apply_location_selection(next, &target, &select_location));
+                                                                            location_lookup_state.set(NewLoadLocationLookupState::default());
+                                                                        }>{label}</button>
+                                                                    }
+                                                                }).collect_view().into_view(),
+                                                                _ => view! { <span></span> }.into_view(),
+                                                            }
+                                                        }}
+                                                    </div>
+                                                </div>
+                                            </section>
+                                            <section class="new-load-stops-field-group" aria-label="Delivery window">
+                                                <h3>"Delivery window"</h3>
+                                                <div class="new-load-field-grid">
+                                                    <label>"Window start"<input type="datetime-local" prop:value=stop.window_start.clone() on:input=move |event| {
+                                                        let value = event_target_value(&event);
+                                                        draft.update(|next| {
+                                                            if let Some(row) = next.additional_stops.iter_mut().find(|row| row.id == stop_id_for_start) {
+                                                                row.window_start = value;
+                                                            }
+                                                        });
+                                                    }/></label>
+                                                    <label>"Window end"<input type="datetime-local" prop:value=stop.window_end.clone() on:input=move |event| {
+                                                        let value = event_target_value(&event);
+                                                        draft.update(|next| {
+                                                            if let Some(row) = next.additional_stops.iter_mut().find(|row| row.id == stop_id_for_end) {
+                                                                row.window_end = value;
+                                                            }
+                                                        });
+                                                    }/></label>
+                                                </div>
+                                            </section>
+                                            <section class="new-load-stops-field-group" aria-label="Appointments">
+                                                <h3>"Appointments"</h3>
+                                                <div class="new-load-field-grid">
+                                                    <label>"Timezone"<input type="text" autocomplete="off" prop:value=stop.facility_timezone.clone() on:input=move |event| {
+                                                        let value = event_target_value(&event);
+                                                        draft.update(|next| {
+                                                            if let Some(row) = next.additional_stops.iter_mut().find(|row| row.id == stop_id_for_timezone) {
+                                                                row.facility_timezone = value;
+                                                            }
+                                                        });
+                                                    }/></label>
+                                                    <label>"Appointment"<select prop:value=stop.appointment_state.clone() on:change=move |event| {
+                                                        let value = event_target_value(&event);
+                                                        draft.update(|next| {
+                                                            if let Some(row) = next.additional_stops.iter_mut().find(|row| row.id == stop_id_for_state) {
+                                                                row.appointment_state = value;
+                                                            }
+                                                        });
+                                                    }>
+                                                        <option value=""></option>
+                                                        <option value="requested">"Requested"</option>
+                                                        <option value="confirmed">"Confirmed"</option>
+                                                    </select></label>
+                                                </div>
+                                            </section>
+                                            <section class="new-load-stops-field-group" aria-label="Facility notes">
+                                                <h3>"Facility notes"</h3>
+                                                <label>"Facility notes"<textarea prop:value=stop.facility_notes.clone() on:input=move |event| {
+                                                    let value = event_target_value(&event);
+                                                    draft.update(|next| {
+                                                        if let Some(row) = next.additional_stops.iter_mut().find(|row| row.id == stop_id_for_notes) {
+                                                            row.facility_notes = value;
+                                                        }
+                                                    });
+                                                }></textarea></label>
+                                            </section>
                                         </div>
-                                        <label>"Facility notes"<textarea prop:value=stop.facility_notes.clone() on:input=move |event| {
-                                            let value = event_target_value(&event);
-                                            draft.update(|next| {
-                                                if let Some(row) = next.additional_stops.iter_mut().find(|row| row.id == stop_id_for_notes) {
-                                                    row.facility_notes = value;
-                                                }
-                                            });
-                                        }></textarea></label>
                                     </section>
                                 }
                             }).collect_view()}
@@ -18149,28 +18976,85 @@ pub fn NewLoadPage() -> impl IntoView {
                             <h2>"Equipment"</h2>
                             <span>{move || new_load_section_summary_state(&draft.get(), &user_permissions.get(), "equipment")}</span>
                         </summary>
-                        <div class="new-load-field-grid">
-                            <label>"Equipment"<input id="new-load-field-equipment-type" type="text" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "equipment_type") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "equipment_type").unwrap_or_default() prop:value=move || draft.get().equipment_type on:input=move |event| draft.update(|next| next.equipment_type = event_target_value(&event))/>
-                                <span id="new-load-error-equipment-type" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "equipment_type").unwrap_or("")}</span>
-                            </label>
-                            <label>"Length ft"<input type="text" inputmode="numeric" autocomplete="off" prop:value=move || draft.get().equipment_length_ft on:input=move |event| draft.update(|next| next.equipment_length_ft = event_target_value(&event))/></label>
-                            <label>"Weight lbs"<input type="text" inputmode="numeric" autocomplete="off" prop:value=move || draft.get().weight_lbs on:input=move |event| draft.update(|next| next.weight_lbs = event_target_value(&event))/></label>
-                            <label>"Reefer"<input type="checkbox" prop:checked=move || draft.get().reefer_required on:change=move |event| draft.update(|next| next.reefer_required = event_target_checked(&event))/></label>
-                            <label>"Temp set"<input type="text" inputmode="numeric" autocomplete="off" prop:value=move || draft.get().temperature_set_point on:input=move |event| draft.update(|next| next.temperature_set_point = event_target_value(&event))/></label>
-                            <label>"Temp min"<input type="text" inputmode="numeric" autocomplete="off" prop:value=move || draft.get().temperature_min on:input=move |event| draft.update(|next| next.temperature_min = event_target_value(&event))/></label>
-                            <label>"Temp max"<input type="text" inputmode="numeric" autocomplete="off" prop:value=move || draft.get().temperature_max on:input=move |event| draft.update(|next| next.temperature_max = event_target_value(&event))/></label>
-                            <label>"Temp unit"<select prop:value=move || draft.get().temperature_unit on:change=move |event| draft.update(|next| next.temperature_unit = event_target_value(&event))>
-                                <option value=""></option>
-                                <option value="F">"F"</option>
-                                <option value="C">"C"</option>
-                            </select></label>
-                            <label>"Team"<input type="checkbox" prop:checked=move || draft.get().team_required on:change=move |event| draft.update(|next| next.team_required = event_target_checked(&event))/></label>
-                            <label>"Hazmat"<input type="checkbox" prop:checked=move || draft.get().hazmat_required on:change=move |event| draft.update(|next| next.hazmat_required = event_target_checked(&event))/></label>
-                            <label>"UN number"<input type="text" autocomplete="off" prop:value=move || draft.get().hazmat_un_number on:input=move |event| draft.update(|next| next.hazmat_un_number = event_target_value(&event))/></label>
-                            <label>"Hazmat class"<input type="text" autocomplete="off" prop:value=move || draft.get().hazmat_class on:input=move |event| draft.update(|next| next.hazmat_class = event_target_value(&event))/></label>
-                            <label>"Packing group"<input type="text" autocomplete="off" prop:value=move || draft.get().hazmat_packing_group on:input=move |event| draft.update(|next| next.hazmat_packing_group = event_target_value(&event))/></label>
-                            <label>"Quantity"<input type="text" autocomplete="off" prop:value=move || draft.get().hazmat_quantity on:input=move |event| draft.update(|next| next.hazmat_quantity = event_target_value(&event))/></label>
-                            <label>"Emergency contact"<input type="text" autocomplete="off" prop:value=move || draft.get().hazmat_emergency_contact on:input=move |event| draft.update(|next| next.hazmat_emergency_contact = event_target_value(&event))/></label>
+                        <NewLoadSectionGuidance draft=draft user_permissions=user_permissions section_id="equipment"/>
+                        <div class="new-load-equipment-field-groups">
+                            <section class="new-load-equipment-field-group" aria-label="Mode">
+                                <h3>"Mode"</h3>
+                                <div class="new-load-field-grid">
+                                    <label>"Equipment"<input id="new-load-field-equipment-type" type="text" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "equipment_type") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "equipment_type").unwrap_or_default() prop:value=move || draft.get().equipment_type on:input=move |event| draft.update(|next| next.equipment_type = event_target_value(&event))/>
+                                        <span id="new-load-error-equipment-type" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "equipment_type").unwrap_or("")}</span>
+                                    </label>
+                                </div>
+                            </section>
+                            <section class="new-load-equipment-field-group" aria-label="Trailer">
+                                <h3>"Trailer"</h3>
+                                <div class="new-load-field-grid">
+                                    <label class="new-load-choice-control">
+                                        <input type="checkbox" prop:checked=move || draft.get().reefer_required on:change=move |event| draft.update(|next| next.reefer_required = event_target_checked(&event))/>
+                                        <span class="new-load-choice-control-mark" aria-hidden="true"></span>
+                                        <span class="new-load-choice-control-copy">
+                                            <strong>"Reefer"</strong>
+                                            <span>"Temperature-controlled trailer required."</span>
+                                        </span>
+                                    </label>
+                                    <label class="new-load-choice-control">
+                                        <input type="checkbox" prop:checked=move || draft.get().team_required on:change=move |event| draft.update(|next| next.team_required = event_target_checked(&event))/>
+                                        <span class="new-load-choice-control-mark" aria-hidden="true"></span>
+                                        <span class="new-load-choice-control-copy">
+                                            <strong>"Team"</strong>
+                                            <span>"Two-driver team required for service timing."</span>
+                                        </span>
+                                    </label>
+                                </div>
+                            </section>
+                            <section class="new-load-equipment-field-group" aria-label="Equipment requirements">
+                                <h3>"Equipment requirements"</h3>
+                                <div class="new-load-field-grid">
+                                    <label>"Temp set"<input type="text" inputmode="numeric" autocomplete="off" prop:value=move || draft.get().temperature_set_point on:input=move |event| draft.update(|next| next.temperature_set_point = event_target_value(&event))/></label>
+                                    <label>"Temp min"<input type="text" inputmode="numeric" autocomplete="off" prop:value=move || draft.get().temperature_min on:input=move |event| draft.update(|next| next.temperature_min = event_target_value(&event))/></label>
+                                    <label>"Temp max"<input type="text" inputmode="numeric" autocomplete="off" prop:value=move || draft.get().temperature_max on:input=move |event| draft.update(|next| next.temperature_max = event_target_value(&event))/></label>
+                                    <label>"Temp unit"<select prop:value=move || draft.get().temperature_unit on:change=move |event| draft.update(|next| next.temperature_unit = event_target_value(&event))>
+                                        <option value=""></option>
+                                        <option value="F">"F"</option>
+                                        <option value="C">"C"</option>
+                                    </select></label>
+                                </div>
+                            </section>
+                            <section class="new-load-equipment-field-group" aria-label="Weight">
+                                <h3>"Weight"</h3>
+                                <div class="new-load-field-grid">
+                                    <label>"Weight lbs"<input type="text" inputmode="numeric" autocomplete="off" prop:value=move || draft.get().weight_lbs on:input=move |event| draft.update(|next| next.weight_lbs = event_target_value(&event))/></label>
+                                </div>
+                            </section>
+                            <section class="new-load-equipment-field-group" aria-label="Pieces">
+                                <h3>"Pieces"</h3>
+                                <div class="new-load-field-grid">
+                                    <label>"Quantity"<input type="text" autocomplete="off" prop:value=move || draft.get().hazmat_quantity on:input=move |event| draft.update(|next| next.hazmat_quantity = event_target_value(&event))/></label>
+                                </div>
+                            </section>
+                            <section class="new-load-equipment-field-group" aria-label="Dimensions">
+                                <h3>"Dimensions"</h3>
+                                <div class="new-load-field-grid">
+                                    <label>"Length ft"<input type="text" inputmode="numeric" autocomplete="off" prop:value=move || draft.get().equipment_length_ft on:input=move |event| draft.update(|next| next.equipment_length_ft = event_target_value(&event))/></label>
+                                </div>
+                            </section>
+                            <section class="new-load-equipment-field-group" aria-label="Commodity">
+                                <h3>"Commodity"</h3>
+                                <div class="new-load-field-grid">
+                                    <label class="new-load-choice-control">
+                                        <input type="checkbox" prop:checked=move || draft.get().hazmat_required on:change=move |event| draft.update(|next| next.hazmat_required = event_target_checked(&event))/>
+                                        <span class="new-load-choice-control-mark" aria-hidden="true"></span>
+                                        <span class="new-load-choice-control-copy">
+                                            <strong>"Hazmat"</strong>
+                                            <span>"Hazmat paperwork and compliance details required."</span>
+                                        </span>
+                                    </label>
+                                    <label>"UN number"<input type="text" autocomplete="off" prop:value=move || draft.get().hazmat_un_number on:input=move |event| draft.update(|next| next.hazmat_un_number = event_target_value(&event))/></label>
+                                    <label>"Hazmat class"<input type="text" autocomplete="off" prop:value=move || draft.get().hazmat_class on:input=move |event| draft.update(|next| next.hazmat_class = event_target_value(&event))/></label>
+                                    <label>"Packing group"<input type="text" autocomplete="off" prop:value=move || draft.get().hazmat_packing_group on:input=move |event| draft.update(|next| next.hazmat_packing_group = event_target_value(&event))/></label>
+                                    <label>"Emergency contact"<input type="text" autocomplete="off" prop:value=move || draft.get().hazmat_emergency_contact on:input=move |event| draft.update(|next| next.hazmat_emergency_contact = event_target_value(&event))/></label>
+                                </div>
+                            </section>
                         </div>
                         <label>"Special handling"<textarea prop:value=move || draft.get().special_handling on:input=move |event| draft.update(|next| next.special_handling = event_target_value(&event))></textarea></label>
                     </details>
@@ -18180,38 +19064,60 @@ pub fn NewLoadPage() -> impl IntoView {
                             <h2>"Financials"</h2>
                             <span>{move || new_load_section_summary_state(&draft.get(), &user_permissions.get(), "financials")}</span>
                         </summary>
+                        <NewLoadSectionGuidance draft=draft user_permissions=user_permissions section_id="financials"/>
                         {move || if new_load_can_view_financials(&user_permissions.get()) {
                             view! {
-                                <div class="new-load-field-grid">
-                                    <label>"Customer rate"<input id="new-load-field-customer-rate" type="text" inputmode="decimal" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "customer_rate") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "customer_rate").unwrap_or_default() prop:value=move || draft.get().customer_rate on:input=move |event| draft.update(|next| next.customer_rate = event_target_value(&event))/>
-                                        <span id="new-load-error-customer-rate" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "customer_rate").unwrap_or("")}</span>
-                                    </label>
-                                    <label>"Carrier cost"<input id="new-load-field-carrier-cost" type="text" inputmode="decimal" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "carrier_cost") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "carrier_cost").unwrap_or_default() prop:value=move || draft.get().carrier_cost on:input=move |event| draft.update(|next| next.carrier_cost = event_target_value(&event))/>
-                                        <span id="new-load-error-carrier-cost" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "carrier_cost").unwrap_or("")}</span>
-                                    </label>
-                                    <label>"Fuel"<input id="new-load-field-fuel-surcharge" type="text" inputmode="decimal" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "fuel_surcharge") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "fuel_surcharge").unwrap_or_default() prop:value=move || draft.get().fuel_surcharge on:input=move |event| draft.update(|next| next.fuel_surcharge = event_target_value(&event))/>
-                                        <span id="new-load-error-fuel-surcharge" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "fuel_surcharge").unwrap_or("")}</span>
-                                    </label>
-                                    <label>"Detention"<input id="new-load-field-detention-expectation" type="text" inputmode="decimal" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "detention_expectation") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "detention_expectation").unwrap_or_default() prop:value=move || draft.get().detention_expectation on:input=move |event| draft.update(|next| next.detention_expectation = event_target_value(&event))/>
-                                        <span id="new-load-error-detention-expectation" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "detention_expectation").unwrap_or("")}</span>
-                                    </label>
-                                    <label>"Layover"<input id="new-load-field-layover-expectation" type="text" inputmode="decimal" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "layover_expectation") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "layover_expectation").unwrap_or_default() prop:value=move || draft.get().layover_expectation on:input=move |event| draft.update(|next| next.layover_expectation = event_target_value(&event))/>
-                                        <span id="new-load-error-layover-expectation" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "layover_expectation").unwrap_or("")}</span>
-                                    </label>
-                                    <label>"Lumper"<input id="new-load-field-lumper-expectation" type="text" inputmode="decimal" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "lumper_expectation") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "lumper_expectation").unwrap_or_default() prop:value=move || draft.get().lumper_expectation on:input=move |event| draft.update(|next| next.lumper_expectation = event_target_value(&event))/>
-                                        <span id="new-load-error-lumper-expectation" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "lumper_expectation").unwrap_or("")}</span>
-                                    </label>
-                                    <label>"Tolls"<input id="new-load-field-tolls-expectation" type="text" inputmode="decimal" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "tolls_expectation") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "tolls_expectation").unwrap_or_default() prop:value=move || draft.get().tolls_expectation on:input=move |event| draft.update(|next| next.tolls_expectation = event_target_value(&event))/>
-                                        <span id="new-load-error-tolls-expectation" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "tolls_expectation").unwrap_or("")}</span>
-                                    </label>
-                                    <label>"Other"<input id="new-load-field-other-accessorial-expectation" type="text" inputmode="decimal" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "other_accessorial_expectation") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "other_accessorial_expectation").unwrap_or_default() prop:value=move || draft.get().other_accessorial_expectation on:input=move |event| draft.update(|next| next.other_accessorial_expectation = event_target_value(&event))/>
-                                        <span id="new-load-error-other-accessorial-expectation" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "other_accessorial_expectation").unwrap_or("")}</span>
-                                    </label>
-                                    <label>"Currency"<input id="new-load-field-currency" type="text" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "currency") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "currency").unwrap_or_default() prop:value=move || draft.get().currency on:input=move |event| draft.update(|next| next.currency = event_target_value(&event))/>
-                                        <span id="new-load-error-currency" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "currency").unwrap_or("")}</span>
-                                    </label>
+                                <div class="new-load-financials-field-groups">
+                                    <section class="new-load-financials-field-group" aria-label="Rate">
+                                        <h3>"Rate"</h3>
+                                        <div class="new-load-field-grid">
+                                            <label>"Customer rate"<input id="new-load-field-customer-rate" type="text" inputmode="decimal" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "customer_rate") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "customer_rate").unwrap_or_default() prop:value=move || draft.get().customer_rate on:input=move |event| draft.update(|next| next.customer_rate = event_target_value(&event))/>
+                                                <span id="new-load-error-customer-rate" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "customer_rate").unwrap_or("")}</span>
+                                            </label>
+                                            <label>"Carrier cost"<input id="new-load-field-carrier-cost" type="text" inputmode="decimal" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "carrier_cost") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "carrier_cost").unwrap_or_default() prop:value=move || draft.get().carrier_cost on:input=move |event| draft.update(|next| next.carrier_cost = event_target_value(&event))/>
+                                                <span id="new-load-error-carrier-cost" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "carrier_cost").unwrap_or("")}</span>
+                                            </label>
+                                        </div>
+                                    </section>
+                                    <section class="new-load-financials-field-group" aria-label="Accessorials">
+                                        <h3>"Accessorials"</h3>
+                                        <div class="new-load-field-grid">
+                                            <label>"Fuel"<input id="new-load-field-fuel-surcharge" type="text" inputmode="decimal" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "fuel_surcharge") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "fuel_surcharge").unwrap_or_default() prop:value=move || draft.get().fuel_surcharge on:input=move |event| draft.update(|next| next.fuel_surcharge = event_target_value(&event))/>
+                                                <span id="new-load-error-fuel-surcharge" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "fuel_surcharge").unwrap_or("")}</span>
+                                            </label>
+                                            <label>"Detention"<input id="new-load-field-detention-expectation" type="text" inputmode="decimal" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "detention_expectation") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "detention_expectation").unwrap_or_default() prop:value=move || draft.get().detention_expectation on:input=move |event| draft.update(|next| next.detention_expectation = event_target_value(&event))/>
+                                                <span id="new-load-error-detention-expectation" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "detention_expectation").unwrap_or("")}</span>
+                                            </label>
+                                            <label>"Layover"<input id="new-load-field-layover-expectation" type="text" inputmode="decimal" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "layover_expectation") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "layover_expectation").unwrap_or_default() prop:value=move || draft.get().layover_expectation on:input=move |event| draft.update(|next| next.layover_expectation = event_target_value(&event))/>
+                                                <span id="new-load-error-layover-expectation" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "layover_expectation").unwrap_or("")}</span>
+                                            </label>
+                                            <label>"Lumper"<input id="new-load-field-lumper-expectation" type="text" inputmode="decimal" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "lumper_expectation") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "lumper_expectation").unwrap_or_default() prop:value=move || draft.get().lumper_expectation on:input=move |event| draft.update(|next| next.lumper_expectation = event_target_value(&event))/>
+                                                <span id="new-load-error-lumper-expectation" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "lumper_expectation").unwrap_or("")}</span>
+                                            </label>
+                                            <label>"Tolls"<input id="new-load-field-tolls-expectation" type="text" inputmode="decimal" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "tolls_expectation") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "tolls_expectation").unwrap_or_default() prop:value=move || draft.get().tolls_expectation on:input=move |event| draft.update(|next| next.tolls_expectation = event_target_value(&event))/>
+                                                <span id="new-load-error-tolls-expectation" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "tolls_expectation").unwrap_or("")}</span>
+                                            </label>
+                                            <label>"Other"<input id="new-load-field-other-accessorial-expectation" type="text" inputmode="decimal" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "other_accessorial_expectation") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "other_accessorial_expectation").unwrap_or_default() prop:value=move || draft.get().other_accessorial_expectation on:input=move |event| draft.update(|next| next.other_accessorial_expectation = event_target_value(&event))/>
+                                                <span id="new-load-error-other-accessorial-expectation" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "other_accessorial_expectation").unwrap_or("")}</span>
+                                            </label>
+                                        </div>
+                                        <label>"Accessorial expectations"<textarea prop:value=move || draft.get().accessorial_expectations on:input=move |event| draft.update(|next| next.accessorial_expectations = event_target_value(&event))></textarea></label>
+                                    </section>
+                                    <section class="new-load-financials-field-group" aria-label="Billing terms">
+                                        <h3>"Billing terms"</h3>
+                                        <div class="new-load-field-grid">
+                                            <label>"Currency"<input id="new-load-field-currency" type="text" autocomplete="off" aria-invalid=move || new_load_field_aria_invalid(&draft.get(), &user_permissions.get(), "currency") aria-describedby=move || new_load_field_describedby(&draft.get(), &user_permissions.get(), "currency").unwrap_or_default() prop:value=move || draft.get().currency on:input=move |event| draft.update(|next| next.currency = event_target_value(&event))/>
+                                                <span id="new-load-error-currency" class="new-load-field-error">{move || new_load_field_error_label(&draft.get(), &user_permissions.get(), "currency").unwrap_or("")}</span>
+                                            </label>
+                                        </div>
+                                    </section>
+                                    <section class="new-load-financials-field-group" aria-label="Margin">
+                                        <h3>"Margin"</h3>
+                                        <div class="new-load-margin-preview" role="status">
+                                            {move || new_load_margin_preview_label(&draft.get(), &user_permissions.get())}
+                                        </div>
+                                    </section>
                                 </div>
-                                <label>"Accessorial expectations"<textarea prop:value=move || draft.get().accessorial_expectations on:input=move |event| draft.update(|next| next.accessorial_expectations = event_target_value(&event))></textarea></label>
                             }.into_view()
                         } else {
                             view! { <p class="new-load-restricted">"Not permitted"</p> }.into_view()
@@ -18223,6 +19129,7 @@ pub fn NewLoadPage() -> impl IntoView {
                             <h2>"Carrier"</h2>
                             <span>{move || new_load_section_summary_state(&draft.get(), &user_permissions.get(), "carrier")}</span>
                         </summary>
+                        <NewLoadSectionGuidance draft=draft user_permissions=user_permissions section_id="carrier"/>
                         <div class="new-load-field-grid">
                             <label>"Carrier"<input type="text" autocomplete="off" prop:value=move || draft.get().carrier on:input=move |event| {
                                 let value = event_target_value(&event);
@@ -18289,57 +19196,34 @@ pub fn NewLoadPage() -> impl IntoView {
                             <h2>"Documents"</h2>
                             <span>{move || new_load_section_summary_state(&draft.get(), &user_permissions.get(), "documents")}</span>
                         </summary>
+                        <NewLoadSectionGuidance draft=draft user_permissions=user_permissions section_id="documents"/>
                         {move || if new_load_can_manage_documents(&user_permissions.get()) {
                             view! {
-                                <div class="new-load-mini-table new-load-generated-documents" role="table" aria-label="Generated documents">
-                                    <div role="row"><span role="columnheader">"Document"</span><span role="columnheader">"Source"</span><span role="columnheader">"Status"</span><span role="columnheader">"Last updated"</span><span role="columnheader">"Actions"</span></div>
-                                    {move || {
-                                        let config = document_requirement_config.get();
-                                        new_load_generated_document_rows(&draft.get(), config.as_ref()).into_iter().map(|row| view! {
-                                        {
-                                            let preview_kind = row.kind.clone();
-                                            let preview_kind_for_status = row.kind.clone();
-                                            let preview_action = row.action;
-                                            let preview_disabled = row.action != "Preview";
-                                            let preview_disabled_reason = row.disabled_reason;
-                                            let preview_button_label = if preview_disabled_reason.is_empty() {
-                                                format!("{} {}", row.action, row.label)
-                                            } else {
-                                                format!("{} unavailable: {}", row.label, preview_disabled_reason)
-                                            };
-                                            view! {
-                                                <div role="row" data-document-kind=row.kind data-document-state=row.state>
-                                                    <span role="cell">{row.label}</span>
-                                                    <span role="cell">{row.source}</span>
-                                                    <span role="cell">{row.state}</span>
-                                                    <span role="cell">{move || new_load_document_preview_status(&draft.get(), &preview_kind_for_status)}</span>
-                                                    <span role="cell">
-                                                        <button
-                                                            type="button"
-                                                            disabled=preview_disabled
-                                                            title=preview_disabled_reason
-                                                            aria-label=preview_button_label
-                                                            on:click=move |_| {
-                                                                let permissions = user_permissions.get_untracked();
-                                                                let config = document_requirement_config.get_untracked();
-                                                                draft.update(|next| {
-                                                                    let _ = new_load_generate_document_preview(
-                                                                        next,
-                                                                        &preview_kind,
-                                                                        &permissions,
-                                                                        config.as_ref(),
-                                                                    );
-                                                                });
-                                                            }
-                                                        >
-                                                            {preview_action}
-                                                        </button>
-                                                    </span>
-                                                </div>
-                                            }
-                                        }
-                                    }).collect_view()
-                                    }}
+                                <div class="new-load-documents-field-groups">
+                                    <section class="new-load-documents-field-group" aria-label="Rate confirmation">
+                                        <h3>"Rate confirmation"</h3>
+                                        <NewLoadDocumentGroupTable draft=draft user_permissions=user_permissions document_requirement_config=document_requirement_config group="rate_confirmation"/>
+                                    </section>
+                                    <section class="new-load-documents-field-group" aria-label="BOL">
+                                        <h3>"BOL"</h3>
+                                        <NewLoadDocumentGroupTable draft=draft user_permissions=user_permissions document_requirement_config=document_requirement_config group="bol"/>
+                                    </section>
+                                    <section class="new-load-documents-field-group" aria-label="POD readiness">
+                                        <h3>"POD readiness"</h3>
+                                        <NewLoadDocumentGroupTable draft=draft user_permissions=user_permissions document_requirement_config=document_requirement_config group="pod"/>
+                                    </section>
+                                    <section class="new-load-documents-field-group" aria-label="Attachments">
+                                        <h3>"Attachments"</h3>
+                                        <NewLoadDocumentGroupTable draft=draft user_permissions=user_permissions document_requirement_config=document_requirement_config group="attachments"/>
+                                    </section>
+                                    <section class="new-load-documents-field-group" aria-label="Blockers">
+                                        <h3>"Blockers"</h3>
+                                        <ul class="new-load-document-blocker-list">
+                                            {move || new_load_document_blocker_labels(&draft.get()).into_iter().map(|label| view! {
+                                                <li>{label}</li>
+                                            }).collect_view()}
+                                        </ul>
+                                    </section>
                                 </div>
                             }.into_view()
                         } else {
@@ -18352,16 +19236,100 @@ pub fn NewLoadPage() -> impl IntoView {
                             <h2>"Notes"</h2>
                             <span>{move || new_load_section_summary_state(&draft.get(), &user_permissions.get(), "notes")}</span>
                         </summary>
+                        <NewLoadSectionGuidance draft=draft user_permissions=user_permissions section_id="notes"/>
                         <label>"Internal notes"<textarea prop:value=move || draft.get().internal_notes on:input=move |event| draft.update(|next| next.internal_notes = event_target_value(&event))></textarea></label>
                     </details>
                 </div>
 
                 <aside class="new-load-review" aria-label="New Load review">
+                    <section class="new-load-readiness-card" aria-label="New Load readiness">
+                        <span>"Load build cockpit"</span>
+                        <h2>"Ready to submit?"</h2>
+                        <strong>{move || {
+                            let current = draft.get();
+                            let permissions = user_permissions.get();
+                            if new_load_submit_disabled(&current, &permissions) {
+                                format!("Needs {}", new_load_validation_blocker_codes(&current, &permissions).len())
+                            } else {
+                                "Ready".to_string()
+                            }
+                        }}</strong>
+                        <p>{move || {
+                            let current = draft.get();
+                            let permissions = user_permissions.get();
+                            let remaining = new_load_validation_blocker_codes(&current, &permissions).len();
+                            if remaining == 0 {
+                                format!(
+                                    "{} entered fields ready for final review.",
+                                    new_load_entered_field_count(&current)
+                                )
+                            } else {
+                                format!("{remaining} required fields remaining before this load can be created.")
+                            }
+                        }}</p>
+                        <div class="new-load-readiness-examples" aria-label="Readiness examples">
+                            <span>"Ready to submit? Needs"</span>
+                            <b>"Identity"</b>
+                            <b>"Customer"</b>
+                            <b>"Lane"</b>
+                            <b>"Equipment"</b>
+                            <b>"Review"</b>
+                            <em>"Complete customer and lane"</em>
+                        </div>
+                        <dl class="new-load-forming-summary" aria-label="Forming load summary">
+                            {move || {
+                                let current = draft.get();
+                                let permissions = user_permissions.get();
+                                let config = document_requirement_config.get();
+                                new_load_forming_load_summary(&current, &permissions, config.as_ref())
+                                    .into_iter()
+                                    .map(|(label, value)| view! {
+                                        <div>
+                                            <dt>{label}</dt>
+                                            <dd>{value}</dd>
+                                        </div>
+                                    })
+                                    .collect_view()
+                            }}
+                        </dl>
+                        <div class="new-load-readiness-list" aria-label="Missing sections">
+                            <span>"Missing sections"</span>
+                            <strong>{move || {
+                                let sections = new_load_readiness_missing_sections(
+                                    &draft.get(),
+                                    &user_permissions.get(),
+                                );
+                                if sections.is_empty() {
+                                    "None".to_string()
+                                } else {
+                                    sections.join(", ")
+                                }
+                            }}</strong>
+                        </div>
+                        <button
+                            type="button"
+                            class="new-load-next-action"
+                            on:click=move |_| {
+                                let next_step = new_load_readiness_next_step(
+                                    &draft.get_untracked(),
+                                    &user_permissions.get_untracked(),
+                                );
+                                active_wizard_step.set(next_step.to_string());
+                            }
+                        >
+                            <span>"Next best action"</span>
+                            <strong>{move || new_load_readiness_next_action(
+                                &draft.get(),
+                                &user_permissions.get(),
+                            )}</strong>
+                        </button>
+                    </section>
                     <details id="new-load-review" class=move || new_load_panel_classes(&draft.get(), &user_permissions.get(), "review") open=move || active_wizard_step.get() == "review" hidden=move || new_load_step_hidden(&active_wizard_step.get(), "review")>
                         <summary class="new-load-panel-summary">
                             <h2>"Review"</h2>
                             <span>{move || new_load_review_status_label(&draft.get(), &user_permissions.get())}</span>
                         </summary>
+                        <NewLoadSectionGuidance draft=draft user_permissions=user_permissions section_id="review"/>
                         <dl>
                             <div><dt>"Status"</dt><dd>{move || new_load_review_status_label(&draft.get(), &user_permissions.get())}</dd></div>
                             <div><dt>"Intake"</dt><dd>{move || {
@@ -18473,6 +19441,7 @@ pub fn NewLoadPage() -> impl IntoView {
                             <h2>"Submit"</h2>
                             <span>{move || submit_state.get().status}</span>
                         </summary>
+                        <NewLoadSectionGuidance draft=draft user_permissions=user_permissions section_id="submit"/>
                         <dl>
                             <div><dt>"State"</dt><dd>{move || {
                                 match submit_state.get().status {
@@ -18490,43 +19459,7 @@ pub fn NewLoadPage() -> impl IntoView {
                             <div><dt>"Message"</dt><dd>{move || submit_state.get().message}</dd></div>
                             <div><dt>"After create"</dt><dd>{move || submit_state.get().route_target.unwrap_or_else(|| "Opens the new load.".to_string())}</dd></div>
                         </dl>
-                        <div class="new-load-actions">
-                            <button type="button" disabled=move || new_load_wizard_previous_step(&active_wizard_step.get()).is_none() on:click=go_to_previous_step>"Back"</button>
-                            <button type="button" disabled=move || new_load_wizard_next_step(&active_wizard_step.get()).is_none() on:click=go_to_next_step>"Next"</button>
-                            <button type="button" on:click=save_new_load_draft>"Save draft"</button>
-                            <button type="button" on:click=move |event| leave_new_load_workspace_for_actions(event)>"Loads"</button>
-                            <button type="button" on:click=discard_new_load_draft>"Discard"</button>
-                            <button
-                                type="button"
-                                disabled=move || submitting.get() || !new_load_permission_policy(&user_permissions.get()).can_create_load
-                                aria-disabled=move || (submitting.get() || !new_load_permission_policy(&user_permissions.get()).can_create_load).to_string()
-                                on:click=validate_new_load
-                            >"Validate"</button>
-                            <button
-                                type="button"
-                                disabled=move || submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_intake_mode(&draft.get().intake_mode) != "template" || !new_load_permission_policy(&user_permissions.get()).can_create_load
-                                aria-disabled=move || (submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_intake_mode(&draft.get().intake_mode) != "template" || !new_load_permission_policy(&user_permissions.get()).can_create_load).to_string()
-                                on:click=create_from_template
-                            >"Use template"</button>
-                            <button
-                                type="button"
-                                disabled=move || submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_intake_mode(&draft.get().intake_mode) != "customer_tender" || draft.get().source_already_created || !new_load_permission_policy(&user_permissions.get()).can_create_load
-                                aria-disabled=move || (submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_intake_mode(&draft.get().intake_mode) != "customer_tender" || draft.get().source_already_created || !new_load_permission_policy(&user_permissions.get()).can_create_load).to_string()
-                                on:click=accept_tender
-                            >"Accept tender"</button>
-                            <button
-                                type="button"
-                                disabled=move || submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_intake_mode(&draft.get().intake_mode) != "customer_tender" || draft.get().source_already_created || !new_load_permission_policy(&user_permissions.get()).can_create_load
-                                aria-disabled=move || (submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_intake_mode(&draft.get().intake_mode) != "customer_tender" || draft.get().source_already_created || !new_load_permission_policy(&user_permissions.get()).can_create_load).to_string()
-                                on:click=reject_tender
-                            >"Decline tender"</button>
-                            <button
-                                type="button"
-                                disabled=move || submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_submit_disabled(&draft.get(), &user_permissions.get())
-                                aria-disabled=move || (submitting.get() || !new_load_backend_submission_trusted(Some(&submit_state.get())) || new_load_submit_disabled(&draft.get(), &user_permissions.get())).to_string()
-                                on:click=submit_new_load
-                            >"Create"</button>
-                        </div>
+                        <p class="new-load-submit-panel-note">"Use the anchored submit/status bar to validate, save draft, discard, or create this load."</p>
                     </details>
                 </aside>
             </form>
@@ -18852,6 +19785,27 @@ mod tests {
     fn new_load_enterprise_ui_sections_are_collapsible_dense_and_blocker_aware() {
         let sections = new_load_workspace_sections();
         assert!(sections.iter().all(|section| section.collapsible));
+        let blank_draft = NewLoadDraft::default();
+        let permissions = vec!["loads.create".to_string()];
+        for section in &sections {
+            let guidance = new_load_section_guidance(&blank_draft, &permissions, section.id);
+            assert_eq!(guidance.title, section.label);
+            assert!(
+                !guidance.instruction.trim().is_empty(),
+                "section {} needs short instruction copy",
+                section.id
+            );
+            assert!(
+                !guidance.field_groups.is_empty(),
+                "section {} needs grouped field labels",
+                section.id
+            );
+            assert!(
+                !guidance.disabled_explanation.trim().is_empty(),
+                "section {} needs disabled-state explanation copy",
+                section.id
+            );
+        }
         for section_id in ["identity", "stops", "documents"] {
             let section = sections
                 .iter()
@@ -18873,7 +19827,6 @@ mod tests {
             delivery_window: "2026-05-25T14:00".to_string(),
             ..Default::default()
         };
-        let permissions = vec!["loads.create".to_string()];
 
         assert!(new_load_section_blocker_count(&draft, &permissions, "equipment") > 0);
         assert_eq!(
@@ -18889,6 +19842,272 @@ mod tests {
             new_load_panel_classes(&draft, &permissions, "equipment"),
             "new-load-panel new-load-section-blocked"
         );
+        assert_eq!(
+            new_load_section_guidance(&draft, &permissions, "equipment").status,
+            "1 blocker"
+        );
+    }
+
+    #[test]
+    fn new_load_intake_helper_copy_explains_entry_sources_and_availability() {
+        let helpers = new_load_intake_helper_items("ready", 2, "empty", 0);
+
+        assert_eq!(
+            helpers,
+            vec![
+                (
+                    "Manual entry".to_string(),
+                    "Start from a blank load when no reusable source is available.".to_string(),
+                ),
+                (
+                    "Templates".to_string(),
+                    "2 templates available for recurring or preconfigured load starts.".to_string(),
+                ),
+                (
+                    "Tenders".to_string(),
+                    "No incoming tenders are available for this workspace.".to_string(),
+                ),
+                (
+                    "Setup".to_string(),
+                    "Template and tender selectors unlock after setup and source data finish loading."
+                        .to_string(),
+                ),
+                (
+                    "Incoming availability".to_string(),
+                    "Incoming tenders appear here after customer or EDI tender intake receives them."
+                        .to_string(),
+                ),
+            ]
+        );
+
+        let loading_helpers = new_load_intake_helper_items("loading", 0, "ready", 3);
+        assert!(loading_helpers.iter().any(|row| row
+            == &(
+                "Templates".to_string(),
+                "Checking template setup before this selector unlocks.".to_string()
+            )));
+        assert!(loading_helpers.iter().any(|row| row
+            == &(
+                "Tenders".to_string(),
+                "3 incoming tenders available for customer or EDI intake.".to_string()
+            )));
+    }
+
+    #[test]
+    fn new_load_intake_first_step_path_names_manual_entry_and_next_identity() {
+        assert_eq!(
+            new_load_intake_first_step_path("blank"),
+            vec![
+                (
+                    "Manual entry selected".to_string(),
+                    "Start from a clean load shell.".to_string()
+                ),
+                (
+                    "Next: Identity".to_string(),
+                    "Add load number, customer identity, and references.".to_string()
+                ),
+            ]
+        );
+        assert_eq!(
+            new_load_intake_first_step_path("customer_tender")[0].0,
+            "Tender intake selected"
+        );
+
+        let source = include_str!("loads.rs");
+        let styles = include_str!("../../styles.css");
+        assert!(source.contains("class=\"new-load-intake-path\""));
+        assert!(source.contains("new_load_intake_first_step_path(&draft.get().intake_mode)"));
+        assert!(source.contains("Manual entry selected"));
+        assert!(source.contains("Next: Identity"));
+        assert!(styles.contains(".new-load-intake-path"));
+        assert!(styles.contains(".new-load-intake-path div"));
+        assert!(styles.contains(".new-load-intake-path strong"));
+    }
+
+    #[test]
+    fn new_load_active_form_surface_constrains_wide_field_groups() {
+        let source = include_str!("loads.rs");
+        let styles = include_str!("../../styles.css");
+
+        assert!(source.contains("class=\"new-load-form-stack new-load-step-panel\""));
+        assert!(source.contains("class=\"new-load-readiness-card\""));
+        assert!(styles.contains(".new-load-form-stack"));
+        assert!(styles.contains("width: min(100%, 980px);"));
+        assert!(styles.contains("justify-self: stretch;"));
+        assert!(styles.contains(".new-load-step-panel"));
+        assert!(styles.contains("align-content: start;"));
+        assert!(styles
+            .contains("grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));"));
+        assert!(styles.contains("max-width: 920px;"));
+        assert!(styles.contains(".new-load-panel[open] > :not(.new-load-panel-summary)"));
+    }
+
+    #[test]
+    fn new_load_intake_fields_are_grouped_by_entry_source_and_tracking() {
+        let source = include_str!("loads.rs");
+        let styles = include_str!("../../styles.css");
+
+        assert!(source.contains("class=\"new-load-intake-field-groups\""));
+        assert!(source.contains("class=\"new-load-intake-field-group\""));
+        assert!(source.contains("Entry method"));
+        assert!(source.contains("Template / Tender"));
+        assert!(source.contains("Source tracking"));
+        assert!(source.contains("aria-label=\"Entry method\""));
+        assert!(source.contains("aria-label=\"Template / Tender\""));
+        assert!(source.contains("aria-label=\"Source tracking\""));
+        assert!(styles.contains(".new-load-intake-field-groups"));
+        assert!(styles.contains(".new-load-intake-field-group"));
+        assert!(styles.contains(".new-load-intake-field-group h3"));
+    }
+
+    #[test]
+    fn new_load_customer_fields_are_grouped_by_account_contact_and_billing() {
+        let source = include_str!("loads.rs");
+        let styles = include_str!("../../styles.css");
+
+        assert!(source.contains("class=\"new-load-customer-field-groups\""));
+        assert!(source.contains("class=\"new-load-customer-field-group\""));
+        assert!(source.contains("aria-label=\"Customer account\""));
+        assert!(source.contains("aria-label=\"Contact\""));
+        assert!(source.contains("aria-label=\"Billing profile\""));
+        assert!(source.contains(">\"Customer\"<"));
+        assert!(source.contains(">\"Contact\"<"));
+        assert!(source.contains(">\"Billing profile\"<"));
+        assert!(styles.contains(".new-load-customer-field-groups"));
+        assert!(styles.contains(".new-load-customer-field-group"));
+        assert!(styles.contains(".new-load-customer-field-group h3"));
+    }
+
+    #[test]
+    fn new_load_lane_fields_are_grouped_by_origin_destination_route_and_references() {
+        let source = include_str!("loads.rs");
+        let styles = include_str!("../../styles.css");
+
+        assert!(source.contains("class=\"new-load-lane-field-groups\""));
+        assert!(source.contains("class=\"new-load-lane-field-group\""));
+        assert!(source.contains("aria-label=\"Origin\""));
+        assert!(source.contains("aria-label=\"Destination\""));
+        assert!(source.contains("aria-label=\"Route / Miles\""));
+        assert!(source.contains("aria-label=\"Lane references\""));
+        assert!(source.contains(">\"Route / Miles\"<"));
+        assert!(source.contains(">\"Lane references\"<"));
+        assert!(styles.contains(".new-load-lane-field-groups"));
+        assert!(styles.contains(".new-load-lane-field-group"));
+        assert!(styles.contains(".new-load-lane-field-group h3"));
+    }
+
+    #[test]
+    fn new_load_stops_fields_are_grouped_by_windows_appointments_and_notes() {
+        let source = include_str!("loads.rs");
+        let styles = include_str!("../../styles.css");
+
+        assert!(source.contains("class=\"new-load-stops-field-groups\""));
+        assert!(source.contains("class=\"new-load-stops-field-group\""));
+        assert!(source.contains("aria-label=\"Pickup window\""));
+        assert!(source.contains("aria-label=\"Delivery window\""));
+        assert!(source.contains("aria-label=\"Appointments\""));
+        assert!(source.contains("aria-label=\"Facility notes\""));
+        assert!(source.contains(">\"Pickup window\"<"));
+        assert!(source.contains(">\"Delivery window\"<"));
+        assert!(source.contains(">\"Appointments\"<"));
+        assert!(source.contains(">\"Facility notes\"<"));
+        assert!(styles.contains(".new-load-stops-field-groups"));
+        assert!(styles.contains(".new-load-stops-field-group"));
+        assert!(styles.contains(".new-load-stops-field-group h3"));
+    }
+
+    #[test]
+    fn new_load_equipment_fields_are_grouped_by_mode_trailer_requirements_and_freight() {
+        let source = include_str!("loads.rs");
+        let styles = include_str!("../../styles.css");
+
+        assert!(source.contains("class=\"new-load-equipment-field-groups\""));
+        assert!(source.contains("class=\"new-load-equipment-field-group\""));
+        for group in [
+            "Mode",
+            "Trailer",
+            "Equipment requirements",
+            "Weight",
+            "Pieces",
+            "Dimensions",
+            "Commodity",
+        ] {
+            assert!(source.contains(&format!("aria-label=\"{group}\"")));
+            assert!(source.contains(&format!(">\"{group}\"<")));
+        }
+        assert!(styles.contains(".new-load-equipment-field-groups"));
+        assert!(styles.contains(".new-load-equipment-field-group"));
+        assert!(styles.contains(".new-load-equipment-field-group h3"));
+    }
+
+    #[test]
+    fn new_load_financials_fields_are_grouped_by_rate_accessorials_billing_and_margin() {
+        let source = include_str!("loads.rs");
+        let styles = include_str!("../../styles.css");
+
+        assert!(source.contains("class=\"new-load-financials-field-groups\""));
+        assert!(source.contains("class=\"new-load-financials-field-group\""));
+        for group in ["Rate", "Accessorials", "Billing terms", "Margin"] {
+            assert!(source.contains(&format!("aria-label=\"{group}\"")));
+            assert!(source.contains(&format!(">\"{group}\"<")));
+        }
+        assert!(source.contains("new_load_margin_preview_label"));
+        assert!(styles.contains(".new-load-financials-field-groups"));
+        assert!(styles.contains(".new-load-financials-field-group"));
+        assert!(styles.contains(".new-load-financials-field-group h3"));
+    }
+
+    #[test]
+    fn new_load_documents_fields_are_grouped_by_generated_packets_and_blockers() {
+        let source = include_str!("loads.rs");
+        let styles = include_str!("../../styles.css");
+
+        assert!(source.contains("class=\"new-load-documents-field-groups\""));
+        assert!(source.contains("class=\"new-load-documents-field-group\""));
+        for group in [
+            "Rate confirmation",
+            "BOL",
+            "POD readiness",
+            "Attachments",
+            "Blockers",
+        ] {
+            assert!(source.contains(&format!("aria-label=\"{group}\"")));
+            assert!(source.contains(&format!(">\"{group}\"<")));
+        }
+        assert!(source.contains("NewLoadDocumentGroupTable"));
+        assert!(source.contains("new_load_document_group_rows"));
+        assert!(source.contains("new_load_document_blocker_labels"));
+        assert!(styles.contains(".new-load-documents-field-groups"));
+        assert!(styles.contains(".new-load-documents-field-group"));
+        assert!(styles.contains(".new-load-documents-field-group h3"));
+        assert!(styles.contains(".new-load-document-blocker-list"));
+    }
+
+    #[test]
+    fn new_load_checkbox_controls_use_dark_theme_product_toggles() {
+        let source = include_str!("loads.rs");
+        let styles = include_str!("../../styles.css");
+
+        assert!(source.contains("class=\"new-load-choice-control\""));
+        assert!(source.contains("class=\"new-load-choice-control-copy\""));
+        assert!(source.contains("class=\"new-load-choice-control-mark\""));
+        for label in ["Source used", "Reefer", "Team", "Hazmat"] {
+            assert!(source.contains(&format!(">\"{label}\"<")));
+        }
+        assert!(source.contains("Marks the source record as consumed after this load is created."));
+        assert!(source.contains("Temperature-controlled trailer required."));
+        assert!(source.contains("Two-driver team required for service timing."));
+        assert!(source.contains("Hazmat paperwork and compliance details required."));
+        assert!(!source.contains("\"Source used\"<input type=\"checkbox\""));
+        assert!(!source.contains("\"Reefer\"<input type=\"checkbox\""));
+        assert!(!source.contains("\"Team\"<input type=\"checkbox\""));
+        assert!(!source.contains("\"Hazmat\"<input type=\"checkbox\""));
+        assert!(styles.contains(".new-load-choice-control"));
+        assert!(styles.contains(".new-load-choice-control input"));
+        assert!(styles.contains(".new-load-choice-control-mark"));
+        assert!(styles.contains(".new-load-choice-control:focus-within"));
+        assert!(styles
+            .contains(".new-load-choice-control input:checked + .new-load-choice-control-mark"));
     }
 
     #[test]
@@ -19058,26 +20277,87 @@ mod tests {
 
         assert!(styles.contains(".new-load-workspace-scroll {\n  overflow-y: auto;"));
         assert!(styles.contains(".new-load-grid {\n  display: grid;"));
-        assert!(styles.contains("grid-template-columns: minmax(190px, 240px) minmax(0, 1fr);"));
+        assert!(styles.contains(
+            "grid-template-columns: minmax(138px, 178px) minmax(0, 1fr) minmax(280px, 360px);"
+        ));
         assert!(styles.contains(".new-load-wizard-rail {\n  position: sticky;"));
+        assert!(styles.contains("gap: 6px;"));
+        assert!(styles.contains(".new-load-wizard-rail button {\n  position: relative;"));
+        assert!(styles.contains("grid-template-columns: 26px minmax(0, 1fr) auto;"));
+        assert!(styles.contains("min-height: 38px;"));
+        assert!(styles.contains("padding: 5px 7px 5px 10px;"));
+        assert!(styles.contains("width: 20px;\n  height: 20px;"));
+        assert!(styles.contains(".new-load-progress-marker"));
+        assert!(styles.contains(".new-load-step-issue-count"));
+        assert!(source.contains("class=\"new-load-progress-marker\""));
+        assert!(source.contains("class=\"new-load-step-issue-count\""));
         assert!(source.contains("aria-label=\"New Load wizard steps\""));
+        assert!(source.contains("aria-label=\"New Load cockpit\""));
+        assert!(!source.contains("<nav aria-label=\"New Load sections\">"));
+        assert!(source.contains("class=\"new-load-summary-strip\""));
+        assert!(source.contains("ready\"</span>"));
+        assert!(source.contains("need attention\"</span>"));
+        assert!(source.contains("required fields remaining\"</span>"));
+        assert!(styles.contains(".new-load-summary-strip"));
         assert!(styles.contains(".new-load-panel[hidden] {\n  display: none;"));
         assert!(styles
             .contains(".new-load-step-panel {\n  min-height: min(680px, calc(100dvh - 180px));"));
         assert!(styles.contains(".new-load-form-stack {\n  display: grid;"));
-        assert!(styles.contains(".new-load-review {\n  grid-column: 2;"));
-        assert!(styles.contains(".new-load-actions {\n  position: sticky;"));
-        assert!(styles.contains("bottom: 0;"));
-        assert!(styles.contains("padding-top: 10px;"));
+        assert!(styles.contains(".new-load-section-guidance"));
+        assert!(styles.contains(".new-load-intake-helper-copy"));
+        assert!(styles.contains(".new-load-active-section-title"));
+        assert!(styles.contains(".new-load-field-groups"));
+        assert!(styles.contains(".new-load-disabled-explanation"));
+        assert!(source.contains("class=\"new-load-section-guidance\""));
+        assert!(source.contains("class=\"new-load-intake-helper-copy\""));
+        assert!(source.contains("new_load_intake_helper_items"));
+        assert!(source.contains("class=\"new-load-active-section-title\""));
+        assert!(source.contains("class=\"new-load-field-groups\""));
+        assert!(source.contains("class=\"new-load-disabled-explanation\""));
+        assert!(source.contains("new_load_section_guidance"));
+        assert!(styles.contains(".new-load-review {\n  grid-column: 3;"));
+        assert!(styles.contains(".new-load-review {\n  grid-column: 3;\n  position: sticky;"));
+        assert!(styles.contains(".new-load-readiness-card"));
+        assert!(styles.contains(".new-load-readiness-list"));
+        assert!(styles.contains(".new-load-forming-summary"));
+        assert!(styles.contains(".new-load-next-action"));
+        assert!(styles.contains(".new-load-submit-status-bar"));
+        assert!(styles.contains(".new-load-submit-status-bar {\n  position: sticky;"));
+        assert!(styles.contains(".new-load-submit-readiness"));
+        assert!(styles.contains(".new-load-submit-actions"));
+        assert!(styles.contains(".new-load-submit-disabled-reason"));
+        assert!(source.contains("class=\"new-load-submit-status-bar\""));
+        assert!(source.contains("class=\"new-load-submit-actions\""));
+        assert!(source.contains("class=\"new-load-submit-disabled-reason\""));
+        assert!(source.contains("Ready to submit?"));
+        assert!(source.contains("Ready to submit? Needs"));
+        assert!(source.contains("class=\"new-load-readiness-examples\""));
+        assert!(source.contains(">\"Identity\"<"));
+        assert!(source.contains(">\"Customer\"<"));
+        assert!(source.contains(">\"Lane\"<"));
+        assert!(source.contains(">\"Equipment\"<"));
+        assert!(source.contains(">\"Review\"<"));
+        assert!(source.contains("Complete customer and lane"));
+        assert!(styles.contains(".new-load-readiness-examples"));
+        assert!(source.contains("Missing sections"));
+        assert!(source.contains("Forming load summary"));
+        assert!(source.contains("class=\"new-load-forming-summary\""));
+        assert!(source.contains("new_load_forming_load_summary"));
+        assert!(source.contains("Next best action"));
+        assert!(source.contains("new_load_readiness_missing_sections"));
+        assert!(source.contains("new_load_readiness_next_action"));
+        assert!(source.contains("required fields remaining"));
 
         assert!(styles.contains("@media (max-width: 1120px)"));
         assert!(styles.contains(".new-load-grid,\n  .new-load-header"));
-        assert!(styles.contains(".new-load-review {\n    position: static;"));
+        assert!(
+            styles.contains(".new-load-review {\n    grid-column: auto;\n    position: static;")
+        );
         assert!(styles.contains(".new-load-actions {\n    position: sticky;"));
 
         assert!(styles.contains("@media (max-width: 760px)"));
         assert!(styles.contains(".new-load-workspace {\n    min-height: auto;"));
-        assert!(styles.contains(".new-load-header nav,\n  .new-load-actions"));
+        assert!(styles.contains(".new-load-summary-strip,\n  .new-load-actions"));
         assert!(styles.contains(".new-load-actions a,\n  .new-load-actions button"));
         assert!(styles.contains("flex: 1 1 132px;"));
         assert!(styles.contains(".new-load-review dl div {\n    grid-template-columns: 1fr;"));
@@ -19165,6 +20445,155 @@ mod tests {
             assert!(!label.to_ascii_lowercase().contains("error:"));
             assert_ne!(label, state);
         }
+    }
+
+    #[test]
+    fn new_load_intake_disabled_source_selects_have_setup_safe_treatment() {
+        let source = include_str!("loads.rs");
+        let styles = include_str!("../../styles.css");
+
+        assert_eq!(
+            new_load_source_choice_disabled_helper("template", "empty", 0, true),
+            "Configure load templates in the supported setup area, then return to intake."
+        );
+        assert_eq!(
+            new_load_source_choice_disabled_helper("tender", "empty", 0, true),
+            "Customer tenders will appear after supported tender intake receives them."
+        );
+        assert_eq!(
+            new_load_source_choice_disabled_helper("template", "loading", 0, true),
+            "Checking setup before this selector unlocks."
+        );
+        assert_eq!(
+            new_load_source_choice_disabled_helper("tender", "unauthorized", 0, true),
+            "Tender access is unavailable for this operator."
+        );
+        assert_eq!(
+            new_load_source_choice_disabled_helper("template", "ready", 2, true),
+            "Select an available template to prefill this load."
+        );
+        assert_eq!(
+            new_load_source_choice_disabled_helper("template", "ready", 2, false),
+            "Load creation permission is required before templates can be selected."
+        );
+        assert!(source.contains("new_load_source_choice_control_classes"));
+        assert!(source.contains("class=move || new_load_source_choice_control_classes"));
+        assert!(source.contains("class=\"new-load-source-select-helper\""));
+        assert!(source.contains("aria-disabled=move ||"));
+        assert!(styles.contains(".new-load-source-select-control"));
+        assert!(styles.contains(".new-load-source-select-control.is-disabled"));
+        assert!(styles.contains(".new-load-source-select-control select:disabled"));
+        assert!(styles.contains(".new-load-source-select-control:focus-within"));
+        assert!(styles.contains(".new-load-source-select-helper"));
+    }
+
+    #[test]
+    fn new_load_intake_setup_actions_only_render_for_safe_existing_routes() {
+        let source = include_str!("loads.rs");
+        let styles = include_str!("../../styles.css");
+
+        let template_action = new_load_source_choice_setup_action("template", "empty", 0, true)
+            .expect("safe template setup route");
+        assert_eq!(template_action.label, "Open templates");
+        assert_eq!(template_action.route, "/document-templates");
+        let tender_action = new_load_source_choice_setup_action("tender", "empty", 0, true)
+            .expect("safe tender setup route");
+        assert_eq!(tender_action.label, "Open tenders");
+        assert_eq!(tender_action.route, "/edi");
+        assert!(new_load_source_choice_setup_action("template", "ready", 2, true).is_none());
+        assert!(new_load_source_choice_setup_action("template", "loading", 0, true).is_none());
+        assert!(new_load_source_choice_setup_action("template", "empty", 0, false).is_none());
+        assert!(new_load_source_choice_setup_action("tender", "unauthorized", 0, true).is_none());
+        assert!(new_load_source_choice_setup_route_is_safe(
+            "/document-templates"
+        ));
+        assert!(new_load_source_choice_setup_route_is_safe("/edi"));
+        assert!(!new_load_source_choice_setup_route_is_safe(
+            "/api/loadboard/loads/templates"
+        ));
+        assert!(!new_load_source_choice_setup_route_is_safe(
+            "/settings/templates"
+        ));
+
+        assert!(source.contains("new_load_source_choice_setup_action"));
+        assert!(source.contains("class=\"new-load-source-select-action\""));
+        assert!(source.contains("href=action.route"));
+        assert!(styles.contains(".new-load-source-select-action"));
+        assert!(styles.contains(".new-load-source-select-action:focus-visible"));
+    }
+
+    #[test]
+    fn new_load_submit_behavior_moves_to_anchored_status_bar() {
+        let source = include_str!("loads.rs");
+        let styles = include_str!("../../styles.css");
+
+        assert!(source.contains("class=\"new-load-submit-status-bar\""));
+        assert!(source.contains("aria-label=\"New Load submit status\""));
+        assert!(source.contains("class=\"new-load-submit-readiness\""));
+        assert!(source.contains(">\"Required remaining\"<"));
+        assert!(source.contains(">\"Draft state\"<"));
+        assert!(
+            source.contains("new_load_draft_state_label(&draft.get(), Some(&submit_state.get()))")
+        );
+        assert!(source
+            .contains("new_load_submit_disabled_reason(&draft.get(), &user_permissions.get())"));
+        assert!(source.contains("class=\"new-load-submit-disabled-reason\""));
+        assert!(source.contains("class=\"new-load-submit-actions\""));
+        assert!(source.contains(">\"Validate\"<"));
+        assert!(source.contains(">\"Create\"<"));
+        assert!(source.contains(">\"Save draft\"<"));
+        assert!(source.contains(">\"Discard\"<"));
+        assert!(styles.contains(".new-load-submit-status-bar"));
+        assert!(styles.contains("position: sticky;"));
+        assert!(styles.contains(".new-load-submit-readiness"));
+        assert!(styles.contains(".new-load-submit-disabled-reason"));
+        assert!(styles.contains(".new-load-submit-actions"));
+        assert!(styles.contains(".new-load-submit-actions button:disabled"));
+    }
+
+    #[test]
+    fn new_load_submit_disabled_reason_names_missing_operator_areas() {
+        let permissions = vec!["loads.create".to_string()];
+        let draft = NewLoadDraft::default();
+
+        assert_eq!(
+            new_load_submit_disabled_reason(&draft, &permissions),
+            "Submit disabled until customer, lane, equipment, and review are complete."
+        );
+
+        let lane_only = NewLoadDraft {
+            load_number: "SBR-116".to_string(),
+            customer: "Saber Customer".to_string(),
+            customer_contact: "ops@saber.test".to_string(),
+            po_number: "PO-116".to_string(),
+            equipment_type: "Dry Van".to_string(),
+            customer_rate: "2500.00".to_string(),
+            carrier_cost: "1900.00".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            new_load_submit_disabled_reason(&lane_only, &permissions),
+            "Submit disabled until lane is complete."
+        );
+
+        let ready = NewLoadDraft {
+            load_number: "SBR-116".to_string(),
+            customer: "Saber Customer".to_string(),
+            customer_contact: "ops@saber.test".to_string(),
+            po_number: "PO-116".to_string(),
+            origin: "Dallas, TX".to_string(),
+            destination: "Austin, TX".to_string(),
+            pickup_window: "2026-05-25T08:00".to_string(),
+            delivery_window: "2026-05-25T14:00".to_string(),
+            equipment_type: "Dry Van".to_string(),
+            customer_rate: "2500.00".to_string(),
+            carrier_cost: "1900.00".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            new_load_submit_disabled_reason(&ready, &permissions),
+            "Ready to create after validation."
+        );
     }
 
     #[test]
@@ -19992,10 +21421,11 @@ mod tests {
             .map(|offset| panel_start + offset)
             .expect("documents panel boundary exists");
         let panel = &source[panel_start..panel_end];
-        assert!(panel.contains("new-load-generated-documents"));
-        assert!(panel.contains("title=preview_disabled_reason"));
-        assert!(panel.contains("aria-label=preview_button_label"));
-        assert!(panel.contains("data-document-state=row.state"));
+        assert!(panel.contains("NewLoadDocumentGroupTable"));
+        assert!(source.contains("new-load-generated-documents"));
+        assert!(source.contains("title=preview_disabled_reason"));
+        assert!(source.contains("aria-label=preview_button_label"));
+        assert!(source.contains("data-document-state=row.state"));
         assert!(!panel.contains("card"));
 
         let styles = include_str!("../../styles.css");
@@ -20660,6 +22090,66 @@ mod tests {
                 && item.code == "pickup_at_required"
                 && item.severity == "blocker"
         }));
+
+        draft.customer.clear();
+        assert_eq!(
+            new_load_readiness_next_action(&draft, &permissions),
+            "Complete customer and lane"
+        );
+    }
+
+    #[test]
+    fn new_load_forming_load_summary_uses_available_draft_readiness_values() {
+        let draft = NewLoadDraft {
+            customer: "Saber Customer".to_string(),
+            origin: "Dallas, TX".to_string(),
+            destination: "Austin, TX".to_string(),
+            pickup_window: "2026-05-25T08:00".to_string(),
+            delivery_window: "2026-05-25T14:00".to_string(),
+            equipment_type: "Dry Van".to_string(),
+            customer_rate: "2500.00".to_string(),
+            carrier_cost: "1900.00".to_string(),
+            currency: "usd".to_string(),
+            carrier: "Blue Line".to_string(),
+            required_documents: "bol,pod".to_string(),
+            ..Default::default()
+        };
+        let permissions = vec![
+            "loads.create".to_string(),
+            "loads.accounting".to_string(),
+            "loads.documents".to_string(),
+        ];
+        let summary = new_load_forming_load_summary(&draft, &permissions, None);
+
+        assert_eq!(
+            summary,
+            vec![
+                ("Customer".to_string(), "Saber Customer".to_string()),
+                ("Origin".to_string(), "Dallas, TX".to_string()),
+                ("Destination".to_string(), "Austin, TX".to_string()),
+                (
+                    "Dates".to_string(),
+                    "Pickup 2026-05-25T08:00 | Delivery 2026-05-25T14:00".to_string(),
+                ),
+                ("Equipment".to_string(), "Dry Van".to_string()),
+                ("Carrier".to_string(), "Blue Line".to_string()),
+                ("Rate".to_string(), "2500.00 USD".to_string()),
+                ("Documents".to_string(), "2 ready".to_string()),
+                ("Billing".to_string(), "Ready".to_string()),
+            ]
+        );
+
+        let restricted_summary = new_load_forming_load_summary(
+            &NewLoadDraft::default(),
+            &["loads.create".to_string()],
+            None,
+        );
+        assert!(restricted_summary
+            .iter()
+            .any(|row| row == &("Rate".to_string(), "Not permitted".to_string())));
+        assert!(restricted_summary
+            .iter()
+            .any(|row| row == &("Documents".to_string(), "Not permitted".to_string())));
     }
 
     #[test]

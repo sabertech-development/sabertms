@@ -73,6 +73,126 @@ Every enterprise page should feel like the approved Load Boards surface: dark, d
 - Finance/Admin routes: Quiet operational workspaces, not marketing pages. Use route-backed tables, compact summaries, clear permission states, and explicit support/admin detail sections.
 - Help, Messages, and Contact Log: Communication-first surfaces with compact lists, conversation/detail panes, and no feature-library card grids.
 
+### UI/UX Implementable Task Backlog
+
+Each task below is UI/UX-only implementation scope. A task is complete only when the affected route keeps existing backend contracts, preserves tenant and permission boundaries, avoids fake data, passes targeted route tests, and passes desktop/laptop/narrow no-overlap checks.
+
+#### Load Boards Operations Console Tasks
+
+- [ ] **UX-001:** Implement a compact `Load Boards` command header with route subtitle `STLoads handoffs, posting status, booking changes, and sync exceptions.` and a route-backed `STLoads reachable` style status pill when that state is available.
+- [ ] **UX-002:** Replace the current large sync metric grid with a compact first-screen status strip containing `Posted`, `Queued`, `Booked`, `Needs Action`, `Failed`, and `STLoads Reachable`.
+- [ ] **UX-003:** Move secondary diagnostics (`Last Push`, `Last Webhook`, `Credentials`, `Push Latency`, `Failed Events`, repeated freshness, database sync, provider/support internals) into a `Sync details` disclosure, inspector section, or another explicit secondary surface.
+- [ ] **UX-004:** Move the handoff queue/table directly below the status strip so the first useful table rows appear before detailed diagnostics on desktop and laptop viewports.
+- [ ] **UX-005:** Replace stacked Load Boards tab rows with one primary queue row: `All Handoffs`, `Needs Action`, `Failed Sync`, `Queued`, and `Posted`.
+- [ ] **UX-006:** Move `Booked`, `Withdrawn`, `Closed`, `Webhook Issues`, reconciliation variants, and similar secondary states into active filter chips, saved views, or secondary filters.
+- [ ] **UX-007:** Add the empty table state `No load board handoffs` with copy explaining that handoffs appear when loads are posted, booked, failed, withdrawn, or queued for STLoads.
+- [ ] **UX-008:** Add safe empty-state actions limited to existing route-backed behavior, such as `Refresh` and `View sync details`.
+- [ ] **UX-009:** Replace the empty inspector copy with current view, record count, STLoads API status, `No handoffs need attention`, and row-selection guidance.
+- [ ] **UX-010:** Update the selected-row inspector to prioritize related load, posting status, booking state, failure reason, retry eligibility, audit/activity, and safe actions.
+- [ ] **UX-011:** Make `Hide Inspector`, width controls, reset, export, and diagnostics secondary to the queue/table and primary route action.
+- [ ] **UX-012:** Reduce visual noise by reserving strong emphasis for active tab, table frame, selected row, failed/needs-action states, and inspector; health/info cells use softer borders and lower contrast.
+- [ ] **UX-013:** Constrain horizontal scrolling to the handoff table region and verify no page-wide horizontal scroll or inspector collision.
+
+#### Tracking Exceptions Console Tasks
+
+- [ ] **UX-014:** Implement a compact `Tracking` command header with route actions such as `Refresh` and no first-screen provider diagnostics.
+- [ ] **UX-015:** Add a status strip with `Late Risk`, `Stale Updates`, `No Check Call`, `Appointment Impact`, `Carrier Contact Needed`, and `Tracking Healthy`.
+- [ ] **UX-016:** Rework the route so the tracking queue/table is visible above the fold and is not pushed down by a tall vertical filter stack.
+- [ ] **UX-017:** Convert the filter stack into a dense command row with search, status, date/window, customer, carrier, mode, and `More filters`.
+- [ ] **UX-018:** Move driver, owner, pickup, and delivery into `More filters`, active chips, or saved-view context unless route data proves they are primary controls.
+- [ ] **UX-019:** Add queue tabs `All Tracking`, `Late Risk`, `Stale`, `Needs Check Call`, `Appointment Impact`, and `Resolved`.
+- [ ] **UX-020:** Show active filters as chips and distinguish no-results from truly empty tracking workspaces.
+- [ ] **UX-021:** Configure the tracking table around `Risk`, `Load`, `Customer`, `Carrier`, `Last Update`, `Pickup`, `Delivery`, and `Next Action`.
+- [ ] **UX-022:** Move provider diagnostics, GPS/map state, failed customer updates, and technical tracking dependencies into inspector or `Tracking details`.
+- [ ] **UX-023:** Add empty table copy `No tracking exceptions` with supporting copy for late risk, stale updates, missed check calls, and appointment impact.
+- [ ] **UX-024:** Replace the empty inspector with selected queue, record count, next safe action, last refreshed state, and provider status when route-backed.
+- [ ] **UX-025:** Update the selected-row inspector to focus on load context, last update, route/stops, carrier contact, appointment impact, customer update state, escalation path, audit/activity, and safe next actions.
+- [ ] **UX-026:** Constrain horizontal scrolling to the tracking table and verify sticky headers, selected-row state, and inspector usability.
+
+#### Search Command Center Tasks
+
+- [ ] **UX-027:** Add a `Search` route subtitle: `Find loads, carriers, customers, locations, documents, and operational events.`
+- [ ] **UX-028:** Rebuild the first search row as one compact command: `Query`, `Scope`, and the primary `Search` action directly beside the query controls.
+- [ ] **UX-029:** Collapse advanced search controls (`Status`, `Records`, `From`, `To`, `Limit`, `Sort`) behind `Filters` or `More filters`.
+- [ ] **UX-030:** Show active filters as chips after search, using operator copy such as `Active only`, `Newest`, `Last 30 days`, and `All indexed records`.
+- [ ] **UX-031:** Fix Search horizontal overflow so filters, result tabs, and toolbar controls wrap or scroll inside their containers without page-wide horizontal scrolling.
+- [ ] **UX-032:** Compact result type tabs to `All`, `Loads`, `Events`, `Network`, `Customers`, and `Carriers`.
+- [ ] **UX-033:** Simplify the results toolbar so the left side shows result count plus active filter chips and the right side shows `Saved View`, `Recent`, and `More`.
+- [ ] **UX-034:** Move `Alerts`, `Health`, `Keys`, `Format`, and inspector visibility controls into `More`, inspector preferences, or another secondary surface.
+- [ ] **UX-035:** Add empty state copy `Search across Saber TMS` with supporting copy for loads, customers, carriers, locations, documents, events, and network records.
+- [ ] **UX-036:** Keep the empty action focused as `Focus search`.
+- [ ] **UX-037:** Replace the empty inspector with current scope, included result types, and guidance to run a search and select a row for source links, activity, and actions.
+- [ ] **UX-038:** Update selected-row inspector content to prioritize match details, source links, related records, activity, audit context, and safe route-backed actions.
+- [ ] **UX-039:** Reduce nested borders by keeping strong boundaries only around the search panel, result table, and inspector.
+
+#### LTL Order Desk Tasks
+
+- [ ] **UX-040:** Make `LTL Orders` and `New LTL Order` share the same dark enterprise visual language, field treatment, status language, table hierarchy, and inspector behavior.
+- [ ] **UX-041:** Compress the LTL Orders header into route title/subtitle, compact status strip, and one primary queue tab row.
+- [ ] **UX-042:** Add compact list indicators `Orders`, `Open Exceptions`, `Missing POD`, `Billing Hold`, and `Delivery Today`.
+- [ ] **UX-043:** Use primary tabs `Orders`, `Quotes`, `Pickup`, `In Transit`, and `Exceptions`.
+- [ ] **UX-044:** Remove duplicate always-visible filters when the same state already appears as a tab; show those states only as active chips when applied.
+- [ ] **UX-045:** Hide bulk actions (`Assign Owner`, `Request Tracking`, `Export`, `Print Labels/BOL`, `Update Status`, `Archive`) until at least one row is selected.
+- [ ] **UX-046:** Replace the large `0 selected` panel with quiet selected-count context and a compact bulk bar after selection.
+- [ ] **UX-047:** Move table utility actions (`Columns`, `Saved View`, `Export`, `More`) into the table region or toolbar.
+- [ ] **UX-048:** Configure the LTL order table around `Order`, `Status`, `Customer`, `Shipper`, `Consignee`, `Pickup`, `Delivery`, `Exception`, and `Next Action`.
+- [ ] **UX-049:** Replace the empty list inspector with current view, record count, exception count, and copy to create an order or select a row for shipment details, documents, tracking, claims, and billing readiness.
+- [ ] **UX-050:** Update selected-row inspector content to prioritize shipment details, documents, tracking, claims, billing readiness, owner, status history, and safe next actions.
+- [ ] **UX-051:** Rework `New LTL Order` into a guided intake form with sections `Parties`, `Pickup`, `Delivery`, `Freight`, `Billing`, `Accessorials`, and `References`.
+- [ ] **UX-052:** Add section readiness (`Ready`, `Needs 2`, `Optional`) and ensure global readiness matches visible field/section issues.
+- [ ] **UX-053:** Apply field widths by expected content: short for pickup date, delivery date, pieces, weight, class; medium for billing terms and references; wide for customer, shipper, consignee, commodity; full width for instructions and accessorial notes.
+- [ ] **UX-054:** Add helper text for customer, pickup window, freight class, and billing terms.
+- [ ] **UX-055:** Move `Validate`, `Create Order`, readiness copy, draft state, validation result, and submit disabled reason into a professional submit/status bar.
+- [ ] **UX-056:** Rename the floating `Orders` action to a clear secondary `Back to Orders` action.
+- [ ] **UX-057:** Make `Accessorials` a contained checklist, chip group, or toggle section with visible selected count and operator-safe unavailable reasons.
+- [ ] **UX-058:** Preserve entered data on validation failures and keep the active section stable while showing field-level issues.
+
+#### EDI Tender Desk Tasks
+
+- [ ] **UX-059:** Rework EDI / Tenders into a deadline-driven tender queue with route header, status strip, queue tabs, compact filters, table, and inspector.
+- [ ] **UX-060:** Keep primary queue tabs `Incoming`, `Pending Review`, `Accepted`, `Rejected`, and `Response Issues`.
+- [ ] **UX-061:** Move the tender table up so first useful rows are not buried behind filters, saved views, bulk actions, pagination, or table settings.
+- [ ] **UX-062:** Add status indicators `New`, `Pending Review`, `Needs Pricing`, `Needs Capacity`, `Expiring Soon`, and `Failed Response`.
+- [ ] **UX-063:** Treat the secondary chip row as active filters or saved views only, not competing navigation.
+- [ ] **UX-064:** Collapse advanced filters and keep first-row filters to search, status, customer, partner, deadline, lane, and `More filters`.
+- [ ] **UX-065:** Move owner, pickup, delivery, equipment, commodity, pricing, capacity, duplicate, exception, updated, and mode into advanced filters, active chips, or saved views.
+- [ ] **UX-066:** Move `Compact`, `Comfort`, `Columns`, `Standard`, and `Wide` into `View` or `Table settings`.
+- [ ] **UX-067:** Hide `Task` and `Bulk` until rows are selected; after selection show `1 selected`, `Assign task`, `Accept`, `Reject`, `Request pricing`, and `More`.
+- [ ] **UX-068:** Fix EDI horizontal overflow so filters, saved views, chips, and settings wrap/scroll within their containers and table horizontal scroll stays inside the table region.
+- [ ] **UX-069:** Replace `Cursor 0` pagination copy with `Rows per page: 50`, `Page 1`, `Previous`, and `Next`.
+- [ ] **UX-070:** Add empty selection copy `No tender selected` with guidance to review customer, lane, deadline, pricing, capacity, EDI response status, and available actions.
+- [ ] **UX-071:** Configure the tender table around `Tender`, `Customer`, `Partner`, `Status`, `Deadline`, `Time Left`, `Origin`, `Destination`, `Equipment`, `Rate`, and `Next Action`.
+- [ ] **UX-072:** Keep `Import` visually secondary unless manual EDI import is the route's primary workflow.
+- [ ] **UX-073:** Update selected-row inspector content to prioritize customer, partner, lane, deadline, time left, pricing, capacity, duplicate risk, response status, audit/activity, and safe accept/reject/request actions.
+
+#### Documents Workspace Tasks
+
+- [ ] **UX-074:** Make Documents and Document Templates feel like one Documents Workspace family while preserving their separate jobs.
+- [ ] **UX-075:** Rework Documents as an operational worklist so first useful document rows appear earlier and filters/upload controls support the table.
+- [ ] **UX-076:** Rework Document Templates as a template library/editor where active, blocked, review-needed, and generation-ready states are visible early.
+- [ ] **UX-077:** Compact Documents tabs to `Library`, `Review`, `Checklist`, and `Sources`.
+- [ ] **UX-078:** Compress Documents filters to search, document type, review status, source, and `More filters`.
+- [ ] **UX-079:** Move owner, customer, carrier, date, record type, record ID, file name, file hash, external source ID, RFC3339 received time, size bytes, and upload status into advanced filters or support details.
+- [ ] **UX-080:** Separate upload from search using a focused drawer, modal, or compact upload panel with upload document, attach target, document type, file, and upload action.
+- [ ] **UX-081:** Configure Documents table columns as `Document`, `Type`, `Related Record`, `Customer / Carrier`, `Status`, `Source`, `Uploaded`, and `Next Action`.
+- [ ] **UX-082:** Add Documents empty state `No documents yet` with supporting copy for PODs, rate confirmations, BOLs, invoices, and supporting files.
+- [ ] **UX-083:** Add safe Documents empty actions such as `Upload` or `Clear filters` when route-backed and applicable.
+- [ ] **UX-084:** Replace the empty Documents inspector with `No document selected` and guidance for preview, review status, related record, source, versions, audit, and actions.
+- [ ] **UX-085:** Compact Document Templates primary tabs to `Templates`, `Rate Confirmations`, `Invoices`, `BOL`, and `Email`.
+- [ ] **UX-086:** Move template parts (`Body`, `Header`, `Footer`, `Logo`, `Signatures`, `Page`, `Terms`, metadata, editor sections) into selected-template inspector, editor drawer, or preview/editor mode.
+- [ ] **UX-087:** Compress Document Templates filters to search templates, type, status, owner, customer, and `More filters`.
+- [ ] **UX-088:** Convert the validation dashboard into a compact status strip with `Templates`, `Publish Blockers`, `Generation Blockers`, and `Approvals`.
+- [ ] **UX-089:** Hide template bulk actions (`0 selected`, archive, owner, reason, run) until rows are selected.
+- [ ] **UX-090:** Replace browser-default checkbox blocks with dark-theme table checkboxes and visible focus states.
+- [ ] **UX-091:** Configure Document Templates table columns as `Template`, `Category`, `Status`, `Version`, `Owner`, `Usage`, `Updated`, and `Next Action`.
+- [ ] **UX-092:** Replace the empty template inspector with `Select a template` and guidance for versions, dependencies, assignments, usage, approvals, audit, preview, and exports.
+- [ ] **UX-093:** Show preview, PDF, DOCX, export, body/header/footer/terms fields, and generation controls only after template selection or inside focused editor/preview workflows.
+- [ ] **UX-094:** Remove page-wide horizontal scroll; keep horizontal scroll inside document/template table regions only.
+- [ ] **UX-095:** Preserve paper styling for previews, generated PDFs, DOCX exports, downloads, and customer-facing output.
+
+#### New Load Guided Build Tasks
+
+
 ### Shared UI Pattern Contract
 
 Use shared or visually consistent route patterns so pages stop feeling hand-built from unrelated feature cards:
