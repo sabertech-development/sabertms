@@ -3458,53 +3458,18 @@ const LTL_ORDER_COLUMNS: &[LtlOrderColumn] = &[
         numeric: false,
     },
     LtlOrderColumn {
-        label: "Delivery ETA",
+        label: "Delivery",
         sort_key: Some("delivery_eta"),
         numeric: false,
     },
     LtlOrderColumn {
-        label: "Carrier",
-        sort_key: Some("carrier"),
-        numeric: false,
-    },
-    LtlOrderColumn {
-        label: "PRO",
-        sort_key: None,
-        numeric: false,
-    },
-    LtlOrderColumn {
-        label: "Pieces",
-        sort_key: None,
-        numeric: true,
-    },
-    LtlOrderColumn {
-        label: "Weight",
-        sort_key: None,
-        numeric: true,
-    },
-    LtlOrderColumn {
-        label: "Class",
-        sort_key: None,
-        numeric: true,
-    },
-    LtlOrderColumn {
-        label: "Revenue",
-        sort_key: None,
-        numeric: true,
-    },
-    LtlOrderColumn {
-        label: "Cost",
-        sort_key: None,
-        numeric: true,
-    },
-    LtlOrderColumn {
-        label: "Margin",
-        sort_key: Some("margin"),
-        numeric: true,
-    },
-    LtlOrderColumn {
         label: "Exception",
         sort_key: Some("exception"),
+        numeric: false,
+    },
+    LtlOrderColumn {
+        label: "Next Action",
+        sort_key: None,
         numeric: false,
     },
 ];
@@ -4069,6 +4034,29 @@ fn ltl_active_filter_chips(filters: &LtlOrderSearchFilters) -> Vec<LtlActiveFilt
     chips
 }
 
+fn ltl_order_current_view_label(filters: &LtlOrderSearchFilters) -> String {
+    let active = ltl_active_filter_chips(filters);
+    if !active.is_empty() {
+        return active
+            .into_iter()
+            .map(|chip| format!("{}: {}", chip.label, chip.value))
+            .collect::<Vec<_>>()
+            .join(" / ");
+    }
+    if let Some(query) = filters.q.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+        return format!("Search: {query}");
+    }
+    if let Some(customer) = filters
+        .customer
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return format!("Customer: {customer}");
+    }
+    "All LTL orders".to_string()
+}
+
 fn ltl_normalized_filter_value(value: Option<&str>) -> Option<String> {
     let value = value?.trim();
     if value.is_empty() {
@@ -4118,6 +4106,63 @@ fn ltl_order_missing_pod(row: &LtlOrderApiRow) -> bool {
         || exception.contains("missing_pod")
         || (exception.contains("pod") && exception.contains("missing"))
         || (status.contains("pod") && status.contains("missing"))
+}
+
+fn ltl_order_exception_label(row: &LtlOrderApiRow) -> String {
+    let exception = row.exception_state.trim();
+    if exception.is_empty() || exception.eq_ignore_ascii_case("clear") {
+        "Clear".to_string()
+    } else {
+        ltl_normalized_filter_value(Some(exception)).unwrap_or_else(|| "Needs review".to_string())
+    }
+}
+
+fn ltl_order_next_action_label(row: &LtlOrderApiRow) -> String {
+    if ltl_order_has_open_exception(row) {
+        return "Review exception".to_string();
+    }
+    if row.billing_state.eq_ignore_ascii_case("billing_hold") {
+        return "Clear billing hold".to_string();
+    }
+    if ltl_order_missing_pod(row) {
+        return "Request POD".to_string();
+    }
+    match row.status.trim() {
+        "draft" => "Complete order".to_string(),
+        "rated" => "Schedule pickup".to_string(),
+        "tendered" => "Confirm pickup".to_string(),
+        "pickup_scheduled" | "picked_up" | "in_transit" => "Track shipment".to_string(),
+        "delivered" => "Prepare billing".to_string(),
+        "billed" => "Monitor payment".to_string(),
+        "closed" => "No action".to_string(),
+        "canceled" => "Archived".to_string(),
+        _ => "Review order".to_string(),
+    }
+}
+
+fn ltl_order_owner_label(row: &LtlOrderApiRow) -> String {
+    if ltl_order_has_open_exception(row) || row.exception_state.to_ascii_lowercase().contains("claim")
+    {
+        "Claims desk".to_string()
+    } else if row.billing_state.eq_ignore_ascii_case("billing_hold")
+        || row.billing_state.eq_ignore_ascii_case("missing_document")
+    {
+        "Billing readiness".to_string()
+    } else if row.carrier_name.as_deref().is_some_and(|carrier| !carrier.trim().is_empty()) {
+        "LTL operations".to_string()
+    } else {
+        "Order desk".to_string()
+    }
+}
+
+fn ltl_order_status_history_summary(row: &LtlOrderApiRow) -> Vec<String> {
+    let updated = row
+        .updated_at
+        .trim()
+        .is_empty()
+        .then_some("No recent update".to_string())
+        .unwrap_or_else(|| format!("Updated {}", row.updated_at));
+    vec![format!("Current status: {}", row.status), updated]
 }
 
 fn ltl_order_delivery_due_today(row: &LtlOrderApiRow, today: &str) -> bool {
@@ -8929,6 +8974,23 @@ fn ltl_accessorial_requires_evidence(code: &str) -> bool {
     ltl_accessorial_evidence_required_codes()
         .iter()
         .any(|required| *required == code.trim())
+}
+
+fn ltl_accessorial_evidence_label(code: &str) -> &'static str {
+    if ltl_accessorial_requires_evidence(code) {
+        "Evidence required"
+    } else {
+        "No proof needed at intake"
+    }
+}
+
+fn ltl_accessorial_operator_reason(option: &LtlAccessorialOption) -> &'static str {
+    match (option.applies_to_rating, option.applies_to_billing) {
+        (true, true) => "Available for rating and billing handoff.",
+        (false, true) => "Unavailable for rating; billing handoff only.",
+        (true, false) => "Unavailable for billing; rating signal only.",
+        (false, false) => "Unavailable until this accessorial is configured.",
+    }
 }
 
 fn ltl_record_accessorial_evidence(
@@ -17448,6 +17510,69 @@ fn ltl_order_intake_required_errors(draft: &LtlOrderIntakeDraft) -> Vec<&'static
     errors
 }
 
+fn ltl_order_intake_section_issue_count(draft: &LtlOrderIntakeDraft, section: &str) -> usize {
+    let required = ltl_order_intake_required_errors(draft);
+    let has_required = |code: &str| required.iter().any(|error| *error == code);
+    match section {
+        "Parties" => [
+            "customer_required",
+            "shipper_required",
+            "consignee_required",
+        ]
+        .iter()
+        .filter(|code| has_required(code))
+        .count(),
+        "Pickup" => usize::from(has_required("pickup_date_required")),
+        "Delivery" => usize::from(has_required("delivery_date_required")),
+        "Freight" => {
+            [
+                "pieces_required",
+                "weight_required",
+                "freight_class_required",
+            ]
+            .iter()
+            .filter(|code| has_required(code))
+            .count()
+                + ltl_order_intake_freight_errors(draft).len()
+        }
+        "Billing" => usize::from(has_required("billing_terms_required")),
+        "Accessorials" | "References" => 0,
+        _ => 0,
+    }
+}
+
+fn ltl_order_intake_section_readiness_label(draft: &LtlOrderIntakeDraft, section: &str) -> String {
+    let issue_count = ltl_order_intake_section_issue_count(draft, section);
+    if issue_count > 0 {
+        format!("Needs {issue_count}")
+    } else if matches!(section, "Accessorials" | "References") {
+        "Optional".to_string()
+    } else {
+        "Ready".to_string()
+    }
+}
+
+fn ltl_order_intake_global_readiness_label(draft: &LtlOrderIntakeDraft) -> String {
+    let issue_count =
+        ltl_order_intake_required_errors(draft).len() + ltl_order_intake_freight_errors(draft).len();
+    if issue_count == 0 {
+        "Ready".to_string()
+    } else {
+        format!("Needs {issue_count}")
+    }
+}
+
+fn ltl_order_intake_submit_disabled_reason(draft: &LtlOrderIntakeDraft) -> String {
+    let issue_count =
+        ltl_order_intake_required_errors(draft).len() + ltl_order_intake_freight_errors(draft).len();
+    if issue_count == 0 {
+        "Ready to create after validation.".to_string()
+    } else {
+        let suffix = if issue_count == 1 { "" } else { "s" };
+        format!("Submit disabled until {issue_count} intake blocker{suffix} are resolved.")
+    }
+}
+
 fn ltl_freight_line_is_empty(line: &LtlFreightLineItem) -> bool {
     [
         &line.pieces,
@@ -17832,6 +17957,14 @@ fn ltl_order_intake_error_label(error: &str) -> &'static str {
         "freight_class_required" => "Class is required",
         "billing_terms_required" => "Billing terms are required",
         _ => "Required field is missing",
+    }
+}
+
+fn ltl_order_intake_field_issue(errors: &[&'static str], code: &str) -> Option<&'static str> {
+    if errors.iter().any(|error| *error == code) {
+        Some(ltl_order_intake_error_label(code))
+    } else {
+        None
     }
 }
 
@@ -18685,26 +18818,32 @@ pub fn LtlOrdersPage() -> impl IntoView {
                         }).collect_view()}
                     </nav>
 
-                    <div class="ltl-bulk-toolbar" aria-label="LTL bulk actions">
-                        <span>"0 selected"</span>
-                        <div>
-                            <button type="button" data-bulk-action="assign_owner">"Assign Owner"</button>
-                            <button type="button" data-bulk-action="request_tracking">"Request Tracking"</button>
-                            <a href=ltl_order_bulk_export_route() data-bulk-action="export">"Export"</a>
-                            <a href=ltl_order_bulk_print_route() data-bulk-action="print_labels_bol">"Print Labels/BOL"</a>
-                            <button type="button" data-bulk-action="update_status">"Update Status"</button>
-                            <button type="button" data-bulk-action="archive">"Archive"</button>
-                        </div>
-                    </div>
+                    {move || match selected_order.get() {
+                        Some(order) => view! {
+                            <div class="ltl-bulk-toolbar active ltl-compact-bulk-bar" aria-label="LTL bulk actions">
+                                <span class="ltl-selection-count">{format!("1 selected: {}", order.order_number)}</span>
+                                <div>
+                                    <button type="button" data-bulk-action="assign_owner">"Assign Owner"</button>
+                                    <button type="button" data-bulk-action="request_tracking">"Request Tracking"</button>
+                                    <a href=ltl_order_bulk_export_route() data-bulk-action="export">"Export"</a>
+                                    <a href=ltl_order_bulk_print_route() data-bulk-action="print_labels_bol">"Print Labels/BOL"</a>
+                                    <button type="button" data-bulk-action="update_status">"Update Status"</button>
+                                    <button type="button" data-bulk-action="archive">"Archive"</button>
+                                </div>
+                            </div>
+                        }.into_view(),
+                        None => view! {
+                            <div class="ltl-selection-context muted" aria-label="LTL selection context">
+                                <span class="ltl-selection-count">"0 selected"</span>
+                                <span class="ltl-selection-hint">"Select a row to show bulk actions."</span>
+                            </div>
+                        }.into_view(),
+                    }}
 
                     <div class="grid-header">
                         <div>
                             <h2>"LTL Orders"</h2>
                             <p class="ltl-orders-section-note">"Orders matching the current view and filters."</p>
-                        </div>
-                        <div class="grid-tools">
-                            <button type="button">"Columns"</button>
-                            <button type="button">"Export"</button>
                         </div>
                     </div>
 
@@ -18729,6 +18868,18 @@ pub fn LtlOrdersPage() -> impl IntoView {
                     </div>
 
                     <div class="table-wrap ltl-orders-table-wrap" aria-label="LTL order table">
+                        <div class="ltl-table-toolbar" aria-label="LTL table utilities">
+                            <div>
+                                <span>"Table tools"</span>
+                                <strong>{move || current_sort.get().is_empty().then_some("Default view".to_string()).unwrap_or_else(|| format!("Sorted by {}", current_sort.get()))}</strong>
+                            </div>
+                            <div class="ltl-table-toolbar-actions">
+                                <button type="button">"Columns"</button>
+                                <button type="button">"Saved View"</button>
+                                <a href=ltl_order_bulk_export_route()>"Export"</a>
+                                <button type="button">"More"</button>
+                            </div>
+                        </div>
                         <table class="ltl-orders-table">
                             <thead>
                                 <tr>
@@ -18785,9 +18936,8 @@ pub fn LtlOrdersPage() -> impl IntoView {
                                                 <td>{order.consignee_name.clone()}</td>
                                                 <td>{order.pickup_at.clone().unwrap_or_else(|| "-".to_string())}</td>
                                                 <td>{order.delivery_eta_at.clone().unwrap_or_else(|| "-".to_string())}</td>
-                                                <td>{order.carrier_name.clone().unwrap_or_else(|| "-".to_string())}</td>
-                                                <td>{order.pro_number.clone().unwrap_or_else(|| "-".to_string())}</td>
-                                                <td>{order.billing_state.clone()}</td>
+                                                <td>{ltl_order_exception_label(&order)}</td>
+                                                <td>{ltl_order_next_action_label(&order)}</td>
                                             </tr>
                                         }
                                     }).collect_view().into_view(),
@@ -18802,24 +18952,49 @@ pub fn LtlOrdersPage() -> impl IntoView {
                         Some(order) => {
                             let actions = ltl_operator_action_workflow_requests(&order);
                             view! {
-                                <div>
+                                <div class="ltl-selected-order-inspector">
                                     <p class="eyebrow">"Inspector"</p>
                                     <h2>{order.order_number.clone()}</h2>
-                                    <dl class="inspector-grid">
-                                        <dt>"Customer"</dt><dd>{order.customer_name.clone()}</dd>
-                                        <dt>"Lane"</dt><dd>{format!("{} to {}", order.origin_name, order.destination_name)}</dd>
-                                        <dt>"Status"</dt><dd>{order.status.clone()}</dd>
-                                        <dt>"Billing"</dt><dd>{order.billing_state.clone()}</dd>
-                                        <dt>"Freight"</dt><dd>{order.freight_summary.clone().unwrap_or_else(|| format!("{} pieces, {} lbs", order.total_pieces, order.total_weight_lbs))}</dd>
-                                        <dt>"Carrier"</dt><dd>{order.carrier_name.clone().unwrap_or_else(|| "Not selected".to_string())}</dd>
-                                    </dl>
-                                    <div class="ltl-inspector-sections" aria-label="LTL execution sections">
-                                        {["Summary", "Freight", "Rates", "Carrier / Tender", "Pickup", "Tracking", "Documents", "Billing", "Exceptions", "Claims", "Audit"]
-                                            .into_iter()
-                                            .map(|section| view! { <span>{section}</span> })
-                                            .collect_view()}
+                                    <div class="ltl-selected-inspector-grid">
+                                        <section class="ltl-selected-inspector-card">
+                                            <h3>"Shipment details"</h3>
+                                            <dl>
+                                                <div><dt>"Customer"</dt><dd>{order.customer_name.clone()}</dd></div>
+                                                <div><dt>"Lane"</dt><dd>{format!("{} to {}", order.origin_name, order.destination_name)}</dd></div>
+                                                <div><dt>"Pickup"</dt><dd>{order.pickup_at.clone().unwrap_or_else(|| "-".to_string())}</dd></div>
+                                                <div><dt>"Delivery"</dt><dd>{order.delivery_eta_at.clone().unwrap_or_else(|| "-".to_string())}</dd></div>
+                                            </dl>
+                                        </section>
+                                        <section class="ltl-selected-inspector-card">
+                                            <h3>"Documents"</h3>
+                                            <p>{if ltl_order_missing_pod(&order) { "POD or required document missing".to_string() } else { "Documents ready for review".to_string() }}</p>
+                                        </section>
+                                        <section class="ltl-selected-inspector-card">
+                                            <h3>"Tracking"</h3>
+                                            <p>{ltl_order_next_action_label(&order)}</p>
+                                            <span>{order.pro_number.clone().unwrap_or_else(|| "No PRO yet".to_string())}</span>
+                                        </section>
+                                        <section class="ltl-selected-inspector-card">
+                                            <h3>"Claims"</h3>
+                                            <p>{if ltl_order_has_open_exception(&order) { "Review exception before claim decision".to_string() } else { "No claim action flagged".to_string() }}</p>
+                                        </section>
+                                        <section class="ltl-selected-inspector-card">
+                                            <h3>"Billing readiness"</h3>
+                                            <p>{order.billing_state.clone()}</p>
+                                        </section>
+                                        <section class="ltl-selected-inspector-card">
+                                            <h3>"Owner"</h3>
+                                            <p>{ltl_order_owner_label(&order)}</p>
+                                        </section>
+                                        <section class="ltl-selected-inspector-card">
+                                            <h3>"Status history"</h3>
+                                            <ul>
+                                                {ltl_order_status_history_summary(&order).into_iter().map(|event| view! { <li>{event}</li> }).collect_view()}
+                                            </ul>
+                                        </section>
                                     </div>
-                                    <div class="ltl-inspector-actions">
+                                    <div class="ltl-selected-inspector-actions" aria-label="Safe next actions">
+                                        <h3>"Safe next actions"</h3>
                                         {actions.into_iter().map(|action| {
                                             let state = operator_action_state;
                                             let action_for_click = action.clone();
@@ -18854,10 +19029,25 @@ pub fn LtlOrdersPage() -> impl IntoView {
                             }.into_view()
                         },
                         None => view! {
-                            <div>
+                            <div class="ltl-orders-list-inspector">
                                 <p class="eyebrow">"Inspector"</p>
-                                <h2>"No selection"</h2>
-                                <p>"Select an LTL order to review shipment details, documents, tracking, claims, and billing readiness."</p>
+                                <h2>"Order list"</h2>
+                                <p class="ltl-order-current-view">
+                                    <span>"Current view"</span>
+                                    <strong>{move || ltl_order_current_view_label(&current_filters.get())}</strong>
+                                </p>
+                                <dl class="ltl-order-list-metrics">
+                                    <div>
+                                        <dt>"Record count"</dt>
+                                        <dd>{move || orders_resource.get().and_then(Result::ok).map(|response| response.rows.len()).unwrap_or(0).to_string()}</dd>
+                                    </div>
+                                    <div>
+                                        <dt>"Exception count"</dt>
+                                        <dd>{move || orders_resource.get().and_then(Result::ok).map(|response| ltl_order_list_indicators(&response.rows, &ltl_current_date()).open_exceptions).unwrap_or(0).to_string()}</dd>
+                                    </div>
+                                </dl>
+                                <a class="primary-action ltl-inspector-create-order" href=LTL_ORDER_INTAKE_BROWSER_ROUTE>"Create an order"</a>
+                                <p>"Select a row for shipment details, documents, tracking, claims, and billing readiness."</p>
                             </div>
                         }.into_view(),
                     }}
@@ -18996,6 +19186,7 @@ pub fn LtlOrderIntakePage() -> impl IntoView {
     let freight_validation_errors = create_rw_signal(Vec::<LtlFreightLineError>::new());
     let save_state = create_rw_signal(ltl_order_intake_draft_state_label(&draft.get_untracked()));
     let submit_state = create_rw_signal("Ready".to_string());
+    let active_section = create_rw_signal("Parties");
 
     create_effect(move |_| {
         let current = draft.get();
@@ -19010,7 +19201,7 @@ pub fn LtlOrderIntakePage() -> impl IntoView {
                     <p class="eyebrow">"Operations"</p>
                     <h1>"New LTL Order"</h1>
                 </div>
-                <a class="primary-action" href="/ltl-orders">"Orders"</a>
+                <a class="secondary-action" href="/ltl-orders">"Back to Orders"</a>
             </header>
 
             <section class="feature-layout ltl-orders-layout ltl-intake-layout">
@@ -19021,241 +19212,392 @@ pub fn LtlOrderIntakePage() -> impl IntoView {
                             <h2>"Order Intake"</h2>
                             <p>"Create a customer-safe LTL order with parties, appointment windows, freight, billing, and references in one workspace."</p>
                         </div>
-                        <div class="ltl-orders-command-summary ltl-intake-command-summary" aria-label="LTL intake status">
-                            <span>"Draft"</span>
-                            <strong>{move || save_state.get()}</strong>
-                            <span>"Submit"</span>
-                            <strong>{move || submit_state.get()}</strong>
+                    </div>
+
+                    <div class="ltl-intake-submit-bar" aria-label="LTL intake submit status">
+                        <div class="ltl-submit-status-group">
+                            <span>
+                                <b>"Draft"</b>
+                                <strong>{move || save_state.get()}</strong>
+                            </span>
+                            <span>
+                                <b>"Readiness"</b>
+                                <strong>{move || ltl_order_intake_global_readiness_label(&draft.get())}</strong>
+                            </span>
+                            <span>
+                                <b>"Submit"</b>
+                                <strong>{move || submit_state.get()}</strong>
+                            </span>
+                        </div>
+                        <div class="ltl-submit-validation">
+                            <strong>{move || ltl_order_intake_submit_disabled_reason(&draft.get())}</strong>
+                            {move || {
+                                let errors = validation_errors.get();
+                                let freight_errors = freight_validation_errors.get();
+                                if errors.is_empty() && freight_errors.is_empty() {
+                                    view! { <div class="ltl-intake-validation" role="status">"Ready to validate"</div> }.into_view()
+                                } else {
+                                    view! {
+                                        <div class="ltl-intake-validation ltl-intake-validation-error" role="alert">
+                                            {errors.into_iter().map(|error| view! {
+                                                <span>{ltl_order_intake_error_label(error)}</span>
+                                            }).collect_view()}
+                                            {freight_errors.into_iter().map(|error| view! {
+                                                <span>{ltl_freight_line_error_label(&error)}</span>
+                                            }).collect_view()}
+                                        </div>
+                                    }.into_view()
+                                }
+                            }}
+                        </div>
+                        <div class="ltl-submit-actions" aria-label="LTL intake actions">
+                            <button
+                                type="button"
+                                on:click=move |_| {
+                                    let current = draft.get_untracked();
+                                    validation_errors.set(ltl_order_intake_required_errors(&current));
+                                    freight_validation_errors.set(ltl_order_intake_freight_errors(&current));
+                                }
+                            >
+                                "Validate"
+                            </button>
+                            <button
+                                type="button"
+                                class="primary-action"
+                                prop:disabled=move || {
+                                    let current = draft.get();
+                                    !ltl_order_intake_required_errors(&current).is_empty()
+                                        || !ltl_order_intake_freight_errors(&current).is_empty()
+                                }
+                                on:click=move |_| {
+                                    let current = draft.get_untracked();
+                                    let required = ltl_order_intake_required_errors(&current);
+                                    let freight = ltl_order_intake_freight_errors(&current);
+                                    validation_errors.set(required.clone());
+                                    freight_validation_errors.set(freight.clone());
+                                    if !required.is_empty() || !freight.is_empty() {
+                                        submit_state.set("Complete required fields before creating.".to_string());
+                                        return;
+                                    }
+                                    submit_state.set("Creating LTL order".to_string());
+                                    #[cfg(target_arch = "wasm32")]
+                                    {
+                                        let submit_state = submit_state;
+                                        spawn_local(async move {
+                                            match submit_ltl_order_intake(current).await {
+                                                Ok(response) => submit_state.set(format!("Created {}", response.order_number)),
+                                                Err(message) => submit_state.set(message),
+                                            }
+                                        });
+                                    }
+                                    #[cfg(not(target_arch = "wasm32"))]
+                                    {
+                                        submit_state.set("Browser session required.".to_string());
+                                    }
+                                }
+                            >
+                                "Create Order"
+                            </button>
                         </div>
                     </div>
 
-                    <div class="ltl-status-strip" aria-label="LTL intake readiness">
-                        <span class="ltl-status-pill ready">"Ready to validate"</span>
-                        <span class="ltl-status-pill">"Customer safe"</span>
-                        <span class="ltl-status-pill">"Route backed"</span>
-                    </div>
-
-                    <div class="ltl-intake-action-bar" aria-label="LTL intake actions">
-                        <button
-                            type="button"
-                            on:click=move |_| {
-                                let current = draft.get_untracked();
-                                validation_errors.set(ltl_order_intake_required_errors(&current));
-                                freight_validation_errors.set(ltl_order_intake_freight_errors(&current));
-                            }
+                    <div class="ltl-guided-intake" aria-label="Guided LTL order intake">
+                        <section
+                            class="ltl-guided-intake-section"
+                            class:active=move || active_section.get() == "Parties"
+                            data-intake-section="Parties"
+                            on:focusin=move |_| active_section.set("Parties")
                         >
-                            "Validate"
-                        </button>
-                        <button
-                            type="button"
-                            class="primary-action"
-                            on:click=move |_| {
-                                let current = draft.get_untracked();
-                                let required = ltl_order_intake_required_errors(&current);
-                                let freight = ltl_order_intake_freight_errors(&current);
-                                validation_errors.set(required.clone());
-                                freight_validation_errors.set(freight.clone());
-                                if !required.is_empty() || !freight.is_empty() {
-                                    submit_state.set("Complete required fields before creating.".to_string());
-                                    return;
-                                }
-                                submit_state.set("Creating LTL order".to_string());
-                                #[cfg(target_arch = "wasm32")]
-                                {
-                                    let submit_state = submit_state;
-                                    spawn_local(async move {
-                                        match submit_ltl_order_intake(current).await {
-                                            Ok(response) => submit_state.set(format!("Created {}", response.order_number)),
-                                            Err(message) => submit_state.set(message),
+                            <header>
+                                <span>"01"</span>
+                                <h3>"Parties"</h3>
+                                <strong class="ltl-section-readiness">{move || ltl_order_intake_section_readiness_label(&draft.get(), "Parties")}</strong>
+                            </header>
+                            <div class="ltl-intake-grid">
+                                <label class="ltl-field-wide">
+                                    <span>"Customer"</span>
+                                    <input
+                                        type="text"
+                                        prop:value=move || draft.get().customer
+                                        on:input=move |event| ltl_order_intake_update_field(draft, "customer", event_target_value(&event))
+                                    />
+                                    <small class="ltl-field-helper">"Search or enter the customer account for billing and service rules."</small>
+                                    {move || ltl_order_intake_field_issue(&validation_errors.get(), "customer_required")
+                                        .map(|message| view! { <small class="ltl-field-issue">{message}</small> })}
+                                </label>
+                                <label class="ltl-field-wide">
+                                    <span>"Shipper"</span>
+                                    <input
+                                        type="text"
+                                        prop:value=move || draft.get().shipper
+                                        on:input=move |event| ltl_order_intake_update_field(draft, "shipper", event_target_value(&event))
+                                    />
+                                    {move || ltl_order_intake_field_issue(&validation_errors.get(), "shipper_required")
+                                        .map(|message| view! { <small class="ltl-field-issue">{message}</small> })}
+                                </label>
+                                <label class="ltl-field-wide">
+                                    <span>"Consignee"</span>
+                                    <input
+                                        type="text"
+                                        prop:value=move || draft.get().consignee
+                                        on:input=move |event| ltl_order_intake_update_field(draft, "consignee", event_target_value(&event))
+                                    />
+                                    {move || ltl_order_intake_field_issue(&validation_errors.get(), "consignee_required")
+                                        .map(|message| view! { <small class="ltl-field-issue">{message}</small> })}
+                                </label>
+                            </div>
+                        </section>
+
+                        <section
+                            class="ltl-guided-intake-section"
+                            class:active=move || active_section.get() == "Pickup"
+                            data-intake-section="Pickup"
+                            on:focusin=move |_| active_section.set("Pickup")
+                        >
+                            <header>
+                                <span>"02"</span>
+                                <h3>"Pickup"</h3>
+                                <strong class="ltl-section-readiness">{move || ltl_order_intake_section_readiness_label(&draft.get(), "Pickup")}</strong>
+                            </header>
+                            <div class="ltl-intake-grid">
+                                <label class="ltl-field-short">
+                                    <span>"Pickup Date"</span>
+                                    <input
+                                        type="date"
+                                        prop:value=move || draft.get().pickup_date
+                                        on:input=move |event| ltl_order_intake_update_field(draft, "pickup_date", event_target_value(&event))
+                                    />
+                                    {move || ltl_order_intake_field_issue(&validation_errors.get(), "pickup_date_required")
+                                        .map(|message| view! { <small class="ltl-field-issue">{message}</small> })}
+                                </label>
+                                <label>
+                                    <span>"Pickup Window"</span>
+                                    <input
+                                        type="text"
+                                        prop:value=move || draft.get().pickup_window
+                                        on:input=move |event| ltl_order_intake_update_field(draft, "pickup_window", event_target_value(&event))
+                                    />
+                                    <small class="ltl-field-helper">"Use a dispatcher-readable window such as 0800-1200 or appointment required."</small>
+                                </label>
+                            </div>
+                        </section>
+
+                        <section
+                            class="ltl-guided-intake-section"
+                            class:active=move || active_section.get() == "Delivery"
+                            data-intake-section="Delivery"
+                            on:focusin=move |_| active_section.set("Delivery")
+                        >
+                            <header>
+                                <span>"03"</span>
+                                <h3>"Delivery"</h3>
+                                <strong class="ltl-section-readiness">{move || ltl_order_intake_section_readiness_label(&draft.get(), "Delivery")}</strong>
+                            </header>
+                            <div class="ltl-intake-grid">
+                                <label class="ltl-field-short">
+                                    <span>"Delivery Date"</span>
+                                    <input
+                                        type="date"
+                                        prop:value=move || draft.get().delivery_date
+                                        on:input=move |event| ltl_order_intake_update_field(draft, "delivery_date", event_target_value(&event))
+                                    />
+                                    {move || ltl_order_intake_field_issue(&validation_errors.get(), "delivery_date_required")
+                                        .map(|message| view! { <small class="ltl-field-issue">{message}</small> })}
+                                </label>
+                                <label>
+                                    <span>"Delivery Window"</span>
+                                    <input
+                                        type="text"
+                                        prop:value=move || draft.get().delivery_window
+                                        on:input=move |event| ltl_order_intake_update_field(draft, "delivery_window", event_target_value(&event))
+                                    />
+                                </label>
+                            </div>
+                        </section>
+
+                        <section
+                            class="ltl-guided-intake-section"
+                            class:active=move || active_section.get() == "Freight"
+                            data-intake-section="Freight"
+                            on:focusin=move |_| active_section.set("Freight")
+                        >
+                            <header>
+                                <span>"04"</span>
+                                <h3>"Freight"</h3>
+                                <strong class="ltl-section-readiness">{move || ltl_order_intake_section_readiness_label(&draft.get(), "Freight")}</strong>
+                            </header>
+                            <div class="ltl-intake-grid">
+                                <label class="ltl-field-short">
+                                    <span>"Pieces"</span>
+                                    <input
+                                        type="number"
+                                        min="0"
+                                        prop:value=move || draft.get().pieces
+                                        on:input=move |event| ltl_order_intake_update_field(draft, "pieces", event_target_value(&event))
+                                    />
+                                    {move || ltl_order_intake_field_issue(&validation_errors.get(), "pieces_required")
+                                        .map(|message| view! { <small class="ltl-field-issue">{message}</small> })}
+                                </label>
+                                <label class="ltl-field-short">
+                                    <span>"Weight"</span>
+                                    <input
+                                        type="number"
+                                        min="0"
+                                        prop:value=move || draft.get().weight
+                                        on:input=move |event| ltl_order_intake_update_field(draft, "weight", event_target_value(&event))
+                                    />
+                                    {move || ltl_order_intake_field_issue(&validation_errors.get(), "weight_required")
+                                        .map(|message| view! { <small class="ltl-field-issue">{message}</small> })}
+                                </label>
+                                <label class="ltl-field-short">
+                                    <span>"Class"</span>
+                                    <input
+                                        type="text"
+                                        prop:value=move || draft.get().freight_class
+                                        on:input=move |event| ltl_order_intake_update_field(draft, "freight_class", event_target_value(&event))
+                                    />
+                                    <small class="ltl-field-helper">"Enter the NMFC freight class used for rating and carrier paperwork."</small>
+                                    {move || ltl_order_intake_field_issue(&validation_errors.get(), "freight_class_required")
+                                        .map(|message| view! { <small class="ltl-field-issue">{message}</small> })}
+                                </label>
+                                <label class="ltl-field-wide">
+                                    <span>"Commodity"</span>
+                                    <input
+                                        type="text"
+                                        prop:value=move || draft.get().commodity
+                                        on:input=move |event| ltl_order_intake_update_field(draft, "commodity", event_target_value(&event))
+                                    />
+                                </label>
+                            </div>
+                        </section>
+
+                        <section
+                            class="ltl-guided-intake-section"
+                            class:active=move || active_section.get() == "Billing"
+                            data-intake-section="Billing"
+                            on:focusin=move |_| active_section.set("Billing")
+                        >
+                            <header>
+                                <span>"05"</span>
+                                <h3>"Billing"</h3>
+                                <strong class="ltl-section-readiness">{move || ltl_order_intake_section_readiness_label(&draft.get(), "Billing")}</strong>
+                            </header>
+                            <div class="ltl-intake-grid">
+                                <label class="ltl-field-medium">
+                                    <span>"Billing Terms"</span>
+                                    <select
+                                        prop:value=move || draft.get().billing_terms
+                                        on:change=move |event| ltl_order_intake_update_field(draft, "billing_terms", event_target_value(&event))
+                                    >
+                                        <option value="">""</option>
+                                        <option value="prepaid">"Prepaid"</option>
+                                        <option value="collect">"Collect"</option>
+                                        <option value="third_party">"Third Party"</option>
+                                    </select>
+                                    <small class="ltl-field-helper">"Choose who pays before rating, tendering, or billing handoff."</small>
+                                    {move || ltl_order_intake_field_issue(&validation_errors.get(), "billing_terms_required")
+                                        .map(|message| view! { <small class="ltl-field-issue">{message}</small> })}
+                                </label>
+                            </div>
+                        </section>
+
+                        <section
+                            class="ltl-guided-intake-section"
+                            class:active=move || active_section.get() == "Accessorials"
+                            data-intake-section="Accessorials"
+                            on:focusin=move |_| active_section.set("Accessorials")
+                        >
+                            <header>
+                                <span>"06"</span>
+                                <h3>"Accessorials"</h3>
+                                <strong class="ltl-section-readiness">{move || ltl_order_intake_section_readiness_label(&draft.get(), "Accessorials")}</strong>
+                            </header>
+                            <div class="ltl-intake-grid">
+                                <label class="ltl-intake-wide ltl-field-full">
+                                    <span>"Accessorial Notes"</span>
+                                    <input
+                                        type="text"
+                                        prop:value=move || draft.get().accessorials
+                                        on:input=move |event| ltl_order_intake_update_field(draft, "accessorials", event_target_value(&event))
+                                    />
+                                </label>
+                            </div>
+                            <section class="ltl-accessorials ltl-accessorial-contained" aria-label="Accessorial selection">
+                                <div class="ltl-accessorials-header">
+                                    <div>
+                                        <h3>"Accessorial checklist"</h3>
+                                        <p>"Select chargeable services and review rating, billing, and evidence impact before submit."</p>
+                                    </div>
+                                    <span class="ltl-accessorial-selected-count">{move || {
+                                        let count = draft.get().accessorial_codes.len();
+                                        format!("{count} selected")
+                                    }}</span>
+                                </div>
+                                <div class="ltl-accessorial-grid">
+                                    {ltl_accessorial_options().iter().map(|option| {
+                                        let code = option.code;
+                                        let label = option.label;
+                                        let rating_label = if option.applies_to_rating { "Rating" } else { "No rating" };
+                                        let billing_label = if option.applies_to_billing { "Billing" } else { "No billing" };
+                                        let evidence_label = ltl_accessorial_evidence_label(code);
+                                        let operator_reason = ltl_accessorial_operator_reason(option);
+                                        let selected = move || draft.get().accessorial_codes.iter().any(|selected_code| selected_code == code);
+                                        view! {
+                                            <label class="ltl-accessorial-option" class:active=selected>
+                                                <input
+                                                    type="checkbox"
+                                                    prop:checked=selected
+                                                    on:change=move |event| {
+                                                        ltl_order_intake_update_accessorial_signal(draft, code, event_target_checked(&event))
+                                                    }
+                                                />
+                                                <span class="ltl-accessorial-chip-body">
+                                                    <strong>{label}</strong>
+                                                    <small class="ltl-accessorial-chip-meta">
+                                                        <b>{rating_label}</b>
+                                                        <b>{billing_label}</b>
+                                                        <b>{evidence_label}</b>
+                                                    </small>
+                                                    <em class="ltl-accessorial-unavailable-reason">{operator_reason}</em>
+                                                </span>
+                                            </label>
                                         }
-                                    });
-                                }
-                                #[cfg(not(target_arch = "wasm32"))]
-                                {
-                                    submit_state.set("Browser session required.".to_string());
-                                }
-                            }
-                        >
-                            "Create Order"
-                        </button>
-                    </div>
-
-                    {move || {
-                        let errors = validation_errors.get();
-                        let freight_errors = freight_validation_errors.get();
-                        if errors.is_empty() && freight_errors.is_empty() {
-                            view! { <div class="ltl-intake-validation" role="status">"Ready to validate"</div> }.into_view()
-                        } else {
-                            view! {
-                                <div class="ltl-intake-validation ltl-intake-validation-error" role="alert">
-                                    {errors.into_iter().map(|error| view! {
-                                        <span>{ltl_order_intake_error_label(error)}</span>
-                                    }).collect_view()}
-                                    {freight_errors.into_iter().map(|error| view! {
-                                        <span>{ltl_freight_line_error_label(&error)}</span>
                                     }).collect_view()}
                                 </div>
-                            }.into_view()
-                        }
-                    }}
+                            </section>
+                        </section>
 
-                    <div class="ltl-intake-grid">
-                    <label>
-                        <span>"Customer"</span>
-                        <input
-                            type="text"
-                            prop:value=move || draft.get().customer
-                            on:input=move |event| ltl_order_intake_update_field(draft, "customer", event_target_value(&event))
-                        />
-                    </label>
-                    <label>
-                        <span>"Shipper"</span>
-                        <input
-                            type="text"
-                            prop:value=move || draft.get().shipper
-                            on:input=move |event| ltl_order_intake_update_field(draft, "shipper", event_target_value(&event))
-                        />
-                    </label>
-                    <label>
-                        <span>"Consignee"</span>
-                        <input
-                            type="text"
-                            prop:value=move || draft.get().consignee
-                            on:input=move |event| ltl_order_intake_update_field(draft, "consignee", event_target_value(&event))
-                        />
-                    </label>
-                    <label>
-                        <span>"Pickup Date"</span>
-                        <input
-                            type="date"
-                            prop:value=move || draft.get().pickup_date
-                            on:input=move |event| ltl_order_intake_update_field(draft, "pickup_date", event_target_value(&event))
-                        />
-                    </label>
-                    <label>
-                        <span>"Pickup Window"</span>
-                        <input
-                            type="text"
-                            prop:value=move || draft.get().pickup_window
-                            on:input=move |event| ltl_order_intake_update_field(draft, "pickup_window", event_target_value(&event))
-                        />
-                    </label>
-                    <label>
-                        <span>"Delivery Date"</span>
-                        <input
-                            type="date"
-                            prop:value=move || draft.get().delivery_date
-                            on:input=move |event| ltl_order_intake_update_field(draft, "delivery_date", event_target_value(&event))
-                        />
-                    </label>
-                    <label>
-                        <span>"Delivery Window"</span>
-                        <input
-                            type="text"
-                            prop:value=move || draft.get().delivery_window
-                            on:input=move |event| ltl_order_intake_update_field(draft, "delivery_window", event_target_value(&event))
-                        />
-                    </label>
-                    <label>
-                        <span>"Pieces"</span>
-                        <input
-                            type="number"
-                            min="0"
-                            prop:value=move || draft.get().pieces
-                            on:input=move |event| ltl_order_intake_update_field(draft, "pieces", event_target_value(&event))
-                        />
-                    </label>
-                    <label>
-                        <span>"Weight"</span>
-                        <input
-                            type="number"
-                            min="0"
-                            prop:value=move || draft.get().weight
-                            on:input=move |event| ltl_order_intake_update_field(draft, "weight", event_target_value(&event))
-                        />
-                    </label>
-                    <label>
-                        <span>"Class"</span>
-                        <input
-                            type="text"
-                            prop:value=move || draft.get().freight_class
-                            on:input=move |event| ltl_order_intake_update_field(draft, "freight_class", event_target_value(&event))
-                        />
-                    </label>
-                    <label>
-                        <span>"Commodity"</span>
-                        <input
-                            type="text"
-                            prop:value=move || draft.get().commodity
-                            on:input=move |event| ltl_order_intake_update_field(draft, "commodity", event_target_value(&event))
-                        />
-                    </label>
-                    <label>
-                        <span>"Billing Terms"</span>
-                        <select
-                            prop:value=move || draft.get().billing_terms
-                            on:change=move |event| ltl_order_intake_update_field(draft, "billing_terms", event_target_value(&event))
+                        <section
+                            class="ltl-guided-intake-section"
+                            class:active=move || active_section.get() == "References"
+                            data-intake-section="References"
+                            on:focusin=move |_| active_section.set("References")
                         >
-                            <option value="">""</option>
-                            <option value="prepaid">"Prepaid"</option>
-                            <option value="collect">"Collect"</option>
-                            <option value="third_party">"Third Party"</option>
-                        </select>
-                    </label>
-                    <label>
-                        <span>"Accessorial Notes"</span>
-                        <input
-                            type="text"
-                            prop:value=move || draft.get().accessorials
-                            on:input=move |event| ltl_order_intake_update_field(draft, "accessorials", event_target_value(&event))
-                        />
-                    </label>
-                    <label>
-                        <span>"References"</span>
-                        <input
-                            type="text"
-                            prop:value=move || draft.get().references
-                            on:input=move |event| ltl_order_intake_update_field(draft, "references", event_target_value(&event))
-                        />
-                    </label>
-                    <label class="ltl-intake-wide">
-                        <span>"Instructions"</span>
-                        <input
-                            type="text"
-                            prop:value=move || draft.get().special_instructions
-                            on:input=move |event| ltl_order_intake_update_field(draft, "special_instructions", event_target_value(&event))
-                        />
-                    </label>
-                    </div>
-
-                    <section class="ltl-accessorials" aria-label="Accessorial selection">
-                    <div class="ltl-accessorials-header">
-                        <h3>"Accessorials"</h3>
-                        <span>{move || {
-                            let count = draft.get().accessorial_codes.len();
-                            format!("{count} selected")
-                        }}</span>
-                    </div>
-                    <div class="ltl-accessorial-grid">
-                        {ltl_accessorial_options().iter().map(|option| {
-                            let code = option.code;
-                            let label = option.label;
-                            let selected = move || draft.get().accessorial_codes.iter().any(|selected_code| selected_code == code);
-                            view! {
-                                <label class="ltl-accessorial-option" class:active=selected>
+                            <header>
+                                <span>"07"</span>
+                                <h3>"References"</h3>
+                                <strong class="ltl-section-readiness">{move || ltl_order_intake_section_readiness_label(&draft.get(), "References")}</strong>
+                            </header>
+                            <div class="ltl-intake-grid">
+                                <label class="ltl-field-medium">
+                                    <span>"References"</span>
                                     <input
-                                        type="checkbox"
-                                        prop:checked=selected
-                                        on:change=move |event| {
-                                            ltl_order_intake_update_accessorial_signal(draft, code, event_target_checked(&event))
-                                        }
+                                        type="text"
+                                        prop:value=move || draft.get().references
+                                        on:input=move |event| ltl_order_intake_update_field(draft, "references", event_target_value(&event))
                                     />
-                                    <span>{label}</span>
                                 </label>
-                            }
-                        }).collect_view()}
+                                <label class="ltl-intake-wide ltl-field-full">
+                                    <span>"Instructions"</span>
+                                    <input
+                                        type="text"
+                                        prop:value=move || draft.get().special_instructions
+                                        on:input=move |event| ltl_order_intake_update_field(draft, "special_instructions", event_target_value(&event))
+                                    />
+                                </label>
+                            </div>
+                        </section>
                     </div>
-                    </section>
 
                     <section class="ltl-rating-workflow" aria-label="LTL rating workflow">
                     <div class="ltl-rating-header">
@@ -19793,19 +20135,6 @@ pub fn LtlOrderIntakePage() -> impl IntoView {
                             .map(|section| view! { <span>{section}</span> })
                             .collect_view()}
                     </div>
-                    <dl class="inspector-grid">
-                        <dt>"Draft"</dt><dd>{move || save_state.get()}</dd>
-                        <dt>"Submit"</dt><dd>{move || submit_state.get()}</dd>
-                        <dt>"Validation"</dt><dd>{move || {
-                            let required = validation_errors.get().len();
-                            let freight = freight_validation_errors.get().len();
-                            if required == 0 && freight == 0 {
-                                "Ready to validate".to_string()
-                            } else {
-                                format!("{} blockers", required + freight)
-                            }
-                        }}</dd>
-                    </dl>
                 </aside>
             </section>
         </section>
@@ -19832,7 +20161,7 @@ mod tests {
         assert!(source.contains("ltl-status-pill"));
         assert!(source.contains("ltl-view-chip"));
         assert!(source.contains("ltl-bulk-toolbar"));
-        assert!(source.contains("Select an LTL order"));
+        assert!(source.contains("Select a row for shipment details"));
         assert!(styles.contains(".ltl-orders-command-header"));
         assert!(styles.contains(".ltl-intake-command-header"));
         assert!(styles.contains(".ltl-intake-layout"));
@@ -19845,6 +20174,553 @@ mod tests {
         assert!(styles.contains(".ltl-orders-inspector"));
         assert!(styles.contains(".ltl-intake-grid label"));
         assert!(styles.contains("background: #101821"));
+    }
+
+    #[test]
+    fn ltl_bulk_actions_render_only_after_order_selection() {
+        let source = include_str!("ltl_orders.rs");
+        let page_source = source
+            .split("pub fn LtlOrdersPage")
+            .nth(1)
+            .expect("LTL orders page source")
+            .split("pub fn LtlOrderDetailPage")
+            .next()
+            .expect("LTL orders page boundary");
+        let toolbar_source = page_source
+            .split("aria-label=\"LTL bulk actions\"")
+            .nth(1)
+            .expect("bulk action toolbar")
+            .split("<div class=\"grid-header\">")
+            .next()
+            .expect("bulk action toolbar boundary");
+
+        assert!(toolbar_source.contains("match selected_order.get()"));
+        assert!(toolbar_source.contains("Some(order)"));
+        assert!(toolbar_source.contains("None"));
+        assert!(toolbar_source.contains("ltl-selection-context"));
+        assert!(toolbar_source.contains("0 selected"));
+        assert!(toolbar_source.contains("Select a row to show bulk actions."));
+
+        for action in [
+            "assign_owner",
+            "request_tracking",
+            "export",
+            "print_labels_bol",
+            "update_status",
+            "archive",
+        ] {
+            assert!(
+                toolbar_source
+                    .split("Some(order)")
+                    .nth(1)
+                    .expect("selected branch")
+                    .contains(&format!("data-bulk-action=\"{action}\"")),
+                "bulk action {action} must render only after selection"
+            );
+        }
+    }
+
+    #[test]
+    fn ltl_selection_context_is_quiet_until_compact_bulk_bar_is_needed() {
+        let source = include_str!("ltl_orders.rs");
+        let page_source = source
+            .split("pub fn LtlOrdersPage")
+            .nth(1)
+            .expect("LTL orders page source")
+            .split("pub fn LtlOrderDetailPage")
+            .next()
+            .expect("LTL orders page boundary");
+        let selection_source = page_source
+            .split("match selected_order.get()")
+            .nth(1)
+            .expect("selection toolbar match")
+            .split("<div class=\"grid-header\">")
+            .next()
+            .expect("selection toolbar boundary");
+
+        assert!(selection_source.contains("ltl-selection-context muted"));
+        assert!(selection_source.contains("ltl-selection-count"));
+        assert!(selection_source.contains("ltl-selection-hint"));
+        assert!(selection_source.contains("\"0 selected\""));
+        assert!(selection_source.contains("ltl-compact-bulk-bar"));
+        assert!(selection_source.contains("format!(\"1 selected: {}\", order.order_number)"));
+        assert!(!selection_source.contains("Select an order to enable bulk actions"));
+    }
+
+    #[test]
+    fn ltl_table_utilities_live_inside_table_toolbar() {
+        let source = include_str!("ltl_orders.rs");
+        let styles = include_str!("../../styles.css");
+        let page_source = source
+            .split("pub fn LtlOrdersPage")
+            .nth(1)
+            .expect("LTL orders page source")
+            .split("pub fn LtlOrderDetailPage")
+            .next()
+            .expect("LTL orders page boundary");
+        let table_region = page_source
+            .split("class=\"table-wrap ltl-orders-table-wrap\"")
+            .nth(1)
+            .expect("LTL table region")
+            .split("<table class=\"ltl-orders-table\">")
+            .next()
+            .expect("table toolbar before table");
+
+        assert!(table_region.contains("ltl-table-toolbar"));
+        assert!(table_region.contains("ltl-table-toolbar-actions"));
+        for utility in ["Columns", "Saved View", "Export", "More"] {
+            assert!(
+                table_region.contains(utility),
+                "{utility} belongs in the table toolbar"
+            );
+        }
+
+        let header_source = page_source
+            .split("<div class=\"grid-header\">")
+            .nth(1)
+            .expect("grid header")
+            .split("<div class=\"ltl-orders-filter-bar\"")
+            .next()
+            .expect("grid header boundary");
+        assert!(!header_source.contains("grid-tools"));
+        assert!(styles.contains(".ltl-table-toolbar"));
+        assert!(styles.contains(".ltl-table-toolbar-actions"));
+    }
+
+    #[test]
+    fn ltl_empty_list_inspector_shows_view_metrics_and_next_steps() {
+        let source = include_str!("ltl_orders.rs");
+        let styles = include_str!("../../styles.css");
+        let page_source = source
+            .split("pub fn LtlOrdersPage")
+            .nth(1)
+            .expect("LTL orders page source")
+            .split("pub fn LtlOrderDetailPage")
+            .next()
+            .expect("LTL orders page boundary");
+        let inspector_source = page_source
+            .split("None => view!")
+            .nth(1)
+            .expect("empty list inspector")
+            .split("}.into_view(),")
+            .next()
+            .expect("empty inspector boundary");
+
+        assert!(inspector_source.contains("ltl-orders-list-inspector"));
+        assert!(inspector_source.contains("ltl-order-current-view"));
+        assert!(inspector_source.contains("ltl-order-list-metrics"));
+        assert!(inspector_source.contains("Current view"));
+        assert!(inspector_source.contains("Record count"));
+        assert!(inspector_source.contains("Exception count"));
+        assert!(inspector_source.contains("Create an order"));
+        assert!(inspector_source.contains("Select a row for shipment details, documents, tracking, claims, and billing readiness."));
+        assert!(!inspector_source.contains("<h2>\"No selection\"</h2>"));
+        assert!(source.contains("fn ltl_order_current_view_label"));
+        assert!(styles.contains(".ltl-orders-list-inspector"));
+        assert!(styles.contains(".ltl-order-list-metrics"));
+    }
+
+    #[test]
+    fn ltl_order_intake_is_guided_by_required_sections() {
+        let source = include_str!("ltl_orders.rs");
+        let styles = include_str!("../../styles.css");
+        let page_source = source
+            .split("pub fn LtlOrderIntakePage")
+            .nth(1)
+            .expect("LTL intake page source")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("LTL intake page boundary");
+
+        assert!(page_source.contains("ltl-guided-intake"));
+        assert!(page_source.contains("ltl-guided-intake-section"));
+        for section in [
+            "Parties",
+            "Pickup",
+            "Delivery",
+            "Freight",
+            "Billing",
+            "Accessorials",
+            "References",
+        ] {
+            assert!(
+                page_source.contains(&format!("data-intake-section=\"{section}\"")),
+                "missing guided intake section {section}"
+            );
+        }
+
+        let parties_index = page_source.find("data-intake-section=\"Parties\"").unwrap();
+        let pickup_index = page_source.find("data-intake-section=\"Pickup\"").unwrap();
+        let delivery_index = page_source.find("data-intake-section=\"Delivery\"").unwrap();
+        let freight_index = page_source.find("data-intake-section=\"Freight\"").unwrap();
+        let billing_index = page_source.find("data-intake-section=\"Billing\"").unwrap();
+        let accessorials_index = page_source.find("data-intake-section=\"Accessorials\"").unwrap();
+        let references_index = page_source.find("data-intake-section=\"References\"").unwrap();
+        assert!(parties_index < pickup_index);
+        assert!(pickup_index < delivery_index);
+        assert!(delivery_index < freight_index);
+        assert!(freight_index < billing_index);
+        assert!(billing_index < accessorials_index);
+        assert!(accessorials_index < references_index);
+        assert!(styles.contains(".ltl-guided-intake"));
+        assert!(styles.contains(".ltl-guided-intake-section"));
+    }
+
+    #[test]
+    fn ltl_order_intake_section_readiness_matches_visible_issues() {
+        let draft = LtlOrderIntakeDraft::default();
+
+        assert_eq!(
+            [
+                ("Parties", ltl_order_intake_section_readiness_label(&draft, "Parties")),
+                ("Pickup", ltl_order_intake_section_readiness_label(&draft, "Pickup")),
+                ("Delivery", ltl_order_intake_section_readiness_label(&draft, "Delivery")),
+                ("Freight", ltl_order_intake_section_readiness_label(&draft, "Freight")),
+                ("Billing", ltl_order_intake_section_readiness_label(&draft, "Billing")),
+                (
+                    "Accessorials",
+                    ltl_order_intake_section_readiness_label(&draft, "Accessorials")
+                ),
+                (
+                    "References",
+                    ltl_order_intake_section_readiness_label(&draft, "References")
+                ),
+            ],
+            [
+                ("Parties", "Needs 3".to_string()),
+                ("Pickup", "Needs 1".to_string()),
+                ("Delivery", "Needs 1".to_string()),
+                ("Freight", "Needs 3".to_string()),
+                ("Billing", "Needs 1".to_string()),
+                ("Accessorials", "Optional".to_string()),
+                ("References", "Optional".to_string()),
+            ]
+        );
+        assert_eq!(ltl_order_intake_global_readiness_label(&draft), "Needs 9");
+
+        let source = include_str!("ltl_orders.rs");
+        let styles = include_str!("../../styles.css");
+        let page_source = source
+            .split("pub fn LtlOrderIntakePage")
+            .nth(1)
+            .expect("LTL intake page source")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("LTL intake page boundary");
+        assert!(page_source.contains("ltl_order_intake_global_readiness_label(&draft.get())"));
+        assert!(page_source.contains("ltl-section-readiness"));
+        for section in [
+            "Parties",
+            "Pickup",
+            "Delivery",
+            "Freight",
+            "Billing",
+            "Accessorials",
+            "References",
+        ] {
+            assert!(page_source.contains(&format!(
+                "ltl_order_intake_section_readiness_label(&draft.get(), \"{section}\")"
+            )));
+        }
+        assert!(styles.contains(".ltl-section-readiness"));
+    }
+
+    #[test]
+    fn ltl_order_intake_field_widths_match_expected_content() {
+        let source = include_str!("ltl_orders.rs");
+        let styles = include_str!("../../styles.css");
+        let page_source = source
+            .split("pub fn LtlOrderIntakePage")
+            .nth(1)
+            .expect("LTL intake page source")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("LTL intake page boundary");
+        let field_has_class = |label: &str, class_name: &str| {
+            let marker = format!("<span>\"{label}\"");
+            page_source.find(&marker).is_some_and(|index| {
+                let start = index.saturating_sub(180);
+                page_source[start..index].contains(&format!("class=\"{class_name}\""))
+            })
+        };
+
+        for label in [
+            "Pickup Date",
+            "Delivery Date",
+            "Pieces",
+            "Weight",
+            "Class",
+        ] {
+            assert!(
+                field_has_class(label, "ltl-field-short"),
+                "{label} should use short field width"
+            );
+        }
+        for label in ["Billing Terms", "References"] {
+            assert!(
+                field_has_class(label, "ltl-field-medium"),
+                "{label} should use medium field width"
+            );
+        }
+        for label in ["Customer", "Shipper", "Consignee", "Commodity"] {
+            assert!(
+                field_has_class(label, "ltl-field-wide"),
+                "{label} should use wide field width"
+            );
+        }
+        for label in ["Accessorial Notes", "Instructions"] {
+            assert!(
+                field_has_class(label, "ltl-intake-wide ltl-field-full"),
+                "{label} should use full field width"
+            );
+        }
+        for selector in [
+            ".ltl-field-short",
+            ".ltl-field-medium",
+            ".ltl-field-wide",
+            ".ltl-field-full",
+        ] {
+            assert!(styles.contains(selector), "missing {selector}");
+        }
+    }
+
+    #[test]
+    fn ltl_order_intake_required_fields_include_helper_text() {
+        let source = include_str!("ltl_orders.rs");
+        let styles = include_str!("../../styles.css");
+        let page_source = source
+            .split("pub fn LtlOrderIntakePage")
+            .nth(1)
+            .expect("LTL intake page source")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("LTL intake page boundary");
+
+        for (label, helper) in [
+            (
+                "Customer",
+                "Search or enter the customer account for billing and service rules.",
+            ),
+            (
+                "Pickup Window",
+                "Use a dispatcher-readable window such as 0800-1200 or appointment required.",
+            ),
+            (
+                "Class",
+                "Enter the NMFC freight class used for rating and carrier paperwork.",
+            ),
+            (
+                "Billing Terms",
+                "Choose who pays before rating, tendering, or billing handoff.",
+            ),
+        ] {
+            let marker = format!("<span>\"{label}\"");
+            let index = page_source.find(&marker).expect("field label exists");
+            let field_source = &page_source[index..page_source.len().min(index + 720)];
+            assert!(
+                field_source.contains("ltl-field-helper"),
+                "{label} missing helper class"
+            );
+            assert!(
+                field_source.contains(helper),
+                "{label} missing helper copy"
+            );
+        }
+        assert!(styles.contains(".ltl-field-helper"));
+    }
+
+    #[test]
+    fn ltl_order_intake_submit_controls_live_in_status_bar() {
+        let source = include_str!("ltl_orders.rs");
+        let styles = include_str!("../../styles.css");
+        let page_source = source
+            .split("pub fn LtlOrderIntakePage")
+            .nth(1)
+            .expect("LTL intake page source")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("LTL intake page boundary");
+
+        for marker in [
+            "ltl-intake-submit-bar",
+            "ltl-submit-status-group",
+            "ltl-submit-validation",
+            "ltl-submit-actions",
+            "ltl_order_intake_submit_disabled_reason(&draft.get())",
+            "prop:disabled=move ||",
+            "\"Validate\"",
+            "\"Create Order\"",
+        ] {
+            assert!(page_source.contains(marker), "missing submit bar marker {marker}");
+        }
+        for removed_marker in ["ltl-intake-action-bar", "ltl-intake-command-summary"] {
+            assert!(
+                !page_source.contains(removed_marker),
+                "intake page should not scatter submit state in {removed_marker}"
+            );
+        }
+        assert!(source.contains("fn ltl_order_intake_submit_disabled_reason"));
+        assert!(source.contains("Submit disabled until"));
+        for selector in [
+            ".ltl-intake-submit-bar",
+            ".ltl-submit-status-group",
+            ".ltl-submit-validation",
+            ".ltl-submit-actions",
+        ] {
+            assert!(styles.contains(selector), "missing {selector}");
+        }
+    }
+
+    #[test]
+    fn ltl_order_intake_back_action_is_clear_secondary_navigation() {
+        let source = include_str!("ltl_orders.rs");
+        let page_source = source
+            .split("pub fn LtlOrderIntakePage")
+            .nth(1)
+            .expect("LTL intake page source")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("LTL intake page boundary");
+
+        assert!(page_source.contains("<a class=\"secondary-action\" href=\"/ltl-orders\">\"Back to Orders\"</a>"));
+        assert!(!page_source.contains("<a class=\"primary-action\" href=\"/ltl-orders\">\"Orders\"</a>"));
+    }
+
+    #[test]
+    fn ltl_order_intake_accessorials_are_contained_operator_chips() {
+        let source = include_str!("ltl_orders.rs");
+        let styles = include_str!("../../styles.css");
+        let page_source = source
+            .split("pub fn LtlOrderIntakePage")
+            .nth(1)
+            .expect("LTL intake page source")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("LTL intake page boundary");
+
+        for marker in [
+            "ltl-accessorial-contained",
+            "ltl-accessorial-selected-count",
+            "ltl-accessorial-chip-body",
+            "ltl-accessorial-chip-meta",
+            "ltl-accessorial-unavailable-reason",
+            "ltl_accessorial_evidence_label(code)",
+            "ltl_accessorial_operator_reason(option)",
+            "\"Evidence required\"",
+            "\"Rating\"",
+            "\"Billing\"",
+            "\"Unavailable",
+        ] {
+            assert!(source.contains(marker) || page_source.contains(marker), "missing accessorial marker {marker}");
+        }
+        for selector in [
+            ".ltl-accessorial-contained",
+            ".ltl-accessorial-selected-count",
+            ".ltl-accessorial-chip-body",
+            ".ltl-accessorial-chip-meta",
+            ".ltl-accessorial-unavailable-reason",
+        ] {
+            assert!(styles.contains(selector), "missing {selector}");
+        }
+    }
+
+    #[test]
+    fn ltl_order_intake_validation_preserves_draft_and_field_context() {
+        let source = include_str!("ltl_orders.rs");
+        let styles = include_str!("../../styles.css");
+        let page_source = source
+            .split("pub fn LtlOrderIntakePage")
+            .nth(1)
+            .expect("LTL intake page source")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("LTL intake page boundary");
+
+        for marker in [
+            "let active_section = create_rw_signal(\"Parties\")",
+            "class:active=move || active_section.get()",
+            "on:focusin=move |_| active_section.set",
+            "ltl_order_intake_field_issue(&validation_errors.get()",
+            "ltl-field-issue",
+            "customer_required",
+            "shipper_required",
+            "consignee_required",
+            "pickup_date_required",
+            "delivery_date_required",
+            "pieces_required",
+            "weight_required",
+            "freight_class_required",
+            "billing_terms_required",
+        ] {
+            assert!(
+                source.contains(marker) || page_source.contains(marker),
+                "missing validation context marker {marker}"
+            );
+        }
+        assert!(source.contains("fn ltl_order_intake_field_issue"));
+        assert!(page_source.contains("let current = draft.get_untracked();"));
+        assert!(page_source.contains("validation_errors.set(ltl_order_intake_required_errors(&current));"));
+        assert!(!page_source.contains("draft.set(LtlOrderIntakeDraft::default())"));
+        assert!(!page_source.contains("active_section.set(\"Parties\");\n                                    validation_errors.set"));
+        assert!(styles.contains(".ltl-field-issue"));
+        assert!(styles.contains(".ltl-guided-intake-section.active"));
+        assert_eq!(
+            ltl_order_intake_field_issue(&["customer_required"], "customer_required"),
+            Some("Customer is required")
+        );
+        // validation does not change active_section; field-level issues render against the current draft.
+    }
+
+    #[test]
+    fn ltl_selected_row_inspector_prioritizes_operational_decision_surfaces() {
+        let source = include_str!("ltl_orders.rs");
+        let styles = include_str!("../../styles.css");
+        let page_source = source
+            .split("pub fn LtlOrdersPage")
+            .nth(1)
+            .expect("LTL orders page source")
+            .split("None => view!")
+            .next()
+            .expect("selected inspector boundary");
+        let selected_source = page_source
+            .split("Some(order) =>")
+            .nth(1)
+            .expect("selected order inspector");
+
+        for marker in [
+            "ltl-selected-order-inspector",
+            "ltl-selected-inspector-grid",
+            "ltl-selected-inspector-actions",
+            "Shipment details",
+            "Documents",
+            "Tracking",
+            "Claims",
+            "Billing readiness",
+            "Owner",
+            "Status history",
+            "Safe next actions",
+            "ltl_order_owner_label(&order)",
+            "ltl_order_status_history_summary(&order)",
+            "ltl_order_next_action_label(&order)",
+        ] {
+            assert!(
+                selected_source.contains(marker),
+                "selected inspector missing {marker}"
+            );
+        }
+
+        let shipment_index = selected_source.find("Shipment details").unwrap();
+        let documents_index = selected_source.find("Documents").unwrap();
+        let tracking_index = selected_source.find("Tracking").unwrap();
+        let claims_index = selected_source.find("Claims").unwrap();
+        let billing_index = selected_source.find("Billing readiness").unwrap();
+        assert!(shipment_index < documents_index);
+        assert!(documents_index < tracking_index);
+        assert!(tracking_index < claims_index);
+        assert!(claims_index < billing_index);
+        assert!(styles.contains(".ltl-selected-order-inspector"));
+        assert!(styles.contains(".ltl-selected-inspector-card"));
+        assert!(styles.contains(".ltl-selected-inspector-actions"));
     }
 
     #[test]
@@ -19972,16 +20848,9 @@ mod tests {
                 "Shipper",
                 "Consignee",
                 "Pickup",
-                "Delivery ETA",
-                "Carrier",
-                "PRO",
-                "Pieces",
-                "Weight",
-                "Class",
-                "Revenue",
-                "Cost",
-                "Margin",
+                "Delivery",
                 "Exception",
+                "Next Action",
             ]
         );
 
@@ -19991,12 +20860,28 @@ mod tests {
                 "Status",
                 "Customer",
                 "Pickup",
-                "Delivery ETA",
-                "Carrier",
-                "Margin",
+                "Delivery",
                 "Exception",
             ]
         );
+
+        let source = include_str!("ltl_orders.rs");
+        let page_source = source
+            .split("pub fn LtlOrdersPage")
+            .nth(1)
+            .expect("LTL orders page source")
+            .split("class=\"ltl-orders-table\"")
+            .nth(1)
+            .expect("LTL order table source");
+        let table_source = page_source
+            .split("</table>")
+            .next()
+            .expect("LTL order table boundary");
+        assert!(table_source.contains("ltl_order_exception_label(&order)"));
+        assert!(table_source.contains("ltl_order_next_action_label(&order)"));
+        assert!(!table_source.contains("order.carrier_name.clone()"));
+        assert!(!table_source.contains("order.pro_number.clone()"));
+        assert!(!table_source.contains("order.billing_state.clone()"));
     }
 
     #[test]
