@@ -184,6 +184,12 @@ struct ActiveFilterChip {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct SearchFilterSummaryChip {
+    label: &'static str,
+    value: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct PanelRecoveryAction {
     label: &'static str,
     kind: PanelRecoveryKind,
@@ -550,6 +556,7 @@ struct InspectorViewModel {
     freshness: String,
     freshness_detail: String,
     latest_activity: String,
+    audit_context: String,
     source_link: InspectorLink,
     related_links: Vec<InspectorLink>,
     match_reason: String,
@@ -1277,7 +1284,6 @@ pub fn SearchPage() -> impl IntoView {
         );
     };
 
-    let button_navigate = navigate.clone();
     let select_navigate = navigate.clone();
     let history_navigate = navigate.clone();
     let all_navigate = navigate.clone();
@@ -1286,17 +1292,6 @@ pub fn SearchPage() -> impl IntoView {
     let network_navigate = navigate.clone();
     let customers_navigate = navigate.clone();
     let carriers_navigate = navigate.clone();
-    let locations_navigate = navigate.clone();
-    let contacts_navigate = navigate.clone();
-    let documents_navigate = navigate.clone();
-    let tasks_navigate = navigate.clone();
-    let tracking_navigate = navigate.clone();
-    let ltl_orders_navigate = navigate.clone();
-    let tenders_navigate = navigate.clone();
-    let assets_navigate = navigate.clone();
-    let shippers_navigate = navigate.clone();
-    let invoices_navigate = navigate.clone();
-    let loadboard_navigate = navigate.clone();
     let clear_navigate = navigate.clone();
     let load_more_base_navigate = navigate.clone();
     let saved_views_base_navigate = navigate.clone();
@@ -1712,106 +1707,124 @@ pub fn SearchPage() -> impl IntoView {
                 <div>
                     <p class="eyebrow">"Operations"</p>
                     <h1>"Search"</h1>
+                    <p class="search-route-subtitle">
+                        "Find loads, carriers, customers, locations, documents, and operational events."
+                    </p>
                 </div>
-                <button class="primary-action" type="button" disabled=move || is_loading.get() on:click=move |_| {
-                    cursor.set(String::new());
-                    button_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
-                }>
-                    {move || if is_loading.get() { "Searching" } else { "Search" }}
-                </button>
             </header>
 
             <form class="search-console search-console-narrow" aria-label="Search records" on:submit=on_submit>
-                <label>
-                    <span>"Query"</span>
-                    <input
-                        node_ref=search_input
-                        type="search"
-                        placeholder="Load, customer, carrier, location, contact"
-                        prop:value=move || query.get()
-                        on:input=move |event| query.set(event_target_value(&event))
-                    />
-                </label>
-                <label>
-                    <span>"Scope"</span>
-                    <select
-                        prop:value=move || scope.get()
-                        on:change=move |event| {
-                            scope.set(normalize_scope(Some(&event_target_value(&event))));
-                            cursor.set(String::new());
-                            history_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
-                        }
-                    >
-                        <option value="all">"All indexed records"</option>
-                        <option value="loads">"Loads"</option>
-                        <option value="events">"Events / audit"</option>
-                        <option value="network">"Network"</option>
-                        <option value="customers">"Customers"</option>
-                        <option value="carriers">"Carriers"</option>
-                        <option value="locations">"Locations"</option>
-                        <option value="contacts">"Contacts"</option>
-                        <option value="documents">"Documents"</option>
-                        <option value="messages">"Messages"</option>
-                        <option value="invoices">"Invoices"</option>
-                        <option value="tasks">"Tasks"</option>
-                        <option value="loadboard">"Loadboard"</option>
-                        <option value="tracking">"Tracking"</option>
-                        <option value="tenders">"EDI/Tenders"</option>
-                        <option value="document_templates">"Document Templates"</option>
-                        <option value="shippers">"Shippers"</option>
-                        <option value="assets">"Assets"</option>
-                        <option value="ltl_orders">"LTL Orders"</option>
-                    </select>
-                </label>
-                <label>
-                    <span>"Status"</span>
-                    <input
-                        type="search"
-                        placeholder="Status"
-                        prop:value=move || status_filter.get()
-                        on:input=move |event| status_filter.set(event_target_value(&event))
-                    />
-                </label>
-                <label>
-                    <span>"Records"</span>
-                    <select
-                        prop:value=move || history_mode.get()
-                        disabled=move || permissions_loaded.get() && !can_include_historical_records(&user_permissions.get())
-                        on:change=move |event| {
-                            if permissions_loaded.get_untracked() && !can_include_historical_records(&user_permissions.get_untracked()) {
-                                history_mode.set("active".to_string());
-                                return;
+                <div class="search-primary-command" aria-label="Search command">
+                    <label class="search-query-field">
+                        <span>"Query"</span>
+                        <input
+                            node_ref=search_input
+                            type="search"
+                            placeholder="Load, customer, carrier, location, contact"
+                            prop:value=move || query.get()
+                            on:input=move |event| query.set(event_target_value(&event))
+                        />
+                    </label>
+                    <label class="search-scope-field">
+                        <span>"Scope"</span>
+                        <select
+                            prop:value=move || scope.get()
+                            on:change=move |event| {
+                                scope.set(normalize_scope(Some(&event_target_value(&event))));
+                                cursor.set(String::new());
+                                history_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
                             }
-                            history_mode.set(normalize_history_mode(Some(&event_target_value(&event))));
-                            cursor.set(String::new());
-                            select_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
-                        }
-                    >
-                        <option value="active">"Active only"</option>
-                        <option value="all">"Include archived/closed"</option>
-                    </select>
-                </label>
-                <label>
-                    <span>"From"</span>
-                    <input type="date" prop:value=move || date_from.get() on:input=move |event| date_from.set(event_target_value(&event))/>
-                </label>
-                <label>
-                    <span>"To"</span>
-                    <input type="date" prop:value=move || date_to.get() on:input=move |event| date_to.set(event_target_value(&event))/>
-                </label>
-                <label>
-                    <span>"Limit"</span>
-                    <input type="number" min="1" max="100" prop:value=move || limit.get() on:input=move |event| limit.set(event_target_value(&event))/>
-                </label>
-                <label>
-                    <span>"Sort"</span>
-                    <select prop:value=move || sort.get() on:change=move |event| sort.set(normalize_sort(Some(&event_target_value(&event))))>
-                        <option value="updated_desc">"Newest"</option>
-                        <option value="updated_asc">"Oldest"</option>
-                        <option value="relevance">"Relevance"</option>
-                        <option value="status">"Status"</option>
-                    </select>
-                </label>
+                        >
+                            <option value="all">"All indexed records"</option>
+                            <option value="loads">"Loads"</option>
+                            <option value="events">"Events / audit"</option>
+                            <option value="network">"Network"</option>
+                            <option value="customers">"Customers"</option>
+                            <option value="carriers">"Carriers"</option>
+                            <option value="locations">"Locations"</option>
+                            <option value="contacts">"Contacts"</option>
+                            <option value="documents">"Documents"</option>
+                            <option value="messages">"Messages"</option>
+                            <option value="invoices">"Invoices"</option>
+                            <option value="tasks">"Tasks"</option>
+                            <option value="loadboard">"Loadboard"</option>
+                            <option value="tracking">"Tracking"</option>
+                            <option value="tenders">"EDI/Tenders"</option>
+                            <option value="document_templates">"Document Templates"</option>
+                            <option value="shippers">"Shippers"</option>
+                            <option value="assets">"Assets"</option>
+                            <option value="ltl_orders">"LTL Orders"</option>
+                        </select>
+                    </label>
+                    <button class="primary-action search-command-submit" type="submit" disabled=move || is_loading.get()>
+                        {move || if is_loading.get() { "Searching" } else { "Search" }}
+                    </button>
+                </div>
+                <details class="search-advanced-filters">
+                    <summary>"Filters"</summary>
+                    <div class="search-advanced-filter-grid" aria-label="Advanced search filters">
+                        <label>
+                            <span>"Status"</span>
+                            <input
+                                type="search"
+                                placeholder="Status"
+                                prop:value=move || status_filter.get()
+                                on:input=move |event| status_filter.set(event_target_value(&event))
+                            />
+                        </label>
+                        <label>
+                            <span>"Records"</span>
+                            <select
+                                prop:value=move || history_mode.get()
+                                disabled=move || permissions_loaded.get() && !can_include_historical_records(&user_permissions.get())
+                                on:change=move |event| {
+                                    if permissions_loaded.get_untracked() && !can_include_historical_records(&user_permissions.get_untracked()) {
+                                        history_mode.set("active".to_string());
+                                        return;
+                                    }
+                                    history_mode.set(normalize_history_mode(Some(&event_target_value(&event))));
+                                    cursor.set(String::new());
+                                    select_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
+                                }
+                            >
+                                <option value="active">"Active only"</option>
+                                <option value="all">"Include archived/closed"</option>
+                            </select>
+                        </label>
+                        <label>
+                            <span>"From"</span>
+                            <input type="date" prop:value=move || date_from.get() on:input=move |event| date_from.set(event_target_value(&event))/>
+                        </label>
+                        <label>
+                            <span>"To"</span>
+                            <input type="date" prop:value=move || date_to.get() on:input=move |event| date_to.set(event_target_value(&event))/>
+                        </label>
+                        <label>
+                            <span>"Limit"</span>
+                            <input type="number" min="1" max="100" prop:value=move || limit.get() on:input=move |event| limit.set(event_target_value(&event))/>
+                        </label>
+                        <label>
+                            <span>"Sort"</span>
+                            <select prop:value=move || sort.get() on:change=move |event| sort.set(normalize_sort(Some(&event_target_value(&event))))>
+                                <option value="updated_desc">"Newest"</option>
+                                <option value="updated_asc">"Oldest"</option>
+                                <option value="relevance">"Relevance"</option>
+                                <option value="status">"Status"</option>
+                            </select>
+                        </label>
+                    </div>
+                </details>
+                <div class="search-filter-summary-chips" aria-label="Current search filters">
+                    {move || search_filter_summary_chips(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode))
+                        .into_iter()
+                        .map(|chip| view! {
+                            <span class="search-filter-summary-chip">
+                                <span>{chip.label}</span>
+                                <b>{chip.value}</b>
+                            </span>
+                        })
+                        .collect_view()}
+                </div>
             </form>
 
             <section class="feature-layout search-stack" class:inspector-closed=move || !inspector_open.get()>
@@ -1853,105 +1866,26 @@ pub fn SearchPage() -> impl IntoView {
                             cursor.set(String::new());
                             carriers_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
                         } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "carriers")>"Carriers"</button>
-                        <button class:active=move || scope.get() == "locations" on:click=move |_| {
-                            if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "locations") { return; }
-                            scope.set("locations".into());
-                            cursor.set(String::new());
-                            locations_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
-                        } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "locations")>"Locations"</button>
-                        <button class:active=move || scope.get() == "contacts" on:click=move |_| {
-                            if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "contacts") { return; }
-                            scope.set("contacts".into());
-                            cursor.set(String::new());
-                            documents_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
-                        } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "contacts")>"Contacts"</button>
-                        <button class:active=move || scope.get() == "documents" on:click=move |_| {
-                            if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "documents") { return; }
-                            scope.set("documents".into());
-                            cursor.set(String::new());
-                            tasks_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
-                        } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "documents")>"Documents"</button>
-                        <button class:active=move || scope.get() == "tasks" on:click=move |_| {
-                            if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "tasks") { return; }
-                            scope.set("tasks".into());
-                            cursor.set(String::new());
-                            tracking_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
-                        } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "tasks")>"Tasks"</button>
-                        <button class:active=move || scope.get() == "tracking" on:click=move |_| {
-                            if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "tracking") { return; }
-                            scope.set("tracking".into());
-                            cursor.set(String::new());
-                            ltl_orders_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
-                        } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "tracking")>"Tracking"</button>
-                        <button class:active=move || scope.get() == "ltl_orders" on:click=move |_| {
-                            if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "ltl_orders") { return; }
-                            scope.set("ltl_orders".into());
-                            cursor.set(String::new());
-                            tenders_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
-                        } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "ltl_orders")>"LTL"</button>
-                        <button class:active=move || scope.get() == "tenders" on:click=move |_| {
-                            if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "tenders") { return; }
-                            scope.set("tenders".into());
-                            cursor.set(String::new());
-                            assets_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
-                        } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "tenders")>"EDI"</button>
-                        <button class:active=move || scope.get() == "assets" on:click=move |_| {
-                            if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "assets") { return; }
-                            scope.set("assets".into());
-                            cursor.set(String::new());
-                            shippers_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
-                        } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "assets")>"Assets"</button>
-                        <button class:active=move || scope.get() == "shippers" on:click=move |_| {
-                            if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "shippers") { return; }
-                            scope.set("shippers".into());
-                            cursor.set(String::new());
-                            invoices_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
-                        } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "shippers")>"Shippers"</button>
-                        <button class:active=move || scope.get() == "invoices" on:click=move |_| {
-                            if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "invoices") { return; }
-                            scope.set("invoices".into());
-                            cursor.set(String::new());
-                            loadboard_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
-                        } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "invoices")>"Invoices"</button>
-                        <button class:active=move || scope.get() == "loadboard" on:click=move |_| {
-                            if permissions_loaded.get_untracked() && !can_use_scope(&user_permissions.get_untracked(), "loadboard") { return; }
-                            scope.set("loadboard".into());
-                            cursor.set(String::new());
-                            contacts_navigate(&search_url(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)), Default::default());
-                        } disabled=move || permissions_loaded.get() && !can_use_scope(&user_permissions.get(), "loadboard")>"Load Boards"</button>
                     </nav>
-                    <div class="grid-header">
-                        <h2 aria-live="polite" aria-atomic="true">{move || format!("{} results", results.get().len())}</h2>
-                        <div class="grid-tools">
-                            <span class="filter-count">
-                                {move || format!("{} filters", active_filter_count(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode)))}
-                            </span>
-                            <div class="density-toggle" role="group" aria-label="Result density">
-                                <button
-                                    type="button"
-                                    class:active=move || density.get() == SearchDensity::Dense
-                                    aria-pressed=move || aria_expanded(density.get() == SearchDensity::Dense)
-                                    on:click=move |_| set_density(SearchDensity::Dense)
-                                >
-                                    {SearchDensity::Dense.label()}
-                                </button>
-                                <button
-                                    type="button"
-                                    class:active=move || density.get() == SearchDensity::Comfortable
-                                    aria-pressed=move || aria_expanded(density.get() == SearchDensity::Comfortable)
-                                    on:click=move |_| set_density(SearchDensity::Comfortable)
-                                >
-                                    {SearchDensity::Comfortable.label()}
-                                </button>
-                            </div>
-                            <button
-                                type="button"
-                                aria-expanded=move || aria_expanded(inspector_open.get())
-                                aria-controls="search-inspector"
-                                on:click=move |_| inspector_open.update(|open| *open = !*open)
-                            >
-                                {move || if inspector_open.get() { "Hide Inspector" } else { "Show Inspector" }}
-                            </button>
+                    <div class="grid-header search-results-toolbar">
+                        <div class="search-results-toolbar-left">
+                            <h2 aria-live="polite" aria-atomic="true">{move || format!("{} results", results.get().len())}</h2>
+                            {move || {
+                                let chips = active_filter_chips(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode));
+                                (!chips.is_empty()).then(|| view! {
+                                    <div class="active-filter-row search-results-filter-chips" aria-label="Active search filters">
+                                        {chips.into_iter().map(|chip| view! {
+                                            <a class="filter-chip" href=chip.href aria-label=format!("Remove {} filter", chip.label)>
+                                                <span>{chip.label}</span>
+                                                <b>{chip.value}</b>
+                                                <i aria-hidden="true">"x"</i>
+                                            </a>
+                                        }).collect_view()}
+                                    </div>
+                                })
+                            }}
+                        </div>
+                        <div class="grid-tools search-results-toolbar-actions">
                             <button
                                 id=SearchPanelTrigger::SavedViews.control_id()
                                 type="button"
@@ -1971,7 +1905,7 @@ pub fn SearchPage() -> impl IntoView {
                                     }
                                 }
                             >
-                                "Saved Views"
+                                "Saved View"
                             </button>
                             <button
                                 id=SearchPanelTrigger::Recent.control_id()
@@ -1994,97 +1928,128 @@ pub fn SearchPage() -> impl IntoView {
                             >
                                 "Recent"
                             </button>
-                            <button
-                                id=SearchPanelTrigger::Alerts.control_id()
-                                type="button"
-                                aria-expanded=move || aria_expanded(alerts_open.get())
-                                aria-controls="search-alerts-panel"
-                                aria-label=move || panel_toggle_label(SearchPanelTrigger::Alerts, alerts_open.get())
-                                disabled=move || permissions_loaded.get() && !can_use_search_alerts(&user_permissions.get())
-                                class:permission-disabled=move || permissions_loaded.get() && !can_use_search_alerts(&user_permissions.get())
-                                on:click=move |_| {
-                                    if permissions_loaded.get_untracked() && !can_use_search_alerts(&user_permissions.get_untracked()) { return; }
-                                    alerts_open.update(|open| *open = !*open);
-                                    if alerts_open.get_untracked() {
-                                        saved_views_open.set(false);
-                                        recent_open.set(false);
-                                        health_open.set(false);
-                                        load_alerts_for_toggle();
-                                    }
-                                }
-                            >
-                                "Alerts"
-                            </button>
-                            <button
-                                id=SearchPanelTrigger::Health.control_id()
-                                type="button"
-                                aria-expanded=move || aria_expanded(health_open.get())
-                                aria-controls="search-health-panel"
-                                aria-label=move || panel_toggle_label(SearchPanelTrigger::Health, health_open.get())
-                                disabled=move || permissions_loaded.get() && !can_view_search_health(&user_permissions.get())
-                                class:permission-disabled=move || permissions_loaded.get() && !can_view_search_health(&user_permissions.get())
-                                on:click=move |_| {
-                                    if permissions_loaded.get_untracked() && !can_view_search_health(&user_permissions.get_untracked()) { return; }
-                                    health_open.update(|open| *open = !*open);
-                                    if health_open.get_untracked() {
-                                        saved_views_open.set(false);
-                                        recent_open.set(false);
-                                        alerts_open.set(false);
-                                        load_health_for_toggle();
-                                    }
-                                }
-                            >
-                                "Health"
-                            </button>
-                            <button
-                                id=SearchPanelTrigger::KeyboardHelp.control_id()
-                                type="button"
-                                aria-expanded=move || aria_expanded(keyboard_help_open.get())
-                                aria-controls="search-keyboard-help"
-                                aria-label=move || panel_toggle_label(SearchPanelTrigger::KeyboardHelp, keyboard_help_open.get())
-                                on:click=move |_| {
-                                    keyboard_help_open.update(|open| *open = !*open);
-                                    if !keyboard_help_open.get_untracked() {
-                                        focus_element_by_id(SearchPanelTrigger::KeyboardHelp.control_id());
-                                    }
-                                }
-                            >
-                                "Keys"
-                            </button>
-                            <label class="export-format-select">
-                                <span>"Format"</span>
-                                <select
-                                    prop:value=move || export_format.get()
-                                    disabled=move || export_loading.get()
-                                    on:change=move |event| export_format.set(normalize_export_format(&event_target_value(&event)))
-                                >
-                                    <option value="csv">"CSV"</option>
-                                    <option value="xlsx">"Excel"</option>
-                                </select>
-                            </label>
-                            {move || {
-                                if permissions_loaded.get() && !can_export_search(&user_permissions.get()) {
-                                    view! {
-                                        <button type="button" class="table-link permission-disabled" disabled=true aria-disabled="true">
-                                            "Export"
-                                        </button>
-                                    }.into_view()
-                                } else {
-                                    let run_export = button_run_export.clone();
-                                    view! {
+                            <details class="search-toolbar-more">
+                                <summary>"More"</summary>
+                                <div class="search-toolbar-more-panel" aria-label="More search actions">
+                                    <div class="density-toggle" role="group" aria-label="Result density">
                                         <button
                                             type="button"
-                                            class="table-link"
-                                            disabled=move || export_loading.get()
-                                            aria-label="Export selected or filtered search results"
-                                            on:click=move |_| run_export()
+                                            class:active=move || density.get() == SearchDensity::Dense
+                                            aria-pressed=move || aria_expanded(density.get() == SearchDensity::Dense)
+                                            on:click=move |_| set_density(SearchDensity::Dense)
                                         >
-                                            {move || if export_loading.get() { "Exporting" } else { "Export" }}
+                                            {SearchDensity::Dense.label()}
                                         </button>
-                                    }.into_view()
-                                }
-                            }}
-                            <button type="button" aria-label="Clear search filters" on:click=move |_| button_clear_search()>"Clear"</button>
+                                        <button
+                                            type="button"
+                                            class:active=move || density.get() == SearchDensity::Comfortable
+                                            aria-pressed=move || aria_expanded(density.get() == SearchDensity::Comfortable)
+                                            on:click=move |_| set_density(SearchDensity::Comfortable)
+                                        >
+                                            {SearchDensity::Comfortable.label()}
+                                        </button>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        aria-expanded=move || aria_expanded(inspector_open.get())
+                                        aria-controls="search-inspector"
+                                        on:click=move |_| inspector_open.update(|open| *open = !*open)
+                                    >
+                                        {move || if inspector_open.get() { "Hide Inspector" } else { "Show Inspector" }}
+                                    </button>
+                                    <button
+                                        id=SearchPanelTrigger::Alerts.control_id()
+                                        type="button"
+                                        aria-expanded=move || aria_expanded(alerts_open.get())
+                                        aria-controls="search-alerts-panel"
+                                        aria-label=move || panel_toggle_label(SearchPanelTrigger::Alerts, alerts_open.get())
+                                        disabled=move || permissions_loaded.get() && !can_use_search_alerts(&user_permissions.get())
+                                        class:permission-disabled=move || permissions_loaded.get() && !can_use_search_alerts(&user_permissions.get())
+                                        on:click=move |_| {
+                                            if permissions_loaded.get_untracked() && !can_use_search_alerts(&user_permissions.get_untracked()) { return; }
+                                            alerts_open.update(|open| *open = !*open);
+                                            if alerts_open.get_untracked() {
+                                                saved_views_open.set(false);
+                                                recent_open.set(false);
+                                                health_open.set(false);
+                                                load_alerts_for_toggle();
+                                            }
+                                        }
+                                    >
+                                        "Alerts"
+                                    </button>
+                                    <button
+                                        id=SearchPanelTrigger::Health.control_id()
+                                        type="button"
+                                        aria-expanded=move || aria_expanded(health_open.get())
+                                        aria-controls="search-health-panel"
+                                        aria-label=move || panel_toggle_label(SearchPanelTrigger::Health, health_open.get())
+                                        disabled=move || permissions_loaded.get() && !can_view_search_health(&user_permissions.get())
+                                        class:permission-disabled=move || permissions_loaded.get() && !can_view_search_health(&user_permissions.get())
+                                        on:click=move |_| {
+                                            if permissions_loaded.get_untracked() && !can_view_search_health(&user_permissions.get_untracked()) { return; }
+                                            health_open.update(|open| *open = !*open);
+                                            if health_open.get_untracked() {
+                                                saved_views_open.set(false);
+                                                recent_open.set(false);
+                                                alerts_open.set(false);
+                                                load_health_for_toggle();
+                                            }
+                                        }
+                                    >
+                                        "Health"
+                                    </button>
+                                    <button
+                                        id=SearchPanelTrigger::KeyboardHelp.control_id()
+                                        type="button"
+                                        aria-expanded=move || aria_expanded(keyboard_help_open.get())
+                                        aria-controls="search-keyboard-help"
+                                        aria-label=move || panel_toggle_label(SearchPanelTrigger::KeyboardHelp, keyboard_help_open.get())
+                                        on:click=move |_| {
+                                            keyboard_help_open.update(|open| *open = !*open);
+                                            if !keyboard_help_open.get_untracked() {
+                                                focus_element_by_id(SearchPanelTrigger::KeyboardHelp.control_id());
+                                            }
+                                        }
+                                    >
+                                        "Keys"
+                                    </button>
+                                    <label class="export-format-select">
+                                        <span>"Format"</span>
+                                        <select
+                                            prop:value=move || export_format.get()
+                                            disabled=move || export_loading.get()
+                                            on:change=move |event| export_format.set(normalize_export_format(&event_target_value(&event)))
+                                        >
+                                            <option value="csv">"CSV"</option>
+                                            <option value="xlsx">"Excel"</option>
+                                        </select>
+                                    </label>
+                                    {move || {
+                                        if permissions_loaded.get() && !can_export_search(&user_permissions.get()) {
+                                            view! {
+                                                <button type="button" class="table-link permission-disabled" disabled=true aria-disabled="true">
+                                                    "Export"
+                                                </button>
+                                            }.into_view()
+                                        } else {
+                                            let run_export = button_run_export.clone();
+                                            view! {
+                                                <button
+                                                    type="button"
+                                                    class="table-link"
+                                                    disabled=move || export_loading.get()
+                                                    aria-label="Export selected or filtered search results"
+                                                    on:click=move |_| run_export()
+                                                >
+                                                    {move || if export_loading.get() { "Exporting" } else { "Export" }}
+                                                </button>
+                                            }.into_view()
+                                        }
+                                    }}
+                                    <button type="button" aria-label="Clear search filters" on:click=move |_| button_clear_search()>"Clear"</button>
+                                </div>
+                            </details>
                         </div>
                     </div>
                     {move || error.get().filter(|_| !results.get().is_empty()).map(|message| view! {
@@ -2147,20 +2112,6 @@ pub fn SearchPage() -> impl IntoView {
                             }).collect_view()}
                         </section>
                     })}
-                    {move || {
-                        let chips = active_filter_chips(&current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode));
-                        (!chips.is_empty()).then(|| view! {
-                            <div class="active-filter-row" aria-label="Active search filters">
-                                {chips.into_iter().map(|chip| view! {
-                                    <a class="filter-chip" href=chip.href aria-label=format!("Remove {} filter", chip.label)>
-                                        <span>{chip.label}</span>
-                                        <b>{chip.value}</b>
-                                        <i aria-hidden="true">"x"</i>
-                                    </a>
-                                }).collect_view()}
-                            </div>
-                        })
-                    }}
                     {move || is_loading.get().then(|| {
                         let current = current_params(query, scope, status_filter, date_from, date_to, limit, cursor, sort, history_mode);
                         let loading = search_loading_kind(&current, results.get().len());
@@ -2486,49 +2437,21 @@ pub fn SearchPage() -> impl IntoView {
                                     <span class="action-feedback" role="status">{message}</span>
                                 })}
                             </div>
-                            <dl class="inspector-list search-inspector-summary">
-                                <div><dt>"Type"</dt><dd>{model.record_type.clone()}</dd></div>
-                                <div><dt>"Status"</dt><dd>{model.status.clone()}</dd></div>
-                                <div><dt>"Reference"</dt><dd>{model.reference.clone()}</dd></div>
-                                <div><dt>"Updated"</dt><dd>{model.updated.clone()}</dd></div>
-                                <div><dt>"Confidence"</dt><dd>{model.confidence.clone()}</dd></div>
-                                <div><dt>"Freshness"</dt><dd>{model.freshness.clone()}</dd></div>
-                            </dl>
                             <section class="search-inspector-section">
-                                <h3>"Confidence"</h3>
-                                <p>{model.confidence_detail.clone()}</p>
-                            </section>
-                            <section class="search-inspector-section">
-                                <h3>"Freshness"</h3>
-                                <p>{model.freshness_detail.clone()}</p>
+                                <h3>"Match Details"</h3>
+                                <dl class="inspector-list search-inspector-summary">
+                                    <div><dt>"Type"</dt><dd>{model.record_type.clone()}</dd></div>
+                                    <div><dt>"Status"</dt><dd>{model.status.clone()}</dd></div>
+                                    <div><dt>"Reference"</dt><dd>{model.reference.clone()}</dd></div>
+                                    <div><dt>"Confidence"</dt><dd>{model.confidence.clone()}</dd></div>
+                                </dl>
+                                <p><HighlightedText text=model.match_reason.clone() term=query.get()/></p>
+                                <p><HighlightedText text=model.summary.clone() term=query.get()/></p>
                             </section>
                             <section class="search-inspector-section">
                                 <h3>"Source Record"</h3>
                                 <a class="inspector-source-link" href=model.source_link.href.clone()>{model.source_link.label.clone()}</a>
                             </section>
-                            <section class="search-inspector-section">
-                                <h3>"Latest Activity"</h3>
-                                <p>{model.latest_activity.clone()}</p>
-                            </section>
-                            <section class="search-inspector-section">
-                                <h3>"Why It Matched"</h3>
-                                <p><HighlightedText text=model.match_reason.clone() term=query.get()/></p>
-                            </section>
-                            <section class="search-inspector-section">
-                                <h3>"Summary"</h3>
-                                <p><HighlightedText text=model.summary.clone() term=query.get()/></p>
-                            </section>
-                            {(!model.fields.is_empty()).then(|| view! {
-                                <section class="matched-fields search-inspector-section">
-                                    <h3>"Safe Fields"</h3>
-                                    {model.fields.into_iter().map(|field| view! {
-                                        <div>
-                                            <strong>{field.label}</strong>
-                                            <span><HighlightedText text=field.value term=query.get()/></span>
-                                        </div>
-                                    }).collect_view()}
-                                </section>
-                            })}
                             <section class="search-inspector-section">
                                 <h3>"Related Records"</h3>
                                 {if model.related_links.is_empty() {
@@ -2543,9 +2466,39 @@ pub fn SearchPage() -> impl IntoView {
                                     }.into_view()
                                 }}
                             </section>
+                            <section class="search-inspector-section">
+                                <h3>"Activity"</h3>
+                                <p>{model.latest_activity.clone()}</p>
+                            </section>
+                            <section class="search-inspector-section">
+                                <h3>"Audit Context"</h3>
+                                <p>{model.audit_context.clone()}</p>
+                            </section>
+                            {(!model.fields.is_empty()).then(|| view! {
+                                <section class="matched-fields search-inspector-section">
+                                    <h3>"Safe Fields"</h3>
+                                    {model.fields.into_iter().map(|field| view! {
+                                        <div>
+                                            <strong>{field.label}</strong>
+                                            <span><HighlightedText text=field.value term=query.get()/></span>
+                                        </div>
+                                    }).collect_view()}
+                                </section>
+                            })}
                         }
                     }).unwrap_or_else(|| {
-                        let (title, detail) = inspector_empty_state_copy();
+                        let params = current_params(
+                            query,
+                            scope,
+                            status_filter,
+                            date_from,
+                            date_to,
+                            limit,
+                            cursor,
+                            sort,
+                            history_mode,
+                        );
+                        let (title, detail) = inspector_empty_state_copy(&params);
                         view! {
                             <>
                                 <section class="search-inspector-empty">
@@ -3394,6 +3347,7 @@ fn inspector_view_model(result: &SearchResult) -> InspectorViewModel {
         freshness: freshness_label(result),
         freshness_detail: freshness_detail(result),
         latest_activity: latest_activity_label(result),
+        audit_context: audit_context_detail(result),
         source_link: InspectorLink {
             label: source_record_label(result.result_type).to_string(),
             href: result.href.clone(),
@@ -3406,6 +3360,15 @@ fn inspector_view_model(result: &SearchResult) -> InspectorViewModel {
         summary: safe_inspector_text(&result.summary),
         fields,
     }
+}
+
+fn audit_context_detail(result: &SearchResult) -> String {
+    format!(
+        "Updated {}. Freshness: {}. {}",
+        compact_date(&result.updated),
+        freshness_label(result),
+        freshness_detail(result)
+    )
 }
 
 fn confidence_label(result: &SearchResult) -> String {
@@ -3456,11 +3419,26 @@ fn freshness_detail(result: &SearchResult) -> String {
     }
 }
 
-fn inspector_empty_state_copy() -> (&'static str, &'static str) {
+fn inspector_empty_state_copy(params: &SearchParams) -> (String, String) {
     (
-        "Select a result",
-        "Choose a row to review match details, source links, activity, and available actions.",
+        "No result selected".to_string(),
+        format!(
+            "Current scope: {}. Included result types: {}. Run a search and select a row to review source links, activity, and available actions.",
+            search_scope_summary_label(params),
+            inspector_included_result_types(params),
+        ),
     )
+}
+
+fn inspector_included_result_types(params: &SearchParams) -> &'static str {
+    match normalize_scope(Some(&params.scope)).as_str() {
+        "loads" => "loads",
+        "events" => "events",
+        "network" => "network",
+        "customers" => "customers",
+        "carriers" => "carriers",
+        _ => "loads, events, network, customers, and carriers",
+    }
 }
 
 fn source_record_label(result_type: SearchResultType) -> &'static str {
@@ -4440,10 +4418,12 @@ fn search_empty_state_with_permissions(
 
     if params.query.trim().chars().count() < 2 && active_filter_count(params) == 0 {
         return Some(SearchEmptyState {
-            title: "Ready to search".to_string(),
-            detail: "Enter a load, carrier, customer, or location.".to_string(),
+            title: "Search across Saber TMS".to_string(),
+            detail:
+                "Find loads, customers, carriers, locations, documents, events, and network records."
+                    .to_string(),
             actions: vec![empty_action(
-                "Focus Search",
+                "Focus search",
                 None,
                 EmptyActionKind::FocusSearch,
                 SearchRecoveryAction::CheckRelatedIdentifiers,
@@ -5337,6 +5317,52 @@ fn default_alert_name(params: &SearchParams) -> String {
 
 fn active_filter_count(params: &SearchParams) -> usize {
     active_filter_chips(params).len()
+}
+
+fn search_filter_summary_chips(params: &SearchParams) -> Vec<SearchFilterSummaryChip> {
+    vec![
+        SearchFilterSummaryChip {
+            label: "Scope",
+            value: search_scope_summary_label(params).to_string(),
+        },
+        SearchFilterSummaryChip {
+            label: "Records",
+            value: if include_history_enabled(params) {
+                "Archived included".to_string()
+            } else {
+                "Active only".to_string()
+            },
+        },
+        SearchFilterSummaryChip {
+            label: "Date",
+            value: search_date_summary_label(params),
+        },
+        SearchFilterSummaryChip {
+            label: "Sort",
+            value: sort_label(&normalize_sort(Some(&params.sort))).to_string(),
+        },
+    ]
+}
+
+fn search_scope_summary_label(params: &SearchParams) -> &'static str {
+    let scope = normalize_scope(Some(&params.scope));
+    if scope == "all" {
+        "All indexed records"
+    } else {
+        scope_label(&scope)
+    }
+}
+
+fn search_date_summary_label(params: &SearchParams) -> String {
+    let from = params.date_from.trim();
+    let to = params.date_to.trim();
+
+    match (from.is_empty(), to.is_empty()) {
+        (true, true) => "Last 30 days".to_string(),
+        (false, true) => format!("From {from}"),
+        (true, false) => format!("To {to}"),
+        (false, false) => format!("{from} to {to}"),
+    }
 }
 
 fn active_filter_chips(params: &SearchParams) -> Vec<ActiveFilterChip> {
@@ -7290,12 +7316,13 @@ mod tests {
 
         let state = search_empty_state(&params, false, None, 0).unwrap();
 
-        assert_eq!(state.title, "Ready to search");
+        assert_eq!(state.title, "Search across Saber TMS");
         assert_eq!(
             state.detail,
-            "Enter a load, carrier, customer, or location."
+            "Find loads, customers, carriers, locations, documents, events, and network records."
         );
         assert_eq!(state.actions[0].kind, EmptyActionKind::FocusSearch);
+        assert_eq!(state.actions[0].label, "Focus search");
         assert_eq!(
             state.actions[0].telemetry_action,
             SearchRecoveryAction::CheckRelatedIdentifiers
@@ -7486,6 +7513,8 @@ mod tests {
         let model = inspector_view_model(&result);
         assert_eq!(model.freshness, "Cached");
         assert!(model.freshness_detail.contains("older than one day"));
+        assert!(model.audit_context.contains("Freshness: Cached"));
+        assert!(model.audit_context.contains("Last update is older than one day"));
     }
 
     #[test]
@@ -7663,13 +7692,53 @@ mod tests {
 
     #[test]
     fn inspector_empty_state_is_operator_facing() {
+        let mut params = params();
+        params.scope = "all".to_string();
+
         assert_eq!(
-            inspector_empty_state_copy(),
+            inspector_empty_state_copy(&params),
             (
-                "Select a result",
-                "Choose a row to review match details, source links, activity, and available actions."
+                "No result selected".to_string(),
+                "Current scope: All indexed records. Included result types: loads, events, network, customers, and carriers. Run a search and select a row to review source links, activity, and available actions.".to_string()
             )
         );
+    }
+
+    #[test]
+    fn selected_result_inspector_prioritizes_operator_context() {
+        let source = include_str!("search.rs");
+        let inspector_source = source
+            .split("<aside\n                    id=\"search-inspector\"")
+            .nth(1)
+            .expect("Search inspector source");
+
+        for required in [
+            "selected_result_actions(",
+            "<h3>\"Match Details\"</h3>",
+            "<h3>\"Source Record\"</h3>",
+            "<h3>\"Related Records\"</h3>",
+            "<h3>\"Activity\"</h3>",
+            "<h3>\"Audit Context\"</h3>",
+            "<h3>\"Safe Fields\"</h3>",
+        ] {
+            assert!(
+                inspector_source.contains(required),
+                "selected inspector missing prioritized surface {required}"
+            );
+        }
+
+        let action_index = inspector_source.find("selected_result_actions(").unwrap();
+        let match_index = inspector_source.find("<h3>\"Match Details\"</h3>").unwrap();
+        let source_index = inspector_source.find("<h3>\"Source Record\"</h3>").unwrap();
+        let related_index = inspector_source.find("<h3>\"Related Records\"</h3>").unwrap();
+        let activity_index = inspector_source.find("<h3>\"Activity\"</h3>").unwrap();
+        let audit_index = inspector_source.find("<h3>\"Audit Context\"</h3>").unwrap();
+
+        assert!(action_index < match_index);
+        assert!(match_index < source_index);
+        assert!(source_index < related_index);
+        assert!(related_index < activity_index);
+        assert!(activity_index < audit_index);
     }
 
     #[test]
@@ -7872,5 +7941,355 @@ mod tests {
         assert!(source.contains("aria-label=\"Export selected or filtered search results\""));
         assert!(source.contains("aria-label=\"Clear search filters\""));
         assert!(source.contains("aria-label=\"Search keyboard shortcuts\""));
+    }
+
+    #[test]
+    fn search_route_header_has_operator_subtitle() {
+        let source = include_str!("search.rs");
+        let styles = include_str!("../../styles.css");
+
+        assert!(source.contains("<h1>\"Search\"</h1>"));
+        assert!(source.contains("search-route-subtitle"));
+        assert!(source.contains(
+            "Find loads, carriers, customers, locations, documents, and operational events."
+        ));
+        assert!(styles.contains(".search-route-subtitle"));
+    }
+
+    #[test]
+    fn search_first_row_is_compact_query_scope_command() {
+        let source = include_str!("search.rs");
+        let styles = include_str!("../../styles.css");
+        let form_source = source
+            .split("<form class=\"search-console search-console-narrow\"")
+            .nth(1)
+            .expect("Search console source");
+        let command_source = form_source
+            .split("<label>")
+            .next()
+            .expect("Search primary command source");
+
+        assert!(command_source.contains("search-primary-command"));
+        assert!(command_source.contains("aria-label=\"Search command\""));
+        assert!(command_source.contains("search-query-field"));
+        assert!(command_source.contains("<span>\"Query\"</span>"));
+        assert!(command_source.contains("search-scope-field"));
+        assert!(command_source.contains("<span>\"Scope\"</span>"));
+        assert!(command_source.contains("search-command-submit"));
+        assert!(command_source.contains("type=\"submit\""));
+        assert!(
+            form_source.find("search-primary-command").unwrap()
+                < form_source.find("<span>\"Status\"</span>").unwrap()
+        );
+
+        for expected in [
+            ".search-primary-command",
+            "grid-template-columns: minmax(260px, 1fr) minmax(180px, 0.34fr) minmax(112px, auto)",
+            ".search-command-submit",
+        ] {
+            assert!(
+                styles.contains(expected),
+                "missing compact Search command style {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn search_advanced_controls_live_behind_filters_disclosure() {
+        let source = include_str!("search.rs");
+        let styles = include_str!("../../styles.css");
+        let form_source = source
+            .split("<form class=\"search-console search-console-narrow\"")
+            .nth(1)
+            .expect("Search console source");
+        let advanced_source = form_source
+            .split("<details class=\"search-advanced-filters\">")
+            .nth(1)
+            .expect("Search advanced filters source")
+            .split("<div class=\"search-filter-summary-chips\"")
+            .next()
+            .expect("Search advanced filters boundary");
+
+        assert!(advanced_source.contains("<summary>\"Filters\"</summary>"));
+        assert!(advanced_source.contains("aria-label=\"Advanced search filters\""));
+        for expected in [
+            "<span>\"Status\"</span>",
+            "<span>\"Records\"</span>",
+            "<span>\"From\"</span>",
+            "<span>\"To\"</span>",
+            "<span>\"Limit\"</span>",
+            "<span>\"Sort\"</span>",
+        ] {
+            assert!(
+                advanced_source.contains(expected),
+                "advanced Search filter missing {expected}"
+            );
+        }
+        assert!(styles.contains(".search-advanced-filters"));
+        assert!(styles.contains(".search-advanced-filter-grid"));
+    }
+
+    #[test]
+    fn search_filter_summary_chips_use_operator_copy() {
+        let mut defaults = params();
+        defaults.query.clear();
+
+        assert_eq!(
+            search_filter_summary_chips(&defaults)
+                .into_iter()
+                .map(|chip| format!("{}={}", chip.label, chip.value))
+                .collect::<Vec<_>>(),
+            vec![
+                "Scope=All indexed records",
+                "Records=Active only",
+                "Date=Last 30 days",
+                "Sort=Newest",
+            ]
+        );
+
+        let mut filtered = defaults.clone();
+        filtered.scope = "loads".to_string();
+        filtered.history = "all".to_string();
+        filtered.date_from = "2026-05-01".to_string();
+        filtered.date_to = "2026-05-23".to_string();
+        filtered.sort = "relevance".to_string();
+
+        assert_eq!(
+            search_filter_summary_chips(&filtered)
+                .into_iter()
+                .map(|chip| format!("{}={}", chip.label, chip.value))
+                .collect::<Vec<_>>(),
+            vec![
+                "Scope=Loads",
+                "Records=Archived included",
+                "Date=2026-05-01 to 2026-05-23",
+                "Sort=Relevance",
+            ]
+        );
+    }
+
+    #[test]
+    fn search_overflow_is_constrained_to_route_containers() {
+        let styles = include_str!("../../styles.css");
+
+        for expected in [
+            ".search-page",
+            "overflow-x: clip",
+            ".search-console",
+            "max-width: 100%",
+            ".search-primary-command",
+            "minmax(260px, 1fr)",
+            ".search-advanced-filter-grid",
+            ".search-filter-summary-chips",
+            ".feature-layout.search-stack",
+            ".feature-layout.search-stack .queue-tabs",
+            "overscroll-behavior-inline: contain",
+            ".feature-layout.search-stack .grid-tools",
+            "flex-wrap: wrap",
+            "overflow-x: clip",
+        ] {
+            assert!(
+                styles.contains(expected),
+                "missing Search overflow containment contract {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn search_result_type_tabs_are_compact_primary_set() {
+        let source = include_str!("search.rs");
+        let tabs_source = source
+            .split("<nav class=\"queue-tabs\" aria-label=\"Search scopes\">")
+            .nth(1)
+            .expect("Search scopes tabs source")
+            .split("</nav>")
+            .next()
+            .expect("Search scopes tabs boundary");
+
+        for expected in [
+            ">\"All\"</button>",
+            ">\"Loads\"</button>",
+            ">\"Events\"</button>",
+            ">\"Network\"</button>",
+            ">\"Customers\"</button>",
+            ">\"Carriers\"</button>",
+        ] {
+            assert!(
+                tabs_source.contains(expected),
+                "missing compact Search result type tab {expected}"
+            );
+        }
+
+        for removed in [
+            ">\"Locations\"</button>",
+            ">\"Contacts\"</button>",
+            ">\"Documents\"</button>",
+            ">\"Tasks\"</button>",
+            ">\"Tracking\"</button>",
+            ">\"LTL\"</button>",
+            ">\"EDI\"</button>",
+            ">\"Assets\"</button>",
+            ">\"Shippers\"</button>",
+            ">\"Invoices\"</button>",
+            ">\"Load Boards\"</button>",
+        ] {
+            assert!(
+                !tabs_source.contains(removed),
+                "Search result type tabs should not expose secondary tab {removed}"
+            );
+        }
+    }
+
+    #[test]
+    fn search_results_toolbar_has_count_chips_and_three_primary_actions() {
+        let source = include_str!("search.rs");
+        let styles = include_str!("../../styles.css");
+        let toolbar_source = source
+            .split("<div class=\"grid-header search-results-toolbar\">")
+            .nth(1)
+            .expect("Search results toolbar source")
+            .split("{move || error.get()")
+            .next()
+            .expect("Search results toolbar boundary");
+        let left_source = toolbar_source
+            .split("<div class=\"search-results-toolbar-left\">")
+            .nth(1)
+            .expect("Search toolbar left source")
+            .split("<div class=\"grid-tools search-results-toolbar-actions\">")
+            .next()
+            .expect("Search toolbar left boundary");
+        let actions_source = toolbar_source
+            .split("<div class=\"grid-tools search-results-toolbar-actions\">")
+            .nth(1)
+            .expect("Search toolbar actions source");
+        let more_source = actions_source
+            .split("<details class=\"search-toolbar-more\">")
+            .nth(1)
+            .expect("Search toolbar More source");
+
+        assert!(left_source.contains("format!(\"{} results\", results.get().len())"));
+        assert!(left_source.contains("active_filter_chips(&current_params"));
+        assert!(left_source.contains("search-results-filter-chips"));
+        assert!(actions_source.contains("\"Saved View\""));
+        assert!(actions_source.contains("\"Recent\""));
+        assert!(actions_source.contains("<summary>\"More\"</summary>"));
+
+        for secondary in [
+            "\"Alerts\"",
+            "\"Health\"",
+            "\"Keys\"",
+            "\"Format\"",
+            "\"Export\"",
+            "\"Clear\"",
+            "Hide Inspector",
+            "Show Inspector",
+        ] {
+            assert!(
+                more_source.contains(secondary),
+                "secondary Search toolbar action missing from More {secondary}"
+            );
+        }
+
+        for expected_style in [
+            ".search-results-toolbar",
+            ".search-results-toolbar-left",
+            ".search-results-toolbar-actions",
+            ".search-toolbar-more",
+            ".search-toolbar-more-panel",
+        ] {
+            assert!(
+                styles.contains(expected_style),
+                "missing Search results toolbar style {expected_style}"
+            );
+        }
+    }
+
+    #[test]
+    fn search_secondary_toolbar_controls_live_in_more_menu() {
+        let source = include_str!("search.rs");
+        let toolbar_source = source
+            .split("<div class=\"grid-header search-results-toolbar\">")
+            .nth(1)
+            .expect("Search results toolbar source")
+            .split("{move || error.get()")
+            .next()
+            .expect("Search results toolbar boundary");
+        let actions_source = toolbar_source
+            .split("<div class=\"grid-tools search-results-toolbar-actions\">")
+            .nth(1)
+            .expect("Search toolbar actions source");
+        let primary_actions_source = actions_source
+            .split("<details class=\"search-toolbar-more\">")
+            .next()
+            .expect("Search toolbar primary actions source");
+        let more_source = actions_source
+            .split("<details class=\"search-toolbar-more\">")
+            .nth(1)
+            .expect("Search toolbar More source");
+
+        for primary in ["\"Saved View\"", "\"Recent\"", "<summary>\"More\"</summary>"] {
+            assert!(
+                actions_source.contains(primary),
+                "Search toolbar missing primary action {primary}"
+            );
+        }
+
+        for secondary in [
+            "\"Alerts\"",
+            "\"Health\"",
+            "\"Keys\"",
+            "\"Format\"",
+            "Hide Inspector",
+            "Show Inspector",
+            "aria-controls=\"search-inspector\"",
+        ] {
+            assert!(
+                more_source.contains(secondary),
+                "secondary Search toolbar control should live in More {secondary}"
+            );
+        }
+
+        for secondary in [
+            "\"Alerts\"",
+            "\"Health\"",
+            "\"Keys\"",
+            "\"Format\"",
+            "Hide Inspector",
+            "Show Inspector",
+        ] {
+            assert!(
+                !primary_actions_source.contains(secondary),
+                "secondary Search toolbar control should not be primary {secondary}"
+            );
+        }
+    }
+
+    #[test]
+    fn search_surface_borders_stay_on_primary_boundaries() {
+        let styles = include_str!("../../styles.css");
+
+        assert!(styles.contains(".search-console"));
+        assert!(styles.contains(".phase5-route-aligned :is(.table-wrap, .loads-table-scroll"));
+        assert!(styles.contains(".phase5-route-aligned :is(.inspector, .loads-inspector-drawer"));
+        assert!(styles.contains("border: 1px solid #354755"));
+        assert!(styles.contains("border: 1px solid var(--ops-border-quiet)"));
+
+        for nested in [
+            ".search-console label",
+            ".search-filter-summary-chip",
+            ".search-inspector-section",
+            ".search-inspector-empty",
+            ".matched-fields div",
+            ".inspector-list div",
+        ] {
+            let start = styles
+                .find(nested)
+                .unwrap_or_else(|| panic!("missing nested Search style {nested}"));
+            let block = &styles[start..styles[start..].find('}').unwrap() + start];
+            assert!(
+                !block.contains("border: 1px solid"),
+                "nested Search surface should use spacing or dividers instead of boxed borders {nested}"
+            );
+        }
     }
 }

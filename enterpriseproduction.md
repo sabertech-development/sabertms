@@ -85,19 +85,6 @@ Each task below is UI/UX-only implementation scope. A task is complete only when
 
 #### Search Command Center Tasks
 
-- [ ] **UX-027:** Add a `Search` route subtitle: `Find loads, carriers, customers, locations, documents, and operational events.`
-- [ ] **UX-028:** Rebuild the first search row as one compact command: `Query`, `Scope`, and the primary `Search` action directly beside the query controls.
-- [ ] **UX-029:** Collapse advanced search controls (`Status`, `Records`, `From`, `To`, `Limit`, `Sort`) behind `Filters` or `More filters`.
-- [ ] **UX-030:** Show active filters as chips after search, using operator copy such as `Active only`, `Newest`, `Last 30 days`, and `All indexed records`.
-- [ ] **UX-031:** Fix Search horizontal overflow so filters, result tabs, and toolbar controls wrap or scroll inside their containers without page-wide horizontal scrolling.
-- [ ] **UX-032:** Compact result type tabs to `All`, `Loads`, `Events`, `Network`, `Customers`, and `Carriers`.
-- [ ] **UX-033:** Simplify the results toolbar so the left side shows result count plus active filter chips and the right side shows `Saved View`, `Recent`, and `More`.
-- [ ] **UX-034:** Move `Alerts`, `Health`, `Keys`, `Format`, and inspector visibility controls into `More`, inspector preferences, or another secondary surface.
-- [ ] **UX-035:** Add empty state copy `Search across Saber TMS` with supporting copy for loads, customers, carriers, locations, documents, events, and network records.
-- [ ] **UX-036:** Keep the empty action focused as `Focus search`.
-- [ ] **UX-037:** Replace the empty inspector with current scope, included result types, and guidance to run a search and select a row for source links, activity, and actions.
-- [ ] **UX-038:** Update selected-row inspector content to prioritize match details, source links, related records, activity, audit context, and safe route-backed actions.
-- [ ] **UX-039:** Reduce nested borders by keeping strong boundaries only around the search panel, result table, and inspector.
 
 #### LTL Order Desk Tasks
 
