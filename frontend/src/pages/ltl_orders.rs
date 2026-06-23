@@ -539,7 +539,11 @@ const LTL_BULK_ACTIONS: &[&str] = &[
     "archive",
 ];
 
-const TABS: &[&str] = &["Orders", "Quotes", "Pickup", "In Transit", "Exceptions"];
+const LTL_PRIMARY_TABS: &[&str] = &["Orders", "Quotes", "Pickup", "In Transit", "Exceptions"];
+
+fn ltl_primary_tab_labels() -> Vec<&'static str> {
+    LTL_PRIMARY_TABS.to_vec()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LtlOrderColumn {
@@ -641,6 +645,15 @@ struct LtlOrderApiRow {
     updated_at: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct LtlOrderListIndicators {
+    orders: usize,
+    open_exceptions: usize,
+    missing_pod: usize,
+    billing_hold: usize,
+    delivery_today: usize,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 struct LtlOrderDetailApiResponse {
     order: LtlOrderApiRow,
@@ -709,6 +722,12 @@ struct LtlSavedView {
     filters: LtlOrderSearchFilters,
     user_scoped: bool,
     system: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LtlActiveFilterChip {
+    label: &'static str,
+    value: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -4016,8 +4035,111 @@ fn ltl_order_saved_view(view_id: &str) -> Option<LtlSavedView> {
         .find(|view| view.view_id == view_id.trim())
 }
 
+fn ltl_visible_saved_views() -> Vec<LtlSavedView> {
+    ltl_order_default_saved_views()
+        .into_iter()
+        .filter(|view| !ltl_saved_view_duplicates_primary_tab(view))
+        .collect()
+}
+
+fn ltl_saved_view_duplicates_primary_tab(view: &LtlSavedView) -> bool {
+    matches!(view.view_id.as_str(), "needs_pickup" | "in_transit" | "exceptions")
+}
+
+fn ltl_active_filter_chips(filters: &LtlOrderSearchFilters) -> Vec<LtlActiveFilterChip> {
+    let mut chips = Vec::new();
+    if let Some(value) = ltl_normalized_filter_value(filters.status.as_deref()) {
+        chips.push(LtlActiveFilterChip {
+            label: "Status",
+            value,
+        });
+    }
+    if let Some(value) = ltl_normalized_filter_value(filters.exception.as_deref()) {
+        chips.push(LtlActiveFilterChip {
+            label: "Exception",
+            value,
+        });
+    }
+    if let Some(value) = ltl_normalized_filter_value(filters.billing_state.as_deref()) {
+        chips.push(LtlActiveFilterChip {
+            label: "Billing",
+            value,
+        });
+    }
+    chips
+}
+
+fn ltl_normalized_filter_value(value: Option<&str>) -> Option<String> {
+    let value = value?.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let mut normalized = value.replace('_', " ");
+    if let Some(first) = normalized.get_mut(0..1) {
+        first.make_ascii_uppercase();
+    }
+    Some(normalized)
+}
+
 fn ltl_order_saved_view_href(view: &LtlSavedView) -> String {
     ltl_order_browser_filter_href(&view.filters)
+}
+
+fn ltl_order_list_indicators(rows: &[LtlOrderApiRow], today: &str) -> LtlOrderListIndicators {
+    LtlOrderListIndicators {
+        orders: rows.len(),
+        open_exceptions: rows
+            .iter()
+            .filter(|row| ltl_order_has_open_exception(row))
+            .count(),
+        missing_pod: rows.iter().filter(|row| ltl_order_missing_pod(row)).count(),
+        billing_hold: rows
+            .iter()
+            .filter(|row| row.billing_state.eq_ignore_ascii_case("billing_hold"))
+            .count(),
+        delivery_today: rows
+            .iter()
+            .filter(|row| ltl_order_delivery_due_today(row, today))
+            .count(),
+    }
+}
+
+fn ltl_order_has_open_exception(row: &LtlOrderApiRow) -> bool {
+    let state = row.exception_state.trim();
+    !state.is_empty() && !state.eq_ignore_ascii_case("clear")
+}
+
+fn ltl_order_missing_pod(row: &LtlOrderApiRow) -> bool {
+    let billing = row.billing_state.to_ascii_lowercase();
+    let exception = row.exception_state.to_ascii_lowercase();
+    let status = row.status.to_ascii_lowercase();
+    billing == "missing_document"
+        || exception.contains("pod_missing")
+        || exception.contains("missing_pod")
+        || (exception.contains("pod") && exception.contains("missing"))
+        || (status.contains("pod") && status.contains("missing"))
+}
+
+fn ltl_order_delivery_due_today(row: &LtlOrderApiRow, today: &str) -> bool {
+    row.delivery_eta_at
+        .as_deref()
+        .is_some_and(|delivery| delivery.starts_with(today))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn ltl_current_date() -> String {
+    let date = js_sys::Date::new_0();
+    format!(
+        "{:04}-{:02}-{:02}",
+        date.get_full_year(),
+        date.get_month() + 1,
+        date.get_date()
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn ltl_current_date() -> String {
+    "2026-06-23".to_string()
 }
 
 fn ltl_order_saved_view_storage_key(user_email: Option<&str>) -> String {
@@ -18511,39 +18633,55 @@ pub fn LtlOrdersPage() -> impl IntoView {
 
             <section class="feature-layout ltl-orders-layout">
                 <section class="work-area ltl-orders-work-area">
-                    <div class="ltl-orders-command-header">
+                    <div class="ltl-orders-command-header ltl-orders-compact-header">
                         <div>
                             <p class="eyebrow">"Queue"</p>
-                            <h2>"Order Desk"</h2>
+                            <h2>"LTL Orders"</h2>
                             <p>"Manage LTL orders, pickups, exceptions, documents, and billing holds."</p>
-                        </div>
-                        <div class="ltl-orders-command-summary" aria-label="LTL order summary">
-                            <span>"Orders"</span>
-                            <strong>{move || orders_resource.get().and_then(Result::ok).map(|response| response.rows.len()).unwrap_or(0).to_string()}</strong>
-                            <span>"Open exceptions"</span>
-                            <strong>{move || {
-                                orders_resource
-                                    .get()
-                                    .and_then(Result::ok)
-                                    .map(|response| response.rows.into_iter().filter(|row| row.exception_state != "clear").count())
-                                    .unwrap_or(0)
-                                    .to_string()
-                            }}</strong>
                         </div>
                     </div>
 
+                    <div class="ltl-status-strip ltl-orders-status-strip" aria-label="LTL order status summary">
+                        <span class="ltl-status-pill ready">
+                            <b>"Orders"</b>
+                            <strong>{move || orders_resource.get().and_then(Result::ok).map(|response| ltl_order_list_indicators(&response.rows, &ltl_current_date()).orders).unwrap_or(0).to_string()}</strong>
+                        </span>
+                        <span class="ltl-status-pill">
+                            <b>"Open Exceptions"</b>
+                            <strong>{move || orders_resource.get().and_then(Result::ok).map(|response| ltl_order_list_indicators(&response.rows, &ltl_current_date()).open_exceptions).unwrap_or(0).to_string()}</strong>
+                        </span>
+                        <span class="ltl-status-pill">
+                            <b>"Missing POD"</b>
+                            <strong>{move || orders_resource.get().and_then(Result::ok).map(|response| ltl_order_list_indicators(&response.rows, &ltl_current_date()).missing_pod).unwrap_or(0).to_string()}</strong>
+                        </span>
+                        <span class="ltl-status-pill">
+                            <b>"Billing Hold"</b>
+                            <strong>{move || orders_resource.get().and_then(Result::ok).map(|response| ltl_order_list_indicators(&response.rows, &ltl_current_date()).billing_hold).unwrap_or(0).to_string()}</strong>
+                        </span>
+                        <span class="ltl-status-pill">
+                            <b>"Delivery Today"</b>
+                            <strong>{move || orders_resource.get().and_then(Result::ok).map(|response| ltl_order_list_indicators(&response.rows, &ltl_current_date()).delivery_today).unwrap_or(0).to_string()}</strong>
+                        </span>
+                    </div>
+
                     <nav class="ltl-primary-tabs" aria-label="LTL order queues">
-                        {TABS.iter().enumerate().map(|(index, tab)| view! {
-                            <button type="button" class:active=move || index == 0>{*tab}</button>
+                        {ltl_primary_tab_labels().into_iter().enumerate().map(|(index, tab)| view! {
+                            <button type="button" class:active=move || index == 0>{tab}</button>
                         }).collect_view()}
                     </nav>
 
                     <nav class="ltl-saved-views" aria-label="LTL saved views">
-                        {ltl_order_default_saved_views().into_iter().map(|saved_view| {
+                        {ltl_visible_saved_views().into_iter().map(|saved_view| {
                             let href = ltl_order_saved_view_href(&saved_view);
                             view! {
                                 <a class="ltl-view-chip" href=href>{saved_view.label}</a>
                             }
+                        }).collect_view()}
+                        {move || ltl_active_filter_chips(&current_filters.get()).into_iter().map(|chip| view! {
+                            <span class="ltl-view-chip active">
+                                <span>{chip.label}</span>
+                                <strong>{chip.value}</strong>
+                            </span>
                         }).collect_view()}
                     </nav>
 
@@ -18875,15 +19013,29 @@ pub fn LtlOrderIntakePage() -> impl IntoView {
                 <a class="primary-action" href="/ltl-orders">"Orders"</a>
             </header>
 
-            <section class="work-area ltl-intake-shell">
-                <div class="grid-header">
-                    <div>
-                        <h2>"Order Intake"</h2>
-                        <p class="ltl-orders-route-note">"Create a tenant-scoped LTL order in Saber TMS."</p>
+            <section class="feature-layout ltl-orders-layout ltl-intake-layout">
+                <section class="work-area ltl-intake-shell ltl-intake-work-area">
+                    <div class="ltl-orders-command-header ltl-intake-command-header">
+                        <div>
+                            <p class="eyebrow">"Intake"</p>
+                            <h2>"Order Intake"</h2>
+                            <p>"Create a customer-safe LTL order with parties, appointment windows, freight, billing, and references in one workspace."</p>
+                        </div>
+                        <div class="ltl-orders-command-summary ltl-intake-command-summary" aria-label="LTL intake status">
+                            <span>"Draft"</span>
+                            <strong>{move || save_state.get()}</strong>
+                            <span>"Submit"</span>
+                            <strong>{move || submit_state.get()}</strong>
+                        </div>
                     </div>
-                    <div class="grid-tools">
-                        <span class="ltl-intake-save-state">{move || save_state.get()}</span>
-                        <span class="ltl-intake-save-state">{move || submit_state.get()}</span>
+
+                    <div class="ltl-status-strip" aria-label="LTL intake readiness">
+                        <span class="ltl-status-pill ready">"Ready to validate"</span>
+                        <span class="ltl-status-pill">"Customer safe"</span>
+                        <span class="ltl-status-pill">"Route backed"</span>
+                    </div>
+
+                    <div class="ltl-intake-action-bar" aria-label="LTL intake actions">
                         <button
                             type="button"
                             on:click=move |_| {
@@ -18896,6 +19048,7 @@ pub fn LtlOrderIntakePage() -> impl IntoView {
                         </button>
                         <button
                             type="button"
+                            class="primary-action"
                             on:click=move |_| {
                                 let current = draft.get_untracked();
                                 let required = ltl_order_intake_required_errors(&current);
@@ -18926,28 +19079,27 @@ pub fn LtlOrderIntakePage() -> impl IntoView {
                             "Create Order"
                         </button>
                     </div>
-                </div>
 
-                {move || {
-                    let errors = validation_errors.get();
-                    let freight_errors = freight_validation_errors.get();
-                    if errors.is_empty() && freight_errors.is_empty() {
-                        view! { <div class="ltl-intake-validation" role="status">"Ready"</div> }.into_view()
-                    } else {
-                        view! {
-                            <div class="ltl-intake-validation ltl-intake-validation-error" role="alert">
-                                {errors.into_iter().map(|error| view! {
-                                    <span>{ltl_order_intake_error_label(error)}</span>
-                                }).collect_view()}
-                                {freight_errors.into_iter().map(|error| view! {
-                                    <span>{ltl_freight_line_error_label(&error)}</span>
-                                }).collect_view()}
-                            </div>
-                        }.into_view()
-                    }
-                }}
+                    {move || {
+                        let errors = validation_errors.get();
+                        let freight_errors = freight_validation_errors.get();
+                        if errors.is_empty() && freight_errors.is_empty() {
+                            view! { <div class="ltl-intake-validation" role="status">"Ready to validate"</div> }.into_view()
+                        } else {
+                            view! {
+                                <div class="ltl-intake-validation ltl-intake-validation-error" role="alert">
+                                    {errors.into_iter().map(|error| view! {
+                                        <span>{ltl_order_intake_error_label(error)}</span>
+                                    }).collect_view()}
+                                    {freight_errors.into_iter().map(|error| view! {
+                                        <span>{ltl_freight_line_error_label(&error)}</span>
+                                    }).collect_view()}
+                                </div>
+                            }.into_view()
+                        }
+                    }}
 
-                <div class="ltl-intake-grid">
+                    <div class="ltl-intake-grid">
                     <label>
                         <span>"Customer"</span>
                         <input
@@ -19074,9 +19226,9 @@ pub fn LtlOrderIntakePage() -> impl IntoView {
                             on:input=move |event| ltl_order_intake_update_field(draft, "special_instructions", event_target_value(&event))
                         />
                     </label>
-                </div>
+                    </div>
 
-                <section class="ltl-accessorials" aria-label="Accessorial selection">
+                    <section class="ltl-accessorials" aria-label="Accessorial selection">
                     <div class="ltl-accessorials-header">
                         <h3>"Accessorials"</h3>
                         <span>{move || {
@@ -19103,9 +19255,9 @@ pub fn LtlOrderIntakePage() -> impl IntoView {
                             }
                         }).collect_view()}
                     </div>
-                </section>
+                    </section>
 
-                <section class="ltl-rating-workflow" aria-label="LTL rating workflow">
+                    <section class="ltl-rating-workflow" aria-label="LTL rating workflow">
                     <div class="ltl-rating-header">
                         <div>
                             <h3>"Rating"</h3>
@@ -19628,7 +19780,33 @@ pub fn LtlOrderIntakePage() -> impl IntoView {
                             }.into_view()
                         }
                     }}
+                    </section>
                 </section>
+
+                <aside class="inspector ltl-orders-inspector ltl-intake-inspector" aria-label="LTL intake inspector">
+                    <p class="eyebrow">"Inspector"</p>
+                    <h2>"Intake readiness"</h2>
+                    <p>"Use Validate before creating the order. Required field, freight, rating, document, and billing signals stay here while the form remains focused."</p>
+                    <div class="ltl-inspector-sections" aria-label="LTL intake checkpoints">
+                        {["Parties", "Pickup", "Delivery", "Freight", "Billing", "Accessorials", "References"]
+                            .into_iter()
+                            .map(|section| view! { <span>{section}</span> })
+                            .collect_view()}
+                    </div>
+                    <dl class="inspector-grid">
+                        <dt>"Draft"</dt><dd>{move || save_state.get()}</dd>
+                        <dt>"Submit"</dt><dd>{move || submit_state.get()}</dd>
+                        <dt>"Validation"</dt><dd>{move || {
+                            let required = validation_errors.get().len();
+                            let freight = freight_validation_errors.get().len();
+                            if required == 0 && freight == 0 {
+                                "Ready to validate".to_string()
+                            } else {
+                                format!("{} blockers", required + freight)
+                            }
+                        }}</dd>
+                    </dl>
+                </aside>
             </section>
         </section>
     }
@@ -19646,13 +19824,141 @@ mod tests {
         assert!(!source.contains(&format!("{} route:", "Data")));
         assert!(!source.contains(&format!("{} route:", "Bulk")));
         assert!(source.contains("ltl-orders-command-header"));
+        assert!(source.contains("ltl-intake-command-header"));
+        assert!(source.contains("ltl-intake-layout"));
+        assert!(source.contains("ltl-intake-work-area"));
+        assert!(source.contains("ltl-intake-inspector"));
+        assert!(source.contains("ltl-status-strip"));
+        assert!(source.contains("ltl-status-pill"));
         assert!(source.contains("ltl-view-chip"));
         assert!(source.contains("ltl-bulk-toolbar"));
         assert!(source.contains("Select an LTL order"));
         assert!(styles.contains(".ltl-orders-command-header"));
+        assert!(styles.contains(".ltl-intake-command-header"));
+        assert!(styles.contains(".ltl-intake-layout"));
+        assert!(styles.contains(".ltl-intake-work-area"));
+        assert!(styles.contains(".ltl-intake-inspector"));
+        assert!(styles.contains(".ltl-status-strip"));
+        assert!(styles.contains(".ltl-status-pill"));
         assert!(styles.contains(".ltl-view-chip"));
         assert!(styles.contains(".ltl-bulk-toolbar"));
         assert!(styles.contains(".ltl-orders-inspector"));
+        assert!(styles.contains(".ltl-intake-grid label"));
+        assert!(styles.contains("background: #101821"));
+    }
+
+    #[test]
+    fn ltl_orders_header_is_compressed_before_primary_queue_tabs() {
+        let source = include_str!("ltl_orders.rs");
+        let styles = include_str!("../../styles.css");
+        let page_source = source
+            .split("pub fn LtlOrdersPage")
+            .nth(1)
+            .expect("LTL orders page source")
+            .split("pub fn LtlOrderDetailPage")
+            .next()
+            .expect("LTL orders page boundary");
+
+        for expected in [
+            "ltl-orders-compact-header",
+            "<h2>\"LTL Orders\"</h2>",
+            "Manage LTL orders, pickups, exceptions, documents, and billing holds.",
+            "ltl-orders-status-strip",
+            "ltl-status-pill",
+            "ltl-primary-tabs",
+        ] {
+            assert!(
+                page_source.contains(expected),
+                "missing compressed LTL Orders header element {expected}"
+            );
+        }
+
+        let header_index = page_source.find("ltl-orders-compact-header").unwrap();
+        let status_index = page_source.find("ltl-orders-status-strip").unwrap();
+        let tabs_index = page_source.find("ltl-primary-tabs").unwrap();
+        assert!(header_index < status_index);
+        assert!(status_index < tabs_index);
+        assert!(styles.contains(".ltl-orders-compact-header"));
+        assert!(styles.contains(".ltl-orders-status-strip"));
+        assert!(styles.contains("min-height: 68px"));
+    }
+
+    #[test]
+    fn ltl_order_list_indicators_cover_required_queue_metrics() {
+        let mut delivery_today = LtlOrderApiRow {
+            id: "ltl-1".to_string(),
+            order_number: "LTL-1".to_string(),
+            delivery_eta_at: Some("2026-06-23T14:00:00Z".to_string()),
+            billing_state: "ready".to_string(),
+            exception_state: "clear".to_string(),
+            ..LtlOrderApiRow::default()
+        };
+        let billing_hold = LtlOrderApiRow {
+            id: "ltl-2".to_string(),
+            order_number: "LTL-2".to_string(),
+            delivery_eta_at: Some("2026-06-24T14:00:00Z".to_string()),
+            billing_state: "billing_hold".to_string(),
+            exception_state: "carrier_delay".to_string(),
+            ..LtlOrderApiRow::default()
+        };
+        let missing_pod = LtlOrderApiRow {
+            id: "ltl-3".to_string(),
+            order_number: "LTL-3".to_string(),
+            delivery_eta_at: Some("2026-06-25T14:00:00Z".to_string()),
+            billing_state: "missing_document".to_string(),
+            exception_state: "pod_missing".to_string(),
+            ..LtlOrderApiRow::default()
+        };
+        delivery_today.status = "out_for_delivery".to_string();
+
+        let indicators =
+            ltl_order_list_indicators(&[delivery_today, billing_hold, missing_pod], "2026-06-23");
+
+        assert_eq!(indicators.orders, 3);
+        assert_eq!(indicators.open_exceptions, 2);
+        assert_eq!(indicators.missing_pod, 1);
+        assert_eq!(indicators.billing_hold, 1);
+        assert_eq!(indicators.delivery_today, 1);
+    }
+
+    #[test]
+    fn ltl_primary_tabs_are_queue_only() {
+        assert_eq!(
+            ltl_primary_tab_labels(),
+            vec!["Orders", "Quotes", "Pickup", "In Transit", "Exceptions"]
+        );
+
+        for secondary_state in [
+            "Needs Pickup",
+            "Delivery Today",
+            "Missing POD",
+            "Billing Hold",
+            "Claims",
+            "Completed",
+        ] {
+            assert!(
+                !ltl_primary_tab_labels().contains(&secondary_state),
+                "{secondary_state} belongs in filters or chips, not primary tabs"
+            );
+        }
+
+        let source = include_str!("ltl_orders.rs");
+        let page_source = source
+            .split("pub fn LtlOrdersPage")
+            .nth(1)
+            .expect("LTL orders page source")
+            .split("pub fn LtlOrderDetailPage")
+            .next()
+            .expect("LTL orders page boundary");
+        let tab_source = page_source
+            .split("<nav class=\"ltl-primary-tabs\"")
+            .nth(1)
+            .expect("primary tab nav")
+            .split("</nav>")
+            .next()
+            .expect("primary tab nav close");
+
+        assert!(tab_source.contains("ltl_primary_tab_labels().into_iter()"));
     }
 
     #[test]
@@ -19865,6 +20171,71 @@ mod tests {
             ltl_validate_saved_view(&invalid).unwrap_err(),
             "ltl_saved_view_filter_invalid"
         );
+    }
+
+    #[test]
+    fn ltl_visible_saved_views_do_not_duplicate_primary_tabs() {
+        assert_eq!(
+            ltl_visible_saved_views()
+                .iter()
+                .map(|view| view.label)
+                .collect::<Vec<_>>(),
+            vec![
+                "Open",
+                "Delivery Today",
+                "Missing POD",
+                "Billing Hold",
+                "Claims",
+                "Completed"
+            ]
+        );
+
+        for duplicated_state in ["Needs Pickup", "In Transit", "Exceptions"] {
+            assert!(
+                !ltl_visible_saved_views()
+                    .iter()
+                    .any(|view| view.label == duplicated_state),
+                "{duplicated_state} is already represented by a primary tab"
+            );
+        }
+
+        let active = ltl_active_filter_chips(&LtlOrderSearchFilters {
+            status: Some("in_transit".to_string()),
+            exception: Some("carrier_delay".to_string()),
+            billing_state: Some("billing_hold".to_string()),
+            ..Default::default()
+        });
+        assert_eq!(
+            active
+                .iter()
+                .map(|chip| (chip.label, chip.value.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("Status", "In transit"),
+                ("Exception", "Carrier delay"),
+                ("Billing", "Billing hold")
+            ]
+        );
+
+        let source = include_str!("ltl_orders.rs");
+        let page_source = source
+            .split("pub fn LtlOrdersPage")
+            .nth(1)
+            .expect("LTL orders page source")
+            .split("pub fn LtlOrderDetailPage")
+            .next()
+            .expect("LTL orders page boundary");
+        let chip_source = page_source
+            .split("<nav class=\"ltl-saved-views\"")
+            .nth(1)
+            .expect("saved views nav")
+            .split("</nav>")
+            .next()
+            .expect("saved views nav close");
+
+        assert!(chip_source.contains("ltl_visible_saved_views().into_iter()"));
+        assert!(chip_source.contains("ltl_active_filter_chips(&current_filters.get())"));
+        assert!(chip_source.contains("ltl-view-chip active"));
     }
 
     #[test]

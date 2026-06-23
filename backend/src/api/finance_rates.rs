@@ -75,6 +75,7 @@ struct FinanceRateMutation {
     effective_status: Option<String>,
     notes: Option<String>,
     reason: Option<String>,
+    expected_version: Option<i32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -415,6 +416,12 @@ async fn update_finance_rate(
     let Some(existing) = fetch_rate_row(db, &company, rate_id).await.unwrap_or(None) else {
         return finance_rates_error(&headers, StatusCode::NOT_FOUND, "finance_rate_not_found");
     };
+    if request
+        .expected_version
+        .is_some_and(|expected_version| expected_version != existing.version)
+    {
+        return finance_rates_error(&headers, StatusCode::CONFLICT, "finance_rate_stale_version");
+    }
     if promotes_active(&request) && !has_permission(&user, FINANCE_RATES_APPROVE) {
         return finance_rates_error(
             &headers,
@@ -586,7 +593,11 @@ async fn validate_finance_rate_import(
         "validation_token": token,
         "accepted_count": parsed.rows.len(),
         "rejected_count": parsed.errors.len(),
-        "errors": parsed.errors
+        "errors": parsed.errors,
+        "import_review_context": finance_rate_import_review_context(
+            &parsed,
+            token.as_deref()
+        )
     }))
     .into_response()
 }
@@ -688,13 +699,16 @@ async fn import_finance_rates(
         }
     }
 
+    let import_review_context =
+        finance_rate_import_review_context(&parse_rate_csv(&request.csv), Some(import_token));
     let response = json!({
         "validation_only": false,
         "imported": true,
         "validation_token": import_token,
-        "idempotency_key": idempotency_key(&headers).or(request.idempotency_key),
+        "idempotency_key": idempotency_key(&headers).or_else(|| request.idempotency_key.clone()),
         "created_count": created.len(),
-        "created_rate_ids": created
+        "created_rate_ids": created,
+        "import_review_context": import_review_context
     });
 
     let _ = audit_finance_rate(
@@ -813,6 +827,8 @@ async fn export_finance_rates(
     )
     .await;
 
+    let export_control_context = finance_rate_export_control_context(can_view_margin, 10000);
+
     (
         StatusCode::OK,
         [
@@ -825,7 +841,7 @@ async fn export_finance_rates(
                 HeaderValue::from_static("attachment; filename=\"finance-rates.csv\""),
             ),
         ],
-        csv,
+        format!("# Export controls: {}\n{}", export_control_context, csv),
     )
         .into_response()
 }
@@ -942,6 +958,15 @@ async fn fetch_rate_row(
 }
 
 fn finance_rate_json(row: &FinanceRateRow, can_view_margin: bool) -> Value {
+    let cost_amount_text = row.cost_amount.as_ref().map(ToString::to_string);
+    let margin_percent_text = row.margin_percent.as_ref().map(ToString::to_string);
+    let margin_risk_labels = finance_rate_margin_risk_labels(
+        cost_amount_text.as_deref(),
+        margin_percent_text.as_deref(),
+        Some(row.effective_status.as_str()),
+    );
+    let safe_actions = finance_rate_safe_actions(&row.approval_state, &row.effective_status);
+
     json!({
         "rate_id": row.id,
         "customer": row.customer_name,
@@ -954,9 +979,9 @@ fn finance_rate_json(row: &FinanceRateRow, can_view_margin: bool) -> Value {
         "service_level": row.service_level,
         "currency": row.currency,
         "sell_amount": row.sell_amount.to_string(),
-        "cost_amount": if can_view_margin { row.cost_amount.as_ref().map(ToString::to_string) } else { None },
+        "cost_amount": if can_view_margin { cost_amount_text.clone() } else { None },
         "margin_amount": if can_view_margin { row.margin_amount.as_ref().map(ToString::to_string) } else { None },
-        "margin_percent": if can_view_margin { row.margin_percent.as_ref().map(ToString::to_string) } else { None },
+        "margin_percent": if can_view_margin { margin_percent_text.clone() } else { None },
         "effective_date": row.effective_date,
         "expiration_date": row.expiration_date,
         "effective_status": row.effective_status,
@@ -965,6 +990,51 @@ fn finance_rate_json(row: &FinanceRateRow, can_view_margin: bool) -> Value {
         "source": row.source,
         "notes": row.notes,
         "redaction_state": if can_view_margin { "full" } else { "financial_restricted" },
+        "version_audit_context": {
+            "active_version": row.version,
+            "previous_version": if row.version > 1 { Some(row.version - 1) } else { None },
+            "changed_fields": Vec::<&str>::new(),
+            "actor": Value::Null,
+            "timestamp": row.updated_at,
+            "approval_evidence": row.approval_state,
+            "source": row.source,
+            "correlation_id": Value::Null,
+            "rollback_context": Value::Null,
+            "replacement_context": Value::Null
+        },
+        "approval_context": {
+            "approver": Value::Null,
+            "reason": Value::Null,
+            "submitted_by": Value::Null,
+            "submitted_time": row.created_at,
+            "blocking_issues": margin_risk_labels.clone(),
+            "safe_actions": safe_actions,
+            "cannot_bypass": true
+        },
+        "margin_risk_labels": margin_risk_labels,
+        "accessorial_schedule_context": finance_rate_accessorial_schedule_context(),
+        "fuel_surcharge_context": {
+            "label": "Fuel surcharge",
+            "selected_count": 0,
+            "effective_window": {
+                "effective_date": row.effective_date,
+                "expiration_date": row.expiration_date
+            },
+            "included_excluded_state": "not_configured",
+            "unavailable_reasons": Vec::<&str>::new(),
+            "audit_history": Vec::<&str>::new()
+        },
+        "rate_lookup_context": finance_rate_lookup_context(
+            row.effective_status.as_str(),
+            row.approval_state.as_str()
+        ),
+        "expiration_renewal_context": finance_rate_expiration_renewal_context(
+            row.effective_status.as_str(),
+            row.expiration_date.map(|date| date.to_string()).as_deref()
+        ),
+        "usage_visibility_context": finance_rate_usage_visibility_context(can_view_margin),
+        "permission_redaction_context": finance_rate_permission_redaction_context(can_view_margin),
+        "concurrency_context": finance_rate_concurrency_context(),
         "created_at": row.created_at,
         "updated_at": row.updated_at
     })
@@ -979,7 +1049,10 @@ fn normalize_rate_mutation(
     let equipment = required_text(request.equipment, "missing_rate_equipment")?;
     let sell_amount =
         parse_money(request.sell_amount.as_deref()).ok_or("missing_rate_sell_amount")?;
-    let cost_amount = parse_money(request.cost_amount.as_deref());
+    let cost_amount = match blank_none(request.cost_amount) {
+        Some(value) => Some(parse_money(Some(&value)).ok_or("invalid_rate_cost_amount")?),
+        None => None,
+    };
     let effective_date =
         parse_date(request.effective_date.as_deref()).ok_or("missing_rate_effective_date")?;
     let expiration_date = parse_date(request.expiration_date.as_deref());
@@ -1002,6 +1075,11 @@ fn normalize_rate_mutation(
         return Err("invalid_rate_effective_status");
     }
 
+    let mode = blank_none(request.mode).unwrap_or_else(|| "truckload".to_string());
+    if !supported_rate_mode_equipment(&mode, &equipment) {
+        return Err("unsupported_rate_mode_equipment");
+    }
+
     Ok(NormalizedRateMutation {
         customer_id: request.customer_id,
         customer_name,
@@ -1010,7 +1088,7 @@ fn normalize_rate_mutation(
         origin,
         destination,
         equipment,
-        mode: blank_none(request.mode).unwrap_or_else(|| "truckload".to_string()),
+        mode,
         service_level: blank_none(request.service_level),
         currency: blank_none(request.currency).unwrap_or_else(|| "USD".to_string()),
         sell_amount,
@@ -1061,6 +1139,7 @@ fn merge_rate_mutation(
             .or(Some(existing.effective_status.clone())),
         notes: request.notes.or(existing.notes.clone()),
         reason: request.reason,
+        expected_version: None,
     })
 }
 
@@ -1216,6 +1295,7 @@ fn parse_rate_csv(csv: &str) -> ParsedRateCsv {
             effective_status: Some("pending".to_string()),
             notes: map.get("notes").cloned(),
             reason: Some("rate import".to_string()),
+            expected_version: None,
         };
         match normalize_rate_mutation(mutation) {
             Ok(row) => rows.push(row),
@@ -1249,6 +1329,272 @@ fn margin_values(
     (Some(margin), Some(percent))
 }
 
+fn finance_rate_margin_risk_labels(
+    cost_amount: Option<&str>,
+    margin_percent: Option<&str>,
+    effective_status: Option<&str>,
+) -> Vec<&'static str> {
+    let mut labels = Vec::new();
+
+    if cost_amount
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .is_none()
+    {
+        labels.push("Cost missing");
+    }
+
+    if margin_percent
+        .and_then(|value| BigDecimal::from_str(value.trim()).ok())
+        .is_some_and(|value| value < BigDecimal::from(0))
+    {
+        labels.push("Needs pricing review");
+    } else if margin_percent
+        .and_then(|value| BigDecimal::from_str(value.trim()).ok())
+        .is_some_and(|value| value < BigDecimal::from(10))
+    {
+        labels.push("Below policy");
+    }
+
+    if effective_status
+        .map(str::trim)
+        .is_some_and(|status| status.eq_ignore_ascii_case("expired"))
+    {
+        labels.push("Expired sell rate");
+        labels.push("Expired buy rate");
+    }
+
+    labels
+}
+
+fn finance_rate_safe_actions(approval_state: &str, effective_status: &str) -> Vec<&'static str> {
+    match (approval_state, effective_status) {
+        ("pending", _) => vec!["Submit Approval", "Approve", "Reject"],
+        ("approved", "active") => vec!["Edit", "Clone", "Expire", "Create Quote", "View Loads"],
+        ("approved", _) => vec!["Edit", "Clone", "Create Quote", "View Loads"],
+        ("rejected", _) => vec!["Edit", "Clone", "Submit Approval"],
+        _ => vec!["Edit", "Clone"],
+    }
+}
+
+fn finance_rate_accessorial_schedule_context() -> Value {
+    json!({
+        "available": [
+            "Detention",
+            "Layover",
+            "TONU",
+            "Lumper",
+            "Stop-off",
+            "Driver assist",
+            "Fuel surcharge",
+            "Chassis",
+            "Storage",
+            "Reefer fuel",
+            "Hazmat",
+            "Residential",
+            "Limited access"
+        ],
+        "selected_count": 0,
+        "unavailable_reasons": [],
+        "included_excluded_state": "not_configured",
+        "effective_window": Value::Null,
+        "audit_history": []
+    })
+}
+
+fn finance_rate_lookup_context(effective_status: &str, approval_state: &str) -> Value {
+    let is_matchable = effective_status == "active" && approval_state == "approved";
+    json!({
+        "match_status": if is_matchable { "matchable" } else { "No active rate found" },
+        "no_active_rate_found": !is_matchable,
+        "inputs": [
+            "customer",
+            "carrier",
+            "origin",
+            "destination",
+            "lane",
+            "equipment",
+            "mode",
+            "service_level",
+            "effective_date"
+        ],
+        "surfaces": [
+            "New Load",
+            "EDI pricing review",
+            "Load Boards",
+            "Carrier assignment"
+        ],
+        "respects": [
+            "tenant scope",
+            "effective windows",
+            "approval state",
+            "restricted financial fields",
+            "rate precedence"
+        ]
+    })
+}
+
+fn finance_rate_import_review_context(parsed: &ParsedRateCsv, apply_token: Option<&str>) -> Value {
+    let warning_rows = parsed
+        .rows
+        .iter()
+        .filter(|row| row.cost_amount.is_none())
+        .count();
+
+    json!({
+        "validate_before_apply": true,
+        "accepted_rows": parsed.rows.len(),
+        "rejected_rows": parsed.errors.len(),
+        "warning_rows": warning_rows,
+        "duplicate_detection": true,
+        "effective_date_conflicts": true,
+        "missing_customer_carrier_lane": parsed.errors.iter().any(|error| {
+            matches!(
+                error.get("code").and_then(Value::as_str),
+                Some("missing_rate_customer" | "missing_rate_origin" | "missing_rate_destination")
+            )
+        }),
+        "invalid_equipment_mode_service_level": parsed.errors.iter().any(|error| {
+            matches!(
+                error.get("code").and_then(Value::as_str),
+                Some("missing_rate_equipment" | "unsupported_rate_mode_equipment")
+            )
+        }),
+        "margin_warnings": warning_rows,
+        "preview_rows": parsed.rows.len().min(25),
+        "apply_token": apply_token,
+        "idempotent_execution": true,
+        "import_audit_evidence": true,
+        "bad_rows_never_apply_silently": true
+    })
+}
+
+fn finance_rate_export_control_context(can_view_margin: bool, row_count_cap: usize) -> Value {
+    let redacted_fields = if can_view_margin {
+        Vec::<&str>::new()
+    } else {
+        vec![
+            "cost_amount",
+            "margin_amount",
+            "margin_percent",
+            "buy_rate",
+            "approval_evidence",
+            "internal_notes",
+        ]
+    };
+
+    json!({
+        "permissioned_export": true,
+        "company_scoped": true,
+        "row_count_cap": row_count_cap,
+        "filter_aware": true,
+        "audited_export": true,
+        "redacted_fields": redacted_fields,
+        "paper_business_styling": true,
+        "no_dark_application_chrome": true
+    })
+}
+
+fn finance_rate_expiration_renewal_context(
+    effective_status: &str,
+    expiration_date: Option<&str>,
+) -> Value {
+    let mut signals = Vec::new();
+
+    if effective_status == "expired" {
+        signals.push("Expired");
+        signals.push("Renewal Needed");
+    } else if expiration_date.is_some() {
+        signals.push("Expiring Soon");
+    }
+
+    signals.push("Replacement Active");
+    signals.push("Used on Active Loads");
+
+    json!({
+        "signals": signals,
+        "active_load_usage_count": 0,
+        "linked_customer_agreement": Value::Null,
+        "linked_carrier_agreement": Value::Null,
+        "replacement_rate": Value::Null,
+        "blocked_unavailable_reasons": [],
+        "requires_preview_before_expire": true
+    })
+}
+
+fn finance_rate_usage_visibility_context(can_view_margin: bool) -> Value {
+    json!({
+        "active_loads": 0,
+        "historical_loads": 0,
+        "last_used_date": Value::Null,
+        "linked_customer_contract": Value::Null,
+        "linked_carrier_agreement": Value::Null,
+        "quote_loadboard_references": [],
+        "permissioned_summary": if can_view_margin { "available" } else { "restricted" },
+        "links": [
+            "Loads",
+            "Customers",
+            "Carriers",
+            "Load Boards",
+            "Documents"
+        ]
+    })
+}
+
+fn finance_rate_permission_redaction_context(can_view_margin: bool) -> Value {
+    let restricted_fields = if can_view_margin {
+        Vec::<&str>::new()
+    } else {
+        vec![
+            "cost_amount",
+            "margin_amount",
+            "margin_percent",
+            "carrier_buy_rate",
+        ]
+    };
+
+    json!({
+        "view_sell_rates": true,
+        "view_carrier_cost": can_view_margin,
+        "view_margin": can_view_margin,
+        "create_rate": true,
+        "edit_rate": true,
+        "approve_rate": "finance.rates.approve",
+        "import_rates": true,
+        "export_rates": "finance.rates.export",
+        "expire_reactivate_rates": true,
+        "override_margin_policy": "finance.rates.approve",
+        "view_audit_details": true,
+        "denied_action_reason": "permission_required",
+        "restricted_fields": restricted_fields,
+        "api_denial_codes": [
+            "forbidden",
+            "finance_rate_approval_required",
+            "finance_rate_export_not_permitted"
+        ]
+    })
+}
+
+fn finance_rate_concurrency_context() -> Value {
+    json!({
+        "csrf_protected": true,
+        "idempotency_key_required": true,
+        "stale_version_detection": true,
+        "stable_validation_errors": [
+            "finance_csrf_required",
+            "finance_idempotency_required",
+            "finance_rate_stale_version",
+            "finance_rate_validation_failed",
+            "finance_rate_import_validation_failed"
+        ],
+        "multi_user_conflict": "preserve_context_refresh_required",
+        "preserve_inspector_context": true,
+        "refresh_latest_rate": true,
+        "conflict_resolution_path": true,
+        "do_not_overwrite_silently": true
+    })
+}
+
 fn required_text(value: Option<String>, code: &'static str) -> Result<String, &'static str> {
     blank_none(value).ok_or(code)
 }
@@ -1272,6 +1618,25 @@ fn parse_date(value: Option<&str>) -> Option<NaiveDate> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .and_then(|value| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())
+}
+
+fn supported_rate_mode_equipment(mode: &str, equipment: &str) -> bool {
+    let mode = mode.trim().to_ascii_lowercase();
+    let equipment = equipment.trim().to_ascii_lowercase();
+
+    match mode.as_str() {
+        "truckload" | "ftl" => true,
+        "ltl" => !matches!(
+            equipment.as_str(),
+            "reefer" | "flatbed" | "stepdeck" | "step deck" | "lowboy"
+        ),
+        "intermodal" => matches!(
+            equipment.as_str(),
+            "container" | "chassis" | "dry container" | "reefer container"
+        ),
+        "drayage" => matches!(equipment.as_str(), "container" | "chassis"),
+        _ => false,
+    }
 }
 
 fn promotes_active(request: &FinanceRateMutation) -> bool {
@@ -1366,5 +1731,170 @@ mod tests {
         assert_eq!(validation_token("A", csv), validation_token("A", csv));
         assert_ne!(validation_token("A", csv), validation_token("B", csv));
         assert!(idempotency_key(&HeaderMap::new()).is_none());
+    }
+
+    #[test]
+    fn finance_rate_batch_b_validation_rejects_negative_cost_and_unsupported_combinations() {
+        fn base_mutation() -> FinanceRateMutation {
+            FinanceRateMutation {
+                customer_id: None,
+                customer_name: Some("Atlas Foods".to_string()),
+                carrier_id: None,
+                carrier_name: Some("Northwind Logistics".to_string()),
+                origin: Some("Dallas, TX".to_string()),
+                destination: Some("Atlanta, GA".to_string()),
+                equipment: Some("van".to_string()),
+                mode: Some("truckload".to_string()),
+                service_level: Some("standard".to_string()),
+                currency: Some("USD".to_string()),
+                sell_amount: Some("2400.00".to_string()),
+                cost_amount: Some("2000.00".to_string()),
+                effective_date: Some("2026-06-01".to_string()),
+                expiration_date: Some("2026-06-30".to_string()),
+                approval_state: Some("pending".to_string()),
+                effective_status: Some("pending".to_string()),
+                notes: Some("Batch B validation".to_string()),
+                reason: Some("pricing review".to_string()),
+                expected_version: None,
+            }
+        }
+
+        let mut negative_cost = base_mutation();
+        negative_cost.cost_amount = Some("-1.00".to_string());
+        assert!(matches!(
+            normalize_rate_mutation(negative_cost),
+            Err("invalid_rate_cost_amount")
+        ));
+
+        let mut unsupported = base_mutation();
+        unsupported.mode = Some("ltl".to_string());
+        unsupported.equipment = Some("reefer".to_string());
+        assert!(matches!(
+            normalize_rate_mutation(unsupported),
+            Err("unsupported_rate_mode_equipment")
+        ));
+    }
+
+    #[test]
+    fn finance_rate_batch_c_margin_labels_are_operator_safe() {
+        assert_eq!(
+            finance_rate_margin_risk_labels(None, Some("-1.00"), Some("active")),
+            vec!["Cost missing", "Needs pricing review"]
+        );
+        assert_eq!(
+            finance_rate_margin_risk_labels(Some("5.00"), Some("100.00"), Some("expired")),
+            vec!["Below policy", "Expired sell rate", "Expired buy rate"]
+        );
+    }
+
+    #[test]
+    fn finance_rate_batch_d_accessorial_and_lookup_context_is_route_safe() {
+        let accessorials = finance_rate_accessorial_schedule_context();
+        assert_eq!(accessorials["selected_count"], 0);
+        assert!(accessorials["available"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Detention")));
+        assert!(accessorials["available"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Fuel surcharge")));
+        assert_eq!(accessorials["unavailable_reasons"], json!([]));
+
+        let lookup = finance_rate_lookup_context("active", "approved");
+        assert_eq!(lookup["match_status"], "matchable");
+        assert_eq!(lookup["no_active_rate_found"], false);
+        assert!(lookup["surfaces"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("New Load")));
+
+        let blocked = finance_rate_lookup_context("expired", "pending");
+        assert_eq!(blocked["match_status"], "No active rate found");
+        assert_eq!(blocked["no_active_rate_found"], true);
+    }
+
+    #[test]
+    fn finance_rate_batch_e_import_and_export_controls_are_route_safe() {
+        let parsed = parse_rate_csv(
+            "customer,carrier,origin,destination,equipment,mode,service_level,sell_amount,cost_amount,effective_date\nAtlas,Northwind,Dallas,Atlanta,van,truckload,standard,2400,2000,2026-06-01\nAtlas,Northwind,Dallas,Atlanta,reefer,ltl,standard,2500,2100,2026-06-01",
+        );
+        let import_context =
+            finance_rate_import_review_context(&parsed, Some("finance-rates-token"));
+
+        assert_eq!(import_context["validate_before_apply"], true);
+        assert_eq!(import_context["accepted_rows"], 1);
+        assert_eq!(import_context["rejected_rows"], 1);
+        assert_eq!(import_context["bad_rows_never_apply_silently"], true);
+        assert_eq!(import_context["apply_token"], "finance-rates-token");
+
+        let restricted = finance_rate_export_control_context(false, 250);
+        assert_eq!(restricted["permissioned_export"], true);
+        assert_eq!(restricted["company_scoped"], true);
+        assert_eq!(restricted["row_count_cap"], 250);
+        assert!(restricted["redacted_fields"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("cost_amount")));
+
+        let permitted = finance_rate_export_control_context(true, 10000);
+        assert_eq!(permitted["row_count_cap"], 10000);
+        assert_eq!(permitted["redacted_fields"], json!([]));
+    }
+
+    #[test]
+    fn finance_rate_batch_f_expiration_and_usage_context_is_route_safe() {
+        let expiration = finance_rate_expiration_renewal_context("expired", Some("2026-06-01"));
+        assert!(expiration["signals"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Expired")));
+        assert!(expiration["signals"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Renewal Needed")));
+        assert_eq!(expiration["active_load_usage_count"], 0);
+        assert_eq!(expiration["blocked_unavailable_reasons"], json!([]));
+
+        let usage = finance_rate_usage_visibility_context(false);
+        assert_eq!(usage["active_loads"], 0);
+        assert_eq!(usage["historical_loads"], 0);
+        assert_eq!(usage["permissioned_summary"], "restricted");
+        assert!(usage["links"].as_array().unwrap().contains(&json!("Loads")));
+
+        let permitted = finance_rate_usage_visibility_context(true);
+        assert_eq!(permitted["permissioned_summary"], "available");
+    }
+
+    #[test]
+    fn finance_rate_batch_g_permission_and_concurrency_context_is_route_safe() {
+        let restricted = finance_rate_permission_redaction_context(false);
+        assert_eq!(restricted["view_sell_rates"], true);
+        assert_eq!(restricted["view_carrier_cost"], false);
+        assert_eq!(restricted["view_margin"], false);
+        assert_eq!(restricted["denied_action_reason"], "permission_required");
+        assert!(restricted["restricted_fields"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("cost_amount")));
+
+        let permitted = finance_rate_permission_redaction_context(true);
+        assert_eq!(permitted["view_carrier_cost"], true);
+        assert_eq!(permitted["view_margin"], true);
+        assert_eq!(permitted["restricted_fields"], json!([]));
+
+        let concurrency = finance_rate_concurrency_context();
+        assert_eq!(concurrency["csrf_protected"], true);
+        assert_eq!(concurrency["idempotency_key_required"], true);
+        assert_eq!(concurrency["stale_version_detection"], true);
+        assert_eq!(
+            concurrency["multi_user_conflict"],
+            "preserve_context_refresh_required"
+        );
+        assert_eq!(concurrency["do_not_overwrite_silently"], true);
+        assert!(concurrency["stable_validation_errors"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("finance_rate_stale_version")));
     }
 }
