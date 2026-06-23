@@ -1090,6 +1090,8 @@
 
 .tracking-page {
   min-width: 0;
+  max-width: 100%;
+  overflow-x: clip;
 }
 
 .tracking-command-header {
@@ -1184,11 +1186,15 @@
   grid-template-columns: minmax(0, 1fr) minmax(300px, 360px);
   gap: 16px;
   align-items: start;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: clip;
 }
 
 .tracking-work-area,
 .tracking-inspector {
   min-width: 0;
+  max-width: 100%;
   border: 1px solid #22313d;
   background: #0c1117;
 }
@@ -1363,6 +1369,16 @@
   text-transform: uppercase;
 }
 
+.tracking-filter-summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  color: #8ed3ee;
+  font-size: 0.76rem;
+  font-weight: 900;
+  text-transform: uppercase;
+}
+
 .tracking-filter-chip {
   display: inline-flex;
   align-items: center;
@@ -1392,6 +1408,26 @@
   outline: none;
 }
 
+.tracking-clear-filters {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  border: 1px solid #315066;
+  border-radius: 4px;
+  background: #0b1720;
+  color: #d8edf8;
+  padding: 0 10px;
+  font-size: 0.76rem;
+  font-weight: 900;
+}
+
+.tracking-clear-filters:hover,
+.tracking-clear-filters:focus-visible {
+  border-color: #65bce6;
+  color: #ffffff;
+  outline: none;
+}
+
 .tracking-page button:focus-visible,
 .tracking-page a:focus-visible,
 .tracking-page input:focus-visible,
@@ -1413,6 +1449,19 @@
 .tracking-map-panel {
   border-bottom: 1px solid #1d2a35;
   background: #090f15;
+}
+
+.tracking-details-section {
+  border-color: #25475c;
+  background: linear-gradient(180deg, #0d1a24 0%, #0b151d 100%);
+}
+
+.tracking-details-map {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+  border: 1px solid #203646;
+  background: #09141c;
 }
 
 .tracking-map-header {
@@ -1612,8 +1661,10 @@
 .tracking-table-scroll {
   width: 100%;
   min-height: clamp(260px, 42dvh, 560px);
+  max-width: 100%;
   overflow-x: auto;
   overflow-y: hidden;
+  overscroll-behavior-inline: contain;
   -webkit-overflow-scrolling: touch;
 }
 
@@ -1625,7 +1676,7 @@
 
 .tracking-table {
   width: 100%;
-  min-width: 3000px;
+  min-width: 1040px;
   border-collapse: collapse;
   table-layout: fixed;
 }
@@ -1774,62 +1825,31 @@
 }
 
 .tracking-table th:nth-child(2),
-.tracking-table td:nth-child(2),
-.tracking-table th:nth-child(13),
-.tracking-table td:nth-child(13),
-.tracking-table th:nth-child(15),
-.tracking-table td:nth-child(15),
-.tracking-table th:nth-child(17),
-.tracking-table td:nth-child(17),
-.tracking-table th:nth-child(18),
-.tracking-table td:nth-child(18) {
-  width: 108px;
+.tracking-table td:nth-child(2) {
+  width: 140px;
 }
 
 .tracking-table th:nth-child(3),
 .tracking-table td:nth-child(3),
 .tracking-table th:nth-child(4),
-.tracking-table td:nth-child(4),
-.tracking-table th:nth-child(20),
-.tracking-table td:nth-child(20),
-.tracking-table th:nth-child(21),
-.tracking-table td:nth-child(21),
-.tracking-table th:nth-child(22),
-.tracking-table td:nth-child(22) {
+.tracking-table td:nth-child(4) {
   width: 160px;
 }
 
 .tracking-table th:nth-child(5),
-.tracking-table td:nth-child(5),
-.tracking-table th:nth-child(7),
-.tracking-table td:nth-child(7),
-.tracking-table th:nth-child(8),
-.tracking-table td:nth-child(8),
-.tracking-table th:nth-child(10),
-.tracking-table td:nth-child(10),
-.tracking-table th:nth-child(19),
-.tracking-table td:nth-child(19) {
-  width: 145px;
-}
-
-.tracking-table th:nth-child(9),
-.tracking-table td:nth-child(9),
-.tracking-table th:nth-child(11),
-.tracking-table td:nth-child(11),
-.tracking-table th:nth-child(12),
-.tracking-table td:nth-child(12),
-.tracking-table th:nth-child(14),
-.tracking-table td:nth-child(14) {
-  width: 136px;
-}
-
-.tracking-table th:nth-child(16),
-.tracking-table td:nth-child(16) {
-  width: 122px;
+.tracking-table td:nth-child(5) {
+  width: 120px;
 }
 
 .tracking-table th:nth-child(6),
-.tracking-table td:nth-child(6) {
+.tracking-table td:nth-child(6),
+.tracking-table th:nth-child(7),
+.tracking-table td:nth-child(7) {
+  width: 136px;
+}
+
+.tracking-table th:nth-child(8),
+.tracking-table td:nth-child(8) {
   width: 180px;
 }
 
@@ -1924,6 +1944,15 @@
   padding: 34px 16px;
 }
 
+.tracking-empty-state p {
+  margin: 0;
+  color: #8ed3ee;
+  font-size: 0.72rem;
+  font-weight: 900;
+  letter-spacing: 0;
+  text-transform: uppercase;
+}
+
 .tracking-empty-state strong {
   color: #dce7ef;
   font-size: 0.95rem;
@@ -2009,13 +2038,24 @@
   min-height: 180px;
   padding: 16px;
   max-height: calc(100vh - 140px);
-  overflow: auto;
+  overflow-x: clip;
+  overflow-y: auto;
   overscroll-behavior: contain;
 }
 
 .tracking-inspector-empty {
   margin: 18px 0 0;
   color: #9aacba;
+}
+
+.tracking-empty-inspector {
+  border: 1px solid #244154;
+  background: #0b151d;
+  padding: 14px;
+}
+
+.tracking-empty-inspector-header h2 {
+  color: #eef6fb;
 }
 
 .tracking-inspector-details {
@@ -2027,11 +2067,13 @@
 
 .tracking-inspector-details dt,
 .tracking-inspector-details dd {
+  min-width: 0;
   min-height: 38px;
   margin: 0;
   padding: 10px 12px;
   border-bottom: 1px solid #1d2a35;
   color: #d8e2ea;
+  overflow-wrap: anywhere;
 }
 
 .tracking-inspector-details dt {
@@ -2053,6 +2095,43 @@
   text-transform: uppercase;
 }
 
+.tracking-priority-review {
+  border: 1px solid #31556b;
+  background:
+    linear-gradient(145deg, rgba(22, 63, 78, 0.34), rgba(9, 17, 24, 0.96) 54%),
+    #0b141b;
+  box-shadow: inset 0 1px 0 rgba(127, 211, 236, 0.12);
+  padding: 14px;
+}
+
+.tracking-priority-review-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.tracking-priority-review-header span {
+  border: 1px solid #31556b;
+  background: rgba(21, 43, 55, 0.82);
+  color: #a9dff0;
+  font-size: 0.68rem;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  padding: 4px 8px;
+  text-transform: uppercase;
+}
+
+.tracking-priority-review-list .tracking-inspector-list-row {
+  grid-template-columns: 132px minmax(0, 1fr);
+  border-color: #244457;
+  background: rgba(10, 20, 28, 0.88);
+}
+
+.tracking-priority-review-list .tracking-inspector-list-row strong {
+  color: #edf8fb;
+}
+
 .tracking-inspector-list {
   display: grid;
   gap: 6px;
@@ -2063,6 +2142,7 @@
   display: grid;
   grid-template-columns: 110px minmax(0, 1fr);
   gap: 10px;
+  min-width: 0;
   min-height: 34px;
   align-items: center;
   border: 1px solid #1d2a35;
@@ -2078,8 +2158,10 @@
 }
 
 .tracking-inspector-list-row strong {
+  min-width: 0;
   color: #d8e2ea;
   font-size: 0.82rem;
+  overflow-wrap: anywhere;
 }
 
 .tracking-inspector-list-row-large-shift {
@@ -20848,7 +20930,7 @@ dd {
 
   .tracking-table {
     display: table;
-    min-width: 3000px;
+    min-width: 1040px;
   }
 
   .tracking-table thead {

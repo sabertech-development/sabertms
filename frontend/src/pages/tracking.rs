@@ -16,32 +16,16 @@ const TRACKING_LOADS_ROUTE: &str =
     "/api/loadboard/loads?archive_scope=active&sort=updated_desc&limit=50";
 const TRACKING_SESSION_ROUTE: &str = "/api/auth/session";
 const TRACKING_PREFERENCES_ROUTE: &str = "/api/loadboard/loads/preferences";
-const TRACKING_COLUMNS: usize = 24;
+const TRACKING_COLUMNS: usize = 8;
 const TRACKING_ACTIVE_TABLE_HEADERS: [&str; TRACKING_COLUMNS] = [
+    "Risk",
     "Load",
-    "Status",
     "Customer",
     "Carrier",
-    "Driver",
-    "Lane",
-    "Origin",
-    "Destination",
-    "Stops",
-    "Milestone",
+    "Last Update",
     "Pickup",
     "Delivery",
-    "Location",
-    "Source",
-    "Last Update",
-    "ETA",
-    "Confidence",
-    "Next Call",
-    "GPS",
-    "Exception",
-    "Temp",
-    "Tracking",
-    "Owner",
-    "Updated By",
+    "Next Action",
 ];
 const TRACKING_DEFAULT_VIEW: &str = "active";
 const TRACKING_CUSTOM_VIEW_LIMIT: usize = 12;
@@ -1337,9 +1321,11 @@ struct TrackingMapPanelModel {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct TrackingEmptyStateModel {
+    eyebrow: &'static str,
     title: &'static str,
     detail: &'static str,
     clear_route: Option<String>,
+    action_label: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1382,6 +1368,12 @@ struct TrackingContactRow {
     label: String,
     detail: String,
     action_route: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingInspectorPriorityItem {
+    label: &'static str,
+    detail: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -2197,6 +2189,15 @@ struct TrackingStatusStripItem {
     tone: &'static str,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct TrackingEmptyInspectorModel {
+    queue_label: String,
+    record_count: usize,
+    next_safe_action: &'static str,
+    last_refreshed: String,
+    provider_status: String,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct TrackingPreferenceApplyResult {
     selected_view: String,
@@ -2865,7 +2866,32 @@ pub fn TrackingPage() -> impl IntoView {
                                 view! { <span class="tracking-filter-empty">"No filters"</span> }.into_view()
                             } else {
                                 let navigate = chip_navigate.clone();
-                                chips.into_iter().map(move |chip| {
+                                let chip_count = chips.len();
+                                let clear_all_navigate = navigate.clone();
+                                let clear_all = view! {
+                                    <button
+                                        type="button"
+                                        class="tracking-clear-filters"
+                                        aria-label="Clear all tracking filters"
+                                        on:click=move |_| {
+                                            let next = TrackingCommandFilters::default();
+                                            command_filters.set(next.clone());
+                                            selected_view.set(TRACKING_DEFAULT_VIEW.to_string());
+                                            clear_all_navigate(&tracking_page_url(TRACKING_DEFAULT_VIEW, &next), Default::default());
+                                        }
+                                    >
+                                        "Clear all"
+                                    </button>
+                                };
+                                let summary = view! {
+                                    <span class="tracking-filter-summary">
+                                        {chip_count}
+                                        " active filters"
+                                    </span>
+                                };
+                                view! {
+                                    {summary}
+                                    {chips.into_iter().map(move |chip| {
                                     let chip_key = chip.key;
                                     let chip_label = chip.label;
                                     let chip_value = chip.value;
@@ -2887,7 +2913,9 @@ pub fn TrackingPage() -> impl IntoView {
                                             <strong>{chip_value}</strong>
                                         </button>
                                     }
-                                }).collect_view().into_view()
+                                    }).collect_view()}
+                                    {clear_all}
+                                }.into_view()
                             }
                         }
                         }}
@@ -2989,110 +3017,11 @@ pub fn TrackingPage() -> impl IntoView {
                     </div>
 
                     {move || {
-                        let selected = tracking_state
-                            .get()
-                            .and_then(Result::ok)
-                            .and_then(|state| tracking_selected_load(&state.loads, &command_filters.get().selected_id));
-                        if tracking_loading.get() && selected.is_none() && !command_filters.get().selected_id.is_empty() && !map_collapsed.get() {
-                            return view! {
-                                <section class="tracking-map-panel" aria-label="Tracking map panel">
-                                    <div class="tracking-map-header">
-                                        <div>
-                                            <p class="eyebrow">"Map"</p>
-                                            <h3>"Loading map"</h3>
-                                        </div>
-                                        <button
-                                            type="button"
-                                            class="secondary-action"
-                                            on:click=move |_| map_collapsed.set(true)
-                                        >
-                                            "Hide map"
-                                        </button>
-                                    </div>
-                                    <div class="tracking-map-body tracking-map-body-loading">
-                                        {tracking_loading_state_view(tracking_loading_state_model(TrackingLoadingScope::Map))}
-                                    </div>
-                                </section>
-                            }.into_view();
-                        }
-                        match tracking_map_panel_model(
-                            selected.as_ref(),
-                            tracking_command_permissions(&permissions.get()),
-                            map_collapsed.get(),
-                        ) {
-                            None => view! {
-                                <div class="tracking-map-collapsed">
-                                    <button
-                                        type="button"
-                                        class="secondary-action"
-                                        on:click=move |_| map_collapsed.set(false)
-                                    >
-                                        "Show map"
-                                    </button>
-                                </div>
-                            }.into_view(),
-                            Some(model) => view! {
-                                <section class="tracking-map-panel" aria-label="Tracking map panel">
-                                    <div class="tracking-map-header">
-                                        <div>
-                                            <p class="eyebrow">"Map"</p>
-                                            <h3>{model.status}</h3>
-                                        </div>
-                                        <button
-                                            type="button"
-                                            class="secondary-action"
-                                            on:click=move |_| map_collapsed.set(true)
-                                        >
-                                            "Hide map"
-                                        </button>
-                                    </div>
-                                    <div class="tracking-map-body">
-                                        <div class="tracking-map-stage" class:tracking-map-stage-empty=model.current_point.is_none()>
-                                            {if let Some(point) = model.current_point.clone() {
-                                                view! {
-                                                    <div class="tracking-map-point">
-                                                        <span>{point.label}</span>
-                                                        <strong>{point.latitude}", "{point.longitude}</strong>
-                                                        <small>{point.detail}</small>
-                                                    </div>
-                                                }.into_view()
-                                            } else {
-                                                view! { <p class="tracking-map-empty">"No permitted map point returned."</p> }.into_view()
-                                            }}
-                                            {if model.route_context.is_empty() {
-                                                view! { <p class="tracking-map-route-empty">"No route context returned."</p> }.into_view()
-                                            } else {
-                                                model.route_context.clone().into_iter().map(|route| view! {
-                                                    <div class="tracking-map-route">{route}</div>
-                                                }).collect_view().into_view()
-                                            }}
-                                        </div>
-                                        <dl class="tracking-map-context">
-                                            {model.context_rows.into_iter().map(|row| view! {
-                                                <dt>{row.0}</dt>
-                                                <dd>{row.1}</dd>
-                                            }).collect_view()}
-                                        </dl>
-                                    </div>
-                                </section>
-                            }.into_view(),
-                        }
-                    }}
-
-                    {move || {
                         tracking_state
                             .get()
                             .and_then(Result::ok)
                             .and_then(|state| tracking_shift_handoff_board(&state.loads).ok())
                             .map(|board| tracking_shift_handoff_board_view(board))
-                    }}
-
-                    {move || {
-                        tracking_state
-                            .get()
-                            .and_then(Result::ok)
-                            .and_then(|state| tracking_data_freshness_banner(&state.loads))
-                            .map(tracking_data_freshness_banner_view)
                     }}
 
                     <div class="tracking-table-scroll" tabindex="0" aria-label="Tracking table horizontal scroll">
@@ -3259,10 +3188,10 @@ pub fn TrackingPage() -> impl IntoView {
 
                 <aside class="tracking-inspector" aria-label="Tracking inspector">
                     {move || {
-                        let selected = tracking_state
-                            .get()
-                            .and_then(Result::ok)
-                            .and_then(|state| tracking_selected_load(&state.loads, &command_filters.get().selected_id));
+                        let state = tracking_state.get().and_then(Result::ok);
+                        let selected = state.clone().and_then(|state| {
+                            tracking_selected_load(&state.loads, &command_filters.get().selected_id)
+                        });
                         if tracking_loading.get() && selected.is_none() && !command_filters.get().selected_id.is_empty() {
                             return view! {
                                 <div class="inspector-header">
@@ -3274,13 +3203,11 @@ pub fn TrackingPage() -> impl IntoView {
                         }
                         match selected {
                             Some(load) => tracking_inspector(load, tracking_command_permissions(&permissions.get())).into_view(),
-                            None => view! {
-                                <div class="inspector-header">
-                                    <p class="eyebrow">"Inspector"</p>
-                                    <h2>"No selection"</h2>
-                                </div>
-                                <p class="tracking-inspector-empty">"Select a tracking record."</p>
-                            }.into_view(),
+                            None => tracking_empty_inspector_view(tracking_empty_inspector_model(
+                                &selected_view.get(),
+                                state,
+                                &command_filters.get(),
+                            )).into_view(),
                         }
                     }}
                 </aside>
@@ -3299,11 +3226,8 @@ fn tracking_row(
 ) -> impl IntoView {
     let detail_href = format!("/loads/{}", urlencoding::encode(&load.id));
     let row_class = tracking_row_class(&load);
-    let eta_confidence = tracking_eta_confidence_display(&load);
-    let lane = tracking_lane(load.origin.as_deref(), load.destination.as_deref());
-    let current_location = tracking_location_display_for_permissions(&load, permissions);
-    let source_visibility = tracking_source_visibility(&load);
-    let milestone_status = tracking_milestone_status(&load);
+    let risk_label = tracking_table_risk_label(&load);
+    let next_action = tracking_table_next_action(&load, permissions);
     let on_select = Rc::new(on_select);
     let on_clear = Rc::new(on_clear);
     let on_move = Rc::new(on_move);
@@ -3349,34 +3273,129 @@ fn tracking_row(
             }
             }
         >
+            <td data-label="Risk">{risk_label}</td>
             <td class="tracking-load-cell" data-label="Load">
                 <a href=detail_href>{load.load_number.clone()}</a>
             </td>
-            <td data-label="Status">{operator_text(Some(&load.status))}</td>
             <td data-label="Customer">{operator_text(load.customer.as_deref())}</td>
             <td data-label="Carrier">{operator_text(load.carrier.as_deref())}</td>
-            <td data-label="Driver">{operator_text(load.driver_contact.as_deref())}</td>
-            <td data-label="Lane">{lane}</td>
-            <td data-label="Origin">{operator_text(load.origin.as_deref())}</td>
-            <td data-label="Destination">{operator_text(load.destination.as_deref())}</td>
-            <td data-label="Stops">{tracking_stop_summary(&load)}</td>
-            <td data-label="Milestone">{milestone_status.label}</td>
+            <td data-label="Last Update">{format_short_timestamp(&load.updated_at)}</td>
             <td data-label="Pickup">{format_optional_timestamp(load.pickup_at.as_deref())}</td>
             <td data-label="Delivery">{format_optional_timestamp(load.delivery_at.as_deref())}</td>
-            <td data-label="Location">{current_location}</td>
-            <td data-label="Source">{source_visibility.label}</td>
-            <td data-label="Last Update">{format_short_timestamp(&load.updated_at)}</td>
-            <td data-label="ETA">{format_optional_timestamp(load.eta.as_deref())}</td>
-            <td data-label="Confidence">{eta_confidence}</td>
-            <td data-label="Next Call">{format_optional_timestamp(load.next_check_call_due.as_deref())}</td>
-            <td data-label="GPS">{operator_text(load.gps_status.as_deref())}</td>
-            <td data-label="Exception">{tracking_exception_label(load.exception_state.as_deref())}</td>
-            <td data-label="Temp">{operator_text(load.temperature_status.as_deref())}</td>
-            <td data-label="Tracking">{tracking_state_label_with_escalation(&load)}</td>
-            <td data-label="Owner">{tracking_owner_table_label(&load)}</td>
-            <td data-label="Updated By">{operator_text(load.last_updated_by.as_deref())}</td>
+            <td data-label="Next Action">{next_action}</td>
         </tr>
     }
+}
+
+fn tracking_table_risk_label(load: &TrackingLoadRecord) -> String {
+    if let Some(exception) = load.exception_state.as_deref() {
+        let label = tracking_exception_label(Some(exception));
+        if label != "-" {
+            return label;
+        }
+    }
+
+    let state = tracking_state_label_with_escalation(load);
+    if state != "-" {
+        return state;
+    }
+
+    operator_text(load.appointment_risk.as_deref())
+}
+
+fn tracking_table_next_action(
+    load: &TrackingLoadRecord,
+    permissions: TrackingCommandPermissions,
+) -> String {
+    tracking_inspector_action_links(load, permissions)
+        .into_iter()
+        .find(|link| link.enabled)
+        .map(|link| link.label)
+        .unwrap_or_else(|| "Review details".to_string())
+}
+
+fn tracking_inspector_priority_items(
+    load: &TrackingLoadRecord,
+    permissions: TrackingCommandPermissions,
+) -> Vec<TrackingInspectorPriorityItem> {
+    let route = tracking_lane(load.origin.as_deref(), load.destination.as_deref());
+    let stop_summary = tracking_stop_summary(load);
+    let route_detail = if stop_summary == "-" {
+        route
+    } else {
+        format!("{route} | {stop_summary}")
+    };
+    let contact_rows = tracking_contact_rows(load, permissions);
+    let carrier_contact = contact_rows
+        .iter()
+        .find(|row| row.label == "Carrier Dispatch")
+        .or_else(|| contact_rows.iter().find(|row| row.label == "Carrier"))
+        .map(|row| row.detail.clone())
+        .unwrap_or_else(|| operator_text(load.carrier.as_deref()));
+    let appointment_impact = tracking_appointment_detail_rows(load)
+        .into_iter()
+        .find(|row| matches!(row.0.as_str(), "Risk" | "Missed reason" | "Appointment"))
+        .map(|row| format!("{}: {}", row.0, row.1))
+        .unwrap_or_else(|| tracking_eta_status_detail(load));
+    let escalation_path = tracking_escalation_ladder(load)
+        .ok()
+        .map(|ladder| {
+            if ladder.current_level > 0 {
+                format!("{} | Owner {}", ladder.table_label, ladder.current_owner)
+            } else {
+                "Clear".to_string()
+            }
+        })
+        .unwrap_or_else(|| tracking_exception_label(load.exception_state.as_deref()));
+    let audit_activity = tracking_inspector_timeline_rows(load)
+        .into_iter()
+        .next()
+        .map(|row| format!("{} | {}", row.0, row.1))
+        .unwrap_or_else(|| "No activity returned".to_string());
+
+    vec![
+        TrackingInspectorPriorityItem {
+            label: "Load context",
+            detail: format!(
+                "{} | {} | {}",
+                operator_text(Some(&load.load_number)),
+                operator_text(load.customer.as_deref()),
+                operator_text(Some(&load.status))
+            ),
+        },
+        TrackingInspectorPriorityItem {
+            label: "Last update",
+            detail: format_short_timestamp(&load.updated_at),
+        },
+        TrackingInspectorPriorityItem {
+            label: "Route / stops",
+            detail: route_detail,
+        },
+        TrackingInspectorPriorityItem {
+            label: "Carrier contact",
+            detail: carrier_contact,
+        },
+        TrackingInspectorPriorityItem {
+            label: "Appointment impact",
+            detail: appointment_impact,
+        },
+        TrackingInspectorPriorityItem {
+            label: "Customer update state",
+            detail: operator_text(load.customer_update_state.as_deref()),
+        },
+        TrackingInspectorPriorityItem {
+            label: "Escalation path",
+            detail: escalation_path,
+        },
+        TrackingInspectorPriorityItem {
+            label: "Audit / activity",
+            detail: audit_activity,
+        },
+        TrackingInspectorPriorityItem {
+            label: "Safe next actions",
+            detail: tracking_table_next_action(load, permissions),
+        },
+    ]
 }
 
 fn tracking_row_aria_label(load: &TrackingLoadRecord) -> String {
@@ -3444,12 +3463,30 @@ fn tracking_inspector(
     let timeline_rows = tracking_inspector_timeline_rows(&load);
     let action_links = tracking_inspector_action_links(&load, permissions);
     let milestone_status = tracking_milestone_status(&load);
+    let tracking_details_map = tracking_map_panel_model(Some(&load), permissions, false);
+    let tracking_details_freshness = tracking_data_freshness_banner(&[load.clone()]);
+    let priority_items = tracking_inspector_priority_items(&load, permissions);
 
     view! {
         <div class="inspector-header">
             <p class="eyebrow">"Inspector"</p>
             <h2>{load.load_number.clone()}</h2>
         </div>
+
+        <section class="tracking-inspector-section tracking-priority-review">
+            <div class="tracking-priority-review-header">
+                <h3>"Priority review"</h3>
+                <span>"Operator safe"</span>
+            </div>
+            <div class="tracking-inspector-list tracking-priority-review-list">
+                {priority_items.into_iter().map(|item| view! {
+                    <div class="tracking-inspector-list-row">
+                        <span>{item.label}</span>
+                        <strong>{item.detail}</strong>
+                    </div>
+                }).collect_view()}
+            </div>
+        </section>
 
         <section class="tracking-inspector-section">
             <h3>"Summary"</h3>
@@ -3576,6 +3613,52 @@ fn tracking_inspector(
                 <dt>"Temp"</dt>
                 <dd>{operator_text(load.temperature_status.as_deref())}</dd>
             </dl>
+        </section>
+
+        <section class="tracking-inspector-section tracking-details-section">
+            <h3>"Tracking details"</h3>
+            <p class="tracking-inspector-empty">
+                "Provider, GPS, map, customer update, and technical dependency detail."
+            </p>
+            {tracking_details_freshness.map(tracking_data_freshness_banner_view)}
+            {tracking_details_map.map(|model| view! {
+                <div class="tracking-details-map" aria-label="Tracking details map state">
+                    <div class="tracking-map-header">
+                        <div>
+                            <p class="eyebrow">"Map state"</p>
+                            <h3>{model.status}</h3>
+                        </div>
+                    </div>
+                    <div class="tracking-map-body">
+                        <div class="tracking-map-stage" class:tracking-map-stage-empty=model.current_point.is_none()>
+                            {if let Some(point) = model.current_point.clone() {
+                                view! {
+                                    <div class="tracking-map-point">
+                                        <span>{point.label}</span>
+                                        <strong>{point.latitude}", "{point.longitude}</strong>
+                                        <small>{point.detail}</small>
+                                    </div>
+                                }.into_view()
+                            } else {
+                                view! { <p class="tracking-map-empty">"No permitted map point returned."</p> }.into_view()
+                            }}
+                            {if model.route_context.is_empty() {
+                                view! { <p class="tracking-map-route-empty">"No route context returned."</p> }.into_view()
+                            } else {
+                                model.route_context.clone().into_iter().map(|route| view! {
+                                    <div class="tracking-map-route">{route}</div>
+                                }).collect_view().into_view()
+                            }}
+                        </div>
+                        <dl class="tracking-map-context">
+                            {model.context_rows.into_iter().map(|row| view! {
+                                <dt>{row.0}</dt>
+                                <dd>{row.1}</dd>
+                            }).collect_view()}
+                        </dl>
+                    </div>
+                </div>
+            })}
         </section>
 
         <section class="tracking-inspector-section">
@@ -4490,6 +4573,82 @@ fn tracking_page_summary(
     }
 }
 
+fn tracking_empty_inspector_model(
+    selected_view: &str,
+    state: Option<TrackingTableState>,
+    filters: &TrackingCommandFilters,
+) -> TrackingEmptyInspectorModel {
+    let queue_label = tracking_queue_label(selected_view);
+    let record_count = state.as_ref().map(|state| state.loads.len()).unwrap_or(0);
+    let last_refreshed = tracking_empty_inspector_last_refreshed(state.as_ref());
+    let provider_status = tracking_empty_inspector_provider_status(state.as_ref());
+    let next_safe_action = if record_count > 0 {
+        "Select a row to review details and safe actions."
+    } else if tracking_active_filter_chips(filters).is_empty()
+        && tracking_normalized_view_id(Some(selected_view)) == TRACKING_DEFAULT_VIEW
+    {
+        "Watch the queue or refresh tracking."
+    } else {
+        "Clear filters or choose All Tracking to broaden the queue."
+    };
+
+    TrackingEmptyInspectorModel {
+        queue_label,
+        record_count,
+        next_safe_action,
+        last_refreshed,
+        provider_status,
+    }
+}
+
+fn tracking_empty_inspector_view(model: TrackingEmptyInspectorModel) -> impl IntoView {
+    view! {
+        <div class="inspector-header tracking-empty-inspector-header">
+            <p class="eyebrow">"Inspector"</p>
+            <h2>"Queue summary"</h2>
+        </div>
+        <section class="tracking-inspector-section tracking-empty-inspector">
+            <h3>{model.queue_label.clone()}</h3>
+            <dl class="tracking-inspector-details">
+                <dt>"Records"</dt>
+                <dd>{model.record_count.to_string()}</dd>
+                <dt>"Next safe action"</dt>
+                <dd>{model.next_safe_action}</dd>
+                <dt>"Last refreshed"</dt>
+                <dd>{model.last_refreshed}</dd>
+                <dt>"Provider status"</dt>
+                <dd>{model.provider_status}</dd>
+            </dl>
+            <p class="tracking-inspector-empty">"Select a tracking row to inspect load context, activity, and route-backed actions."</p>
+        </section>
+    }
+}
+
+fn tracking_queue_label(selected_view: &str) -> String {
+    let normalized = tracking_normalized_view_id(Some(selected_view));
+    TRACKING_BUILT_IN_VIEWS
+        .iter()
+        .find(|view| view.id == normalized.as_str())
+        .map(|view| view.label.to_string())
+        .unwrap_or_else(|| "All Tracking".to_string())
+}
+
+fn tracking_empty_inspector_last_refreshed(state: Option<&TrackingTableState>) -> String {
+    state
+        .and_then(|state| state.loads.iter().map(|load| load.updated_at.as_str()).max())
+        .map(format_short_timestamp)
+        .unwrap_or_else(|| "No route-backed records returned".to_string())
+}
+
+fn tracking_empty_inspector_provider_status(state: Option<&TrackingTableState>) -> String {
+    match state {
+        Some(state) => tracking_data_freshness_banner(&state.loads)
+            .map(|banner| banner.detail)
+            .unwrap_or_else(|| "Route-backed providers healthy".to_string()),
+        None => "Waiting for route-backed provider status".to_string(),
+    }
+}
+
 fn tracking_status_strip_view(state: Option<TrackingTableState>) -> View {
     let items = tracking_status_strip_items(state);
     view! {
@@ -4703,15 +4862,54 @@ fn tracking_empty_state_model(
 
     if default_view && no_operator_filters {
         TrackingEmptyStateModel {
-            title: "No tracking records",
-            detail: "No tracking records returned.",
+            eyebrow: "Tracking workspace empty",
+            title: "No tracking exceptions",
+            detail: tracking_empty_state_detail(selected_view, false),
             clear_route: None,
+            action_label: None,
         }
     } else {
         TrackingEmptyStateModel {
-            title: "No matches",
-            detail: "Clear filters to broaden results.",
+            eyebrow: "No matching results",
+            title: "No tracking exceptions",
+            detail: tracking_empty_state_detail(selected_view, true),
             clear_route: Some("/tracking".to_string()),
+            action_label: Some("Clear filters"),
+        }
+    }
+}
+
+fn tracking_empty_state_detail(selected_view: &str, filtered: bool) -> &'static str {
+    match tracking_normalized_view_id(Some(selected_view)).as_str() {
+        "late_risk" if filtered => {
+            "No late risk exceptions match the current filters. Clear filters or choose All Tracking to broaden the queue."
+        }
+        "late_risk" => {
+            "Late risk exceptions appear here when pickup or delivery timing needs operator attention."
+        }
+        "stale" if filtered => {
+            "No stale update exceptions match the current filters. Clear filters or choose All Tracking to broaden the queue."
+        }
+        "stale" => {
+            "Stale update exceptions appear here when a load has not produced a fresh tracking signal."
+        }
+        "needs_check_call" if filtered => {
+            "No missed check call exceptions match the current filters. Clear filters or choose All Tracking to broaden the queue."
+        }
+        "needs_check_call" => {
+            "Missed check call exceptions appear here when a carrier or driver follow-up is due."
+        }
+        "appointment_impact" if filtered => {
+            "No appointment impact exceptions match the current filters. Clear filters or choose All Tracking to broaden the queue."
+        }
+        "appointment_impact" => {
+            "Appointment impact exceptions appear here when pickup or delivery windows need attention."
+        }
+        _ if filtered => {
+            "No tracking exceptions match the current queue or filters. Clear filters or choose All Tracking to review late risk, stale updates, missed check calls, and appointment impact."
+        }
+        _ => {
+            "Late risk, stale updates, missed check calls, and appointment impact work appears here when route-backed loads need attention."
         }
     }
 }
@@ -4719,10 +4917,11 @@ fn tracking_empty_state_model(
 fn tracking_empty_state_view(model: TrackingEmptyStateModel) -> impl IntoView {
     view! {
         <div class="tracking-empty-state" class:tracking-no-results=model.clear_route.is_some()>
+            <p>{model.eyebrow}</p>
             <strong>{model.title}</strong>
             <span>{model.detail}</span>
             {model.clear_route.map(|route| view! {
-                <a href=route>"Clear filters"</a>
+                <a href=route>{model.action_label.unwrap_or("Clear filters")}</a>
             })}
         </div>
     }
@@ -5392,30 +5591,14 @@ fn tracking_preferences_storage_key(user_email: Option<&str>) -> String {
 
 fn tracking_default_columns() -> Vec<String> {
     [
+        "risk",
         "load",
-        "status",
         "customer",
         "carrier",
-        "driver",
-        "lane",
-        "origin",
-        "destination",
-        "stops",
-        "milestone",
+        "last_update",
         "pickup",
         "delivery",
-        "location",
-        "source",
-        "last_update",
-        "eta",
-        "confidence",
-        "next_call",
-        "gps",
-        "exception",
-        "temperature",
-        "tracking",
-        "owner",
-        "updated_by",
+        "next_action",
     ]
     .into_iter()
     .map(str::to_string)
@@ -17666,28 +17849,22 @@ mod tests {
         let styles = include_str!("../../styles.css");
         let routes = include_str!("../../../apiroutes.md");
         let expected_headers = [
+            "Risk",
             "Load",
-            "Status",
             "Customer",
             "Carrier",
-            "Driver",
-            "Lane",
-            "Origin",
-            "Destination",
-            "Source",
+            "Last Update",
             "Pickup",
             "Delivery",
-            "Location",
-            "Last Update",
-            "ETA",
-            "Confidence",
-            "Next Call",
-            "GPS",
-            "Exception",
-            "Owner",
+            "Next Action",
         ];
 
         assert_eq!(TRACKING_COLUMNS, TRACKING_ACTIVE_TABLE_HEADERS.len());
+        assert_eq!(TRACKING_COLUMNS, 8);
+        assert_eq!(
+            TRACKING_ACTIVE_TABLE_HEADERS.as_slice(),
+            expected_headers.as_slice()
+        );
         for expected in expected_headers {
             assert!(
                 TRACKING_ACTIVE_TABLE_HEADERS.contains(&expected),
@@ -17698,13 +17875,28 @@ mod tests {
                 "missing Tracking table cell label {expected}"
             );
         }
-        assert!(
-            source.contains("tracking_lane(load.origin.as_deref(), load.destination.as_deref())")
-        );
-        assert!(source.contains("tracking_location_display_for_permissions(&load, permissions)"));
+        for legacy_header in [
+            "Driver",
+            "Lane",
+            "Origin",
+            "Destination",
+            "Source",
+            "ETA",
+            "Confidence",
+            "GPS",
+            "Temp",
+            "Updated By",
+        ] {
+            assert!(
+                !TRACKING_ACTIVE_TABLE_HEADERS.contains(&legacy_header),
+                "Tracking table should move {legacy_header} out of the primary scan surface"
+            );
+        }
+        assert!(source.contains("tracking_table_risk_label(&load)"));
+        assert!(source.contains("tracking_table_next_action(&load, permissions)"));
         assert!(styles.contains(".tracking-table-scroll"));
         assert!(styles.contains("overflow-x: auto"));
-        assert!(styles.contains("min-width: 3000px"));
+        assert!(styles.contains("min-width: 1040px"));
         assert!(routes.contains("Tracking active operations table"));
         assert!(routes.contains("backend tracking records only"));
     }
@@ -17719,7 +17911,7 @@ mod tests {
             "grid-template-columns: minmax(0, 1fr) minmax(300px, 360px)",
             ".tracking-table-scroll",
             "overflow-x: auto",
-            "min-width: 3000px",
+            "min-width: 1040px",
             "@media (max-width: 1100px)",
             ".tracking-command-bar > *",
             "@media (max-width: 760px)",
@@ -17765,6 +17957,49 @@ mod tests {
             assert!(
                 styles.contains(expected),
                 "missing Tracking above-fold queue contract {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_horizontal_scroll_is_constrained_to_table_surface() {
+        let styles = include_str!("../../styles.css");
+        let source = include_str!("tracking.rs");
+
+        for expected in [
+            ".tracking-page",
+            "overflow-x: clip",
+            ".tracking-layout",
+            "max-width: 100%",
+            ".tracking-work-area",
+            ".tracking-table-scroll",
+            "overflow-x: auto",
+            "overflow-y: hidden",
+            "overscroll-behavior-inline: contain",
+            ".tracking-table th",
+            "position: sticky",
+            "top: 0",
+            ".tracking-row-selected td",
+            ".tracking-inspector",
+            "overflow-x: clip",
+            "overflow-y: auto",
+        ] {
+            assert!(
+                styles.contains(expected),
+                "missing Tracking scroll containment contract {expected}"
+            );
+        }
+
+        for expected in [
+            "<div class=\"tracking-table-scroll\" tabindex=\"0\" aria-label=\"Tracking table horizontal scroll\">",
+            "class:tracking-row-selected=is_selected",
+            "aria-selected=is_selected.to_string()",
+            "tracking_selected_load(&state.loads, &filters.selected_id)",
+            "tracking_empty_inspector(",
+        ] {
+            assert!(
+                source.contains(expected),
+                "missing Tracking selected-row usability contract {expected}"
             );
         }
     }
@@ -25762,7 +25997,7 @@ mod tests {
 
         assert_eq!(
             tracking_empty_state_model("active", &TrackingCommandFilters::default()).title,
-            "No tracking records"
+            "No tracking exceptions"
         );
         assert_eq!(
             tracking_loading_state_model(TrackingLoadingScope::Initial).preserves_columns,
@@ -25873,6 +26108,148 @@ mod tests {
 
         filters.selected_id = "load-present".to_string();
         assert!(tracking_selection_recovery_url(&loads, &filters, "active").is_none());
+    }
+
+    #[test]
+    fn tracking_empty_inspector_reports_queue_count_next_action_refresh_and_provider_status() {
+        let source = include_str!("tracking.rs");
+        let mut load = tracking_test_load_with_id("empty-inspector-load");
+        load.updated_at = "2026-05-28T16:30:00Z".to_string();
+        let model = tracking_empty_inspector_model(
+            "late_risk",
+            Some(TrackingTableState {
+                loads: vec![load],
+                next_cursor: None,
+            }),
+            &TrackingCommandFilters::default(),
+        );
+
+        assert_eq!(model.queue_label, "Late Risk");
+        assert_eq!(model.record_count, 1);
+        assert_eq!(
+            model.next_safe_action,
+            "Select a row to review details and safe actions."
+        );
+        assert_eq!(model.last_refreshed, "2026-05-28 16:30");
+        assert_eq!(model.provider_status, "Route-backed providers healthy");
+
+        let filtered_empty = tracking_empty_inspector_model(
+            "stale",
+            Some(TrackingTableState {
+                loads: Vec::new(),
+                next_cursor: None,
+            }),
+            &TrackingCommandFilters {
+                query: "SBR".to_string(),
+                ..TrackingCommandFilters::default()
+            },
+        );
+        assert_eq!(filtered_empty.queue_label, "Stale");
+        assert_eq!(filtered_empty.record_count, 0);
+        assert_eq!(
+            filtered_empty.next_safe_action,
+            "Clear filters or choose All Tracking to broaden the queue."
+        );
+        assert_eq!(
+            filtered_empty.last_refreshed,
+            "No route-backed records returned"
+        );
+
+        for required in [
+            "tracking_empty_inspector_view(tracking_empty_inspector_model(",
+            "\"Queue summary\"",
+            "\"Records\"",
+            "\"Next safe action\"",
+            "\"Last refreshed\"",
+            "\"Provider status\"",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing empty inspector contract {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_technical_diagnostics_live_in_inspector_details_not_primary_work_area() {
+        let source = include_str!("tracking.rs");
+        let work_area_before_table = source
+            .split("<section class=\"tracking-work-area\"")
+            .nth(1)
+            .expect("Tracking work area source")
+            .split("<div class=\"tracking-table-scroll\"")
+            .next()
+            .expect("Tracking work area before table");
+        let inspector_source = source
+            .split("fn tracking_inspector(")
+            .nth(1)
+            .expect("Tracking inspector source");
+
+        for forbidden in [
+            "tracking-map-panel",
+            "tracking_map_panel_model(",
+            "tracking_data_freshness_banner_view",
+        ] {
+            assert!(
+                !work_area_before_table.contains(forbidden),
+                "primary Tracking work area should not expose technical diagnostic surface {forbidden}"
+            );
+        }
+
+        for required in [
+            "\"Tracking details\"",
+            "tracking_map_panel_model(Some(&load), permissions, false)",
+            "tracking_data_freshness_banner(&[load.clone()])",
+            "\"Source Visibility\"",
+            "\"GPS Pings\"",
+            "\"Customer Updates\"",
+            "\"Integration Failures\"",
+            "\"Notification Failures\"",
+        ] {
+            assert!(
+                inspector_source.contains(required),
+                "Tracking inspector details must own diagnostic surface {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_selected_inspector_starts_with_operator_priority_review() {
+        let source = include_str!("tracking.rs");
+        let inspector_source = source
+            .split("fn tracking_inspector(")
+            .nth(1)
+            .expect("Tracking inspector source");
+        let priority_index = inspector_source
+            .find("\"Priority review\"")
+            .expect("Priority review heading");
+        let summary_index = inspector_source.find("\"Summary\"").expect("Summary heading");
+
+        assert!(
+            priority_index < summary_index,
+            "selected-row inspector should put operator priority review before the generic summary"
+        );
+        assert!(
+            inspector_source.contains("tracking_inspector_priority_items(&load, permissions)"),
+            "selected inspector should render priority items from the selected load"
+        );
+
+        for required in [
+            "\"Load context\"",
+            "\"Last update\"",
+            "\"Route / stops\"",
+            "\"Carrier contact\"",
+            "\"Appointment impact\"",
+            "\"Customer update state\"",
+            "\"Escalation path\"",
+            "\"Audit / activity\"",
+            "\"Safe next actions\"",
+        ] {
+            assert!(
+                source.contains(required),
+                "selected-row inspector priority review missing {required}"
+            );
+        }
     }
 
     #[test]
@@ -26112,9 +26489,11 @@ mod tests {
         assert_eq!(
             empty,
             TrackingEmptyStateModel {
-                title: "No tracking records",
-                detail: "No tracking records returned.",
+                eyebrow: "Tracking workspace empty",
+                title: "No tracking exceptions",
+                detail: "Late risk, stale updates, missed check calls, and appointment impact work appears here when route-backed loads need attention.",
                 clear_route: None,
+                action_label: None,
             }
         );
 
@@ -26127,15 +26506,18 @@ mod tests {
         assert_eq!(
             no_results,
             TrackingEmptyStateModel {
-                title: "No matches",
-                detail: "Clear filters to broaden results.",
+                eyebrow: "No matching results",
+                title: "No tracking exceptions",
+                detail: "No tracking exceptions match the current queue or filters. Clear filters or choose All Tracking to review late risk, stale updates, missed check calls, and appointment impact.",
                 clear_route: Some("/tracking".to_string()),
+                action_label: Some("Clear filters"),
             }
         );
 
         let saved_view_no_results =
-            tracking_empty_state_model("late_delivery", &TrackingCommandFilters::default());
-        assert_eq!(saved_view_no_results.title, "No matches");
+            tracking_empty_state_model("late_risk", &TrackingCommandFilters::default());
+        assert_eq!(saved_view_no_results.eyebrow, "No matching results");
+        assert_eq!(saved_view_no_results.title, "No tracking exceptions");
         assert_eq!(
             saved_view_no_results.clear_route.as_deref(),
             Some("/tracking")
@@ -26148,7 +26530,71 @@ mod tests {
                 ..TrackingCommandFilters::default()
             },
         );
-        assert_eq!(paged_no_results.title, "No matches");
+        assert_eq!(paged_no_results.title, "No tracking exceptions");
+    }
+
+    #[test]
+    fn tracking_empty_table_copy_covers_required_exception_queues() {
+        let cases = [
+            (
+                "late_risk",
+                "No late risk exceptions match the current filters. Clear filters or choose All Tracking to broaden the queue.",
+            ),
+            (
+                "stale",
+                "No stale update exceptions match the current filters. Clear filters or choose All Tracking to broaden the queue.",
+            ),
+            (
+                "needs_check_call",
+                "No missed check call exceptions match the current filters. Clear filters or choose All Tracking to broaden the queue.",
+            ),
+            (
+                "appointment_impact",
+                "No appointment impact exceptions match the current filters. Clear filters or choose All Tracking to broaden the queue.",
+            ),
+        ];
+
+        for (view, detail) in cases {
+            let model = tracking_empty_state_model(view, &TrackingCommandFilters::default());
+            assert_eq!(model.title, "No tracking exceptions");
+            assert_eq!(model.detail, detail);
+            assert_eq!(model.clear_route.as_deref(), Some("/tracking"));
+        }
+    }
+
+    #[test]
+    fn tracking_active_filter_chips_surface_count_and_clear_all_action() {
+        let source = include_str!("tracking.rs");
+        let styles = include_str!("../../styles.css");
+        let chip_row_source = source
+            .split(
+                "<div class=\"tracking-filter-chip-row\" aria-label=\"Active tracking filters\">",
+            )
+            .nth(1)
+            .expect("Tracking filter chip row source")
+            .split("<div class=\"tracking-saved-views\"")
+            .next()
+            .expect("Tracking filter chip row boundary");
+
+        for expected in [
+            "tracking-filter-summary",
+            "active filters",
+            "tracking-clear-filters",
+            "Clear all",
+            "tracking_page_url(TRACKING_DEFAULT_VIEW, &next)",
+        ] {
+            assert!(
+                chip_row_source.contains(expected),
+                "missing active filter chip affordance {expected}"
+            );
+        }
+
+        for expected_style in [".tracking-filter-summary", ".tracking-clear-filters"] {
+            assert!(
+                styles.contains(expected_style),
+                "missing active filter chip style {expected_style}"
+            );
+        }
     }
 
     #[test]

@@ -82,13 +82,6 @@ Each task below is UI/UX-only implementation scope. A task is complete only when
 
 #### Tracking Exceptions Console Tasks
 
-- [ ] **UX-020:** Show active filters as chips and distinguish no-results from truly empty tracking workspaces.
-- [ ] **UX-021:** Configure the tracking table around `Risk`, `Load`, `Customer`, `Carrier`, `Last Update`, `Pickup`, `Delivery`, and `Next Action`.
-- [ ] **UX-022:** Move provider diagnostics, GPS/map state, failed customer updates, and technical tracking dependencies into inspector or `Tracking details`.
-- [ ] **UX-023:** Add empty table copy `No tracking exceptions` with supporting copy for late risk, stale updates, missed check calls, and appointment impact.
-- [ ] **UX-024:** Replace the empty inspector with selected queue, record count, next safe action, last refreshed state, and provider status when route-backed.
-- [ ] **UX-025:** Update the selected-row inspector to focus on load context, last update, route/stops, carrier contact, appointment impact, customer update state, escalation path, audit/activity, and safe next actions.
-- [ ] **UX-026:** Constrain horizontal scrolling to the tracking table and verify sticky headers, selected-row state, and inspector usability.
 
 #### Search Command Center Tasks
 
