@@ -70,7 +70,28 @@ The production Settings workspace should be organized into these sections:
 
 Each section must show current value, source, effective value, owner, permission state, validation state, last updated timestamp, last updated actor, audit reference, approval state where required, safe next action, and downstream impact.
 
-## Settings Batch 20 - Final Settings Production Readiness
+## Settings Batch 20 - Real Controls And Field Types
+
+Goal: replace read-only policy text fields with enterprise-grade controls.
+
+Requirements:
+- Company, Operations, Loads, Numbering, Timezones, Documents, Notifications, Compliance, Finance, Security, Integrations, Features, and Governance use appropriate controls: text inputs only where free text is truly required; selects for option sets; toggles for binary policy; number inputs or steppers for numeric policy; timezone/calendar selectors; retention period controls; disabled-with-reason controls for unsupported or externally owned values.
+- Controls expose permission state, validation state, source, effective value, downstream impact, and safe next action without raw route/debug copy.
+- Restricted values remain redacted unless the user has the required permission.
+- Unsupported and externally owned controls fail closed and explain the owner/remediation.
+- Keyboard, focus, label, disabled, and error states are accessible.
+
+Targeted checks:
+- Add or update a Settings controls source checker.
+- Run Settings section source checks affected by control conversion.
+- Run `git diff --check -- settings.md apiroutes.md frontend/src/pages/settings.rs frontend/styles.css scripts`.
+
+Completion criteria:
+- The Settings editor behaves like a real admin settings console, not a read-only policy viewer.
+- `apiroutes.md` records all confirmed/touched Settings routes.
+- This batch is removed from `settings.md`.
+
+## Settings Batch 29 - Final Settings Production Readiness
 
 Goal: close Settings production confidence.
 
@@ -95,7 +116,8 @@ Completion criteria:
 - Live browser smoke and viewport/accessibility verification have not been run by instruction.
 - Compile/runtime evidence has not been run by instruction.
 - Owner signoff is not recorded.
-- Batch 20 final production readiness remains open until the unresolved release evidence is approved, executed, and recorded.
+- Batch 20 real controls and field types remains open before final readiness.
+- Batch 29 final production readiness remains open until the unresolved release evidence is approved, executed, and recorded.
 
 ## Production Caveats
 

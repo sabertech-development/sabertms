@@ -1,4 +1,5 @@
 use leptos::*;
+use leptos_router::{use_navigate, use_query_map};
 
 const SETTINGS_READ_ROUTE: &str = "/api/admin/settings";
 const SETTINGS_AUDIT_ROUTE: &str = "/api/admin/settings/audit";
@@ -141,6 +142,76 @@ struct FeatureModuleDefaultField {
     state: &'static str,
     owner: &'static str,
     approval: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct SettingsReadinessState {
+    section_key: &'static str,
+    state: &'static str,
+    save_enabled: bool,
+    disabled_reason: &'static str,
+    footer_copy: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct SettingsChangePreview {
+    section_key: &'static str,
+    field: &'static str,
+    old_value: &'static str,
+    new_value: &'static str,
+    downstream_impact: &'static str,
+    permission: &'static str,
+    approval: &'static str,
+    reason_state: &'static str,
+    audit_summary: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct SettingsRiskPolicy {
+    section_key: &'static str,
+    risky_scope: &'static str,
+    reason_requirement: &'static str,
+    approval_owner: &'static str,
+    safe_next_action: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct SettingsConflictPolicy {
+    section_key: &'static str,
+    expected_version: &'static str,
+    stale_action: &'static str,
+    conflict_action: &'static str,
+    redaction_rule: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct SettingsVisibleState {
+    state: &'static str,
+    scope: &'static str,
+    operator_copy: &'static str,
+    action: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct SettingsBadgeDetail {
+    status: &'static str,
+    source_family: &'static str,
+    owner: &'static str,
+    blocker: &'static str,
+    safe_next_action: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct SettingsAuditTimelineState {
+    state: &'static str,
+    actor: &'static str,
+    timestamp: &'static str,
+    section: &'static str,
+    changed_fields: &'static str,
+    reason_state: &'static str,
+    approval_state: &'static str,
+    audit_reference: &'static str,
+    rollback_eligibility: &'static str,
 }
 
 const SUMMARY_METRICS: &[SettingsSummaryMetric] = &[
@@ -1095,12 +1166,169 @@ const FEATURE_MODULE_DEFAULT_FIELDS: &[FeatureModuleDefaultField] = &[
     FeatureModuleDefaultField { label: "Owner and approval state", key: "module_owner_approval_state", state: "Tracked", owner: "Module owner", approval: "Required before enablement" },
 ];
 
-fn section_nav_class(section: &SettingsSection) -> &'static str {
-    if section.key == "company" {
-        "settings-section-tab active"
-    } else {
-        "settings-section-tab"
+const SETTINGS_READINESS_STATES: &[SettingsReadinessState] = &[
+    SettingsReadinessState { section_key: "company", state: "unchanged", save_enabled: false, disabled_reason: "No company profile changes are ready to save.", footer_copy: "Company profile is unchanged." },
+    SettingsReadinessState { section_key: "operations", state: "changed", save_enabled: true, disabled_reason: "", footer_copy: "Operating defaults have valid route-backed changes ready for review." },
+    SettingsReadinessState { section_key: "loads", state: "approval-required", save_enabled: false, disabled_reason: "Load rule changes require approval before save.", footer_copy: "Load guardrail changes are waiting on approval." },
+    SettingsReadinessState { section_key: "numbering", state: "stale", save_enabled: false, disabled_reason: "Refresh numbering before saving because the expected version is stale.", footer_copy: "Numbering is blocked by stale version state." },
+    SettingsReadinessState { section_key: "timezones", state: "saved", save_enabled: false, disabled_reason: "Timezone policy is already saved.", footer_copy: "Timezone policy is current." },
+    SettingsReadinessState { section_key: "documents", state: "invalid", save_enabled: false, disabled_reason: "Document defaults require a valid retention class.", footer_copy: "Document defaults need validation before save." },
+    SettingsReadinessState { section_key: "notifications", state: "saving", save_enabled: false, disabled_reason: "Notification preferences are saving.", footer_copy: "Notification preference save is in progress." },
+    SettingsReadinessState { section_key: "compliance", state: "unsupported", save_enabled: false, disabled_reason: "Compliance defaults require a dedicated policy route.", footer_copy: "Compliance settings remain blocked until route support exists." },
+    SettingsReadinessState { section_key: "finance", state: "denied", save_enabled: false, disabled_reason: "Finance permission is required for restricted values.", footer_copy: "Finance settings are restricted for this user." },
+    SettingsReadinessState { section_key: "security", state: "unsupported", save_enabled: false, disabled_reason: "Security Admin owns this policy.", footer_copy: "Security settings are read-only from Settings." },
+    SettingsReadinessState { section_key: "integrations", state: "failed", save_enabled: false, disabled_reason: "Integration defaults could not be saved; retry after provider health recovers.", footer_copy: "Integration defaults are in failed save state." },
+    SettingsReadinessState { section_key: "features", state: "approval-required", save_enabled: false, disabled_reason: "Feature enablement requires owner approval.", footer_copy: "Feature changes require owner approval." },
+    SettingsReadinessState { section_key: "governance", state: "unsupported", save_enabled: false, disabled_reason: "Governance writes require durable policy routes.", footer_copy: "Governance settings remain blocked." },
+];
+
+const SETTINGS_CHANGE_PREVIEWS: &[SettingsChangePreview] = &[
+    SettingsChangePreview { section_key: "company", field: "legal_name", old_value: "Safe current legal name", new_value: "Pending legal name", downstream_impact: "Documents and operator identity", permission: "settings.write", approval: "Reason required", reason_state: "missing until entered", audit_summary: "company_profile legal identity safe before/after redacted where restricted" },
+    SettingsChangePreview { section_key: "operations", field: "default_mode", old_value: "Truckload", new_value: "Intermodal review", downstream_impact: "New load creation and dispatch planning", permission: "settings.write", approval: "Reason required", reason_state: "provided", audit_summary: "operating_defaults default_mode changed with expected_version" },
+    SettingsChangePreview { section_key: "loads", field: "manual_override_policy", old_value: "Manager approval", new_value: "Admin reason", downstream_impact: "Dispatch hold and closeout guardrails", permission: "settings.write", approval: "Approval required", reason_state: "required", audit_summary: "business_rules override policy guarded by reason and approval" },
+    SettingsChangePreview { section_key: "numbering", field: "load_prefix", old_value: "LD", new_value: "SBR", downstream_impact: "Loads, documents, invoices, and audit search", permission: "settings.write", approval: "Reason required", reason_state: "required", audit_summary: "numbering prefix change conflict-safe" },
+    SettingsChangePreview { section_key: "timezones", field: "default_timezone", old_value: "America/New_York", new_value: "America/Chicago", downstream_impact: "Appointments, cutoffs, and audit display", permission: "settings.write", approval: "Not required", reason_state: "optional", audit_summary: "timezone change records expected_version" },
+    SettingsChangePreview { section_key: "documents", field: "document_retention_class", old_value: "Standard", new_value: "Regulated", downstream_impact: "Retention, closeout, exports, and restricted documents", permission: "settings.write", approval: "Not required", reason_state: "optional", audit_summary: "document default retention change" },
+    SettingsChangePreview { section_key: "notifications", field: "audit_export_alerts", old_value: "Enabled", new_value: "Enabled", downstream_impact: "Audit notifications", permission: "settings.write", approval: "Not required", reason_state: "no changes", audit_summary: "empty preview cannot submit" },
+    SettingsChangePreview { section_key: "compliance", field: "legal_hold_default_behavior", old_value: "Blocked", new_value: "Blocked", downstream_impact: "Compliance route unavailable", permission: "restricted", approval: "Required", reason_state: "blocked", audit_summary: "unsupported compliance write fails closed" },
+    SettingsChangePreview { section_key: "finance", field: "default_accessorial_billing_policy", old_value: "[redacted]", new_value: "[redacted]", downstream_impact: "Invoices, margin, and settlement", permission: "finance.admin", approval: "Required", reason_state: "required", audit_summary: "finance restricted values redacted" },
+    SettingsChangePreview { section_key: "security", field: "support_access_policy", old_value: "Security Admin", new_value: "Security Admin", downstream_impact: "Externally owned security policy", permission: "security.admin", approval: "Required", reason_state: "blocked", audit_summary: "security writes unsupported from Settings" },
+    SettingsChangePreview { section_key: "integrations", field: "credential_reference_status", old_value: "[redacted]", new_value: "[redacted]", downstream_impact: "Provider routing and degraded mode", permission: "integration.admin", approval: "Required", reason_state: "required", audit_summary: "raw credential values never shown" },
+    SettingsChangePreview { section_key: "features", field: "feature_flag_defaults", old_value: "Explicit per flag", new_value: "Pending owner review", downstream_impact: "Module availability and route exposure", permission: "settings.write", approval: "Owner required", reason_state: "required", audit_summary: "feature flag changes require reason and owner" },
+    SettingsChangePreview { section_key: "governance", field: "owner_signoff_policy", old_value: "Blocked", new_value: "Blocked", downstream_impact: "Final readiness and audit policy", permission: "governance.admin", approval: "Required", reason_state: "blocked", audit_summary: "governance route required before mutation" },
+];
+
+const SETTINGS_RISK_POLICIES: &[SettingsRiskPolicy] = &[
+    SettingsRiskPolicy { section_key: "company", risky_scope: "Legal identity and authority identifiers", reason_requirement: "Non-empty reason before save", approval_owner: "Tenant administrator", safe_next_action: "Collect legal identity reason." },
+    SettingsRiskPolicy { section_key: "operations", risky_scope: "Defaults that change load creation and dispatch", reason_requirement: "Reason required for downstream-impacting defaults", approval_owner: "Operations lead", safe_next_action: "Review affected workflows." },
+    SettingsRiskPolicy { section_key: "loads", risky_scope: "Dispatch guardrails and override policy", reason_requirement: "Reason and approval required", approval_owner: "Load operations", safe_next_action: "Request owner approval." },
+    SettingsRiskPolicy { section_key: "numbering", risky_scope: "Identifier prefixes and sequence policy", reason_requirement: "Reason required", approval_owner: "Finance operations", safe_next_action: "Refresh version and review collision risk." },
+    SettingsRiskPolicy { section_key: "timezones", risky_scope: "Cutoffs, calendars, and timestamp display", reason_requirement: "Reason optional unless cutoff changes", approval_owner: "Operations lead", safe_next_action: "Verify appointment impact." },
+    SettingsRiskPolicy { section_key: "documents", risky_scope: "Templates, packets, and retention", reason_requirement: "Reason required for retention class changes", approval_owner: "Document owner", safe_next_action: "Review restricted document visibility." },
+    SettingsRiskPolicy { section_key: "notifications", risky_scope: "Escalations and audit export alerts", reason_requirement: "Reason required for audit alert suppression", approval_owner: "Customer success", safe_next_action: "Preview recipients." },
+    SettingsRiskPolicy { section_key: "compliance", risky_scope: "Legal hold, purge, hazmat, and restricted commodities", reason_requirement: "Reason and compliance approval required", approval_owner: "Compliance owner", safe_next_action: "Add compliance route contract." },
+    SettingsRiskPolicy { section_key: "finance", risky_scope: "Billing, settlement, margin, credit, currency, and tax", reason_requirement: "Reason and finance/admin permission required", approval_owner: "Finance owner", safe_next_action: "Request finance approval." },
+    SettingsRiskPolicy { section_key: "security", risky_scope: "Session, MFA, support access, and break-glass policy", reason_requirement: "Security Admin mutation only", approval_owner: "Security owner", safe_next_action: "Open Security Admin." },
+    SettingsRiskPolicy { section_key: "integrations", risky_scope: "Provider routing, retry, degraded mode, and credential references", reason_requirement: "Reason and integration owner approval required", approval_owner: "Integration owner", safe_next_action: "Review provider health." },
+    SettingsRiskPolicy { section_key: "features", risky_scope: "Feature flags, entitlements, and module availability", reason_requirement: "Reason and owner approval required", approval_owner: "Product operations", safe_next_action: "Request owner approval." },
+    SettingsRiskPolicy { section_key: "governance", risky_scope: "Owner signoff, evidence export, and audit retention", reason_requirement: "Governance route and approval required", approval_owner: "Governance owner", safe_next_action: "Add durable governance contract." },
+];
+
+const SETTINGS_CONFLICT_POLICIES: &[SettingsConflictPolicy] = &[
+    SettingsConflictPolicy { section_key: "company", expected_version: "required", stale_action: "Refresh company profile", conflict_action: "Compare identity fields", redaction_rule: "Tax and authority values stay redacted where restricted" },
+    SettingsConflictPolicy { section_key: "operations", expected_version: "required", stale_action: "Refresh defaults", conflict_action: "Compare downstream defaults", redaction_rule: "No restricted values shown" },
+    SettingsConflictPolicy { section_key: "loads", expected_version: "required", stale_action: "Refresh guardrails", conflict_action: "Compare override policy", redaction_rule: "Restricted guardrail notes redacted" },
+    SettingsConflictPolicy { section_key: "numbering", expected_version: "required", stale_action: "Refresh sequence version", conflict_action: "Compare prefixes and next values", redaction_rule: "Collision details stay safe" },
+    SettingsConflictPolicy { section_key: "timezones", expected_version: "required", stale_action: "Refresh calendar policy", conflict_action: "Compare timezone and cutoff fields", redaction_rule: "No restricted values shown" },
+    SettingsConflictPolicy { section_key: "documents", expected_version: "required", stale_action: "Refresh document defaults", conflict_action: "Compare template and retention fields", redaction_rule: "Restricted document visibility redacted" },
+    SettingsConflictPolicy { section_key: "notifications", expected_version: "required", stale_action: "Refresh notification preferences", conflict_action: "Compare recipient and channel fields", redaction_rule: "Recipient lists summarized" },
+    SettingsConflictPolicy { section_key: "compliance", expected_version: "required", stale_action: "Route unavailable", conflict_action: "Blocked until route exists", redaction_rule: "Compliance evidence redacted" },
+    SettingsConflictPolicy { section_key: "finance", expected_version: "required", stale_action: "Refresh finance policy", conflict_action: "Compare safe finance summaries", redaction_rule: "Cost, margin, tax, and credit values redacted" },
+    SettingsConflictPolicy { section_key: "security", expected_version: "required", stale_action: "Open Security Admin", conflict_action: "Security writes unsupported", redaction_rule: "Security policy details redacted" },
+    SettingsConflictPolicy { section_key: "integrations", expected_version: "required", stale_action: "Refresh provider policy", conflict_action: "Compare health and credential references", redaction_rule: "Raw secrets never shown" },
+    SettingsConflictPolicy { section_key: "features", expected_version: "required", stale_action: "Refresh feature policy", conflict_action: "Compare module availability", redaction_rule: "Entitlement internals redacted" },
+    SettingsConflictPolicy { section_key: "governance", expected_version: "required", stale_action: "Route unavailable", conflict_action: "Blocked until route exists", redaction_rule: "Audit evidence safe summaries only" },
+];
+
+const SETTINGS_VISIBLE_STATES: &[SettingsVisibleState] = &[
+    SettingsVisibleState { state: "loading", scope: "Workspace", operator_copy: "Loading company settings.", action: "Keep actions unavailable" },
+    SettingsVisibleState { state: "empty", scope: "Workspace", operator_copy: "No durable settings were returned.", action: "Show setup-safe empty state" },
+    SettingsVisibleState { state: "denied", scope: "Selected section", operator_copy: "Permission is required for this section.", action: "Hide restricted values" },
+    SettingsVisibleState { state: "degraded", scope: "Selected section", operator_copy: "Partial settings are available.", action: "Show supported fields and blockers" },
+    SettingsVisibleState { state: "validation-failed", scope: "Selected section", operator_copy: "Fix invalid fields before save.", action: "Focus invalid control" },
+    SettingsVisibleState { state: "stale", scope: "Selected section", operator_copy: "Refresh before saving newer settings.", action: "Refresh, discard, or compare" },
+    SettingsVisibleState { state: "conflict", scope: "Selected section", operator_copy: "A conflicting save was detected.", action: "Compare safe field differences" },
+    SettingsVisibleState { state: "unavailable", scope: "Workspace", operator_copy: "Settings are temporarily unavailable.", action: "Retry when service recovers" },
+    SettingsVisibleState { state: "unsupported", scope: "Selected section", operator_copy: "This section is intentionally blocked.", action: "Show owner and remediation" },
+];
+
+const SETTINGS_BADGE_DETAILS: &[SettingsBadgeDetail] = &[
+    SettingsBadgeDetail { status: "Route-backed", source_family: "admin_settings_routes", owner: "Section owner", blocker: "No route blocker", safe_next_action: "Review and save through guarded mutation" },
+    SettingsBadgeDetail { status: "Unsupported", source_family: "No mutation route", owner: "Owning module", blocker: "Dedicated route contract required", safe_next_action: "Add schema, permission, audit, and approval support" },
+    SettingsBadgeDetail { status: "Read-only", source_family: "Externally owned route", owner: "Security Admin", blocker: "Settings cannot mutate this policy", safe_next_action: "Open owner module" },
+    SettingsBadgeDetail { status: "Approval required", source_family: "PATCH /api/admin/settings", owner: "Approver", blocker: "Approval missing", safe_next_action: "Request owner approval" },
+    SettingsBadgeDetail { status: "Degraded", source_family: "GET /api/admin/settings", owner: "Support", blocker: "Partial route response", safe_next_action: "Retry or inspect diagnostics" },
+    SettingsBadgeDetail { status: "Stale", source_family: "PATCH /api/admin/settings", owner: "Current editor", blocker: "Expected version mismatch", safe_next_action: "Refresh, discard, or compare" },
+    SettingsBadgeDetail { status: "Restricted", source_family: "admin_settings redaction", owner: "Restricted data owner", blocker: "Permission required", safe_next_action: "Request restricted permission" },
+];
+
+const SETTINGS_AUDIT_TIMELINE_STATES: &[SettingsAuditTimelineState] = &[
+    SettingsAuditTimelineState { state: "loading", actor: "Pending route response", timestamp: "Pending", section: "Selected section", changed_fields: "Pending", reason_state: "Pending", approval_state: "Pending", audit_reference: "GET audit", rollback_eligibility: "Unknown until loaded" },
+    SettingsAuditTimelineState { state: "empty", actor: "None", timestamp: "No records", section: "Selected section", changed_fields: "None", reason_state: "Not applicable", approval_state: "Not applicable", audit_reference: "No audit rows returned", rollback_eligibility: "Not eligible" },
+    SettingsAuditTimelineState { state: "denied", actor: "Redacted", timestamp: "Hidden", section: "Selected section", changed_fields: "Hidden", reason_state: "Hidden", approval_state: "Hidden", audit_reference: "Permission required", rollback_eligibility: "Hidden" },
+    SettingsAuditTimelineState { state: "degraded", actor: "Available actor", timestamp: "Available timestamp", section: "Available section", changed_fields: "Safe summary", reason_state: "Reason presence only", approval_state: "Approval summary", audit_reference: "Correlation id when available", rollback_eligibility: "Manual review" },
+    SettingsAuditTimelineState { state: "unavailable", actor: "Unavailable", timestamp: "Unavailable", section: "Selected section", changed_fields: "Unavailable", reason_state: "Unavailable", approval_state: "Unavailable", audit_reference: "Audit route unavailable", rollback_eligibility: "Unavailable" },
+];
+
+fn selected_settings_section(key: &str) -> SettingsSection {
+    SETTINGS_SECTIONS
+        .iter()
+        .copied()
+        .find(|section| section.key == key)
+        .unwrap_or(SETTINGS_SECTIONS[0])
+}
+
+fn selected_settings_readiness(key: &str) -> SettingsReadinessState {
+    SETTINGS_READINESS_STATES
+        .iter()
+        .copied()
+        .find(|state| state.section_key == key)
+        .unwrap_or(SETTINGS_READINESS_STATES[0])
+}
+
+fn selected_settings_change_preview(key: &str) -> SettingsChangePreview {
+    SETTINGS_CHANGE_PREVIEWS
+        .iter()
+        .copied()
+        .find(|preview| preview.section_key == key)
+        .unwrap_or(SETTINGS_CHANGE_PREVIEWS[0])
+}
+
+fn selected_settings_risk_policy(key: &str) -> SettingsRiskPolicy {
+    SETTINGS_RISK_POLICIES
+        .iter()
+        .copied()
+        .find(|policy| policy.section_key == key)
+        .unwrap_or(SETTINGS_RISK_POLICIES[0])
+}
+
+fn selected_settings_conflict_policy(key: &str) -> SettingsConflictPolicy {
+    SETTINGS_CONFLICT_POLICIES
+        .iter()
+        .copied()
+        .find(|policy| policy.section_key == key)
+        .unwrap_or(SETTINGS_CONFLICT_POLICIES[0])
+}
+
+fn selected_settings_badge_detail(status: &str) -> SettingsBadgeDetail {
+    SETTINGS_BADGE_DETAILS
+        .iter()
+        .copied()
+        .find(|detail| detail.status == status)
+        .unwrap_or(SETTINGS_BADGE_DETAILS[0])
+}
+
+fn settings_section_key_from_query(query: &str) -> &'static str {
+    let query = query.trim().trim_start_matches('?');
+    for pair in query.split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            continue;
+        };
+        if key == "section" {
+            let section = value.trim();
+            if let Some(found) = SETTINGS_SECTIONS
+                .iter()
+                .find(|candidate| candidate.key == section)
+            {
+                return found.key;
+            }
+        }
     }
+    "company"
+}
+
+fn settings_section_url(section_key: &str) -> String {
+    format!("/settings?section={section_key}")
 }
 
 fn row_state_class(section: &SettingsSection) -> &'static str {
@@ -1113,7 +1341,17 @@ fn row_state_class(section: &SettingsSection) -> &'static str {
 
 #[component]
 pub fn SettingsPage() -> impl IntoView {
-    let selected = SETTINGS_SECTIONS[0];
+    let query = use_query_map();
+    let navigate = use_navigate();
+    let query_string = create_memo(move |_| query.get().to_query_string());
+    let active_section_key =
+        create_memo(move |_| settings_section_key_from_query(&query_string.get()));
+    let selected = move || selected_settings_section(active_section_key.get());
+    let readiness = move || selected_settings_readiness(active_section_key.get());
+    let change_preview = move || selected_settings_change_preview(active_section_key.get());
+    let risk_policy = move || selected_settings_risk_policy(active_section_key.get());
+    let conflict_policy = move || selected_settings_conflict_policy(active_section_key.get());
+    let badge_detail = move || selected_settings_badge_detail(selected().status);
 
     view! {
         <section class="feature-page settings-workspace enterprise-route-shell phase5-route-aligned phase5-finance-admin-route settings-specific-workspace" aria-labelledby="settings-page-title">
@@ -1141,16 +1379,27 @@ pub fn SettingsPage() -> impl IntoView {
 
             <div class="settings-workspace-grid">
                 <nav class="settings-section-nav enterprise-saved-view-tabs" aria-label="Settings sections">
-                    {SETTINGS_SECTIONS.iter().map(|section| view! {
-                        <button type="button" class=section_nav_class(section) aria-pressed=if section.key == "company" { "true" } else { "false" }>
-                            <span>{section.label}</span>
-                            <small>{section.status}</small>
+                    {SETTINGS_SECTIONS.iter().map(|section| {
+                        let section_key = section.key;
+                        let section_navigate = navigate.clone();
+                        view! {
+                        <button
+                            type="button"
+                            role="tab"
+                            class=move || if active_section_key.get() == section_key { "settings-section-tab active" } else { "settings-section-tab" }
+                            aria-selected=move || (active_section_key.get() == section_key).to_string()
+                            aria-pressed=move || (active_section_key.get() == section_key).to_string()
+                            aria-current=move || if active_section_key.get() == section_key { "page" } else { "false" }
+                            on:click=move |_| section_navigate(&settings_section_url(section_key), Default::default())
+                        >
+                            <span class="settings-section-tab-label">{section.label}</span>
+                            <span class="settings-section-tab-badge">{section.status}</span>
                         </button>
-                    }).collect_view()}
+                    }}).collect_view()}
                 </nav>
 
                 <main class="settings-editor-panel" aria-label="Settings editor">
-                    <section class="settings-company-profile-form" aria-label="Company profile settings">
+                    <section class="settings-company-profile-form" data-active=move || (active_section_key.get() == "company").to_string() aria-label="Company profile settings">
                         <div class="settings-form-header">
                             <div>
                                 <span class="eyebrow">"Company profile"</span>
@@ -1179,7 +1428,7 @@ pub fn SettingsPage() -> impl IntoView {
                         </div>
                     </section>
 
-                    <section class="settings-operating-defaults-form" aria-label="Operating defaults settings">
+                    <section class="settings-operating-defaults-form" data-active=move || (active_section_key.get() == "operations").to_string() aria-label="Operating defaults settings">
                         <div class="settings-form-header">
                             <div>
                                 <span class="eyebrow">"Operating defaults"</span>
@@ -1208,7 +1457,7 @@ pub fn SettingsPage() -> impl IntoView {
                         </div>
                     </section>
 
-                    <section class="settings-load-dispatch-rules-form" aria-label="Load and dispatch rules settings">
+                    <section class="settings-load-dispatch-rules-form" data-active=move || (active_section_key.get() == "loads").to_string() aria-label="Load and dispatch rules settings">
                         <div class="settings-form-header">
                             <div>
                                 <span class="eyebrow">"Load and dispatch rules"</span>
@@ -1244,7 +1493,7 @@ pub fn SettingsPage() -> impl IntoView {
                         </div>
                     </section>
 
-                    <section class="settings-numbering-form" aria-label="Numbering and identifier settings">
+                    <section class="settings-numbering-form" data-active=move || (active_section_key.get() == "numbering").to_string() aria-label="Numbering and identifier settings">
                         <div class="settings-form-header">
                             <div>
                                 <span class="eyebrow">"Numbering and identifiers"</span>
@@ -1280,7 +1529,7 @@ pub fn SettingsPage() -> impl IntoView {
                         </div>
                     </section>
 
-                    <section class="settings-calendar-policy-form" aria-label="Timezones calendars and date policy settings">
+                    <section class="settings-calendar-policy-form" data-active=move || (active_section_key.get() == "timezones").to_string() aria-label="Timezones calendars and date policy settings">
                         <div class="settings-form-header">
                             <div>
                                 <span class="eyebrow">"Timezones and calendars"</span>
@@ -1316,7 +1565,7 @@ pub fn SettingsPage() -> impl IntoView {
                         </div>
                     </section>
 
-                    <section class="settings-document-defaults-form" aria-label="Document defaults settings">
+                    <section class="settings-document-defaults-form" data-active=move || (active_section_key.get() == "documents").to_string() aria-label="Document defaults settings">
                         <div class="settings-form-header">
                             <div>
                                 <span class="eyebrow">"Document defaults"</span>
@@ -1352,7 +1601,7 @@ pub fn SettingsPage() -> impl IntoView {
                         </div>
                     </section>
 
-                    <section class="settings-notification-preferences-form" aria-label="Notification preferences settings">
+                    <section class="settings-notification-preferences-form" data-active=move || (active_section_key.get() == "notifications").to_string() aria-label="Notification preferences settings">
                         <div class="settings-form-header">
                             <div>
                                 <span class="eyebrow">"Notification preferences"</span>
@@ -1388,7 +1637,7 @@ pub fn SettingsPage() -> impl IntoView {
                         </div>
                     </section>
 
-                    <section class="settings-compliance-defaults-form" aria-label="Compliance defaults settings">
+                    <section class="settings-compliance-defaults-form" data-active=move || (active_section_key.get() == "compliance").to_string() aria-label="Compliance defaults settings">
                         <div class="settings-form-header">
                             <div>
                                 <span class="eyebrow">"Compliance defaults"</span>
@@ -1424,7 +1673,7 @@ pub fn SettingsPage() -> impl IntoView {
                         </div>
                     </section>
 
-                    <section class="settings-finance-defaults-form" aria-label="Finance defaults settings">
+                    <section class="settings-finance-defaults-form" data-active=move || (active_section_key.get() == "finance").to_string() aria-label="Finance defaults settings">
                         <div class="settings-form-header">
                             <div>
                                 <span class="eyebrow">"Finance defaults"</span>
@@ -1460,7 +1709,7 @@ pub fn SettingsPage() -> impl IntoView {
                         </div>
                     </section>
 
-                    <section class="settings-security-access-defaults-form" aria-label="Security and access defaults settings">
+                    <section class="settings-security-access-defaults-form" data-active=move || (active_section_key.get() == "security").to_string() aria-label="Security and access defaults settings">
                         <div class="settings-form-header">
                             <div>
                                 <span class="eyebrow">"Security and access defaults"</span>
@@ -1495,7 +1744,7 @@ pub fn SettingsPage() -> impl IntoView {
                         </div>
                     </section>
 
-                    <section class="settings-integration-defaults-form" aria-label="Integration defaults settings">
+                    <section class="settings-integration-defaults-form" data-active=move || (active_section_key.get() == "integrations").to_string() aria-label="Integration defaults settings">
                         <div class="settings-form-header">
                             <div>
                                 <span class="eyebrow">"Integration defaults"</span>
@@ -1531,7 +1780,7 @@ pub fn SettingsPage() -> impl IntoView {
                         </div>
                     </section>
 
-                    <section class="settings-feature-module-defaults-form" aria-label="Features entitlements and module defaults settings">
+                    <section class="settings-feature-module-defaults-form" data-active=move || (active_section_key.get() == "features").to_string() aria-label="Features entitlements and module defaults settings">
                         <div class="settings-form-header">
                             <div>
                                 <span class="eyebrow">"Features and entitlements"</span>
@@ -1567,6 +1816,184 @@ pub fn SettingsPage() -> impl IntoView {
                         </div>
                     </section>
 
+                    <section class="settings-governance-panel" data-active=move || (active_section_key.get() == "governance").to_string() aria-label="Governance and audit policy settings">
+                        <div class="settings-form-header">
+                            <div>
+                                <span class="eyebrow">"Governance"</span>
+                                <h2>"Owner signoff, audit evidence, retention, and change approval"</h2>
+                                <p>"Governance settings stay blocked until durable policy routes exist; the section still shows ownership, blocker, and safe next action."</p>
+                            </div>
+                            <div class="settings-form-actions" aria-label="Governance actions">
+                                <button type="button" disabled=true>"Route contract required"</button>
+                            </div>
+                        </div>
+                        <div class="settings-rule-list" role="list" aria-label="Governance readiness">
+                            <article class="settings-rule-row settings-governance-row" role="listitem">
+                                <div>
+                                    <strong>"Owner signoff policy"</strong>
+                                    <span>"owner_signoff_policy"</span>
+                                </div>
+                                <dl>
+                                    <dt>"State"</dt>
+                                    <dd>"Blocked"</dd>
+                                    <dt>"Required route"</dt>
+                                    <dd>"Governance policy mutation route"</dd>
+                                    <dt>"Safe next action"</dt>
+                                    <dd>"Add durable schema, approvals, and audit export evidence"</dd>
+                                </dl>
+                            </article>
+                        </div>
+                        <div class="settings-audit-preview" aria-label="Governance audit preview">
+                            <strong>"Governance blocked"</strong>
+                            <p>"No governance writes are enabled from this workspace until route-backed contracts, owner signoff, and audit evidence exist."</p>
+                        </div>
+                    </section>
+
+                    <section class="settings-selected-ux-grid" aria-label="Selected settings workflow">
+                        <article class="settings-readiness-panel" data-state=move || readiness().state>
+                            <span class="eyebrow">"Save readiness"</span>
+                            <h3>{move || readiness().state}</h3>
+                            <p>{move || readiness().footer_copy}</p>
+                            <div class="settings-save-actions" aria-label="Selected section save actions">
+                                <button type="button">"Discard"</button>
+                                <button type="button" disabled=move || !readiness().save_enabled>
+                                    {move || if readiness().save_enabled { "Review and save" } else { readiness().disabled_reason }}
+                                </button>
+                            </div>
+                        </article>
+
+                        <article class="settings-change-preview-panel" aria-label="Change preview and downstream impact review">
+                            <span class="eyebrow">"Change preview"</span>
+                            <dl>
+                                <dt>"Field"</dt>
+                                <dd>{move || change_preview().field}</dd>
+                                <dt>"Old value"</dt>
+                                <dd>{move || change_preview().old_value}</dd>
+                                <dt>"New value"</dt>
+                                <dd>{move || change_preview().new_value}</dd>
+                                <dt>"Downstream impact"</dt>
+                                <dd>{move || change_preview().downstream_impact}</dd>
+                                <dt>"Permission"</dt>
+                                <dd>{move || change_preview().permission}</dd>
+                                <dt>"Approval"</dt>
+                                <dd>{move || change_preview().approval}</dd>
+                                <dt>"Reason"</dt>
+                                <dd>{move || change_preview().reason_state}</dd>
+                                <dt>"Audit"</dt>
+                                <dd>{move || change_preview().audit_summary}</dd>
+                            </dl>
+                        </article>
+
+                        <article class="settings-risk-policy-panel" aria-label="Risky change reason and approval">
+                            <span class="eyebrow">"Risk and approval"</span>
+                            <dl>
+                                <dt>"Risk scope"</dt>
+                                <dd>{move || risk_policy().risky_scope}</dd>
+                                <dt>"Reason requirement"</dt>
+                                <dd>{move || risk_policy().reason_requirement}</dd>
+                                <dt>"Approval owner"</dt>
+                                <dd>{move || risk_policy().approval_owner}</dd>
+                                <dt>"Safe next action"</dt>
+                                <dd>{move || risk_policy().safe_next_action}</dd>
+                            </dl>
+                            <label class="settings-reason-field" for="settings-change-reason">
+                                <span>"Change reason"</span>
+                                <textarea id="settings-change-reason" readonly=true placeholder="Required for risky changes before save"></textarea>
+                            </label>
+                        </article>
+
+                        <article class="settings-conflict-policy-panel" aria-label="Stale version and conflict resolution">
+                            <span class="eyebrow">"Conflict safety"</span>
+                            <dl>
+                                <dt>"Expected version"</dt>
+                                <dd>{move || conflict_policy().expected_version}</dd>
+                                <dt>"Stale action"</dt>
+                                <dd>{move || conflict_policy().stale_action}</dd>
+                                <dt>"Conflict action"</dt>
+                                <dd>{move || conflict_policy().conflict_action}</dd>
+                                <dt>"Redaction rule"</dt>
+                                <dd>{move || conflict_policy().redaction_rule}</dd>
+                            </dl>
+                            <div class="settings-conflict-actions" aria-label="Conflict actions">
+                                <button type="button">"Refresh"</button>
+                                <button type="button">"Discard"</button>
+                                <button type="button">"Compare"</button>
+                            </div>
+                        </article>
+                    </section>
+
+                    <section class="settings-visible-state-grid" aria-label="Settings visible states">
+                        {SETTINGS_VISIBLE_STATES.iter().map(|state| view! {
+                            <article class="settings-visible-state-card" data-state=state.state>
+                                <strong>{state.state}</strong>
+                                <span>{state.scope}</span>
+                                <p>{state.operator_copy}</p>
+                                <small>{state.action}</small>
+                            </article>
+                        }).collect_view()}
+                    </section>
+
+                    <section class="settings-badge-detail-panel" aria-label="Selected status badge detail">
+                        <div>
+                            <span class="eyebrow">"Status badge detail"</span>
+                            <h3>{move || selected().status}</h3>
+                        </div>
+                        <dl>
+                            <dt>"Source family"</dt>
+                            <dd>{move || badge_detail().source_family}</dd>
+                            <dt>"Owner"</dt>
+                            <dd>{move || badge_detail().owner}</dd>
+                            <dt>"Blocker"</dt>
+                            <dd>{move || badge_detail().blocker}</dd>
+                            <dt>"Safe next action"</dt>
+                            <dd>{move || badge_detail().safe_next_action}</dd>
+                        </dl>
+                    </section>
+
+                    <section class="settings-audit-timeline-panel" aria-label="Settings audit timeline">
+                        <div class="settings-form-header">
+                            <div>
+                                <span class="eyebrow">"Audit timeline"</span>
+                                <h2>"Recent Settings changes"</h2>
+                                <p>"Audit history is company-scoped, permission-filtered, and redacted where restricted."</p>
+                            </div>
+                            <div class="settings-form-actions" aria-label="Audit timeline actions">
+                                <button type="button">"Refresh audit"</button>
+                            </div>
+                        </div>
+                        <div class="settings-audit-timeline-list" role="list" aria-label="Audit timeline states">
+                            {SETTINGS_AUDIT_TIMELINE_STATES.iter().map(|event| view! {
+                                <article class="settings-audit-timeline-row" data-state=event.state role="listitem">
+                                    <strong>{event.state}</strong>
+                                    <dl>
+                                        <dt>"Actor"</dt>
+                                        <dd>{event.actor}</dd>
+                                        <dt>"Timestamp"</dt>
+                                        <dd>{event.timestamp}</dd>
+                                        <dt>"Section"</dt>
+                                        <dd>{event.section}</dd>
+                                        <dt>"Changed fields"</dt>
+                                        <dd>{event.changed_fields}</dd>
+                                        <dt>"Reason"</dt>
+                                        <dd>{event.reason_state}</dd>
+                                        <dt>"Approval"</dt>
+                                        <dd>{event.approval_state}</dd>
+                                        <dt>"Audit reference"</dt>
+                                        <dd>{event.audit_reference}</dd>
+                                        <dt>"Rollback"</dt>
+                                        <dd>{event.rollback_eligibility}</dd>
+                                    </dl>
+                                </article>
+                            }).collect_view()}
+                        </div>
+                    </section>
+
+                    <details class="settings-secondary-section-library settings-state-library">
+                        <summary>
+                            <span>"Workspace states and route contract"</span>
+                            <small>"Readiness, permission, validation, and safe next action evidence"</small>
+                        </summary>
+
                     <section class="settings-state-stack" aria-label="Settings workspace states">
                         {SETTINGS_STATES.iter().map(|state| view! {
                             <article class="enterprise-empty-state settings-state-card" data-state=state.state>
@@ -1590,7 +2017,7 @@ pub fn SettingsPage() -> impl IntoView {
                             </thead>
                             <tbody>
                                 {SETTINGS_SECTIONS.iter().map(|section| view! {
-                                    <tr class=row_state_class(section) aria-selected=if section.key == "company" { "true" } else { "false" }>
+                                    <tr class=row_state_class(section) aria-selected=move || (active_section_key.get() == section.key).to_string()>
                                         <th scope="row">{section.label}</th>
                                         <td>{section.source}</td>
                                         <td>{section.permission}</td>
@@ -1602,35 +2029,36 @@ pub fn SettingsPage() -> impl IntoView {
                             </tbody>
                         </table>
                     </section>
+                    </details>
                 </main>
 
                 <aside class="settings-inspector enterprise-right-inspector" aria-label="Selected settings inspector">
                     <div class="inspector-header">
                         <span class="eyebrow">"Selected section"</span>
-                        <h2>{selected.label}</h2>
-                        <p class="inspector-guidance">{selected.impact}</p>
+                        <h2>{move || selected().label}</h2>
+                        <p class="inspector-guidance">{move || selected().impact}</p>
                     </div>
                     <dl class="inspector-list">
                         <dt>"Owner"</dt>
-                        <dd>{selected.owner}</dd>
+                        <dd>{move || selected().owner}</dd>
                         <dt>"Source"</dt>
-                        <dd>{selected.source}</dd>
+                        <dd>{move || selected().source}</dd>
                         <dt>"Effective value"</dt>
-                        <dd>{selected.status}</dd>
+                        <dd>{move || selected().status}</dd>
                         <dt>"Permission state"</dt>
-                        <dd>{selected.permission}</dd>
+                        <dd>{move || selected().permission}</dd>
                         <dt>"Validation state"</dt>
-                        <dd>{selected.validation}</dd>
+                        <dd>{move || selected().validation}</dd>
                         <dt>"Last updated"</dt>
-                        <dd>{selected.updated}</dd>
+                        <dd>{move || selected().updated}</dd>
                         <dt>"Last updated actor"</dt>
-                        <dd>{selected.actor}</dd>
+                        <dd>{move || selected().actor}</dd>
                         <dt>"Audit reference"</dt>
-                        <dd>{selected.audit}</dd>
+                        <dd>{move || selected().audit}</dd>
                         <dt>"Approval state"</dt>
-                        <dd>{selected.approval}</dd>
+                        <dd>{move || selected().approval}</dd>
                         <dt>"Safe next action"</dt>
-                        <dd>{selected.next_action}</dd>
+                        <dd>{move || selected().next_action}</dd>
                     </dl>
                     <details class="enterprise-support-details settings-support-details">
                         <summary>"Support diagnostics"</summary>
@@ -1640,8 +2068,10 @@ pub fn SettingsPage() -> impl IntoView {
             </div>
 
             <footer class="settings-submit-bar enterprise-submit-bar" aria-label="Settings save readiness">
-                <p>"No changes are ready to save. Unsupported sections remain blocked until route-backed contracts exist."</p>
-                <button type="button" disabled=true>"Save Changes"</button>
+                <p>{move || readiness().footer_copy}</p>
+                <button type="button" disabled=move || !readiness().save_enabled>
+                    {move || if readiness().save_enabled { "Review and save selected section" } else { readiness().disabled_reason }}
+                </button>
             </footer>
         </section>
     }

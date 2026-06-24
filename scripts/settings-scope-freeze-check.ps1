@@ -68,12 +68,13 @@ foreach ($marker in $routeMarkers) {
 }
 
 $frontendMarkers = @(
-    "FeaturePage",
-    "PageSpec",
-    'read_api_route: Some("/api/admin/settings")',
-    "Company Profile",
-    "Business Rules",
-    "Feature Flags"
+    'const SETTINGS_READ_ROUTE: &str = "/api/admin/settings"',
+    'const SETTINGS_AUDIT_ROUTE: &str = "/api/admin/settings/audit"',
+    "settings-specific-workspace",
+    "settings-workspace-grid",
+    "settings-section-nav",
+    "settings-company-profile-form",
+    "settings-secondary-section-library"
 )
 
 foreach ($marker in $frontendMarkers) {
