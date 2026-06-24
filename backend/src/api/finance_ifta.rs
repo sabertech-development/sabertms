@@ -1594,7 +1594,7 @@ async fn export_ifta_period(
 async fn ifta_user(
     state: &AppState,
     headers: &HeaderMap,
-    permission: &str,
+    permission: &'static str,
 ) -> Result<AuthUser, Response> {
     let guarded = ifta_route_guard(
         state,
@@ -1608,7 +1608,7 @@ async fn ifta_user(
 async fn ifta_mutation_user(
     state: &AppState,
     headers: &HeaderMap,
-    permission: &str,
+    permission: &'static str,
 ) -> Result<AuthUser, Response> {
     let guarded = ifta_route_guard(
         state,
