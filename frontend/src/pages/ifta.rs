@@ -260,13 +260,17 @@ pub fn IftaPage() -> impl IntoView {
                         records.try_set(payload.records);
                         state.try_set(IftaWorkspaceState::Ready);
                     }
-                    Err(_) => state.try_set(IftaWorkspaceState::Error(
-                        "IFTA periods unavailable.".to_string(),
-                    )),
+                    Err(_) => {
+                        state.try_set(IftaWorkspaceState::Error(
+                            "IFTA periods unavailable.".to_string(),
+                        ));
+                    }
                 },
-                Ok(_) | Err(_) => state.try_set(IftaWorkspaceState::Error(
-                    "IFTA workspace temporarily unavailable.".to_string(),
-                )),
+                Ok(_) | Err(_) => {
+                    state.try_set(IftaWorkspaceState::Error(
+                        "IFTA workspace temporarily unavailable.".to_string(),
+                    ));
+                }
             }
         });
     });
@@ -502,7 +506,9 @@ pub fn IftaPage() -> impl IntoView {
                                                 mutation_feedback.try_set(Some(message));
                                                 refresh_nonce.try_update(|value| *value += 1);
                                             }
-                                            Err(message) => mutation_feedback.try_set(Some(message)),
+                                            Err(message) => {
+                                                mutation_feedback.try_set(Some(message));
+                                            }
                                         }
                                     });
                                 }
@@ -544,7 +550,9 @@ pub fn IftaPage() -> impl IntoView {
                                                 mutation_feedback.try_set(Some(message));
                                                 refresh_nonce.try_update(|value| *value += 1);
                                             }
-                                            Err(message) => mutation_feedback.try_set(Some(message)),
+                                            Err(message) => {
+                                                mutation_feedback.try_set(Some(message));
+                                            }
                                         }
                                     });
                                 }
@@ -665,9 +673,9 @@ fn ifta_table_body(
                             class="route-backed-record ifta-period-row"
                             class:selected=move || selected
                         >
-                            <td><a href=period_url>{record.period_key}</a></td>
+                            <td><a href=period_url>{record.period_key.clone()}</a></td>
                             <td>{ifta_date_range(&record)}</td>
-                            <td>{record.status}</td>
+                            <td>{record.status.clone()}</td>
                             <td>{record.jurisdiction_summary.len().to_string()}</td>
                             <td>{display_or_dash(&record.total_miles)}</td>
                             <td>{display_or_dash(&record.total_fuel_gallons)}</td>
@@ -736,7 +744,7 @@ fn ifta_inspector(
     view! {
         <>
             <dl class="inspector-list">
-                <div><dt>"Status"</dt><dd>{record.status}</dd></div>
+                <div><dt>"Status"</dt><dd>{record.status.clone()}</dd></div>
                 <div><dt>"Date Range"</dt><dd>{ifta_date_range(&record)}</dd></div>
                 <div><dt>"Jurisdiction Summary"</dt><dd>{ifta_jurisdiction_preview(&record.jurisdiction_summary)}</dd></div>
                 <div><dt>"Trip Evidence"</dt><dd>{trip_refs}</dd></div>
@@ -803,7 +811,9 @@ fn ifta_inspector(
                                     action_feedback.try_set(Some(message));
                                     refresh_nonce.try_update(|value| *value += 1);
                                 }
-                                Err(message) => action_feedback.try_set(Some(message)),
+                                Err(message) => {
+                                    action_feedback.try_set(Some(message));
+                                }
                             }
                         });
                     }
@@ -834,7 +844,9 @@ fn ifta_inspector(
                                     action_feedback.try_set(Some(message));
                                     refresh_nonce.try_update(|value| *value += 1);
                                 }
-                                Err(message) => action_feedback.try_set(Some(message)),
+                                Err(message) => {
+                                    action_feedback.try_set(Some(message));
+                                }
                             }
                         });
                     }

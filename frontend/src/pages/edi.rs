@@ -4691,6 +4691,10 @@ fn edi_queue_count(rows: &[EdiTenderRow], filter: &str) -> usize {
         .count()
 }
 
+fn edi_tender_matches_saved_view(row: &EdiTenderRow, filter: &str) -> bool {
+    edi_row_matches_saved_filter(row, filter)
+}
+
 fn edi_next_tender_deadline_label(rows: &[EdiTenderRow]) -> String {
     rows.iter()
         .map(|row| row.response_deadline.trim())
