@@ -106,6 +106,7 @@ Related route families must be documented when touched or confirmed:
 - contacts, documents, notes, communication preferences, notification, API subscription, webhook delivery, legal hold, data retention, stale review, owner labels, data quality, and approval routes
 - Network command center, global search, contact ledger, approval queue, risk/watchlist, bulk operation, portal exposure, data repair, and disaster recovery routes
 - external identifier, security boundary test, record timeline, freshness/confidence, notification/SLA, historical snapshot, reporting/analytics, migration/backfill, and support runbook routes
+- data classification, field ownership, API consumer registry, contract deprecation, seed/test governance, performance/scale, concurrency/conflict, degraded mode, localization/regional, evidence retention, kill switch, and production support handoff routes
 - Loads, New Load, Tasks, Documents, Tracking, Load Boards, LTL, Finance, Compliance, Audit, Messages, Contact Log, and Search routes when referenced by network evidence
 
 ## Network Module Map
@@ -236,6 +237,10 @@ Use this matrix before implementing any missing write surface. Every row must be
 | Shared | historical snapshot writes | undecided | immutable snapshot policy, downstream consumer, audit |
 | Shared | notification rule changes | undecided | recipient policy, trigger, suppression, audit |
 | Shared | SLA policy changes | undecided | timer source, owner, escalation, audit |
+| Shared | data classification changes | undecided | field classification, redaction/export/portal rules, owner approval |
+| Shared | field-level ownership changes | undecided | field owner, steward, approver, audit |
+| Shared | test/seed/sandbox data changes | undecided | environment scope, anonymization, no production pollution |
+| Shared | release kill switches | undecided | scope, owner, rollback path, audit |
 | Network | command center rollup | undecided | route-backed counts, freshness, blockers, no fake rows |
 | Network | global search | undecided | redaction, exact-match identifiers, permission filters, audit where required |
 | Network | contact and communication ledger | undecided | consent, role, verification, history redaction, audit |
@@ -247,6 +252,14 @@ Use this matrix before implementing any missing write surface. Every row must be
 | Network | role-based views | undecided | role defaults, columns, actions, redaction |
 | Network | reporting/analytics extracts | undecided | metric definition, snapshot source, redaction, export limits |
 | Network | migration/backfill | undecided | backfill plan, dry run, rollback, readiness evidence |
+| Network | API consumer registry | undecided | consumer owner, route/field contract, compatibility risk |
+| Network | contract deprecation | undecided | deprecation window, compatibility alias, consumer signoff |
+| Network | performance/scale targets | undecided | latency, row caps, pagination, indexes, slow-query thresholds |
+| Network | concurrency/conflict handling | undecided | stale write, merge/import/provider conflict policy, audit |
+| Network | degraded/offline mode | undecided | unavailable dependency, supported actions, fail-closed behavior |
+| Network | localization/regional rules | undecided | timezone, address, phone, units, cross-border fields |
+| Network | evidence retention | undecided | artifact retention window, viewer permissions, purge policy |
+| Network | production support handoff | undecided | owner rota, severity, escalation, first-week monitoring |
 | Customers | hierarchy/relationship updates | undecided | parent/child rules, route docs, audit |
 | Customers | carrier preferences/blocked carriers | undecided | route permission, conflict handling, audit |
 | Customers | communication preferences/consent | undecided | consent state, notification impact, audit |
@@ -320,6 +333,33 @@ Use this matrix before implementing any missing write surface. Every row must be
 - Confidence must show source, last verified timestamp, next review date, owner, conflict reason, downstream impact, and safe next action.
 - Consumers must not treat low-confidence or stale records as production-ready without explicit policy and route-documented behavior.
 
+### Data Classification Matrix
+
+- Classify every Network field as public, internal, confidential, restricted, regulated, support-only, portal-safe, export-safe, audit-only, or never-exposed.
+- Classification must drive UI rendering, API serialization, search indexing, exports, imports, notifications, portal exposure, audit/event history, diagnostics, reporting, screenshots, and test artifacts.
+- Classification changes require owner approval, route documentation, regression evidence, and redaction checks.
+
+### Field-Level Ownership
+
+- Define field owners, stewards, approvers, backup owners, review cadence, and escalation path for high-risk fields.
+- Finance owns remittance, banking, payment profile, tax/payment identifiers, and settlement-facing fields.
+- Compliance owns authority, insurance, permits, hazmat, compliance documents, restricted compliance notes, and regulatory identifiers.
+- Operations owns appointment/access rules, shipper/customer instructions, asset assignment, maintenance status, location readiness, and operational restrictions.
+- Security/support owns diagnostics, support notes, access boundaries, and incident/runbook fields.
+- Integrations owns provider identifiers, webhook/API mappings, sync state, EDI/API tender mapping, telematics identifiers, and provider compatibility metadata.
+
+### Contract Deprecation Policy
+
+- Define how Network routes, response fields, event fields, export columns, search fields, report metrics, and portal-visible fields are deprecated without breaking consumers.
+- Deprecation requires replacement field/route, compatibility alias where needed, consumer registry update, deprecation window, owner signoff, route docs, and targeted compatibility checks.
+- Removed or deprecated fields must fail safely and must not silently change downstream Loads, Finance, Compliance, Reporting, Search, Portal, or integration behavior.
+
+### API Consumer Registry
+
+- Maintain a registry of internal and external consumers for each Network route, event, field group, export, report, search index, and portal contract.
+- Each consumer entry must identify owner, route/field usage, permission scope, schema expectations, compatibility risk, freshness needs, redaction expectations, and fallback behavior.
+- Consumer registry must be updated before contract changes, deprecations, response reshaping, field classification changes, or provider compatibility changes.
+
 ### Customers
 
 - Account hierarchy, relationship roles, credit/margin policy handoff to Finance, lane preferences/history, carrier preferences/blocked carriers, commodity profile, restricted commodities, communication preferences/consent, portal access/impersonation, claims/service failures, scorecards/churn risk, onboarding/offboarding, SLA calendars, notification audit, customer-specific rules, and data quality.
@@ -376,6 +416,36 @@ Use this matrix before implementing any missing write surface. Every row must be
 - Portal exposure must cover profiles, contacts, documents, notes, instructions, compliance, remittance, asset/location data, tracking/geocode precision, provider identifiers, and support diagnostics.
 - Every portal-visible field needs owner approval, redaction policy, route documentation, and regression evidence.
 
+### Data Retention And Legal Hold Detail
+
+- Define retention windows for profiles, contacts, notes, documents, communications, exports, imports, audit events, timelines, provider sync history, support diagnostics, portal-visible data, and search/index data.
+- Purge eligibility must account for linked loads, invoices, settlements, compliance events, documents, legal holds, audits, exports, active relationships, and provider records.
+- Legal hold, release hold, purge, retention extension, and retention exception decisions require approval, reason, audit, redaction, and stable blocked-state evidence.
+
+### Network Notification Rules
+
+- Define notification rules for expired insurance, expired permits, bad contacts, failed provider sync, stale geocode, blocked carrier/customer, missing customer relationship, duplicate candidate, import failure, export failure, approval pending, stale review overdue, legal hold blocker, purge blocker, and data repair needed.
+- Notification rules must include recipient policy, escalation policy, suppression/deduplication, delivery channel, portal visibility, audit, and redaction.
+- Notifications must never leak hidden record existence, restricted identifiers, private notes, provider payloads, or cross-tenant data.
+
+### Operational SLA Dashboard
+
+- Track SLA timers for duplicate review, contact verification, approval pending, stale-data review, compliance renewal, provider sync failure, import correction, export failure, risk review, data repair, and ownership assignment.
+- SLA surfaces must show owner, backup owner, due date, escalation state, blocker, safe next action, and historical completion evidence.
+- Overdue queues must be route-backed and must not rely on local browser counters.
+
+### Historical Snapshotting
+
+- Define immutable snapshot rules for Network data consumed by loads, invoices, settlements, rate decisions, compliance events, exports, reports, audits, portal records, and downstream integrations.
+- Snapshot policy must specify which fields are copied, which fields remain live-linked, how redaction applies, and how later profile edits affect historical records.
+- Historical snapshots must prevent later Network edits from rewriting operational, financial, compliance, or audit truth.
+
+### Role-Based Views
+
+- Define default columns, filters, actions, inspector sections, redaction levels, and safe next actions for operations, finance, compliance, admin, support, sales/account management, integrations, and portal users.
+- Role-based views must avoid one overloaded master table while preserving route-backed data and consistent permission enforcement.
+- Hidden columns and disabled actions must not leak restricted values or hidden capabilities.
+
 ### Network Data Contracts For Other Modules
 
 - Freeze read/write contracts consumed by Loads, New Load, Rates, Accounting, Carrier Payments, Compliance, Documents, Dispatch, Tracking, Reporting, Search, Notifications, Messages, Contact Log, and Portal APIs.
@@ -391,6 +461,72 @@ Use this matrix before implementing any missing write surface. Every row must be
 ### Import, Export, And Data Quality
 
 - CSV/import templates, dry-run validation, duplicate detection, skipped row evidence, rollback/correction plan, import approval, export redaction, row caps, stale data review, data quality dashboard, data ownership labels, and source-of-truth labels.
+
+### Migration And Backfill Strategy
+
+- Existing Network records need backfill evidence for owners, stewards, statuses, lifecycle states, canonical identifiers, redaction flags, stale review dates, confidence states, search indexes, relationship integrity, legal hold state, portal exposure defaults, notification preferences, and audit baselines.
+- Backfills require dry-run counts, skipped rows, rollback/repair policy, owner approval, targeted readiness checks, and route documentation when routes or contracts change.
+- Backfills must not invent fake/demo business records or silently rewrite historical snapshots.
+
+### Test Data And Seed Governance
+
+- Define allowed seed records, fixtures, sandbox records, anonymized records, synthetic identifiers, test-only provider IDs, and environment-specific data.
+- Test and seed data must be visibly marked, blocked from production workflows where required, excluded from production metrics unless explicitly allowed, and prevented from polluting production imports, exports, search, reporting, or provider sync.
+- Production freeze evidence must prove no fake/demo Network records were added by the freeze work.
+
+### Performance And Scale Targets
+
+- Define Network targets for table pagination, search latency, detail load latency, export caps, import size limits, bulk operation caps, report row caps, table render limits, index requirements, provider timeout behavior, and slow-query thresholds.
+- Scale targets must cover Customers, Shippers, Carriers, Assets, Locations, Network command center, search, reports, imports, exports, bulk actions, support diagnostics, and portals.
+- Degraded, timeout, and too-large responses must return stable redacted errors and safe UI states.
+
+### Concurrency And Conflict Resolution
+
+- Define conflict behavior for simultaneous profile edits, stale writes, duplicate merges, import versus manual edits, provider sync versus user edits, approval versus record change, legal hold versus purge, bulk updates versus single-record updates, and repair/replay versus live edits.
+- Conflicts must expose safe resolution choices, affected fields, current version, attempted version, owner, retry policy, and audit evidence without leaking restricted values.
+- Retryable writes require idempotency where appropriate; non-retryable conflicts must fail closed.
+
+### Offline And Provider Degraded Mode
+
+- Define what still works when geocode, telematics, EDI/API, notification, search index, map/weather, document scan, provider sync, webhook delivery, or external portal dependencies are unavailable.
+- Degraded mode must distinguish read-only fallback, cached/stale data, disabled actions, queued operations, retryable operations, and fail-closed operations.
+- UI and API states must be stable, redacted, route-documented, and observable.
+
+### Localization And Regional Rules
+
+- Define timezone handling, units, address formats, phone formats, postal code formats, jurisdiction-specific fields, currency display, Canadian/Mexican carrier/location fields, cross-border compliance, language-ready labels, and date/time display.
+- Regional behavior must be route-backed or explicitly unsupported, and must not break search, exports, imports, reports, geocoding, legal hold, snapshots, or audit history.
+- Cross-border restricted fields require explicit redaction and owner signoff.
+
+### Evidence Retention
+
+- Define retention windows, storage location, viewer permissions, purge rules, and redaction requirements for screenshots, export files, import dry-runs, audit samples, test artifacts, DB readiness outputs, security evidence, performance evidence, freeze evidence, and owner signoffs.
+- Evidence artifacts must not contain raw provider payloads, credentials, tokens, cookies, database URLs, signed URLs, SQL dumps, private notes, or unrestricted restricted data.
+- Evidence retention must align with legal hold and audit requirements.
+
+### Release Kill Switches
+
+- Define operational switches for imports, exports, search, bulk operations, portal exposure, provider sync, notifications, risky writes, reports, support diagnostics, webhooks, and repair/replay.
+- Each switch needs owner, permission, blast radius, default state, rollback behavior, audit, observability, route docs, and support-facing explanation.
+- Kill switches must fail closed and must not create hidden partial-write behavior.
+
+### Production Support Handoff
+
+- Define owner rota, escalation paths, support severity definitions, on-call expectations, rollback authority, approval owners, known limitations, first-week monitoring checklist, customer-impact communication path, and freeze rollback decision process.
+- Handoff must name business, operations, compliance/security, database, integration, support, and product owners where applicable.
+- Support handoff is incomplete until runbooks, dashboards, diagnostics, owner queues, kill switches, and evidence access are confirmed.
+
+### Support Runbook UX
+
+- Support views must answer why a customer, shipper, carrier, asset, or location cannot be used without exposing restricted internals.
+- Runbook UX must show blocker explanation, permission state, route health, last sync, related records, owner, escalation path, safe remediation, correlation id where available, and collapsed diagnostics.
+- Support actions must be permissioned, audited, redacted, rate-limited where appropriate, and selected-record scoped.
+
+### Reporting And Analytics Readiness
+
+- Network must feed route-documented reports for active/inactive counts, growth/churn, service failures, blocked records, carrier compliance trends, asset utilization, facility dwell, data quality debt, owner SLA performance, duplicate backlog, import/export health, and provider failure trends.
+- Metrics must define source routes, freshness, snapshot behavior, redaction, row caps, tenant boundaries, export behavior, and empty/degraded states.
+- Analytics must not bypass Network redaction, portal exposure, historical snapshot, or tenant isolation rules.
 
 ### Privacy, Restricted Data, And Portal Exposure
 
@@ -422,13 +558,19 @@ Use this sequence when completing Network batches. Do not build later cross-modu
    - Ownership labels, stale review, duplicate review, merge, archive, restore, legal hold, purge, seed/sandbox records, data quality, imports, and exports.
 5. Enterprise control layer:
    - Network command center, universal search, contact ledger, approvals, risk/watchlist, portal exposure, ownership queues, data repair, and bulk governance.
-6. Provider boundaries:
+6. Security and data trust:
+   - Security boundary tests, external identifiers, data classification, field ownership, event history, confidence/freshness, retention/legal hold detail, and historical snapshots.
+7. Contract governance:
+   - API consumer registry, deprecation policy, field compatibility, provider compatibility, contract versioning, and consumer signoff.
+8. Operational readiness:
+   - Notifications, SLA dashboard, role-based views, migration/backfill, support runbooks, reporting, analytics, performance targets, conflict handling, degraded mode, evidence retention, kill switches, and production support handoff.
+9. Provider boundaries:
    - Geocode, telematics, webhook/API subscriptions, EDI/API tender mapping, map/weather, fuel/telematics, and external portal exposure.
-7. Data readiness:
+10. Data readiness:
    - Module-specific and network-wide SELECT-only DB readiness, backfill evidence, role grants, redaction safety, and blocker remediation.
-8. Observability/runbooks:
+11. Observability/runbooks:
    - Monitoring, support diagnostics, recovery workflows, release blockers, rollback, and owner signoff.
-9. Final freeze:
+12. Final freeze:
    - Targeted checks, approved runtime checks if allowed, route docs, evidence docs, owner signoffs, and production-ready status.
 
 ## Production Freeze Batches
@@ -905,7 +1047,320 @@ Completion criteria:
 - Network data repair and disaster recovery are support-safe, permissioned, audited, documented, and blocked where unsafe.
 - This batch is removed from `network.md`.
 
-### Network Batch 18 - Database Readiness, Observability, Runbooks, And Final Owner Signoff
+### Network Batch 18 - Security Boundary Tests And External Identifier Governance
+
+Goal: prove Network security boundaries and identifier handling before final freeze.
+
+Frontend:
+- Confirm search, detail, export, portal, support, and cross-module screens do not reveal hidden matches, restricted identifiers, provider payloads, tenant data, private notes, or support-only diagnostics.
+- Confirm MC, DOT, EIN, SCAC, VIN, trailer number, ELD/device IDs, API provider IDs, facility codes, port/rail codes, customer/vendor IDs, aliases, and DBA names render with correct masking and search behavior.
+
+Backend:
+- Confirm identifier uniqueness scope, conflict handling, exact-match search, merge behavior, export behavior, retention, and audit per identifier type.
+- Add or confirm targeted negative-path checks for cross-tenant access, restricted contact access, portal exposure, provider payload leakage, bulk permission bypass, hidden search matches, and diagnostic access.
+
+Middleware/Permissions:
+- Enforce strict tenant isolation, restricted redaction, route permission, support diagnostic permission, portal exposure policy, and stable redacted errors across Network identifier and search routes.
+- Audit sensitive identifier access where policy requires it.
+
+Docs:
+- Update Network freeze evidence with security boundary matrix, identifier governance matrix, negative-path results, redaction policy, and route impact.
+- Update `apiroutes.md` with every security, identifier, search, portal, export, support, and diagnostic route touched or confirmed.
+
+Targeted checks:
+- Run focused negative-path security checks for Network routes only.
+- Run focused identifier/redaction/source checks and `git diff --check` on touched files/docs.
+
+Completion criteria:
+- Security boundaries and external identifier governance are tested, documented, redacted, and fail closed.
+- This batch is removed from `network.md`.
+
+### Network Batch 19 - Event History, Confidence/Freshness, Retention, And Historical Snapshots
+
+Goal: freeze Network trust history and historical truth.
+
+Frontend:
+- Surface permissioned record timelines for profile edits, lifecycle changes, relationships, imports, exports, approvals, risk changes, provider sync, documents, contacts, communications, legal hold/purge, repair/replay, and downstream impacts.
+- Show confidence/freshness state, source, last verified timestamp, next review date, conflict reason, stale state, and safe next action.
+- Show historical snapshot status where Network data is consumed by loads, invoices, settlements, rate decisions, compliance events, exports, reports, audits, portals, and integrations.
+
+Backend:
+- Confirm append-only or immutable event history where required, confidence/freshness contracts, retention windows, purge eligibility, legal hold blockers, snapshot write/read contracts, and stale/conflict behavior.
+- Prevent later profile edits from silently rewriting operational, financial, compliance, export, portal, or audit history.
+
+Middleware/Permissions:
+- Event history, snapshots, retention, legal hold, release hold, and purge routes require permission, redaction, reason/approval where required, tenant isolation, and audit.
+- Timeline and snapshot data must inherit strictest downstream redaction rules.
+
+Docs:
+- Update Network freeze evidence with event history, confidence/freshness, retention, legal hold, purge, and snapshot matrices.
+- Update `apiroutes.md` with every event, timeline, freshness, retention, legal hold, purge, and snapshot route touched or confirmed.
+
+Targeted checks:
+- Run focused checks for timeline redaction, confidence states, stale/conflict behavior, retention blockers, snapshot immutability, audit, and route docs.
+- Run `git diff --check` on touched files/docs.
+
+Completion criteria:
+- Network trust history is route-backed, redacted, auditable, and preserves historical truth.
+- This batch is removed from `network.md`.
+
+### Network Batch 20 - Notification Rules, SLA Dashboard, And Role-Based Views
+
+Goal: freeze Network operational queues and role-specific enterprise UX.
+
+Frontend:
+- Confirm notification and SLA surfaces show expired insurance, expired permits, bad contacts, failed provider sync, stale geocode, blocked customer/carrier, missing relationships, duplicate candidates, import/export failures, pending approvals, stale reviews, legal hold blockers, purge blockers, and data repair needs.
+- Confirm operations, finance, compliance, admin, support, sales/account management, integrations, and portal views have role-appropriate columns, filters, actions, inspector sections, redaction, and safe next actions.
+
+Backend:
+- Confirm notification trigger, recipient, suppression/deduplication, escalation, delivery channel, portal visibility, SLA timer, owner, backup owner, due date, blocker, and completion contracts.
+- Confirm role view metadata or contracts are route-backed where applicable and do not rely on local-only UI.
+
+Middleware/Permissions:
+- Notification rules, SLA policy changes, role view changes, and queue actions require permission, tenant isolation, audit, redaction, and stable errors.
+- Notifications must not leak hidden records, restricted identifiers, private notes, provider payloads, or cross-tenant data.
+
+Docs:
+- Update Network freeze evidence with notification matrix, SLA matrix, role-view matrix, owner/escalation coverage, and route impact.
+- Update `apiroutes.md` with every notification, SLA, queue, and role-view route touched or confirmed.
+
+Targeted checks:
+- Run focused checks for notification redaction, SLA timers, role defaults, denied actions, queue ownership, stable errors, and route docs.
+- Run `git diff --check` on touched files/docs.
+
+Completion criteria:
+- Network notifications, SLA queues, and role-based views are route-backed, permissioned, redacted, and documented.
+- This batch is removed from `network.md`.
+
+### Network Batch 21 - Migration, Backfill, And Data Readiness Baselines
+
+Goal: freeze how existing Network records are upgraded into production-ready enterprise data.
+
+Frontend:
+- Surface backfill/readiness blockers only through support-safe route-backed evidence and owner queues.
+- Do not expose raw migration internals, SQL, stack traces, database URLs, debug labels, or fake remediation rows.
+
+Backend:
+- Add or confirm targeted dry-run/readiness checks for owners, stewards, statuses, lifecycle states, canonical identifiers, redaction flags, stale review dates, confidence states, search indexes, relationship integrity, legal hold state, portal exposure defaults, notification preferences, and audit baselines.
+- Backfills must record dry-run counts, skipped rows, rollback/repair policy, owner approval, and targeted readiness evidence.
+
+Middleware/Permissions:
+- Backfill and readiness diagnostics require support/admin permission, tenant isolation, audit, redaction, stable errors, and owner approval for mutating remediation.
+- Backfills must not invent fake/demo business records or silently rewrite historical snapshots.
+
+Docs:
+- Update Network freeze evidence with migration/backfill plan, dry-run results, blocker owners, rollback/repair policy, and route impact.
+- Update `apiroutes.md` with every migration/readiness/backfill/support route touched or confirmed.
+
+Targeted checks:
+- Run focused migration/readiness scripts only for Network scope.
+- Run `git diff --check` on touched files/docs.
+
+Completion criteria:
+- Existing Network data has an owner-approved readiness and backfill path with blockers documented.
+- This batch is removed from `network.md`.
+
+### Network Batch 22 - Support Runbook UX And Safe Diagnostics
+
+Goal: freeze support-safe workflows for explaining and remediating Network blockers.
+
+Frontend:
+- Support UX must answer why a customer, shipper, carrier, asset, or location cannot be used without exposing restricted internals.
+- Show blocker explanation, permission state, route health, last sync, related records, owner, escalation path, safe remediation, correlation id where available, and collapsed diagnostics.
+
+Backend:
+- Confirm support diagnostics, blocker explanation, route health, last sync, remediation owner, correlation id, provider state, and related-record contracts.
+- Unsupported diagnostics must fail closed with stable redacted errors.
+
+Middleware/Permissions:
+- Support views and actions require support/admin permissions, tenant isolation, audit, redaction, rate limits where appropriate, and selected-record scope.
+- Support diagnostics must not expose raw SQL, stack traces, provider payloads, credentials, tokens, cookies, signed URLs, database URLs, private notes, or restricted values.
+
+Docs:
+- Update Network freeze evidence with support runbook UX, diagnostic redaction, blocker explanation matrix, remediation ownership, and route impact.
+- Update `apiroutes.md` with every support/runbook/diagnostic route touched or confirmed.
+
+Targeted checks:
+- Run focused checks for support permissions, diagnostic redaction, stable errors, blocker explanations, route docs, and collapsed UI state.
+- Run `git diff --check` on touched files/docs.
+
+Completion criteria:
+- Support runbook UX is permissioned, redacted, useful, route-backed, and documented.
+- This batch is removed from `network.md`.
+
+### Network Batch 23 - Reporting And Analytics Readiness
+
+Goal: freeze Network reporting and analytics contracts without bypassing production safeguards.
+
+Frontend:
+- Confirm reporting views or linked reports expose active/inactive counts, growth/churn, service failures, blocked records, carrier compliance trends, asset utilization, facility dwell, data quality debt, owner SLA performance, duplicate backlog, import/export health, and provider failure trends where supported.
+- Empty, degraded, denied, redacted, and unavailable reporting states must be stable and support-safe.
+
+Backend:
+- Define metric source routes, freshness, snapshot behavior, tenant boundaries, row caps, filters, pagination, export behavior, redaction, and stable errors.
+- Analytics must not bypass Network redaction, portal exposure, historical snapshot, or tenant isolation rules.
+
+Middleware/Permissions:
+- Reporting and analytics routes require authenticated company scope, report permission, export permission where applicable, redaction, audit where required, and row caps.
+
+Docs:
+- Update Network freeze evidence with reporting/analytics metric matrix, source route map, snapshot policy, redaction policy, export limits, and owner signoff.
+- Update `apiroutes.md` with every reporting/analytics/export route touched or confirmed.
+
+Targeted checks:
+- Run focused checks for report route docs, redaction, row caps, tenant isolation, snapshot consistency, stable errors, and export controls.
+- Run `git diff --check` on touched files/docs.
+
+Completion criteria:
+- Network reporting and analytics are route-documented, redacted, snapshot-aware, and production-safe.
+- This batch is removed from `network.md`.
+
+### Network Batch 24 - Data Classification, Field Ownership, Test Data, And Evidence Retention
+
+Goal: freeze field-level governance and evidence hygiene for Network production data.
+
+Frontend:
+- Confirm classified fields render according to public, internal, confidential, restricted, regulated, support-only, portal-safe, export-safe, audit-only, or never-exposed rules.
+- Confirm field ownership and steward metadata are visible only where appropriate and do not clutter operational views.
+- Confirm test, seed, sandbox, anonymized, and production records are distinguishable where surfaced and cannot be confused in production workflows.
+
+Backend:
+- Confirm field classification drives API serialization, search indexing, exports, imports, notifications, portal exposure, event history, diagnostics, reporting, screenshots, and test artifacts.
+- Confirm field-level owners for finance, compliance, operations, security/support, and integrations-owned fields.
+- Confirm seed/test/sandbox/anonymized record governance and no fake/demo business record pollution.
+- Confirm evidence retention rules for screenshots, exports, dry-runs, audit samples, tests, DB readiness, security evidence, freeze evidence, and owner signoffs.
+
+Middleware/Permissions:
+- Classification and field ownership changes require permission, approval where required, CSRF, idempotency where retryable, audit, redaction, and tenant isolation.
+- Evidence viewers must be permissioned and evidence artifacts must not leak raw provider payloads, credentials, tokens, database URLs, SQL dumps, private notes, or restricted values.
+
+Docs:
+- Update Network freeze evidence with data classification matrix, field owner matrix, test/seed governance, evidence retention policy, and owner signoff.
+- Update `apiroutes.md` with every classification, ownership, evidence, seed/test, export, import, search, portal, diagnostic, and report route touched or confirmed.
+
+Targeted checks:
+- Run focused checks for classification/redaction, field owner coverage, seed/test record safeguards, evidence retention, and route docs.
+- Run `git diff --check` on touched files/docs.
+
+Completion criteria:
+- Network field classification, ownership, seed/test governance, and evidence retention are explicit, route-documented, redacted, and owner-approved.
+- This batch is removed from `network.md`.
+
+### Network Batch 25 - API Consumer Registry And Contract Deprecation
+
+Goal: freeze Network contract governance for internal and external consumers.
+
+Frontend:
+- Confirm UI tolerates deprecated fields, compatibility aliases, additive metadata, unavailable sections, and stable degraded states without raw/debug copy.
+- Confirm browser routes that consume Network contracts are listed with owner and compatibility risk where applicable.
+
+Backend:
+- Create or update the API consumer registry for Network routes, events, field groups, exports, reports, search indexes, portal contracts, and integration contracts.
+- Confirm deprecation policy for routes, response fields, event fields, export columns, search fields, report metrics, and portal-visible fields.
+- Deprecations require replacement field/route, compatibility alias where needed, owner signoff, deprecation window, route docs, and targeted compatibility checks.
+
+Middleware/Permissions:
+- Contract changes must preserve permission scope, tenant boundaries, redaction behavior, stable errors, and additive-only compatibility where promised.
+- Consumer registry updates and contract deprecations require audit evidence and owner approval where required.
+
+Docs:
+- Update Network freeze evidence with API consumer registry, deprecation policy, compatibility matrix, consumer owner list, and signoff status.
+- Update `apiroutes.md` with every consumer, contract, deprecation, compatibility, export, report, search, portal, and integration route touched or confirmed.
+
+Targeted checks:
+- Run focused checks for contract metadata, compatibility aliases, deprecated field handling, consumer registry coverage, stable errors, and route docs.
+- Run `git diff --check` on touched files/docs.
+
+Completion criteria:
+- Network contracts can change safely with consumer visibility, documented deprecation windows, and compatibility evidence.
+- This batch is removed from `network.md`.
+
+### Network Batch 26 - Performance, Scale, Concurrency, And Conflict Resolution
+
+Goal: freeze Network behavior under production volume and concurrent edits.
+
+Frontend:
+- Confirm tables, search, exports, imports, reports, command center, bulk operations, support diagnostics, and portals show stable loading, too-large, timeout, conflict, partial failure, and retry states.
+- Confirm conflict resolution views expose safe field-level conflict details, current version, attempted version, owner, retry policy, and next action without leaking restricted values.
+
+Backend:
+- Define or confirm pagination limits, search latency targets, detail load targets, export caps, import size limits, bulk caps, report caps, table render limits, index requirements, provider timeout behavior, and slow-query thresholds.
+- Define conflict behavior for simultaneous edits, stale writes, duplicate merges, import versus manual edits, provider sync versus user edits, approval versus record change, legal hold versus purge, bulk versus single-record updates, and repair/replay versus live edits.
+
+Middleware/Permissions:
+- Retryable writes require idempotency where appropriate, stale-write guards, audit, tenant isolation, redaction, and stable conflict errors.
+- Too-large, timeout, and slow-query states must not expose internals.
+
+Docs:
+- Update Network freeze evidence with performance/scale targets, concurrency matrix, conflict policy, row caps, timeout behavior, and owner signoff.
+- Update `apiroutes.md` with every performance-sensitive, conflict, import, export, bulk, report, search, and support route touched or confirmed.
+
+Targeted checks:
+- Run focused checks for pagination caps, row caps, stale conflict handling, idempotency, partial failure behavior, timeout/degraded states, and route docs.
+- Run `git diff --check` on touched files/docs.
+
+Completion criteria:
+- Network has documented production scale targets and safe conflict behavior across high-risk write surfaces.
+- This batch is removed from `network.md`.
+
+### Network Batch 27 - Offline/Provider Degraded Mode, Localization, And Regional Rules
+
+Goal: freeze Network behavior when dependencies degrade and when regional data rules apply.
+
+Frontend:
+- Confirm geocode, telematics, EDI/API, notification, search index, map/weather, document scan, provider sync, webhook delivery, and portal degraded states are clear, stable, redacted, and actionable.
+- Confirm timezone, units, address, phone, postal code, currency, date/time, Canadian/Mexican carrier/location fields, cross-border compliance, and language-ready labels render without overlap or ambiguity.
+
+Backend:
+- Define read-only fallback, cached/stale data, disabled actions, queued operations, retryable operations, fail-closed operations, provider timeout behavior, and regional validation rules.
+- Confirm regional behavior does not break search, exports, imports, reports, geocoding, legal hold, snapshots, audit, or route docs.
+
+Middleware/Permissions:
+- Degraded and regional routes must preserve tenant boundaries, redaction, permission checks, stable errors, audit where required, and support-safe diagnostics.
+- Cross-border restricted fields require explicit redaction and owner signoff.
+
+Docs:
+- Update Network freeze evidence with degraded-mode matrix, dependency availability rules, localization/regional matrix, cross-border compliance notes, and route impact.
+- Update `apiroutes.md` with every degraded/provider/regional route touched or confirmed.
+
+Targeted checks:
+- Run focused checks for provider unavailable states, cached/stale behavior, fail-closed actions, regional formatting/validation, redaction, and route docs.
+- Run `git diff --check` on touched files/docs.
+
+Completion criteria:
+- Network fails safely under provider degradation and handles regional data explicitly.
+- This batch is removed from `network.md`.
+
+### Network Batch 28 - Release Kill Switches And Production Support Handoff
+
+Goal: freeze operational control and support ownership for Network production launch.
+
+Frontend:
+- Confirm kill-switch-disabled states are visible, support-safe, scoped, and do not look like broken UI.
+- Confirm support handoff surfaces show owner rota, escalation path, severity, rollback authority, known limitations, first-week monitoring checklist, and safe support links where applicable.
+
+Backend:
+- Define operational switches for imports, exports, search, bulk operations, portal exposure, provider sync, notifications, risky writes, reports, support diagnostics, webhooks, and repair/replay.
+- Each switch needs owner, permission, blast radius, default state, rollback behavior, audit, observability, route docs, and support-facing explanation.
+- Define production support handoff with business, operations, compliance/security, database, integration, support, and product owners.
+
+Middleware/Permissions:
+- Kill switches and handoff-admin actions require permission, tenant isolation, audit, stable errors, and fail-closed behavior.
+- Kill switches must not create hidden partial writes or untracked state drift.
+
+Docs:
+- Update Network freeze evidence with kill-switch matrix, production support handoff, owner rota, severity definitions, escalation paths, rollback authority, known limitations, first-week monitoring, and signoff.
+- Update `apiroutes.md` with every kill-switch, support, diagnostics, provider, import, export, search, bulk, notification, report, webhook, and repair route touched or confirmed.
+
+Targeted checks:
+- Run focused checks for kill-switch behavior, disabled UI states, audit, observability hooks where available, support handoff evidence, stable errors, and route docs.
+- Run `git diff --check` on touched files/docs.
+
+Completion criteria:
+- Network has owner-approved operational switches, support handoff, launch monitoring, and rollback authority.
+- This batch is removed from `network.md`.
+
+### Network Batch 29 - Database Readiness, Observability, Runbooks, And Final Owner Signoff
 
 Goal: close enterprise Network production confidence.
 
@@ -942,6 +1397,16 @@ Completion criteria:
 
 - Network-wide route inventory and evidence shell are not yet complete.
 - Network UI/UX evidence, responsive behavior, accessibility, and visual smoke are not yet complete.
+- Network security boundary negative-path evidence is not yet complete.
+- External identifier governance for MC, DOT, EIN, SCAC, VIN, trailer, device, provider, facility, port/rail, and customer/vendor identifiers is not yet complete.
+- Data classification matrix, field-level ownership, and high-risk field owner signoffs are not yet complete.
+- API consumer registry and contract deprecation policy are not yet complete.
+- Test data, seed, sandbox, anonymized data, and fake/demo record governance are not yet complete.
+- Performance/scale targets, pagination limits, export/import caps, bulk caps, report caps, index requirements, and slow-query thresholds are not yet complete.
+- Concurrency and conflict resolution for simultaneous edits, imports, provider sync, approvals, legal hold, bulk updates, and repair/replay are not yet complete.
+- Offline/provider degraded mode and fail-closed dependency behavior are not yet complete.
+- Localization and regional rules for timezones, units, addresses, phones, Canadian/Mexican/cross-border fields, and language-ready labels are not yet complete.
+- Network event history, confidence/freshness, retention, legal hold detail, and historical snapshot policy are not yet complete.
 - Network command center and universal search are not yet complete.
 - Contact ledger, communication history, consent, and portal exposure matrix are not yet complete.
 - Address normalization, identity resolution, duplicate governance, and merge/repair policy are not yet complete.
@@ -953,7 +1418,14 @@ Completion criteria:
 - Cross-module relationships and New Load readiness are not yet proven.
 - Unified Network permissions, audit, rate limits, and stable errors need targeted proof.
 - Risk/watchlist, approvals, bulk operations, ownership queues, steward coverage, and escalation SLAs are not yet complete.
+- Network notification rules, SLA dashboard, role-based views, and queue ownership evidence are not yet complete.
+- Network migration/backfill strategy and existing-record readiness baselines are not yet complete.
+- Evidence retention policy for screenshots, exports, dry-runs, audit samples, test artifacts, readiness outputs, security evidence, freeze evidence, and signoffs is not yet complete.
+- Release kill switches for imports, exports, search, bulk operations, portal exposure, provider sync, notifications, risky writes, reports, diagnostics, webhooks, and repair/replay are not yet complete.
+- Production support handoff, owner rota, severity definitions, on-call expectations, rollback authority, known limitations, and first-week monitoring checklist are not yet complete.
+- Support runbook UX and safe diagnostic evidence are not yet complete.
 - Network consumer contracts for operations, finance, compliance, search, reporting, notifications, and portals are not yet complete.
+- Network reporting and analytics readiness is not yet complete.
 - Import/export/data quality/master data governance evidence is not yet complete.
 - Provider boundaries, API versioning, privacy, diagnostics, and compatibility evidence are not yet complete.
 - Data repair, disaster recovery, provider replay, and search-index recovery evidence are not yet complete.
@@ -966,6 +1438,8 @@ Completion criteria:
 - No fake/demo network records.
 - No raw SQL, stack traces, provider payloads, credentials, tokens, cookies, database URLs, signed URLs, storage keys, or debug copy.
 - No unrestricted contacts, private notes, restricted instructions, bank/remittance/tax fields, insurance documents, compliance documents, precise locations, telematics/provider data, customer-specific rules, carrier-private data, asset cost/accounting data, or support diagnostics leakage.
+- No hidden search-match leakage, cross-tenant leakage, unrestricted external identifier exposure, timeline leakage, notification leakage, reporting bypass, or historical snapshot rewrites.
+- No unclassified Network fields, ownerless high-risk fields, undocumented consumer contract changes, silent deprecations, production-polluting seed/test data, uncapped exports/imports/bulk actions/reports, hidden provider-degraded writes, or kill-switch bypasses.
 - No bulk action, approval, portal exposure, merge, repair, replay, legal hold release, purge, provider sync, or search/index rebuild without explicit route ownership, permission, audit, and owner evidence.
 - No broad compile/build/full-suite test unless explicitly requested.
 - Real business, operations, compliance/security, database, and integration owner signoff is required before production freeze.
