@@ -4635,7 +4635,13 @@ fn tracking_queue_label(selected_view: &str) -> String {
 
 fn tracking_empty_inspector_last_refreshed(state: Option<&TrackingTableState>) -> String {
     state
-        .and_then(|state| state.loads.iter().map(|load| load.updated_at.as_str()).max())
+        .and_then(|state| {
+            state
+                .loads
+                .iter()
+                .map(|load| load.updated_at.as_str())
+                .max()
+        })
         .map(format_short_timestamp)
         .unwrap_or_else(|| "No route-backed records returned".to_string())
 }
@@ -26223,7 +26229,9 @@ mod tests {
         let priority_index = inspector_source
             .find("\"Priority review\"")
             .expect("Priority review heading");
-        let summary_index = inspector_source.find("\"Summary\"").expect("Summary heading");
+        let summary_index = inspector_source
+            .find("\"Summary\"")
+            .expect("Summary heading");
 
         assert!(
             priority_index < summary_index,

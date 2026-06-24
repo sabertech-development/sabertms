@@ -41,6 +41,10 @@ const DEFAULT_TASKS_COMMENT_BURST: u32 = 80;
 const DEFAULT_TASKS_EXPORT_BURST: u32 = 12;
 const DEFAULT_TASKS_BULK_BURST: u32 = 20;
 const DEFAULT_TASKS_ESCALATION_BURST: u32 = 20;
+const DEFAULT_IFTA_EVIDENCE_BURST: u32 = 90;
+const DEFAULT_IFTA_ACTION_BURST: u32 = 30;
+const DEFAULT_IFTA_EXPORT_BURST: u32 = 12;
+const DEFAULT_IFTA_SUPPORT_BURST: u32 = 30;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RateLimitTier {
@@ -80,6 +84,10 @@ pub enum RateLimitTier {
     TasksExport,
     TasksBulk,
     TasksEscalation,
+    IftaEvidence,
+    IftaAction,
+    IftaExport,
+    IftaSupport,
 }
 
 impl RateLimitTier {
@@ -121,6 +129,10 @@ impl RateLimitTier {
             Self::TasksExport => "tasks_export",
             Self::TasksBulk => "tasks_bulk",
             Self::TasksEscalation => "tasks_escalation",
+            Self::IftaEvidence => "ifta_evidence",
+            Self::IftaAction => "ifta_action",
+            Self::IftaExport => "ifta_export",
+            Self::IftaSupport => "ifta_support",
         }
     }
 }
@@ -228,6 +240,10 @@ impl RateLimiter {
             RateLimitTier::TasksExport => DEFAULT_TASKS_EXPORT_BURST,
             RateLimitTier::TasksBulk => DEFAULT_TASKS_BULK_BURST,
             RateLimitTier::TasksEscalation => DEFAULT_TASKS_ESCALATION_BURST,
+            RateLimitTier::IftaEvidence => DEFAULT_IFTA_EVIDENCE_BURST,
+            RateLimitTier::IftaAction => DEFAULT_IFTA_ACTION_BURST,
+            RateLimitTier::IftaExport => DEFAULT_IFTA_EXPORT_BURST,
+            RateLimitTier::IftaSupport => DEFAULT_IFTA_SUPPORT_BURST,
         }
     }
 
@@ -340,6 +356,24 @@ mod tests {
             RateLimitTier::TasksExport,
             RateLimitTier::TasksBulk,
             RateLimitTier::TasksEscalation,
+        ];
+
+        for tier in tiers {
+            assert!(limiter.check_user_tier(tier, "user-1"));
+            assert!(!limiter.check_user_tier(tier, "user-1"));
+            assert!(limiter.check_company_tier(tier, Some("Saber Logistics")));
+            assert!(!limiter.check_company_tier(tier, Some("Saber Logistics")));
+        }
+    }
+
+    #[test]
+    fn ifta_tiers_have_independent_user_and_company_buckets() {
+        let limiter = RateLimiter::new(1, Duration::from_secs(60));
+        let tiers = [
+            RateLimitTier::IftaEvidence,
+            RateLimitTier::IftaAction,
+            RateLimitTier::IftaExport,
+            RateLimitTier::IftaSupport,
         ];
 
         for tier in tiers {

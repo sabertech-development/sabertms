@@ -330,21 +330,28 @@ struct DocumentLibraryRecord {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct DocumentLibraryRow {
     id: String,
+    document: String,
     document_type: String,
+    related_record: String,
+    customer_carrier: String,
     load: String,
     customer: String,
     carrier: String,
     status: String,
+    status_summary: String,
     owner: String,
     uploaded_by: String,
     upload_time: String,
+    uploaded: String,
     source: String,
+    source_summary: String,
     external_source: String,
     received_at: String,
     scan_status: String,
     external_action_state: String,
     review_state: String,
     health_state: String,
+    next_action: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -889,24 +896,29 @@ pub fn DocumentsPage() -> impl IntoView {
     };
     view! {
         <section class="feature-page enterprise-route-shell phase5-route-aligned phase5-documents-route documents-page">
-            <header class="feature-header enterprise-command-header">
+            <header class="feature-header enterprise-command-header documents-workspace-header">
                 <div>
-                    <p class="eyebrow">"Operations"</p>
+                    <p class="eyebrow">"Documents Workspace"</p>
                     <h1>"Documents"</h1>
+                    <p class="documents-workspace-subtitle">"Operational files, review queues, upload status, and evidence tied to loads and partners."</p>
+                    <nav class="documents-workspace-switcher" aria-label="Documents workspace sections">
+                        <a class="active" href="/documents" aria-current="page">"Library"</a>
+                        <a href="/document-templates">"Templates"</a>
+                    </nav>
                 </div>
                 <button class="primary-action" type="button">"Upload"</button>
             </header>
 
             <section class="feature-layout documents-library-layout">
-                <section class="work-area">
-                    <nav class="queue-tabs" aria-label="Document queues">
+                <section class="work-area documents-operational-worklist">
+                    <nav class="queue-tabs documents-compact-tabs" aria-label="Document queues">
                         <a class=move || if review_mode.get() { "" } else { "active" } href="/documents">"Library"</a>
                         <a class=move || if review_mode.get() { "active" } else { "" } href="/documents?view=review">"Review"</a>
                         <button type="button">"Checklist"</button>
                         <button type="button">"Sources"</button>
                     </nav>
                     <div class="grid-header">
-                        <h2>{move || if review_mode.get() { "Document Review Queue" } else { "Document Library" }}</h2>
+                        <h2>{move || if review_mode.get() { "Operational Document Review" } else { "Operational Document Worklist" }}</h2>
                         <div class="grid-tools">
                             <select
                                 aria-label="Saved document view"
@@ -972,17 +984,18 @@ pub fn DocumentsPage() -> impl IntoView {
                                     }
                                 />
                                 <input
-                                    aria-label="Owner filter"
-                                    placeholder="Owner"
-                                    value=current.owner.clone()
+                                    aria-label="Document type filter"
+                                    placeholder="Document type"
+                                    list="document-classifications"
+                                    value=current.document_type.clone()
                                     on:change=move |event| {
                                         let mut filters = review_filters.get_untracked();
-                                        filters.owner = event_target_value(&event);
-                                        owner_navigate(&document_browser_route(&sort.get_untracked(), review_mode.get_untracked(), &filters), Default::default());
+                                        filters.document_type = event_target_value(&event);
+                                        type_navigate(&document_browser_route(&sort.get_untracked(), review_mode.get_untracked(), &filters), Default::default());
                                     }
                                 />
                                 <select
-                                    aria-label="Status filter"
+                                    aria-label="Review status filter"
                                     on:change=move |event| {
                                         let mut filters = review_filters.get_untracked();
                                         filters.status = event_target_value(&event);
@@ -1005,65 +1018,154 @@ pub fn DocumentsPage() -> impl IntoView {
                                         <option value=value selected=selected>{label}</option>
                                     }).collect_view()}
                                 </select>
-                                <input
-                                    aria-label="Type filter"
-                                    placeholder="Type"
-                                    list="document-classifications"
-                                    value=current.document_type.clone()
-                                    on:change=move |event| {
-                                        let mut filters = review_filters.get_untracked();
-                                        filters.document_type = event_target_value(&event);
-                                        type_navigate(&document_browser_route(&sort.get_untracked(), review_mode.get_untracked(), &filters), Default::default());
-                                    }
-                                />
-                                <input
-                                    aria-label="Customer filter"
-                                    placeholder="Customer"
-                                    value=current.customer.clone()
-                                    on:change=move |event| {
-                                        let mut filters = review_filters.get_untracked();
-                                        filters.customer = event_target_value(&event);
-                                        customer_navigate(&document_browser_route(&sort.get_untracked(), review_mode.get_untracked(), &filters), Default::default());
-                                    }
-                                />
-                                <input
-                                    aria-label="Carrier filter"
-                                    placeholder="Carrier"
-                                    value=current.carrier.clone()
-                                    on:change=move |event| {
-                                        let mut filters = review_filters.get_untracked();
-                                        filters.carrier = event_target_value(&event);
-                                        carrier_navigate(&document_browser_route(&sort.get_untracked(), review_mode.get_untracked(), &filters), Default::default());
-                                    }
-                                />
-                                <input
-                                    aria-label="Upload date filter"
-                                    placeholder="YYYY-MM-DD"
-                                    value=current.date.clone()
-                                    on:change=move |event| {
-                                        let mut filters = review_filters.get_untracked();
-                                        filters.date = event_target_value(&event);
-                                        date_navigate(&document_browser_route(&sort.get_untracked(), review_mode.get_untracked(), &filters), Default::default());
-                                    }
-                                />
-                                <select
-                                    aria-label="Age filter"
-                                    on:change=move |event| {
-                                        let mut filters = review_filters.get_untracked();
-                                        filters.age = event_target_value(&event);
-                                        age_navigate(&document_browser_route(&sort.get_untracked(), review_mode.get_untracked(), &filters), Default::default());
-                                    }
-                                >
-                                    {document_review_age_options(&current.age).into_iter().map(|(value, label, selected)| view! {
-                                        <option value=value selected=selected>{label}</option>
-                                    }).collect_view()}
-                                </select>
+                                <details class="documents-more-filters">
+                                    <summary>"More filters"</summary>
+                                    <div class="documents-more-filters-panel">
+                                        <input
+                                            aria-label="Owner filter"
+                                            placeholder="Owner"
+                                            value=current.owner.clone()
+                                            on:change=move |event| {
+                                                let mut filters = review_filters.get_untracked();
+                                                filters.owner = event_target_value(&event);
+                                                owner_navigate(&document_browser_route(&sort.get_untracked(), review_mode.get_untracked(), &filters), Default::default());
+                                            }
+                                        />
+                                        <input
+                                            aria-label="Customer filter"
+                                            placeholder="Customer"
+                                            value=current.customer.clone()
+                                            on:change=move |event| {
+                                                let mut filters = review_filters.get_untracked();
+                                                filters.customer = event_target_value(&event);
+                                                customer_navigate(&document_browser_route(&sort.get_untracked(), review_mode.get_untracked(), &filters), Default::default());
+                                            }
+                                        />
+                                        <input
+                                            aria-label="Carrier filter"
+                                            placeholder="Carrier"
+                                            value=current.carrier.clone()
+                                            on:change=move |event| {
+                                                let mut filters = review_filters.get_untracked();
+                                                filters.carrier = event_target_value(&event);
+                                                carrier_navigate(&document_browser_route(&sort.get_untracked(), review_mode.get_untracked(), &filters), Default::default());
+                                            }
+                                        />
+                                        <input
+                                            aria-label="Upload date filter"
+                                            placeholder="YYYY-MM-DD"
+                                            value=current.date.clone()
+                                            on:change=move |event| {
+                                                let mut filters = review_filters.get_untracked();
+                                                filters.date = event_target_value(&event);
+                                                date_navigate(&document_browser_route(&sort.get_untracked(), review_mode.get_untracked(), &filters), Default::default());
+                                            }
+                                        />
+                                        <select
+                                            aria-label="Age filter"
+                                            on:change=move |event| {
+                                                let mut filters = review_filters.get_untracked();
+                                                filters.age = event_target_value(&event);
+                                                age_navigate(&document_browser_route(&sort.get_untracked(), review_mode.get_untracked(), &filters), Default::default());
+                                            }
+                                        >
+                                            {document_review_age_options(&current.age).into_iter().map(|(value, label, selected)| view! {
+                                                <option value=value selected=selected>{label}</option>
+                                            }).collect_view()}
+                                        </select>
+                                    </div>
+                                </details>
                             </section>
                         }.into_view()
                     }}
-                    <section class="document-upload-panel" aria-label="Document upload">
+                    <div class="table-wrap documents-table-wrap">
+                        <table class="documents-library-table">
+                            <thead>
+                                <tr>
+                                    <th>"Document"</th>
+                                    <th>{move || document_sort_link("Type", "type", &sort.get(), review_mode.get(), &review_filters.get()).into_view()}</th>
+                                    <th>"Related Record"</th>
+                                    <th>"Customer / Carrier"</th>
+                                    <th>{move || document_sort_link("Status", "status", &sort.get(), review_mode.get(), &review_filters.get()).into_view()}</th>
+                                    <th>{move || document_sort_link("Source", "source", &sort.get(), review_mode.get(), &review_filters.get()).into_view()}</th>
+                                    <th>{move || document_sort_link("Uploaded", "uploaded", &sort.get(), review_mode.get(), &review_filters.get()).into_view()}</th>
+                                    <th>"Next Action"</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <Suspense fallback=move || view! {
+                                    <tr><td colspan="8" class="empty-row">"Loading"</td></tr>
+                                }>
+                                    {move || match documents.get() {
+                                        Some(Ok(records)) if records.is_empty() => view! {
+                                            <tr>
+                                                <td colspan="8" class="empty-row documents-empty-row">
+                                                    <div class="documents-empty-state">
+                                                        <strong>"No documents yet"</strong>
+                                                        <span>"PODs, rate confirmations, BOLs, invoices, and supporting files will appear here after upload or intake."</span>
+                                                        <div class="documents-empty-state-types" aria-label="Expected document types">
+                                                            <span>"PODs"</span>
+                                                            <span>"Rate confirmations"</span>
+                                                            <span>"BOLs"</span>
+                                                            <span>"Invoices"</span>
+                                                            <span>"Supporting files"</span>
+                                                        </div>
+                                                        <div class="documents-empty-state-actions" aria-label="Document empty state actions">
+                                                            <a href="#document-upload">"Upload"</a>
+                                                            <a href="/documents">"Clear filters"</a>
+                                                        </div>
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        }.into_view(),
+                                        Some(Ok(records)) => records.into_iter().map(|record| {
+                                            let row = document_library_table_row(&record);
+                                            let selected = selected_document_id.get().as_deref() == Some(row.id.as_str());
+                                            let select_route = document_browser_route_with_selected(
+                                                &sort.get_untracked(),
+                                                review_mode.get_untracked(),
+                                                &review_filters.get_untracked(),
+                                                &row.id,
+                                            );
+                                            view! {
+                                                <tr class:selected-document-row=selected>
+                                                    <td><a href=format!("/documents/{}", row.id)>{row.document}</a></td>
+                                                    <td>{row.document_type}</td>
+                                                    <td>{row.related_record}</td>
+                                                    <td>{row.customer_carrier}</td>
+                                                    <td><span class="status-pill">{row.status_summary}</span></td>
+                                                    <td>{row.source_summary}</td>
+                                                    <td>{row.uploaded}</td>
+                                                    <td>
+                                                        <a
+                                                            aria-label=format!("Inspect {}", row.id)
+                                                            href=select_route
+                                                        >
+                                                            {row.next_action}
+                                                        </a>
+                                                    </td>
+                                                </tr>
+                                            }
+                                        }).collect_view().into_view(),
+                                        Some(Err(message)) => view! {
+                                            <tr><td colspan="8" class="empty-row">{message}</td></tr>
+                                        }.into_view(),
+                                        None => view! {
+                                            <tr><td colspan="8" class="empty-row">"Loading"</td></tr>
+                                        }.into_view(),
+                                    }}
+                                </Suspense>
+                            </tbody>
+                        </table>
+                    </div>
+                    <section
+                        id="document-upload"
+                        class="documents-focused-upload-panel document-upload-panel"
+                        aria-label="Focused document upload"
+                    >
+                        <strong class="documents-focused-upload-title">"Upload document"</strong>
                         <select
-                            aria-label="Linked record type"
+                            aria-label="Attach target"
                             prop:value=move || upload_draft.get().linked_record_type
                             on:change=move |event| {
                                 update_document_upload_draft(upload_draft, "linked_record_type", event_target_value(&event));
@@ -1078,7 +1180,7 @@ pub fn DocumentsPage() -> impl IntoView {
                             <option value="tracking_event">"Tracking event"</option>
                         </select>
                         <input
-                            aria-label="Linked record id"
+                            aria-label="Attach target ID"
                             placeholder="Record id"
                             prop:value=move || upload_draft.get().linked_record_id
                             on:input=move |event| update_document_upload_draft(upload_draft, "linked_record_id", event_target_value(&event))
@@ -1101,133 +1203,62 @@ pub fn DocumentsPage() -> impl IntoView {
                             prop:value=move || upload_draft.get().file_name
                             on:input=move |event| update_document_upload_draft(upload_draft, "file_name", event_target_value(&event))
                         />
-                        <select
-                            aria-label="File type"
-                            prop:value=move || upload_draft.get().content_type
-                            on:change=move |event| update_document_upload_draft(upload_draft, "content_type", event_target_value(&event))
-                        >
-                            {APPROVED_DOCUMENT_CONTENT_TYPES.iter().map(|(value, label)| view! {
-                                <option value=*value>{*label}</option>
-                            }).collect_view()}
-                        </select>
-                        <input
-                            aria-label="File size"
-                            placeholder="Size bytes"
-                            inputmode="numeric"
-                            prop:value=move || upload_draft.get().file_size_bytes
-                            on:input=move |event| update_document_upload_draft(upload_draft, "file_size_bytes", event_target_value(&event))
-                        />
-                        <input
-                            aria-label="File hash"
-                            placeholder="File hash"
-                            prop:value=move || upload_draft.get().file_hash
-                            on:input=move |event| update_document_upload_draft(upload_draft, "file_hash", event_target_value(&event))
-                        />
-                        <select
-                            aria-label="Source"
-                            prop:value=move || upload_draft.get().source
-                            on:change=move |event| update_document_upload_draft(upload_draft, "source", event_target_value(&event))
-                        >
-                            <option value="upload">"Upload"</option>
-                            <option value="email">"Email"</option>
-                            <option value="edi">"EDI"</option>
-                            <option value="stloads">"STLoads"</option>
-                            <option value="carrier_portal">"Carrier portal"</option>
-                            <option value="customer_portal">"Customer portal"</option>
-                            <option value="api">"API"</option>
-                            <option value="generated_template">"Generated template"</option>
-                        </select>
-                        <input
-                            aria-label="External source id"
-                            placeholder="External source ID"
-                            prop:value=move || upload_draft.get().external_source_id
-                            on:input=move |event| update_document_upload_draft(upload_draft, "external_source_id", event_target_value(&event))
-                        />
-                        <input
-                            aria-label="Received timestamp"
-                            placeholder="Received RFC3339"
-                            prop:value=move || upload_draft.get().received_at
-                            on:input=move |event| update_document_upload_draft(upload_draft, "received_at", event_target_value(&event))
-                        />
                         <button type="button" disabled=move || !document_ui_permissions(&permissions.get()).upload on:click=submit_upload>"Upload"</button>
-                        <span class="document-upload-progress">{move || document_upload_progress_label(&upload_progress.get())}</span>
+                        <details class="documents-upload-support-details">
+                            <summary>"Upload support details"</summary>
+                            <div class="documents-upload-support-fields">
+                                <select
+                                    aria-label="File type"
+                                    prop:value=move || upload_draft.get().content_type
+                                    on:change=move |event| update_document_upload_draft(upload_draft, "content_type", event_target_value(&event))
+                                >
+                                    {APPROVED_DOCUMENT_CONTENT_TYPES.iter().map(|(value, label)| view! {
+                                        <option value=*value>{*label}</option>
+                                    }).collect_view()}
+                                </select>
+                                <input
+                                    aria-label="File size"
+                                    placeholder="Size bytes"
+                                    inputmode="numeric"
+                                    prop:value=move || upload_draft.get().file_size_bytes
+                                    on:input=move |event| update_document_upload_draft(upload_draft, "file_size_bytes", event_target_value(&event))
+                                />
+                                <input
+                                    aria-label="File hash"
+                                    placeholder="File hash"
+                                    prop:value=move || upload_draft.get().file_hash
+                                    on:input=move |event| update_document_upload_draft(upload_draft, "file_hash", event_target_value(&event))
+                                />
+                                <select
+                                    aria-label="Source"
+                                    prop:value=move || upload_draft.get().source
+                                    on:change=move |event| update_document_upload_draft(upload_draft, "source", event_target_value(&event))
+                                >
+                                    <option value="upload">"Upload"</option>
+                                    <option value="email">"Email"</option>
+                                    <option value="edi">"EDI"</option>
+                                    <option value="stloads">"STLoads"</option>
+                                    <option value="carrier_portal">"Carrier portal"</option>
+                                    <option value="customer_portal">"Customer portal"</option>
+                                    <option value="api">"API"</option>
+                                    <option value="generated_template">"Generated template"</option>
+                                </select>
+                                <input
+                                    aria-label="External source id"
+                                    placeholder="External source ID"
+                                    prop:value=move || upload_draft.get().external_source_id
+                                    on:input=move |event| update_document_upload_draft(upload_draft, "external_source_id", event_target_value(&event))
+                                />
+                                <input
+                                    aria-label="Received timestamp"
+                                    placeholder="Received RFC3339"
+                                    prop:value=move || upload_draft.get().received_at
+                                    on:input=move |event| update_document_upload_draft(upload_draft, "received_at", event_target_value(&event))
+                                />
+                                <span class="document-upload-progress">{move || document_upload_progress_label(&upload_progress.get())}</span>
+                            </div>
+                        </details>
                     </section>
-                    <div class="table-wrap documents-table-wrap">
-                        <table class="documents-library-table">
-                            <thead>
-                                <tr>
-                                    <th>{move || document_sort_link("Type", "type", &sort.get(), review_mode.get(), &review_filters.get()).into_view()}</th>
-                                    <th>"Load"</th>
-                                    <th>"Customer"</th>
-                                    <th>"Carrier"</th>
-                                    <th>{move || document_sort_link("Status", "status", &sort.get(), review_mode.get(), &review_filters.get()).into_view()}</th>
-                                    <th>{move || document_sort_link("Owner", "owner", &sort.get(), review_mode.get(), &review_filters.get()).into_view()}</th>
-                                    <th>"Uploaded by"</th>
-                                    <th>{move || document_sort_link("Upload time", "uploaded", &sort.get(), review_mode.get(), &review_filters.get()).into_view()}</th>
-                                    <th>{move || document_sort_link("Source", "source", &sort.get(), review_mode.get(), &review_filters.get()).into_view()}</th>
-                                    <th>"External ID"</th>
-                                    <th>"Scan"</th>
-                                    <th>"External"</th>
-                                    <th>"Review"</th>
-                                    <th>"Health"</th>
-                                    <th>"Inspect"</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                <Suspense fallback=move || view! {
-                                    <tr><td colspan="15" class="empty-row">"Loading"</td></tr>
-                                }>
-                                    {move || match documents.get() {
-                                        Some(Ok(records)) if records.is_empty() => view! {
-                                            <tr><td colspan="15" class="empty-row">"No documents"</td></tr>
-                                        }.into_view(),
-                                        Some(Ok(records)) => records.into_iter().map(|record| {
-                                            let row = document_library_table_row(&record);
-                                            let selected = selected_document_id.get().as_deref() == Some(row.id.as_str());
-                                            let select_route = document_browser_route_with_selected(
-                                                &sort.get_untracked(),
-                                                review_mode.get_untracked(),
-                                                &review_filters.get_untracked(),
-                                                &row.id,
-                                            );
-                                            view! {
-                                                <tr class:selected-document-row=selected>
-                                                    <td><a href=format!("/documents/{}", row.id)>{row.document_type}</a></td>
-                                                    <td>{row.load}</td>
-                                                    <td>{row.customer}</td>
-                                                    <td>{row.carrier}</td>
-                                                    <td><span class="status-pill">{row.status}</span></td>
-                                                    <td>{row.owner}</td>
-                                                    <td>{row.uploaded_by}</td>
-                                                    <td>{row.upload_time}</td>
-                                                    <td>{row.source}</td>
-                                                    <td>{row.external_source}</td>
-                                                    <td><span class=scan_state_class(&record.virus_scan_status)>{row.scan_status}</span></td>
-                                                    <td>{row.external_action_state}</td>
-                                                    <td>{row.review_state}</td>
-                                                    <td>{row.health_state}</td>
-                                                    <td>
-                                                        <a
-                                                            aria-label=format!("Inspect {}", row.id)
-                                                            href=select_route
-                                                        >
-                                                            "Inspect"
-                                                        </a>
-                                                    </td>
-                                                </tr>
-                                            }
-                                        }).collect_view().into_view(),
-                                        Some(Err(message)) => view! {
-                                            <tr><td colspan="15" class="empty-row">{message}</td></tr>
-                                        }.into_view(),
-                                        None => view! {
-                                            <tr><td colspan="15" class="empty-row">"Loading"</td></tr>
-                                        }.into_view(),
-                                    }}
-                                </Suspense>
-                            </tbody>
-                        </table>
-                    </div>
                 </section>
 
                 <aside class="inspector">
@@ -2916,33 +2947,112 @@ fn normalize_document_library_sort(sort: &str) -> String {
 }
 
 fn document_library_table_row(record: &DocumentLibraryRecord) -> DocumentLibraryRow {
+    let document_type = document_type_label(&record.document_type).to_string();
+    let load = optional_value(
+        record
+            .load_number
+            .clone()
+            .or_else(|| record.load_id.clone()),
+    );
+    let customer = optional_value(record.customer.clone());
+    let carrier = optional_value(record.carrier.clone());
+    let status = labelize(&record.status);
+    let owner = record
+        .owner
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "Unassigned".to_string());
+    let uploaded_by = record.uploaded_by.clone();
+    let upload_time = compact_date(&record.upload_time);
+    let source = document_source_label(&record.source).to_string();
+    let external_source = optional_value(record.external_source_id.clone());
+    let received_at = compact_date(&record.received_at);
+    let scan_status = document_scan_label(&record.virus_scan_status).to_string();
+    let external_action_state =
+        document_external_action_state(&record.virus_scan_status).to_string();
+    let review_state = labelize(&record.review_state);
+    let health_state = document_health_state_label(&record.health_state).to_string();
+
     DocumentLibraryRow {
         id: record.id.clone(),
-        document_type: document_type_label(&record.document_type).to_string(),
-        load: optional_value(
-            record
-                .load_number
-                .clone()
-                .or_else(|| record.load_id.clone()),
-        ),
-        customer: optional_value(record.customer.clone()),
-        carrier: optional_value(record.carrier.clone()),
-        status: labelize(&record.status),
-        owner: record
-            .owner
-            .clone()
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| "Unassigned".to_string()),
-        uploaded_by: record.uploaded_by.clone(),
-        upload_time: compact_date(&record.upload_time),
-        source: document_source_label(&record.source).to_string(),
-        external_source: optional_value(record.external_source_id.clone()),
-        received_at: compact_date(&record.received_at),
-        scan_status: document_scan_label(&record.virus_scan_status).to_string(),
-        external_action_state: document_external_action_state(&record.virus_scan_status)
-            .to_string(),
-        review_state: labelize(&record.review_state),
-        health_state: document_health_state_label(&record.health_state).to_string(),
+        document: document_table_document_summary(&record.id, &document_type),
+        related_record: document_table_related_record(&load, &customer, &carrier),
+        customer_carrier: document_table_customer_carrier(&customer, &carrier),
+        status_summary: document_table_status_summary(&status, &scan_status, &review_state),
+        uploaded: document_table_uploaded_summary(&upload_time, &uploaded_by),
+        source_summary: document_table_source_summary(&source, &external_source),
+        next_action: document_table_next_action(&review_state, &health_state),
+        document_type,
+        load,
+        customer,
+        carrier,
+        status,
+        owner,
+        uploaded_by,
+        upload_time,
+        source,
+        external_source,
+        received_at,
+        scan_status,
+        external_action_state,
+        review_state,
+        health_state,
+    }
+}
+
+fn document_table_document_summary(id: &str, document_type: &str) -> String {
+    format!("{document_type} - {id}")
+}
+
+fn document_table_related_record(load: &str, customer: &str, carrier: &str) -> String {
+    if load != "-" {
+        format!("Load {load}")
+    } else if customer != "-" {
+        format!("Customer {customer}")
+    } else if carrier != "-" {
+        format!("Carrier {carrier}")
+    } else {
+        "-".to_string()
+    }
+}
+
+fn document_table_customer_carrier(customer: &str, carrier: &str) -> String {
+    match (customer == "-", carrier == "-") {
+        (false, false) => format!("{customer} / {carrier}"),
+        (false, true) => customer.to_string(),
+        (true, false) => carrier.to_string(),
+        (true, true) => "-".to_string(),
+    }
+}
+
+fn document_table_status_summary(status: &str, scan_status: &str, review_state: &str) -> String {
+    format!("{status} - {scan_status} - {review_state}")
+}
+
+fn document_table_uploaded_summary(upload_time: &str, uploaded_by: &str) -> String {
+    format!("{upload_time} - {uploaded_by}")
+}
+
+fn document_table_source_summary(source: &str, external_source: &str) -> String {
+    if external_source == "-" {
+        source.to_string()
+    } else {
+        format!("{source} - {external_source}")
+    }
+}
+
+fn document_table_next_action(review_state: &str, health_state: &str) -> String {
+    let review = normalize_document_token(review_state);
+    let health = normalize_document_token(health_state);
+    if matches!(review.as_str(), "needs_review" | "pending") {
+        "Review".to_string()
+    } else if matches!(
+        health.as_str(),
+        "scan_pending" | "scan_failed" | "missing_data"
+    ) {
+        "Resolve".to_string()
+    } else {
+        "Inspect".to_string()
     }
 }
 
@@ -4426,20 +4536,27 @@ mod tests {
 
         let row = document_library_table_row(&record);
 
+        assert_eq!(row.document, "Rate confirmation - doc-1");
         assert_eq!(row.document_type, "Rate confirmation");
+        assert_eq!(row.related_record, "Load SBR-1001");
+        assert_eq!(row.customer_carrier, "Acme Foods / Blue Line");
         assert_eq!(row.load, "SBR-1001");
         assert_eq!(row.customer, "Acme Foods");
         assert_eq!(row.carrier, "Blue Line");
         assert_eq!(row.status, "Needs review");
+        assert_eq!(row.status_summary, "Needs review - Scan pending - Pending");
         assert_eq!(row.owner, "Unassigned");
         assert_eq!(row.uploaded_by, "ops@saber.example");
         assert_eq!(row.upload_time, "2026-05-23 01:00:00");
+        assert_eq!(row.uploaded, "2026-05-23 01:00:00 - ops@saber.example");
         assert_eq!(row.source, "Email");
+        assert_eq!(row.source_summary, "Email - message-123");
         assert_eq!(row.external_source, "message-123");
         assert_eq!(row.scan_status, "Scan pending");
         assert_eq!(row.external_action_state, "Blocked until scan clean");
         assert_eq!(row.review_state, "Pending");
         assert_eq!(row.health_state, "Scan pending");
+        assert_eq!(row.next_action, "Review");
     }
 
     #[test]
@@ -4899,6 +5016,7 @@ mod tests {
 
     #[test]
     fn documents_visual_accessibility_and_smoke_contract_assets_are_wired() {
+        let source = include_str!("documents.rs");
         let styles = include_str!("../../styles.css").to_ascii_lowercase();
         let visual =
             include_str!("../../../docs/documents-visual-contract.md").to_ascii_lowercase();
@@ -4922,6 +5040,16 @@ mod tests {
             ".document-download-panel",
             ".document-retention-panel",
             ".document-legal-hold-panel",
+            ".documents-workspace-header",
+            ".documents-workspace-switcher",
+            ".documents-operational-worklist",
+            ".documents-focused-upload-panel",
+            ".documents-empty-state",
+            ".documents-empty-state-types",
+            ".documents-empty-state-actions",
+            ".documents-compact-tabs",
+            ".documents-more-filters",
+            ".documents-upload-support-details",
         ] {
             assert!(
                 styles.contains(selector),
@@ -4932,6 +5060,196 @@ mod tests {
                 "documents visual contract missing selector {selector}"
             );
         }
+        assert!(source.contains("Documents Workspace"));
+        assert!(source.contains("documents-workspace-header"));
+        assert!(source.contains("documents-workspace-switcher"));
+        assert!(source.contains("href=\"/document-templates\""));
+        assert!(source.contains("documents-operational-worklist"));
+        assert!(source.contains("queue-tabs documents-compact-tabs"));
+        assert!(source.contains("Operational Document Worklist"));
+        assert!(source.contains("documents-focused-upload-panel document-upload-panel"));
+        assert!(source.contains("documents-focused-upload-title"));
+        assert!(source.contains("documents-upload-support-details"));
+        let documents_table = source
+            .split("class=\"documents-library-table\"")
+            .nth(1)
+            .unwrap()
+            .split("</table>")
+            .next()
+            .unwrap();
+        let table_head = documents_table
+            .split("<thead>")
+            .nth(1)
+            .unwrap()
+            .split("</thead>")
+            .next()
+            .unwrap();
+        let mut document_column_position = 0;
+        for column in [
+            ">\"Document\"<",
+            "document_sort_link(\"Type\"",
+            ">\"Related Record\"<",
+            ">\"Customer / Carrier\"<",
+            "document_sort_link(\"Status\"",
+            "document_sort_link(\"Source\"",
+            "document_sort_link(\"Uploaded\"",
+            ">\"Next Action\"<",
+        ] {
+            let next_position = table_head[document_column_position..].find(column).unwrap();
+            document_column_position += next_position + column.len();
+        }
+        for removed_column in [
+            ">\"Load\"<",
+            ">\"Customer\"<",
+            ">\"Carrier\"<",
+            "document_sort_link(\"Owner\"",
+            ">\"Uploaded by\"<",
+            ">\"External ID\"<",
+            ">\"Scan\"<",
+            ">\"External\"<",
+            ">\"Review\"<",
+            ">\"Health\"<",
+            ">\"Inspect\"<",
+        ] {
+            assert!(
+                !table_head.contains(removed_column),
+                "documents table still exposes old bulk column {removed_column}"
+            );
+        }
+        assert!(documents_table.contains("colspan=\"8\""));
+        assert!(documents_table.contains("{row.document}"));
+        assert!(documents_table.contains("{row.related_record}"));
+        assert!(documents_table.contains("{row.customer_carrier}"));
+        assert!(documents_table.contains("{row.status_summary}"));
+        assert!(documents_table.contains("{row.source_summary}"));
+        assert!(documents_table.contains("{row.uploaded}"));
+        assert!(documents_table.contains("{row.next_action}"));
+        let documents_empty_state = documents_table
+            .split("class=\"empty-row documents-empty-row\"")
+            .nth(1)
+            .unwrap()
+            .split("</td>")
+            .next()
+            .unwrap();
+        for empty_marker in [
+            "No documents yet",
+            "PODs",
+            "rate confirmations",
+            "BOLs",
+            "invoices",
+            "supporting files",
+            "documents-empty-state-types",
+            "documents-empty-state-actions",
+            "aria-label=\"Document empty state actions\"",
+            "href=\"#document-upload\"",
+            ">\"Upload\"<",
+            "href=\"/documents\"",
+            ">\"Clear filters\"<",
+        ] {
+            assert!(
+                documents_empty_state.contains(empty_marker),
+                "documents empty state missing {empty_marker}"
+            );
+        }
+        assert!(source.contains("id=\"document-upload\""));
+        let document_tabs = source
+            .split("aria-label=\"Document queues\"")
+            .nth(1)
+            .unwrap()
+            .split("</nav>")
+            .next()
+            .unwrap();
+        let mut tab_position = 0;
+        for tab in [
+            ">\"Library\"<",
+            ">\"Review\"<",
+            ">\"Checklist\"<",
+            ">\"Sources\"<",
+        ] {
+            let next_position = document_tabs[tab_position..].find(tab).unwrap();
+            tab_position += next_position + tab.len();
+        }
+        let document_filters = source
+            .split("class=\"document-review-filters\"")
+            .nth(1)
+            .unwrap()
+            .split("</section>")
+            .next()
+            .unwrap();
+        let mut filter_position = 0;
+        for filter in [
+            "aria-label=\"Document search\"",
+            "aria-label=\"Document type filter\"",
+            "aria-label=\"Review status filter\"",
+            "aria-label=\"Source filter\"",
+            ">\"More filters\"<",
+        ] {
+            let next_position = document_filters[filter_position..].find(filter).unwrap();
+            filter_position += next_position + filter.len();
+        }
+        let more_position = document_filters.find(">\"More filters\"<").unwrap();
+        for advanced_filter in [
+            "aria-label=\"Owner filter\"",
+            "aria-label=\"Customer filter\"",
+            "aria-label=\"Carrier filter\"",
+            "aria-label=\"Upload date filter\"",
+            "aria-label=\"Age filter\"",
+        ] {
+            assert!(document_filters.find(advanced_filter).unwrap() > more_position);
+        }
+        let focused_upload_panel = source
+            .split("class=\"documents-focused-upload-panel document-upload-panel\"")
+            .nth(1)
+            .unwrap()
+            .split("</section>")
+            .next()
+            .unwrap();
+        let mut upload_position = 0;
+        for upload_marker in [
+            "Upload document",
+            "aria-label=\"Attach target\"",
+            "aria-label=\"Attach target ID\"",
+            "aria-label=\"Document type\"",
+            "aria-label=\"File\"",
+            ">\"Upload\"<",
+            "documents-upload-support-details",
+        ] {
+            let next_position = focused_upload_panel[upload_position..]
+                .find(upload_marker)
+                .unwrap();
+            upload_position += next_position + upload_marker.len();
+        }
+        let upload_support_details = focused_upload_panel
+            .split("class=\"documents-upload-support-details\"")
+            .nth(1)
+            .unwrap()
+            .split("</details>")
+            .next()
+            .unwrap();
+        for support_detail in [
+            "aria-label=\"File type\"",
+            "aria-label=\"File size\"",
+            "aria-label=\"File hash\"",
+            "aria-label=\"External source id\"",
+            "aria-label=\"Received timestamp\"",
+            "document-upload-progress",
+        ] {
+            assert!(upload_support_details.contains(support_detail));
+        }
+        assert!(
+            source.find("class=\"document-review-filters\"").unwrap()
+                < source
+                    .find("class=\"table-wrap documents-table-wrap\"")
+                    .unwrap()
+        );
+        assert!(
+            source
+                .find("class=\"table-wrap documents-table-wrap\"")
+                .unwrap()
+                < source
+                    .find("class=\"documents-focused-upload-panel document-upload-panel\"")
+                    .unwrap()
+        );
 
         for term in [
             "keyboard-only workflow",

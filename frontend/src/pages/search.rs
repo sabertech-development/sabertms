@@ -7514,7 +7514,9 @@ mod tests {
         assert_eq!(model.freshness, "Cached");
         assert!(model.freshness_detail.contains("older than one day"));
         assert!(model.audit_context.contains("Freshness: Cached"));
-        assert!(model.audit_context.contains("Last update is older than one day"));
+        assert!(model
+            .audit_context
+            .contains("Last update is older than one day"));
     }
 
     #[test]
@@ -7730,7 +7732,9 @@ mod tests {
         let action_index = inspector_source.find("selected_result_actions(").unwrap();
         let match_index = inspector_source.find("<h3>\"Match Details\"</h3>").unwrap();
         let source_index = inspector_source.find("<h3>\"Source Record\"</h3>").unwrap();
-        let related_index = inspector_source.find("<h3>\"Related Records\"</h3>").unwrap();
+        let related_index = inspector_source
+            .find("<h3>\"Related Records\"</h3>")
+            .unwrap();
         let activity_index = inspector_source.find("<h3>\"Activity\"</h3>").unwrap();
         let audit_index = inspector_source.find("<h3>\"Audit Context\"</h3>").unwrap();
 
@@ -8227,7 +8231,11 @@ mod tests {
             .nth(1)
             .expect("Search toolbar More source");
 
-        for primary in ["\"Saved View\"", "\"Recent\"", "<summary>\"More\"</summary>"] {
+        for primary in [
+            "\"Saved View\"",
+            "\"Recent\"",
+            "<summary>\"More\"</summary>",
+        ] {
             assert!(
                 actions_source.contains(primary),
                 "Search toolbar missing primary action {primary}"

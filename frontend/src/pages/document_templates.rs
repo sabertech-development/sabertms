@@ -10,22 +10,21 @@ const TABS: &[&str] = &[
     "BOL",
     "Email",
 ];
-const DOCUMENT_TEMPLATE_LIBRARY_COLUMNS: [&str; 9] = [
+const DOCUMENT_TEMPLATE_LIBRARY_COLUMNS: [&str; 8] = [
     "Template",
     "Category",
     "Status",
     "Version",
     "Owner",
-    "Ownership",
-    "Assignment",
-    "Last updated",
     "Usage",
+    "Updated",
+    "Next Action",
 ];
 const SORTABLE_DOCUMENT_TEMPLATE_COLUMNS: [(&str, TemplateSort); 5] = [
     ("Category", TemplateSort::DocumentTypeAsc),
     ("Status", TemplateSort::StatusAsc),
     ("Owner", TemplateSort::OwnerAsc),
-    ("Last updated", TemplateSort::UpdatedDesc),
+    ("Updated", TemplateSort::UpdatedDesc),
     ("Usage", TemplateSort::UsageDesc),
 ];
 const INSPECTOR: &[&str] = &[
@@ -161,6 +160,7 @@ struct DocumentTemplateRow {
     updated_at: String,
     usage_count: String,
     assignment_health: String,
+    next_action: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -198,6 +198,7 @@ struct DocumentTemplateInspectorAction {
 struct DocumentTemplateInspectorState {
     title: String,
     empty_message: Option<String>,
+    empty_guidance: Vec<&'static str>,
     sections: Vec<DocumentTemplateInspectorSection>,
     actions: Vec<DocumentTemplateInspectorAction>,
 }
@@ -2234,6 +2235,64 @@ fn document_template_validation_dashboard_summary(
     )
 }
 
+fn document_template_validation_approval_count(
+    dashboard: &DocumentTemplateValidationDashboardResponse,
+) -> usize {
+    dashboard
+        .templates
+        .iter()
+        .filter(|card| {
+            card.approval_sla.is_some()
+                || card
+                    .issues
+                    .iter()
+                    .any(|issue| issue.kind.trim().eq_ignore_ascii_case("approval"))
+        })
+        .count()
+}
+
+fn document_template_active_count(records: &[DocumentTemplateRecord]) -> usize {
+    records
+        .iter()
+        .filter(|record| {
+            matches!(
+                record.status.trim().to_ascii_lowercase().as_str(),
+                "active" | "published"
+            )
+        })
+        .count()
+}
+
+fn document_template_review_needed_count(records: &[DocumentTemplateRecord]) -> usize {
+    records
+        .iter()
+        .filter(|record| {
+            let status = record.status.trim().to_ascii_lowercase();
+            let health = record
+                .health_status
+                .as_deref()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            matches!(status.as_str(), "draft" | "needs_review")
+                || matches!(health.as_str(), "needs_approval" | "needs_review")
+        })
+        .count()
+}
+
+fn document_template_generation_ready_count(
+    dashboard: &DocumentTemplateValidationDashboardResponse,
+    records: &[DocumentTemplateRecord],
+) -> usize {
+    let total = if dashboard.summary.total_templates == 0 {
+        records.len()
+    } else {
+        dashboard.summary.total_templates
+    };
+
+    total.saturating_sub(dashboard.summary.generation_blocked)
+}
+
 fn document_template_validation_dashboard_badge(
     card: &DocumentTemplateValidationDashboardCard,
 ) -> &'static str {
@@ -2493,6 +2552,37 @@ fn document_template_table_row(record: &DocumentTemplateRecord) -> DocumentTempl
         updated_at: compact_date(&record.updated_at),
         usage_count: record.usage_count.to_string(),
         assignment_health: document_template_assignment_health_label(record),
+        next_action: document_template_next_action_label(record).to_string(),
+    }
+}
+
+fn document_template_next_action_label(record: &DocumentTemplateRecord) -> &'static str {
+    let status = record.status.trim().to_ascii_lowercase();
+    let health_status = record
+        .health_status
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let assignment_broken = record
+        .assignment_health
+        .as_ref()
+        .map(|health| health.broken)
+        .unwrap_or(false);
+
+    if assignment_broken
+        || matches!(
+            health_status.as_str(),
+            "blocked" | "broken_assignment" | "expired"
+        )
+    {
+        "Resolve"
+    } else if matches!(status.as_str(), "draft" | "pending_review" | "needs_review")
+        || matches!(health_status.as_str(), "draft" | "needs_approval")
+    {
+        "Review"
+    } else {
+        "Inspect"
     }
 }
 
@@ -2743,9 +2833,19 @@ fn document_template_inspector_state(
         return DocumentTemplateInspectorState {
             title: "Select a template".to_string(),
             empty_message: Some(
-                "Choose a template from the library to inspect its versions, dependencies, assignments, usage, approvals, audit, and available actions."
+                "Choose a template from the library to inspect governance, output readiness, and operator actions before editing or generation."
                     .to_string(),
             ),
+            empty_guidance: vec![
+                "Versions",
+                "Dependencies",
+                "Assignments",
+                "Usage",
+                "Approvals",
+                "Audit",
+                "Preview",
+                "Exports",
+            ],
             sections: Vec::new(),
             actions: Vec::new(),
         };
@@ -2918,6 +3018,7 @@ fn document_template_inspector_state(
     DocumentTemplateInspectorState {
         title: record.template_name.clone(),
         empty_message: None,
+        empty_guidance: Vec::new(),
         sections,
         actions: document_template_inspector_actions(record, user_permissions),
     }
@@ -3221,10 +3322,15 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
 
     view! {
         <section class="feature-page enterprise-route-shell phase5-route-aligned phase5-documents-route document-templates-page">
-            <header class="feature-header">
+            <header class="feature-header documents-workspace-header">
                 <div>
-                    <p class="eyebrow">"Operations"</p>
+                    <p class="eyebrow">"Documents Workspace"</p>
                     <h1>"Document Templates"</h1>
+                    <p class="documents-workspace-subtitle">"Reusable document language, merge fields, approvals, generation checks, and customer-ready packets."</p>
+                    <nav class="documents-workspace-switcher" aria-label="Documents workspace sections">
+                        <a href="/documents">"Library"</a>
+                        <a class="active" href="/document-templates" aria-current="page">"Templates"</a>
+                    </nav>
                 </div>
                 <button class="primary-action" type="button">"New Template"</button>
             </header>
@@ -3236,31 +3342,28 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
                             <button type="button" class:active=move || index == 0>{*tab}</button>
                         }).collect_view()}
                     </nav>
-                    <div class="document-template-editor-bar" aria-label="Template editor controls">
-                        {DOCUMENT_TEMPLATE_EDITOR_CONTROLS.iter().map(|control| view! {
-                            <button type="button">{*control}</button>
-                        }).collect_view()}
-                        <select
-                            aria-label="Insert merge field"
-                            on:change=move |event| {
-                                let value = event_target_value(&event);
-                                if let Some(token) = document_template_merge_field_insert_token(&value) {
-                                    editor_draft.update(|draft| {
-                                        if !draft.template_body.ends_with(' ') && !draft.template_body.is_empty() {
-                                            draft.template_body.push(' ');
-                                        }
-                                        draft.template_body.push_str(&token);
-                                    });
-                                    save_document_template_editor_draft(&active_template_id.get(), &editor_draft.get());
-                                }
-                            }
-                        >
-                            <option value="">"Merge field"</option>
-                            {DOCUMENT_TEMPLATE_MERGE_FIELDS.iter().map(|(group, value, label)| view! {
-                                <option value=*value>{format!("{group} / {label}")}</option>
-                            }).collect_view()}
-                        </select>
-                    </div>
+                    <section class="document-template-state-strip" aria-label="Template library state summary">
+                        <article class="document-template-state-card document-template-state-card-active">
+                            <span>"Active templates"</span>
+                            <strong>{move || document_template_active_count(&templates.get())}</strong>
+                        </article>
+                        <article class="document-template-state-card document-template-state-card-blocked">
+                            <span>"Blocked templates"</span>
+                            <strong>{move || validation_dashboard.get().summary.blocked_templates}</strong>
+                        </article>
+                        <article class="document-template-state-card document-template-state-card-review">
+                            <span>"Review needed"</span>
+                            <strong>{move || document_template_review_needed_count(&templates.get())}</strong>
+                        </article>
+                        <article class="document-template-state-card document-template-state-card-ready">
+                            <span>"Generation ready"</span>
+                            <strong>{move || {
+                                let dashboard = validation_dashboard.get();
+                                let records = templates.get();
+                                document_template_generation_ready_count(&dashboard, &records)
+                            }}</strong>
+                        </article>
+                    </section>
                     <div class="document-template-filter-bar" aria-label="Template filters">
                         <input
                             type="search"
@@ -3320,67 +3423,72 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
                                 library_filters.update(|filters| filters.customer = value);
                             }
                         />
-                        <input
-                            type="text"
-                            aria-label="Template carrier"
-                            placeholder="Carrier"
-                            prop:value=move || library_filters.get().carrier
-                            on:input=move |event| {
-                                let value = event_target_value(&event);
-                                library_filters.update(|filters| filters.carrier = value);
-                            }
-                        />
-                        <input
-                            type="text"
-                            aria-label="Template branch"
-                            placeholder="Branch"
-                            prop:value=move || library_filters.get().branch
-                            on:input=move |event| {
-                                let value = event_target_value(&event);
-                                library_filters.update(|filters| filters.branch = value);
-                            }
-                        />
-                        <select
-                            aria-label="Template usage"
-                            prop:value=move || library_filters.get().usage
-                            on:change=move |event| {
-                                let value = event_target_value(&event);
-                                library_filters.update(|filters| filters.usage = value);
-                            }
-                        >
-                            <option value="">"Any usage"</option>
-                            <option value="used">"Used"</option>
-                            <option value="unused">"Unused"</option>
-                        </select>
-                        <select
-                            aria-label="Template approval state"
-                            prop:value=move || library_filters.get().approval_state
-                            on:change=move |event| {
-                                let value = event_target_value(&event);
-                                library_filters.update(|filters| filters.approval_state = value);
-                            }
-                        >
-                            <option value="">"Any approval"</option>
-                            <option value="approved">"Approved"</option>
-                            <option value="pending">"Pending"</option>
-                            <option value="required">"Required"</option>
-                            <option value="rejected">"Rejected"</option>
-                            <option value="not_required">"Not required"</option>
-                        </select>
-                        <select
-                            aria-label="Template updated time"
-                            prop:value=move || library_filters.get().updated
-                            on:change=move |event| {
-                                let value = event_target_value(&event);
-                                library_filters.update(|filters| filters.updated = value);
-                            }
-                        >
-                            <option value="">"Any update"</option>
-                            <option value="today">"Today"</option>
-                            <option value="last_7_days">"Last 7 days"</option>
-                            <option value="last_30_days">"Last 30 days"</option>
-                            <option value="older_30_days">"Older than 30 days"</option>
-                        </select>
+                        <details class="document-template-more-filters">
+                            <summary>"More filters"</summary>
+                            <div class="document-template-more-filters-panel">
+                                <input
+                                    type="text"
+                                    aria-label="Template carrier"
+                                    placeholder="Carrier"
+                                    prop:value=move || library_filters.get().carrier
+                                    on:input=move |event| {
+                                        let value = event_target_value(&event);
+                                        library_filters.update(|filters| filters.carrier = value);
+                                    }
+                                />
+                                <input
+                                    type="text"
+                                    aria-label="Template branch"
+                                    placeholder="Branch"
+                                    prop:value=move || library_filters.get().branch
+                                    on:input=move |event| {
+                                        let value = event_target_value(&event);
+                                        library_filters.update(|filters| filters.branch = value);
+                                    }
+                                />
+                                <select
+                                    aria-label="Template usage"
+                                    prop:value=move || library_filters.get().usage
+                                    on:change=move |event| {
+                                        let value = event_target_value(&event);
+                                        library_filters.update(|filters| filters.usage = value);
+                                    }
+                                >
+                                    <option value="">"Any usage"</option>
+                                    <option value="used">"Used"</option>
+                                    <option value="unused">"Unused"</option>
+                                </select>
+                                <select
+                                    aria-label="Template approval state"
+                                    prop:value=move || library_filters.get().approval_state
+                                    on:change=move |event| {
+                                        let value = event_target_value(&event);
+                                        library_filters.update(|filters| filters.approval_state = value);
+                                    }
+                                >
+                                    <option value="">"Any approval"</option>
+                                    <option value="approved">"Approved"</option>
+                                    <option value="pending">"Pending"</option>
+                                    <option value="required">"Required"</option>
+                                    <option value="rejected">"Rejected"</option>
+                                    <option value="not_required">"Not required"</option>
+                                </select>
+                                <select
+                                    aria-label="Template updated time"
+                                    prop:value=move || library_filters.get().updated
+                                    on:change=move |event| {
+                                        let value = event_target_value(&event);
+                                        library_filters.update(|filters| filters.updated = value);
+                                    }
+                                >
+                                    <option value="">"Any update"</option>
+                                    <option value="today">"Today"</option>
+                                    <option value="last_7_days">"Last 7 days"</option>
+                                    <option value="last_30_days">"Last 30 days"</option>
+                                    <option value="older_30_days">"Older than 30 days"</option>
+                                </select>
+                            </div>
+                        </details>
                     </div>
                     <div class="grid-header">
                         <h2>"Template Library"</h2>
@@ -3399,108 +3507,107 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
                             }).collect_view()}
                         </div>
                     </div>
-                    <section class="document-template-validation-dashboard" aria-label="Template validation dashboard">
-                        <div>
-                            <h3>"Validation Dashboard"</h3>
-                            <p>{move || document_template_validation_dashboard_summary(&validation_dashboard.get())}</p>
-                        </div>
-                        <div class="document-template-validation-cards">
-                            {move || {
-                                let dashboard = validation_dashboard.get();
-                                let cards = document_template_validation_dashboard_cards(&dashboard);
-                                if cards.is_empty() {
-                                    view! {
-                                        <p class="document-template-validation-empty">"No publish or generation blockers"</p>
-                                    }.into_view()
-                                } else {
-                                    cards.into_iter().map(|card| view! {
-                                        <article class="document-template-validation-card">
-                                            <div>
-                                                <h4>{card.title}</h4>
-                                                <span>{card.badge}</span>
-                                            </div>
-                                            <ul>
-                                                {card.issue_links.into_iter().map(|(message, route)| view! {
-                                                    <li><a href=route>{message}</a></li>
-                                                }).collect_view()}
-                                            </ul>
-                                        </article>
-                                    }).collect_view().into_view()
-                                }
-                            }}
-                        </div>
+                    <section class="document-template-validation-dashboard document-template-validation-strip" aria-label="Template validation status strip">
+                        <article class="document-template-validation-strip-card">
+                            <span>"Templates"</span>
+                            <strong>{move || validation_dashboard.get().summary.total_templates}</strong>
+                        </article>
+                        <article class="document-template-validation-strip-card document-template-validation-strip-card-publish">
+                            <span>"Publish Blockers"</span>
+                            <strong>{move || validation_dashboard.get().summary.publish_blocked}</strong>
+                        </article>
+                        <article class="document-template-validation-strip-card document-template-validation-strip-card-generation">
+                            <span>"Generation Blockers"</span>
+                            <strong>{move || validation_dashboard.get().summary.generation_blocked}</strong>
+                        </article>
+                        <article class="document-template-validation-strip-card document-template-validation-strip-card-approval">
+                            <span>"Approvals"</span>
+                            <strong>{move || document_template_validation_approval_count(&validation_dashboard.get())}</strong>
+                        </article>
                     </section>
                     <div class="document-template-bulk-bar" aria-label="Bulk template actions">
-                        <span>{move || format!("{} selected", selected_template_ids.get().len())}</span>
-                        <select
-                            aria-label="Bulk action"
-                            prop:value=move || bulk_action.get()
-                            on:change=move |event| bulk_action.set(event_target_value(&event))
-                        >
-                            {move || document_template_bulk_action_options(&user_permissions.get())
-                                .into_iter()
-                                .map(|option| view! {
-                                    <option value=option.action>{option.label}</option>
-                                })
-                                .collect_view()}
-                        </select>
-                        <input
-                            type="text"
-                            aria-label="Bulk owner"
-                            placeholder="Owner"
-                            prop:value=move || bulk_owner.get()
-                            on:input=move |event| bulk_owner.set(event_target_value(&event))
-                        />
-                        <input
-                            type="text"
-                            aria-label="Bulk reason"
-                            placeholder="Reason"
-                            prop:value=move || bulk_reason.get()
-                            on:input=move |event| bulk_reason.set(event_target_value(&event))
-                        />
-                        <button
-                            type="button"
-                            disabled=move || selected_template_ids.get().is_empty()
-                            on:click=move |_| {
-                                let selected_ids = selected_template_ids.get();
-                                let selected = templates
-                                    .get()
-                                    .into_iter()
-                                    .filter(|template| selected_ids.iter().any(|id| id == &template.id))
-                                    .collect::<Vec<_>>();
-                                if selected.is_empty() {
-                                    bulk_result.set(Some("Select templates before running a bulk action.".to_string()));
-                                    return;
-                                }
-                                let (route, request) = document_template_bulk_action_request(
-                                    &bulk_action.get(),
-                                    &selected,
-                                    Some(&bulk_owner.get()),
-                                    Some(&bulk_reason.get()),
-                                );
-                                spawn_local(async move {
-                                    let builder = match Request::post(&route).json(&request) {
-                                        Ok(builder) => builder,
-                                        Err(_) => {
-                                            bulk_result.set(Some("Bulk action unavailable".to_string()));
-                                            return;
-                                        }
-                                    };
-                                    match builder.send().await {
-                                        Ok(response) if response.ok() => {
-                                            match response.json::<DocumentTemplateBulkActionResponse>().await {
-                                                Ok(body) => bulk_result.set(Some(document_template_bulk_result_message(&body))),
-                                                Err(_) => bulk_result.set(Some("Bulk action unavailable".to_string())),
+                        {move || {
+                            let selected_count = selected_template_ids.get().len();
+                            if selected_count == 0 {
+                                view! {
+                                    <span class="document-template-selection-empty">"Select templates to enable bulk actions"</span>
+                                }.into_view()
+                            } else {
+                                view! {
+                                    <div class="document-template-selection-actions document-template-selection-actions-ready">
+                                        <span>{format!("{selected_count} selected")}</span>
+                                        <select
+                                            aria-label="Bulk action"
+                                            prop:value=move || bulk_action.get()
+                                            on:change=move |event| bulk_action.set(event_target_value(&event))
+                                        >
+                                            {move || document_template_bulk_action_options(&user_permissions.get())
+                                                .into_iter()
+                                                .map(|option| view! {
+                                                    <option value=option.action>{option.label}</option>
+                                                })
+                                                .collect_view()}
+                                        </select>
+                                        <input
+                                            type="text"
+                                            aria-label="Bulk owner"
+                                            placeholder="Owner"
+                                            prop:value=move || bulk_owner.get()
+                                            on:input=move |event| bulk_owner.set(event_target_value(&event))
+                                        />
+                                        <input
+                                            type="text"
+                                            aria-label="Bulk reason"
+                                            placeholder="Reason"
+                                            prop:value=move || bulk_reason.get()
+                                            on:input=move |event| bulk_reason.set(event_target_value(&event))
+                                        />
+                                        <button
+                                            type="button"
+                                            on:click=move |_| {
+                                                let selected_ids = selected_template_ids.get();
+                                                let selected = templates
+                                                    .get()
+                                                    .into_iter()
+                                                    .filter(|template| selected_ids.iter().any(|id| id == &template.id))
+                                                    .collect::<Vec<_>>();
+                                                if selected.is_empty() {
+                                                    bulk_result.set(Some("Select templates before running a bulk action.".to_string()));
+                                                    return;
+                                                }
+                                                let (route, request) = document_template_bulk_action_request(
+                                                    &bulk_action.get(),
+                                                    &selected,
+                                                    Some(&bulk_owner.get()),
+                                                    Some(&bulk_reason.get()),
+                                                );
+                                                spawn_local(async move {
+                                                    let builder = match Request::post(&route).json(&request) {
+                                                        Ok(builder) => builder,
+                                                        Err(_) => {
+                                                            bulk_result.set(Some("Bulk action unavailable".to_string()));
+                                                            return;
+                                                        }
+                                                    };
+                                                    match builder.send().await {
+                                                        Ok(response) if response.ok() => {
+                                                            match response.json::<DocumentTemplateBulkActionResponse>().await {
+                                                                Ok(body) => bulk_result.set(Some(document_template_bulk_result_message(&body))),
+                                                                Err(_) => bulk_result.set(Some("Bulk action unavailable".to_string())),
+                                                            }
+                                                        }
+                                                        Ok(_) => bulk_result.set(Some("Bulk action unavailable".to_string())),
+                                                        Err(_) => bulk_result.set(Some("Bulk action unavailable".to_string())),
+                                                    }
+                                                });
                                             }
-                                        }
-                                        Ok(_) => bulk_result.set(Some("Bulk action unavailable".to_string())),
-                                        Err(_) => bulk_result.set(Some("Bulk action unavailable".to_string())),
-                                    }
-                                });
+                                        >
+                                            "Run"
+                                        </button>
+                                    </div>
+                                }.into_view()
                             }
-                        >
-                            "Run"
-                        </button>
+                        }}
                         {move || bulk_result.get().map(|message| view! {
                             <span class="document-template-bulk-result">{message}</span>
                         })}
@@ -3509,7 +3616,6 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
                         <table class="document-template-library-table">
                             <thead>
                                 <tr>
-                                    <th>"Select"</th>
                                     {DOCUMENT_TEMPLATE_LIBRARY_COLUMNS.iter().map(|column| view! {
                                         <th>{*column}</th>
                                     }).collect_view()}
@@ -3520,19 +3626,19 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
                                     if loading.get() {
                                         view! {
                                             <tr>
-                                                <td colspan=(DOCUMENT_TEMPLATE_LIBRARY_COLUMNS.len() + 1).to_string() class="empty-row">"Loading templates"</td>
+                                                <td colspan=DOCUMENT_TEMPLATE_LIBRARY_COLUMNS.len().to_string() class="empty-row">"Loading templates"</td>
                                             </tr>
                                         }.into_view()
                                     } else if let Some(message) = error.get() {
                                         view! {
                                             <tr>
-                                                <td colspan=(DOCUMENT_TEMPLATE_LIBRARY_COLUMNS.len() + 1).to_string() class="empty-row">{message}</td>
+                                                <td colspan=DOCUMENT_TEMPLATE_LIBRARY_COLUMNS.len().to_string() class="empty-row">{message}</td>
                                             </tr>
                                         }.into_view()
                                     } else if templates.get().is_empty() {
                                         view! {
                                             <tr>
-                                                <td colspan=(DOCUMENT_TEMPLATE_LIBRARY_COLUMNS.len() + 1).to_string() class="empty-row">"No templates"</td>
+                                                <td colspan=DOCUMENT_TEMPLATE_LIBRARY_COLUMNS.len().to_string() class="empty-row">"No templates"</td>
                                             </tr>
                                         }.into_view()
                                     } else {
@@ -3541,35 +3647,56 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
                                             let record_id = record.id.clone();
                                             view! {
                                                 <tr data-template-id=record_id.clone()>
-                                                    <td>
-                                                        <input
-                                                            type="checkbox"
-                                                            aria-label=format!("Select {}", row.template_name)
-                                                            prop:checked={
-                                                                let checked_record_id = record_id.clone();
-                                                                move || selected_template_ids.get().iter().any(|id| id == &checked_record_id)
-                                                            }
-                                                            on:change={
-                                                                let record_id = record_id.clone();
-                                                                move |event| {
-                                                                    let checked = event_target_checked(&event);
-                                                                    selected_template_ids.update(|ids| {
-                                                                        if checked {
-                                                                            if !ids.iter().any(|id| id == &record_id) {
-                                                                                ids.push(record_id.clone());
-                                                                            }
-                                                                        } else {
-                                                                            ids.retain(|id| id != &record_id);
-                                                                        }
-                                                                    });
-                                                                }
-                                                            }
-                                                        />
-                                                    </td>
                                                     <td class="document-template-name">
+                                                        <div class="document-template-table-primary-cell">
+                                                            <input
+                                                                type="checkbox"
+                                                                aria-label=format!("Select {}", row.template_name)
+                                                                prop:checked={
+                                                                    let checked_record_id = record_id.clone();
+                                                                    move || selected_template_ids.get().iter().any(|id| id == &checked_record_id)
+                                                                }
+                                                                on:change={
+                                                                    let record_id = record_id.clone();
+                                                                    move |event| {
+                                                                        let checked = event_target_checked(&event);
+                                                                        selected_template_ids.update(|ids| {
+                                                                            if checked {
+                                                                                if !ids.iter().any(|id| id == &record_id) {
+                                                                                    ids.push(record_id.clone());
+                                                                                }
+                                                                            } else {
+                                                                                ids.retain(|id| id != &record_id);
+                                                                            }
+                                                                        });
+                                                                    }
+                                                                }
+                                                            />
+                                                            <button
+                                                                type="button"
+                                                                class="document-template-row-button"
+                                                                on:click={
+                                                                    let record_id = record_id.clone();
+                                                                    move |_| {
+                                                                        active_template_id.set(record_id.clone());
+                                                                        editor_draft.set(load_document_template_editor_draft(&record_id));
+                                                                    }
+                                                                }
+                                                            >
+                                                                {row.template_name}
+                                                            </button>
+                                                        </div>
+                                                    </td>
+                                                    <td>{row.category}</td>
+                                                    <td><span class="document-template-status">{row.status}</span></td>
+                                                    <td>{row.version}</td>
+                                                    <td>{row.owner}</td>
+                                                    <td class="document-template-usage">{row.usage_count}</td>
+                                                    <td>{row.updated_at}</td>
+                                                    <td>
                                                         <button
                                                             type="button"
-                                                            class="document-template-row-button"
+                                                            class="document-template-next-action"
                                                             on:click={
                                                                 let record_id = record_id.clone();
                                                                 move |_| {
@@ -3578,17 +3705,9 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
                                                                 }
                                                             }
                                                         >
-                                                            {row.template_name}
+                                                            {row.next_action}
                                                         </button>
                                                     </td>
-                                                    <td>{row.category}</td>
-                                                    <td><span class="document-template-status">{row.status}</span></td>
-                                                    <td>{row.version}</td>
-                                                    <td>{row.owner}</td>
-                                                    <td>{row.ownership_summary}</td>
-                                                    <td>{row.assignment_health}</td>
-                                                    <td>{row.updated_at}</td>
-                                                    <td class="document-template-usage">{row.usage_count}</td>
                                                 </tr>
                                             }
                                         }).collect_view().into_view()
@@ -3618,7 +3737,14 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
                                 </div>
                                 {if let Some(message) = inspector.empty_message.clone() {
                                     view! {
-                                        <p class="document-template-inspector-empty">{message}</p>
+                                        <div class="document-template-inspector-empty">
+                                            <p>{message}</p>
+                                            <div class="document-template-inspector-empty-guide" aria-label="Template selection guidance">
+                                                {inspector.empty_guidance.iter().map(|item| view! {
+                                                    <span>{*item}</span>
+                                                }).collect_view()}
+                                            </div>
+                                        </div>
                                     }.into_view()
                                 } else {
                                     view! {
@@ -3660,6 +3786,56 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
                         }
                     }}
                     <section class="document-template-editor" aria-label="Template editor">
+                        {move || {
+                            if active_template_id.get().trim().is_empty() {
+                                view! {
+                                    <div class="document-template-editor-empty" aria-label="Template editor waiting for selection">
+                                        <p class="eyebrow">"Template workspace"</p>
+                                        <h3>"Select a template to edit or generate"</h3>
+                                        <p>
+                                            "Preview, PDF generation, DOCX export, body, header, footer, terms, and merge-field controls stay hidden until a template is selected."
+                                        </p>
+                                    </div>
+                                }.into_view()
+                            } else {
+                                view! {
+                                    <div class="document-template-selected-workflow">
+                        <section class="document-template-editor-parts" aria-label="Template parts">
+                            <div>
+                                <p class="eyebrow">"Template parts"</p>
+                                <h3>"Editor sections"</h3>
+                                <span>"Metadata, body, branding, signatures, page setup, and legal terms stay with the selected template."</span>
+                            </div>
+                            <div class="document-template-editor-bar" aria-label="Template editor controls">
+                                {DOCUMENT_TEMPLATE_EDITOR_CONTROLS.iter().map(|control| view! {
+                                    <button type="button">{*control}</button>
+                                }).collect_view()}
+                                <select
+                                    aria-label="Insert merge field"
+                                    on:change=move |event| {
+                                        let value = event_target_value(&event);
+                                        if let Some(token) = document_template_merge_field_insert_token(&value) {
+                                            editor_draft.update(|draft| {
+                                                if !draft.template_body.ends_with(' ') && !draft.template_body.is_empty() {
+                                                    draft.template_body.push(' ');
+                                                }
+                                                draft.template_body.push_str(&token);
+                                            });
+                                            save_document_template_editor_draft(&active_template_id.get(), &editor_draft.get());
+                                        }
+                                    }
+                                >
+                                    <option value="">"Merge field"</option>
+                                    {DOCUMENT_TEMPLATE_MERGE_FIELDS.iter().map(|(group, value, label)| view! {
+                                        <option value=*value>{format!("{group} / {label}")}</option>
+                                    }).collect_view()}
+                                </select>
+                            </div>
+                            <div class="document-template-editor-metadata" aria-label="Template metadata">
+                                <span>"Metadata"</span>
+                                <span>{move || active_template_id.get()}</span>
+                            </div>
+                        </section>
                         <div class="document-template-preview-controls">
                             <label>
                                 <span>"Load ID"</span>
@@ -3872,13 +4048,20 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
                             <p class="document-template-preview-error">{message}</p>
                         })}
                         {move || generated_pdf.get().map(|message| view! {
-                            <p class="document-template-generated-pdf">{message}</p>
+                            <div class="document-template-generated-pdf document-template-paper-output enterprise-paper-export" aria-label="Generated output">
+                                <span>"Generated output"</span>
+                                <p>{message}</p>
+                            </div>
                         })}
                         {move || exported_docx.get().map(|message| view! {
-                            <p class="document-template-generated-pdf">{message}</p>
+                            <div class="document-template-generated-pdf document-template-paper-output enterprise-paper-export" aria-label="Generated output">
+                                <span>"Generated output"</span>
+                                <p>{message}</p>
+                            </div>
                         })}
                         {move || preview_body.get().map(|body| view! {
-                            <div class="document-template-preview-result" aria-label="Template preview">
+                            <div class="document-template-preview-result document-template-paper-output enterprise-paper-export" aria-label="Template preview">
+                                <span>"Document preview"</span>
                                 <p>{body}</p>
                                 <ul>
                                     {preview_missing_messages.get().into_iter().map(|message| view! {
@@ -3966,6 +4149,10 @@ pub fn DocumentTemplatesPage() -> impl IntoView {
                                 ></textarea>
                             </label>
                         </div>
+                                    </div>
+                                }.into_view()
+                            }
+                        }}
                     </section>
                 </aside>
             </section>
@@ -4002,10 +4189,9 @@ mod tests {
                 "Status",
                 "Version",
                 "Owner",
-                "Ownership",
-                "Assignment",
-                "Last updated",
-                "Usage"
+                "Usage",
+                "Updated",
+                "Next Action"
             ]
         );
     }
@@ -4112,10 +4298,399 @@ mod tests {
 
     #[test]
     fn document_template_batch08_contract_assets_are_wired() {
+        let source = include_str!("document_templates.rs");
+        let styles = include_str!("../../styles.css").to_ascii_lowercase();
         let contract = include_str!("../../../docs/document-templates-batch08-core-contract.md")
             .to_ascii_lowercase();
         let routes = include_str!("../../../apiroutes.md").to_ascii_lowercase();
         let package_json = include_str!("../../../package.json").to_ascii_lowercase();
+
+        assert!(source.contains("Documents Workspace"));
+        assert!(source.contains("documents-workspace-header"));
+        assert!(source.contains("documents-workspace-switcher"));
+        assert!(source.contains("href=\"/documents\""));
+        assert!(styles.contains(".documents-workspace-header"));
+        assert!(styles.contains(".documents-workspace-switcher"));
+        assert!(source.contains("document-template-state-strip"));
+        assert!(source.contains("Active templates"));
+        assert!(source.contains("Blocked templates"));
+        assert!(source.contains("Review needed"));
+        assert!(source.contains("Generation ready"));
+        assert!(styles.contains(".document-template-state-strip"));
+        assert!(styles.contains(".document-template-state-card-blocked"));
+        assert!(
+            source.find("document-template-state-strip").unwrap()
+                < source.find("document-template-filter-bar").unwrap()
+        );
+        assert!(
+            source.find("document-template-state-strip").unwrap()
+                < source.find("document-template-library-wrap").unwrap()
+        );
+        let template_filter_bar = source
+            .split("class=\"document-template-filter-bar\"")
+            .nth(1)
+            .unwrap()
+            .split("</details>")
+            .next()
+            .unwrap();
+        let compact_filter_surface = template_filter_bar
+            .split("<details class=\"document-template-more-filters\"")
+            .next()
+            .unwrap();
+        let mut filter_position = 0;
+        for filter in [
+            "aria-label=\"Search templates\"",
+            "aria-label=\"Template type\"",
+            "aria-label=\"Template status\"",
+            "aria-label=\"Template owner\"",
+            "aria-label=\"Template customer\"",
+            ">\"More filters\"<",
+        ] {
+            let next_position = template_filter_bar[filter_position..].find(filter).unwrap();
+            filter_position += next_position + filter.len();
+        }
+        for advanced_filter in [
+            "aria-label=\"Template carrier\"",
+            "aria-label=\"Template branch\"",
+            "aria-label=\"Template usage\"",
+            "aria-label=\"Template approval state\"",
+            "aria-label=\"Template updated time\"",
+        ] {
+            assert!(
+                !compact_filter_surface.contains(advanced_filter),
+                "advanced template filter still appears before More filters: {advanced_filter}"
+            );
+            assert!(
+                template_filter_bar.contains(advanced_filter),
+                "advanced template filter missing from More filters: {advanced_filter}"
+            );
+        }
+        assert!(template_filter_bar.contains("document-template-more-filters"));
+        assert!(template_filter_bar.contains("document-template-more-filters-panel"));
+        assert!(styles.contains(".document-template-more-filters"));
+        assert!(styles.contains(".document-template-more-filters-panel"));
+        let validation_strip = source
+            .split("class=\"document-template-validation-dashboard document-template-validation-strip\"")
+            .nth(1)
+            .unwrap()
+            .split("</section>")
+            .next()
+            .unwrap();
+        for marker in [
+            "aria-label=\"Template validation status strip\"",
+            ">\"Templates\"<",
+            ">\"Publish Blockers\"<",
+            ">\"Generation Blockers\"<",
+            ">\"Approvals\"<",
+            "document_template_validation_approval_count",
+        ] {
+            assert!(
+                validation_strip.contains(marker),
+                "validation strip missing {marker}"
+            );
+        }
+        for old_marker in [
+            "Validation Dashboard",
+            "document-template-validation-cards",
+            "document-template-validation-card",
+            "No publish or generation blockers",
+        ] {
+            assert!(
+                !validation_strip.contains(old_marker),
+                "validation strip still contains old bulky dashboard marker {old_marker}"
+            );
+        }
+        assert!(styles.contains(".document-template-validation-strip"));
+        assert!(styles.contains(".document-template-validation-strip-card"));
+        let bulk_bar_source = source
+            .split("class=\"document-template-bulk-bar\"")
+            .nth(1)
+            .unwrap()
+            .split("<div class=\"table-wrap document-template-library-wrap\"")
+            .next()
+            .unwrap();
+        assert!(bulk_bar_source.contains("document-template-selection-empty"));
+        assert!(bulk_bar_source.contains("Select templates to enable bulk actions"));
+        assert!(bulk_bar_source.contains(
+            "document-template-selection-actions document-template-selection-actions-ready"
+        ));
+        assert!(!bulk_bar_source.contains("0 selected"));
+        let selected_actions_source = bulk_bar_source
+            .split("class=\"document-template-selection-actions document-template-selection-actions-ready\"")
+            .nth(1)
+            .unwrap()
+            .split("</div>")
+            .next()
+            .unwrap();
+        for action_marker in [
+            "format!(\"{selected_count} selected\")",
+            "aria-label=\"Bulk action\"",
+            "document_template_bulk_action_options",
+            "aria-label=\"Bulk owner\"",
+            "placeholder=\"Owner\"",
+            "aria-label=\"Bulk reason\"",
+            "placeholder=\"Reason\"",
+            "\"Run\"",
+        ] {
+            assert!(
+                selected_actions_source.contains(action_marker),
+                "selected bulk actions missing {action_marker}"
+            );
+        }
+        assert!(source.contains("label: \"Archive\""));
+        assert!(styles.contains(".document-template-selection-empty"));
+        assert!(styles.contains(".document-template-selection-actions"));
+        assert!(styles.contains(".document-template-selection-actions-ready"));
+        let template_columns = source
+            .split("const DOCUMENT_TEMPLATE_LIBRARY_COLUMNS: [&str; 8] = [")
+            .nth(1)
+            .unwrap()
+            .split("];")
+            .next()
+            .unwrap();
+        let mut column_position = 0;
+        for column in [
+            "\"Template\"",
+            "\"Category\"",
+            "\"Status\"",
+            "\"Version\"",
+            "\"Owner\"",
+            "\"Usage\"",
+            "\"Updated\"",
+            "\"Next Action\"",
+        ] {
+            let next_position = template_columns[column_position..].find(column).unwrap();
+            column_position += next_position + column.len();
+        }
+        for removed_column in ["\"Ownership\"", "\"Assignment\"", "\"Last updated\""] {
+            assert!(
+                !template_columns.contains(removed_column),
+                "Document Templates table still exposes redundant column {removed_column}"
+            );
+        }
+        let template_library_table = source
+            .split("class=\"document-template-library-table\"")
+            .nth(1)
+            .unwrap()
+            .split("</table>")
+            .next()
+            .unwrap();
+        assert!(!template_library_table.contains("<th>\"Select\"</th>"));
+        assert!(template_library_table.contains("document-template-table-primary-cell"));
+        assert!(
+            template_library_table.contains("aria-label=format!(\"Select {}\", row.template_name)")
+        );
+        assert!(template_library_table.contains("document-template-next-action"));
+        assert!(template_library_table.contains("{row.next_action}"));
+        assert!(source.contains("fn document_template_next_action_label"));
+        assert!(styles.contains(".document-template-table-primary-cell"));
+        assert!(styles.contains(".document-template-next-action"));
+        for containment_selector in [
+            ".document-templates-page {",
+            ".document-templates-page .feature-layout {",
+            ".document-templates-page .work-area {",
+            ".document-templates-page .inspector {",
+        ] {
+            assert!(
+                styles.contains(containment_selector),
+                "Document Templates page missing horizontal containment selector {containment_selector}"
+            );
+        }
+        let page_containment = styles
+            .split(".document-templates-page {")
+            .nth(1)
+            .unwrap()
+            .split("}")
+            .next()
+            .unwrap();
+        assert!(page_containment.contains("max-width: 100%;"));
+        assert!(page_containment.contains("min-width: 0;"));
+        assert!(page_containment.contains("overflow-x: clip;"));
+        let template_table_scroll = styles
+            .split(".document-template-library-wrap {")
+            .nth(1)
+            .unwrap()
+            .split("}")
+            .next()
+            .unwrap();
+        assert!(template_table_scroll.contains("max-width: 100%;"));
+        assert!(template_table_scroll.contains("min-width: 0;"));
+        assert!(template_table_scroll.contains("overflow-x: auto;"));
+        let template_filter_bar_styles = styles
+            .split(".document-template-filter-bar {")
+            .nth(1)
+            .unwrap()
+            .split("}")
+            .next()
+            .unwrap();
+        assert!(!template_filter_bar_styles.contains("overflow-x: auto;"));
+        assert!(template_filter_bar_styles.contains("overflow-x: clip;"));
+        assert!(template_filter_bar_styles.contains("repeat(auto-fit"));
+        let template_editor_bar_styles = styles
+            .split(".document-template-editor-bar {")
+            .nth(1)
+            .unwrap()
+            .split("}")
+            .next()
+            .unwrap();
+        assert!(!template_editor_bar_styles.contains("overflow-x: auto;"));
+        assert!(template_editor_bar_styles.contains("overflow-x: clip;"));
+        assert!(template_editor_bar_styles.contains("flex-wrap: wrap;"));
+        let template_inspector_panel = source
+            .split("<div class=\"document-template-inspector-panel\">")
+            .nth(1)
+            .unwrap()
+            .split("<section class=\"document-template-editor\"")
+            .next()
+            .unwrap();
+        assert!(template_inspector_panel.contains("document-template-inspector-empty"));
+        assert!(template_inspector_panel.contains("document-template-inspector-empty-guide"));
+        assert!(template_inspector_panel.contains("Template selection guidance"));
+        assert!(template_inspector_panel.contains("Select a template"));
+        for guide_item in [
+            "\"Versions\"",
+            "\"Dependencies\"",
+            "\"Assignments\"",
+            "\"Usage\"",
+            "\"Approvals\"",
+            "\"Audit\"",
+            "\"Preview\"",
+            "\"Exports\"",
+        ] {
+            assert!(
+                source.contains(guide_item),
+                "empty template inspector guidance missing {guide_item}"
+            );
+        }
+        assert!(styles.contains(".document-template-inspector-empty-guide"));
+        let editor_source = source
+            .split("<section class=\"document-template-editor\" aria-label=\"Template editor\">")
+            .nth(1)
+            .unwrap()
+            .split("</aside>")
+            .next()
+            .unwrap();
+        assert!(editor_source.contains("if active_template_id.get().trim().is_empty()"));
+        assert!(editor_source.contains("document-template-editor-empty"));
+        assert!(editor_source.contains("Template editor waiting for selection"));
+        assert!(editor_source.contains("Select a template to edit or generate"));
+        assert!(editor_source.contains("document-template-selected-workflow"));
+        assert!(
+            editor_source
+                .find("document-template-editor-empty")
+                .unwrap()
+                < editor_source
+                    .find("document-template-selected-workflow")
+                    .unwrap()
+        );
+        for focused_control in [
+            "document-template-preview-controls",
+            "\"Generate PDF\"",
+            "\"Export DOCX\"",
+            "\"Body\"",
+            "\"Header\"",
+            "\"Footer\"",
+            "\"Terms\"",
+        ] {
+            assert!(
+                editor_source
+                    .split("document-template-selected-workflow")
+                    .nth(1)
+                    .unwrap()
+                    .contains(focused_control),
+                "focused template workflow missing {focused_control}"
+            );
+        }
+        let selected_workflow_source = editor_source
+            .split("document-template-selected-workflow")
+            .nth(1)
+            .unwrap();
+        for paper_marker in [
+            "document-template-paper-output",
+            "enterprise-paper-export",
+            "Document preview",
+            "Generated output",
+        ] {
+            assert!(
+                selected_workflow_source.contains(paper_marker),
+                "selected template workflow missing paper output marker {paper_marker}"
+            );
+        }
+        let preview_paper_style = styles
+            .rsplit(".document-template-preview-result {")
+            .next()
+            .unwrap()
+            .split("}")
+            .next()
+            .unwrap();
+        assert!(preview_paper_style.contains("background: var(--ops-export-paper-bg);"));
+        assert!(preview_paper_style.contains("color: var(--ops-export-paper-fg);"));
+        assert!(preview_paper_style.contains("border: 1px solid var(--ops-export-paper-border);"));
+        assert!(styles.contains(".document-template-paper-output"));
+        assert!(styles.contains(".document-template-paper-output span"));
+        assert!(styles.contains(".document-template-editor-empty"));
+        assert!(styles.contains(".document-template-selected-workflow"));
+        let work_area_source = source
+            .split("<section class=\"work-area\"")
+            .nth(1)
+            .unwrap()
+            .split("<aside class=\"inspector\"")
+            .next()
+            .unwrap();
+        for part in [
+            ">\"Body\"<",
+            ">\"Header\"<",
+            ">\"Footer\"<",
+            ">\"Logo\"<",
+            ">\"Signatures\"<",
+            ">\"Page\"<",
+            ">\"Terms\"<",
+        ] {
+            assert!(
+                !work_area_source.contains(part),
+                "template part control still appears in the library work area: {part}"
+            );
+        }
+        let inspector_source = source
+            .split("<aside class=\"inspector\"")
+            .nth(1)
+            .unwrap()
+            .split("</aside>")
+            .next()
+            .unwrap();
+        assert!(inspector_source.contains("document-template-editor-parts"));
+        assert!(inspector_source.contains("aria-label=\"Template parts\""));
+        assert!(inspector_source.contains(">\"Template parts\"<"));
+        assert!(inspector_source.contains(">\"Editor sections\"<"));
+        assert!(inspector_source
+            .contains("Metadata, body, branding, signatures, page setup, and legal terms"));
+        assert!(inspector_source.contains("aria-label=\"Template metadata\""));
+        assert!(inspector_source.contains("document-template-editor-bar"));
+        assert!(inspector_source.contains("aria-label=\"Insert merge field\""));
+        for part in [
+            ">\"Body\"<",
+            ">\"Header\"<",
+            ">\"Footer\"<",
+            ">\"Logo\"<",
+            ">\"Signatures\"<",
+            ">\"Page\"<",
+            ">\"Terms\"<",
+        ] {
+            assert!(
+                inspector_source.contains(part),
+                "template part control missing from selected-template editor area: {part}"
+            );
+        }
+        assert!(
+            source.find("document-template-filter-bar").unwrap()
+                < source.find("document-template-library-wrap").unwrap()
+        );
+        assert!(
+            source.find("document-template-library-wrap").unwrap()
+                < source.find("document-template-editor-parts").unwrap()
+        );
+        assert!(styles.contains(".document-template-editor-parts"));
+        assert!(styles.contains(".document-template-editor-metadata"));
 
         for required in [
             "v1 production surface",
@@ -4433,8 +5008,21 @@ mod tests {
         assert_eq!(
             inspector.empty_message.as_deref(),
             Some(
-                "Choose a template from the library to inspect its versions, dependencies, assignments, usage, approvals, audit, and available actions."
+                "Choose a template from the library to inspect governance, output readiness, and operator actions before editing or generation."
             )
+        );
+        assert_eq!(
+            inspector.empty_guidance,
+            vec![
+                "Versions",
+                "Dependencies",
+                "Assignments",
+                "Usage",
+                "Approvals",
+                "Audit",
+                "Preview",
+                "Exports"
+            ]
         );
         assert!(inspector.sections.is_empty());
         assert!(inspector.actions.is_empty());
@@ -4584,6 +5172,7 @@ mod tests {
             document_template_validation_dashboard_summary(&dashboard),
             "1 of 2 templates blocked | 1 publish blockers | 1 generation blockers"
         );
+        assert_eq!(document_template_validation_approval_count(&dashboard), 1);
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].title, "Customer Invoice");
         assert_eq!(cards[0].badge, "Publish and generation blocked");
@@ -4599,6 +5188,60 @@ mod tests {
                     "/document-templates?selected_id=tmpl-invoice&field=body".to_string()
                 ),
             ]
+        );
+    }
+
+    #[test]
+    fn document_template_state_strip_counts_key_library_states() {
+        let records = vec![
+            DocumentTemplateRecord {
+                id: "tmpl-active".to_string(),
+                template_name: "Active BOL".to_string(),
+                category: "bol".to_string(),
+                document_type: "bol".to_string(),
+                status: "active".to_string(),
+                health_status: Some("ready".to_string()),
+                version: "v2".to_string(),
+                owner: Some("ops@saber.test".to_string()),
+                backup_owner: None,
+                reviewer: None,
+                approver: None,
+                updated_at: "2026-05-31T12:00:00Z".to_string(),
+                usage_count: 12,
+                assignment_health: None,
+            },
+            DocumentTemplateRecord {
+                id: "tmpl-review".to_string(),
+                template_name: "Review Rate Con".to_string(),
+                category: "rate_confirmation".to_string(),
+                document_type: "rate_confirmation".to_string(),
+                status: "needs_review".to_string(),
+                health_status: Some("needs_approval".to_string()),
+                version: "v1".to_string(),
+                owner: Some("docs@saber.test".to_string()),
+                backup_owner: None,
+                reviewer: None,
+                approver: None,
+                updated_at: "2026-05-31T12:00:00Z".to_string(),
+                usage_count: 0,
+                assignment_health: None,
+            },
+        ];
+        let dashboard = DocumentTemplateValidationDashboardResponse {
+            summary: DocumentTemplateValidationDashboardSummary {
+                total_templates: 2,
+                blocked_templates: 1,
+                publish_blocked: 1,
+                generation_blocked: 1,
+            },
+            templates: Vec::new(),
+        };
+
+        assert_eq!(document_template_active_count(&records), 1);
+        assert_eq!(document_template_review_needed_count(&records), 1);
+        assert_eq!(
+            document_template_generation_ready_count(&dashboard, &records),
+            1
         );
     }
 

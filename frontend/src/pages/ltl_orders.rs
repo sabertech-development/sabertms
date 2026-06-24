@@ -4008,7 +4008,10 @@ fn ltl_visible_saved_views() -> Vec<LtlSavedView> {
 }
 
 fn ltl_saved_view_duplicates_primary_tab(view: &LtlSavedView) -> bool {
-    matches!(view.view_id.as_str(), "needs_pickup" | "in_transit" | "exceptions")
+    matches!(
+        view.view_id.as_str(),
+        "needs_pickup" | "in_transit" | "exceptions"
+    )
 }
 
 fn ltl_active_filter_chips(filters: &LtlOrderSearchFilters) -> Vec<LtlActiveFilterChip> {
@@ -4043,7 +4046,12 @@ fn ltl_order_current_view_label(filters: &LtlOrderSearchFilters) -> String {
             .collect::<Vec<_>>()
             .join(" / ");
     }
-    if let Some(query) = filters.q.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+    if let Some(query) = filters
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
         return format!("Search: {query}");
     }
     if let Some(customer) = filters
@@ -4141,14 +4149,19 @@ fn ltl_order_next_action_label(row: &LtlOrderApiRow) -> String {
 }
 
 fn ltl_order_owner_label(row: &LtlOrderApiRow) -> String {
-    if ltl_order_has_open_exception(row) || row.exception_state.to_ascii_lowercase().contains("claim")
+    if ltl_order_has_open_exception(row)
+        || row.exception_state.to_ascii_lowercase().contains("claim")
     {
         "Claims desk".to_string()
     } else if row.billing_state.eq_ignore_ascii_case("billing_hold")
         || row.billing_state.eq_ignore_ascii_case("missing_document")
     {
         "Billing readiness".to_string()
-    } else if row.carrier_name.as_deref().is_some_and(|carrier| !carrier.trim().is_empty()) {
+    } else if row
+        .carrier_name
+        .as_deref()
+        .is_some_and(|carrier| !carrier.trim().is_empty())
+    {
         "LTL operations".to_string()
     } else {
         "Order desk".to_string()
@@ -17553,8 +17566,8 @@ fn ltl_order_intake_section_readiness_label(draft: &LtlOrderIntakeDraft, section
 }
 
 fn ltl_order_intake_global_readiness_label(draft: &LtlOrderIntakeDraft) -> String {
-    let issue_count =
-        ltl_order_intake_required_errors(draft).len() + ltl_order_intake_freight_errors(draft).len();
+    let issue_count = ltl_order_intake_required_errors(draft).len()
+        + ltl_order_intake_freight_errors(draft).len();
     if issue_count == 0 {
         "Ready".to_string()
     } else {
@@ -17563,8 +17576,8 @@ fn ltl_order_intake_global_readiness_label(draft: &LtlOrderIntakeDraft) -> Strin
 }
 
 fn ltl_order_intake_submit_disabled_reason(draft: &LtlOrderIntakeDraft) -> String {
-    let issue_count =
-        ltl_order_intake_required_errors(draft).len() + ltl_order_intake_freight_errors(draft).len();
+    let issue_count = ltl_order_intake_required_errors(draft).len()
+        + ltl_order_intake_freight_errors(draft).len();
     if issue_count == 0 {
         "Ready to create after validation.".to_string()
     } else {
@@ -20351,11 +20364,17 @@ mod tests {
 
         let parties_index = page_source.find("data-intake-section=\"Parties\"").unwrap();
         let pickup_index = page_source.find("data-intake-section=\"Pickup\"").unwrap();
-        let delivery_index = page_source.find("data-intake-section=\"Delivery\"").unwrap();
+        let delivery_index = page_source
+            .find("data-intake-section=\"Delivery\"")
+            .unwrap();
         let freight_index = page_source.find("data-intake-section=\"Freight\"").unwrap();
         let billing_index = page_source.find("data-intake-section=\"Billing\"").unwrap();
-        let accessorials_index = page_source.find("data-intake-section=\"Accessorials\"").unwrap();
-        let references_index = page_source.find("data-intake-section=\"References\"").unwrap();
+        let accessorials_index = page_source
+            .find("data-intake-section=\"Accessorials\"")
+            .unwrap();
+        let references_index = page_source
+            .find("data-intake-section=\"References\"")
+            .unwrap();
         assert!(parties_index < pickup_index);
         assert!(pickup_index < delivery_index);
         assert!(delivery_index < freight_index);
@@ -20372,11 +20391,26 @@ mod tests {
 
         assert_eq!(
             [
-                ("Parties", ltl_order_intake_section_readiness_label(&draft, "Parties")),
-                ("Pickup", ltl_order_intake_section_readiness_label(&draft, "Pickup")),
-                ("Delivery", ltl_order_intake_section_readiness_label(&draft, "Delivery")),
-                ("Freight", ltl_order_intake_section_readiness_label(&draft, "Freight")),
-                ("Billing", ltl_order_intake_section_readiness_label(&draft, "Billing")),
+                (
+                    "Parties",
+                    ltl_order_intake_section_readiness_label(&draft, "Parties")
+                ),
+                (
+                    "Pickup",
+                    ltl_order_intake_section_readiness_label(&draft, "Pickup")
+                ),
+                (
+                    "Delivery",
+                    ltl_order_intake_section_readiness_label(&draft, "Delivery")
+                ),
+                (
+                    "Freight",
+                    ltl_order_intake_section_readiness_label(&draft, "Freight")
+                ),
+                (
+                    "Billing",
+                    ltl_order_intake_section_readiness_label(&draft, "Billing")
+                ),
                 (
                     "Accessorials",
                     ltl_order_intake_section_readiness_label(&draft, "Accessorials")
@@ -20444,13 +20478,7 @@ mod tests {
             })
         };
 
-        for label in [
-            "Pickup Date",
-            "Delivery Date",
-            "Pieces",
-            "Weight",
-            "Class",
-        ] {
+        for label in ["Pickup Date", "Delivery Date", "Pieces", "Weight", "Class"] {
             assert!(
                 field_has_class(label, "ltl-field-short"),
                 "{label} should use short field width"
@@ -20521,10 +20549,7 @@ mod tests {
                 field_source.contains("ltl-field-helper"),
                 "{label} missing helper class"
             );
-            assert!(
-                field_source.contains(helper),
-                "{label} missing helper copy"
-            );
+            assert!(field_source.contains(helper), "{label} missing helper copy");
         }
         assert!(styles.contains(".ltl-field-helper"));
     }
@@ -20551,7 +20576,10 @@ mod tests {
             "\"Validate\"",
             "\"Create Order\"",
         ] {
-            assert!(page_source.contains(marker), "missing submit bar marker {marker}");
+            assert!(
+                page_source.contains(marker),
+                "missing submit bar marker {marker}"
+            );
         }
         for removed_marker in ["ltl-intake-action-bar", "ltl-intake-command-summary"] {
             assert!(
@@ -20582,8 +20610,10 @@ mod tests {
             .next()
             .expect("LTL intake page boundary");
 
-        assert!(page_source.contains("<a class=\"secondary-action\" href=\"/ltl-orders\">\"Back to Orders\"</a>"));
-        assert!(!page_source.contains("<a class=\"primary-action\" href=\"/ltl-orders\">\"Orders\"</a>"));
+        assert!(page_source
+            .contains("<a class=\"secondary-action\" href=\"/ltl-orders\">\"Back to Orders\"</a>"));
+        assert!(!page_source
+            .contains("<a class=\"primary-action\" href=\"/ltl-orders\">\"Orders\"</a>"));
     }
 
     #[test]
@@ -20611,7 +20641,10 @@ mod tests {
             "\"Billing\"",
             "\"Unavailable",
         ] {
-            assert!(source.contains(marker) || page_source.contains(marker), "missing accessorial marker {marker}");
+            assert!(
+                source.contains(marker) || page_source.contains(marker),
+                "missing accessorial marker {marker}"
+            );
         }
         for selector in [
             ".ltl-accessorial-contained",
@@ -20659,7 +20692,8 @@ mod tests {
         }
         assert!(source.contains("fn ltl_order_intake_field_issue"));
         assert!(page_source.contains("let current = draft.get_untracked();"));
-        assert!(page_source.contains("validation_errors.set(ltl_order_intake_required_errors(&current));"));
+        assert!(page_source
+            .contains("validation_errors.set(ltl_order_intake_required_errors(&current));"));
         assert!(!page_source.contains("draft.set(LtlOrderIntakeDraft::default())"));
         assert!(!page_source.contains("active_section.set(\"Parties\");\n                                    validation_errors.set"));
         assert!(styles.contains(".ltl-field-issue"));
@@ -20856,13 +20890,7 @@ mod tests {
 
         assert_eq!(
             ltl_sortable_column_labels(),
-            vec![
-                "Status",
-                "Customer",
-                "Pickup",
-                "Delivery",
-                "Exception",
-            ]
+            vec!["Status", "Customer", "Pickup", "Delivery", "Exception",]
         );
 
         let source = include_str!("ltl_orders.rs");

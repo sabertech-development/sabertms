@@ -91,49 +91,140 @@ Each task below is UI/UX-only implementation scope. A task is complete only when
 
 #### EDI Tender Desk Tasks
 
-- [ ] **UX-059:** Rework EDI / Tenders into a deadline-driven tender queue with route header, status strip, queue tabs, compact filters, table, and inspector.
-- [ ] **UX-060:** Keep primary queue tabs `Incoming`, `Pending Review`, `Accepted`, `Rejected`, and `Response Issues`.
-- [ ] **UX-061:** Move the tender table up so first useful rows are not buried behind filters, saved views, bulk actions, pagination, or table settings.
-- [ ] **UX-062:** Add status indicators `New`, `Pending Review`, `Needs Pricing`, `Needs Capacity`, `Expiring Soon`, and `Failed Response`.
-- [ ] **UX-063:** Treat the secondary chip row as active filters or saved views only, not competing navigation.
-- [ ] **UX-064:** Collapse advanced filters and keep first-row filters to search, status, customer, partner, deadline, lane, and `More filters`.
-- [ ] **UX-065:** Move owner, pickup, delivery, equipment, commodity, pricing, capacity, duplicate, exception, updated, and mode into advanced filters, active chips, or saved views.
-- [ ] **UX-066:** Move `Compact`, `Comfort`, `Columns`, `Standard`, and `Wide` into `View` or `Table settings`.
-- [ ] **UX-067:** Hide `Task` and `Bulk` until rows are selected; after selection show `1 selected`, `Assign task`, `Accept`, `Reject`, `Request pricing`, and `More`.
-- [ ] **UX-068:** Fix EDI horizontal overflow so filters, saved views, chips, and settings wrap/scroll within their containers and table horizontal scroll stays inside the table region.
-- [ ] **UX-069:** Replace `Cursor 0` pagination copy with `Rows per page: 50`, `Page 1`, `Previous`, and `Next`.
-- [ ] **UX-070:** Add empty selection copy `No tender selected` with guidance to review customer, lane, deadline, pricing, capacity, EDI response status, and available actions.
-- [ ] **UX-071:** Configure the tender table around `Tender`, `Customer`, `Partner`, `Status`, `Deadline`, `Time Left`, `Origin`, `Destination`, `Equipment`, `Rate`, and `Next Action`.
-- [ ] **UX-072:** Keep `Import` visually secondary unless manual EDI import is the route's primary workflow.
-- [ ] **UX-073:** Update selected-row inspector content to prioritize customer, partner, lane, deadline, time left, pricing, capacity, duplicate risk, response status, audit/activity, and safe accept/reject/request actions.
 
 #### Documents Workspace Tasks
 
-- [ ] **UX-074:** Make Documents and Document Templates feel like one Documents Workspace family while preserving their separate jobs.
-- [ ] **UX-075:** Rework Documents as an operational worklist so first useful document rows appear earlier and filters/upload controls support the table.
-- [ ] **UX-076:** Rework Document Templates as a template library/editor where active, blocked, review-needed, and generation-ready states are visible early.
-- [ ] **UX-077:** Compact Documents tabs to `Library`, `Review`, `Checklist`, and `Sources`.
-- [ ] **UX-078:** Compress Documents filters to search, document type, review status, source, and `More filters`.
-- [ ] **UX-079:** Move owner, customer, carrier, date, record type, record ID, file name, file hash, external source ID, RFC3339 received time, size bytes, and upload status into advanced filters or support details.
-- [ ] **UX-080:** Separate upload from search using a focused drawer, modal, or compact upload panel with upload document, attach target, document type, file, and upload action.
-- [ ] **UX-081:** Configure Documents table columns as `Document`, `Type`, `Related Record`, `Customer / Carrier`, `Status`, `Source`, `Uploaded`, and `Next Action`.
-- [ ] **UX-082:** Add Documents empty state `No documents yet` with supporting copy for PODs, rate confirmations, BOLs, invoices, and supporting files.
-- [ ] **UX-083:** Add safe Documents empty actions such as `Upload` or `Clear filters` when route-backed and applicable.
 - [ ] **UX-084:** Replace the empty Documents inspector with `No document selected` and guidance for preview, review status, related record, source, versions, audit, and actions.
 - [ ] **UX-085:** Compact Document Templates primary tabs to `Templates`, `Rate Confirmations`, `Invoices`, `BOL`, and `Email`.
-- [ ] **UX-086:** Move template parts (`Body`, `Header`, `Footer`, `Logo`, `Signatures`, `Page`, `Terms`, metadata, editor sections) into selected-template inspector, editor drawer, or preview/editor mode.
-- [ ] **UX-087:** Compress Document Templates filters to search templates, type, status, owner, customer, and `More filters`.
-- [ ] **UX-088:** Convert the validation dashboard into a compact status strip with `Templates`, `Publish Blockers`, `Generation Blockers`, and `Approvals`.
-- [ ] **UX-089:** Hide template bulk actions (`0 selected`, archive, owner, reason, run) until rows are selected.
 - [ ] **UX-090:** Replace browser-default checkbox blocks with dark-theme table checkboxes and visible focus states.
-- [ ] **UX-091:** Configure Document Templates table columns as `Template`, `Category`, `Status`, `Version`, `Owner`, `Usage`, `Updated`, and `Next Action`.
-- [ ] **UX-092:** Replace the empty template inspector with `Select a template` and guidance for versions, dependencies, assignments, usage, approvals, audit, preview, and exports.
-- [ ] **UX-093:** Show preview, PDF, DOCX, export, body/header/footer/terms fields, and generation controls only after template selection or inside focused editor/preview workflows.
-- [ ] **UX-094:** Remove page-wide horizontal scroll; keep horizontal scroll inside document/template table regions only.
-- [ ] **UX-095:** Preserve paper styling for previews, generated PDFs, DOCX exports, downloads, and customer-facing output.
 
 #### New Load Guided Build Tasks
 
+- [ ] **New Load Rate Task 1:** Add a route-backed rate selector to the New Load guided build `Rate` step so operators can choose from matching approved active rates while building a load. The selector must behave like an enterprise dropdown/tab control with search, keyboard support, loading, no-match, denied, stale, and unavailable states.
+- [ ] **New Load Rate Task 2:** Filter selectable rates by the in-progress load context: customer, carrier when selected, origin, destination, lane direction, mode, equipment, service level, commodity, hazmat, pickup/delivery dates, effective window, and company scope. Do not show expired, draft, rejected, archived, cross-company, or approval-pending rates as selectable for live load pricing.
+- [ ] **New Load Rate Task 3:** Show enough operator context in each selectable rate option to choose safely: customer, carrier, lane, equipment, rate type, sell amount, permission-gated cost/margin, effective/expiration dates, source, accessorial/fuel indicators, conflict warning, and replacement/expiration warning.
+- [ ] **New Load Rate Task 4:** Let operators choose `Use selected rate`, `No matching rate`, or `Request/enter spot rate` only where permissions and backend contracts allow. Manual spot entry must be permissioned, audited, and clearly separate from saved master rates.
+- [ ] **New Load Rate Task 5:** When a rate is selected, attach the immutable rate id, version, pricing snapshot, effective window, accessorial/fuel references, selected actor, and timestamp to the load draft/create payload so later rate edits do not silently rewrite the created load's financial basis.
+- [ ] **New Load Rate Task 6:** If the selected rate becomes stale, expired, superseded, permission-denied, or conflicted before load creation, block silent submission and show safe actions: refresh rates, choose another rate, duplicate as spot request where allowed, or save the load draft.
+- [ ] **New Load Rate Task 7:** Support a route-backed `Create rate from load` or `Save as draft rate` handoff only when permissions allow. The handoff must carry customer, carrier, lane, mode, equipment, service level, pricing, effective date, notes, and evidence into the Rates workflow without creating an active approved rate automatically.
+- [ ] **New Load Rate Task 8:** Update or confirm `apiroutes.md` for every New Load rate lookup, rate match, selected-rate snapshot, spot-rate, load-create, draft-save, and create-rate-from-load route touched. Run targeted New Load rate-step tests, Rates lookup tests, permission/redaction tests, stale-version tests, and no-overlap dropdown viewport checks only.
+
+
+#### Rates Tabs, Buttons, API Wiring, And Middleware Batches
+
+Complete these Rates batches in file order. Each batch is complete only when its frontend, backend, middleware/permission, audit/redaction, route documentation, and targeted checks are done together. Record every browser route and API route touched in `apiroutes.md` in the same batch that adds or changes the route. Remove the completed batch from this file only after implementation is complete, `apiroutes.md` is current, targeted checks pass, and the final handoff records the verification. Do not add fake/demo business rows. Keep route-backed data only. Preserve tenant boundaries, permissions, cost/margin redaction, CSRF, idempotency, audit evidence, stable errors, and the existing dark enterprise UI/UX language.
+
+##### Rates Batch B - Filter Controls And Saved View Wiring
+
+- [ ] **Rates Task 7:** Make every visible filter control functional: search rates, customer, carrier, lane, mode, equipment, effective status, approval state, and more filters.
+- [ ] **Rates Task 8:** Back customer and carrier filters with safe route-backed selectors or existing lookup APIs, including loading, no-results, denied, and unavailable states without fake customers or carriers.
+- [ ] **Rates Task 9:** Back lane filtering with origin, destination, market/region, lane direction, and zip/location fields where existing contracts allow; keep invalid lane combinations visible as validation, not silent failures.
+- [ ] **Rates Task 10:** Move rate type, currency, owner, source, accessorial schedule, fuel rule, commodity, hazmat, service level, margin risk, created date, updated date, and import batch into `More filters`.
+- [ ] **Rates Task 11:** Implement Saved Views as real persisted or existing shared views for tab, filters, sort, visible columns, density, and private/shared state; permission-redact saved views so they cannot reveal cost or margin to unauthorized users.
+- [ ] **Rates Task 12:** Update or confirm `apiroutes.md` for every filter lookup, saved-view list, create, update, delete, apply, and reset route touched. Run targeted filter tests, saved-view tests, permission tests, and keyboard/focus checks only.
+
+##### Rates Batch C - Pending Approval Governance Queue
+
+- [ ] **Rates Task 13:** Implement the `Pending Approval` tab as the governance queue for submitted rates that cannot be used by rating, quoting, billing, or carrier pay until approved.
+- [ ] **Rates Task 14:** Show submitter, submitted timestamp, approval SLA, required approver role, change summary, duplicate/overlap warnings, margin impact with redaction, evidence status, and next safe action.
+- [ ] **Rates Task 15:** Wire approve, reject, and request-changes actions to backend mutations with CSRF, idempotency where needed, optimistic-concurrency/version checks, stable validation errors, and audit events.
+- [ ] **Rates Task 16:** Enforce segregation of duties where required so the creator cannot approve their own rate; show operator-safe blocked reasons in the UI and API response.
+- [ ] **Rates Task 17:** Update the inspector for pending rows with approval notes, version history, comparison to previous active rate, activity, audit, and allowed actions only.
+- [ ] **Rates Task 18:** Update or confirm `apiroutes.md` for all approval queue, decision, version, audit, and evidence routes touched. Run targeted approval workflow tests, middleware permission tests, audit tests, and inspector tests only.
+
+##### Rates Batch D - Expired, Renewal, And Historical Locking
+
+- [ ] **Rates Task 19:** Implement the `Expired` tab for no-longer-usable rates with expiration date, replacement rate, last used date, historical usage, affected loads/invoices, renewal candidate state, and next action.
+- [ ] **Rates Task 20:** Wire duplicate-as-new, renew, reactivate, and archive/restore actions only where allowed by backend rules and permissions; never mutate closed historical accounting records.
+- [ ] **Rates Task 21:** Add historical lock and billing-closeout protection so rates used in closed periods show locked state, blocked reason, and audit evidence.
+- [ ] **Rates Task 22:** Keep expired rates available for disputes, audit, historical rating explanation, and version review while preventing active rating usage unless explicitly reactivated through an allowed workflow.
+- [ ] **Rates Task 23:** Update the inspector for expired rows with replacement linkage, usage history, invoices/loads impacted, renewal notes, version history, and safe actions.
+- [ ] **Rates Task 24:** Update or confirm `apiroutes.md` for expired list, renewal, reactivation, replacement, usage, billing-lock, and version routes touched. Run targeted expired-rate tests, closeout-lock tests, audit tests, and no-regression active-rating checks only.
+
+##### Rates Batch E - Draft Rate Workspace And New Rate Flow
+
+- [ ] **Rates Task 25:** Implement the `Drafts` tab as a real draft workspace for user-owned or team-owned incomplete rates that are not usable by rating, quoting, load creation, billing, or carrier pay.
+- [ ] **Rates Task 26:** Wire `New Rate` to a focused create workflow with manual entry, required-field validation, save draft, submit for approval, duplicate from existing rate, attach evidence, and disabled reasons when permissions or setup are missing. The workflow must support adding and saving multiple manual rates in one session through `Add another rate`, `Save all drafts`, `Submit all for approval`, row-level validation, and partial-success review without silently dropping failed rows.
+- [ ] **Rates Task 27:** Support draft validation for customer, carrier, lane, mode, equipment, effective window, sell, cost, currency, rate basis, minimum/maximum charge, fuel rule, accessorial schedule, commodity, hazmat, service level, and notes.
+- [ ] **Rates Task 28:** Add draft conflict detection for duplicate or overlapping customer/carrier/lane/equipment/effective-window records before submission.
+- [ ] **Rates Task 29:** Keep draft autosave or save-draft behavior route-backed only; if no safe persistence route exists, the UI must not pretend drafts persist.
+- [ ] **Rates Task 30:** Update or confirm `apiroutes.md` for draft list, create, batch create/save, update, submit, batch submit, duplicate, evidence, validation, and delete/archive routes touched. Run targeted draft workflow tests, multi-rate manual save tests, form validation tests, middleware tests, partial-success tests, and no-fake-data checks only.
+
+##### Rates Batch F - Import Review And Bulk Apply
+
+- [ ] **Rates Task 31:** Implement `Import Review` as the CSV/bulk-import control room with upload, validation results, accepted rows, rejected rows, duplicate rows, overlap conflicts, missing required fields, and margin warnings.
+- [ ] **Rates Task 32:** Wire import validation to return validation-only results, row-level errors, accepted/rejected counts, validation token, duplicate/overlap evidence, and safe rejected-row download when supported.
+- [ ] **Rates Task 33:** Wire import apply so it requires the matching validation token, revalidates the exact company and file bytes, creates pending or draft durable rates according to policy, skips/blocks conflicts as documented, and writes audit evidence.
+- [ ] **Rates Task 34:** Add import batch history with source filename, actor, timestamp, counts, status, apply token state, created rate ids, skipped rows, and failed rows without leaking restricted data.
+- [ ] **Rates Task 35:** Keep import review inspector row-aware: selected import row, validation error, duplicate candidate, overlap candidate, proposed normalized rate, and allowed actions.
+- [ ] **Rates Task 36:** Update or confirm `apiroutes.md` for import validate, import apply, import batch list/detail, rejected-row export, and import audit routes touched. Run targeted import parser tests, validation tests, permission tests, audit tests, and empty/header export checks only.
+
+##### Rates Batch G - Inspector, Details, Activity, And Support Details
+
+- [ ] **Rates Task 37:** Make the right inspector fully route-backed for no selection, selected rate, selected import row, selected saved view, and selected approval item states.
+- [ ] **Rates Task 38:** For selected rates, show summary, customer, carrier, lane, mode, equipment, pricing, accessorials, fuel rule, effective window, approval state, version, usage, documents/evidence, activity, audit, conflicts, support details, and allowed actions.
+- [ ] **Rates Task 39:** Permission-gate or redact cost, margin, carrier pay, benchmark, sensitive notes, restricted evidence, support diagnostics, and internal correlation details in both UI and API responses.
+- [ ] **Rates Task 40:** Wire version history and activity timeline to real backend data with actor, timestamp, operation, safe field summary, approval event, import event, export event, and correlation evidence where permitted.
+- [ ] **Rates Task 41:** Add support details as an admin/support-only collapsed panel with diagnostics useful for troubleshooting but no SQL, stack traces, credentials, tokens, provider payloads, or unrestricted private data.
+- [ ] **Rates Task 42:** Update or confirm `apiroutes.md` for detail, version history, activity, evidence, support diagnostics, and permission-redacted inspector routes touched. Run targeted inspector tests, redaction tests, audit/activity tests, and accessibility checks only.
+
+##### Rates Batch H - Rating Usage, Conflict Detection, And Quote Promotion
+
+- [ ] **Rates Task 43:** Connect rates to route-backed usage visibility so operators can see where a rate was used without exposing unauthorized load, invoice, customer, carrier, cost, or margin details.
+- [ ] **Rates Task 44:** Implement duplicate and overlap detection across customer, carrier, origin, destination, lane direction, mode, equipment, effective dates, rate basis, and source; show operator-safe conflict warnings before create, update, approve, or import apply.
+- [ ] **Rates Task 45:** Add rating explanation context so selected rates can explain why they matched or did not match a lane/equipment/effective-date scenario.
+- [ ] **Rates Task 46:** Add test-rate simulator or rate preview workflow only if backed by safe APIs; it must not create loads, invoices, carrier payments, or fake usage.
+- [ ] **Rates Task 47:** Wire quote-promotion context so quote-originated rates can show source quote, promotion state, approval state, and usage limits when supported.
+- [ ] **Rates Task 48:** Update or confirm `apiroutes.md` for usage, conflict detection, rating explanation, simulator, and quote-promotion routes touched. Run targeted conflict tests, simulator tests, usage-redaction tests, and route-doc checks only.
+
+##### Rates Batch I - Middleware, Permissions, Audit, And Tenant Boundary Freeze
+
+- [ ] **Rates Task 49:** Centralize Rates middleware expectations for authenticated session, tenant/company scope, route permission, cost/margin permission, write permission, approve permission, export permission, support diagnostics permission, CSRF, idempotency, and stable error response shape.
+- [ ] **Rates Task 50:** Ensure every Rates list, detail, create, update, approve, import, export, saved-view, usage, support, and activity route enforces company scope and never returns cross-tenant rows.
+- [ ] **Rates Task 51:** Ensure cost and margin redaction is enforced server-side first and reflected consistently in table, inspector, export, saved views, import review, version history, support details, and activity.
+- [ ] **Rates Task 52:** Add or verify audit events for list, detail, create, update, approve, reject, request changes, expire, reactivate, duplicate, import validate, import apply, export, saved-view changes, support diagnostics view, and denied actions.
+- [ ] **Rates Task 53:** Add final release blockers for raw API copy, fake rows, route-doc drift, missing permission denial, cross-company leakage, unredacted cost/margin, missing audit, missing CSRF, missing idempotency, and broken empty states.
+- [ ] **Rates Task 54:** Update or confirm `apiroutes.md` for all middleware-affected Rates routes and documented permissions. Run targeted middleware tests, tenant-isolation tests, redaction tests, audit tests, and route-doc contract checks only.
+
+##### Rates Batch J - Final UI Freeze, Accessibility, And Removal Gate
+
+- [ ] **Rates Task 55:** Perform the final Rates UI freeze pass across `Active`, `Pending Approval`, `Expired`, `Drafts`, `Import Review`, `Saved Views`, filters, table, inspector, modals, drawers, exports, and disabled states.
+- [ ] **Rates Task 56:** Verify every visible Rates button, tab, filter, table action, row action, inspector action, modal action, drawer action, export action, import action, approval action, and saved-view action either works through a route-backed API or is disabled/omitted with an operator-safe reason.
+- [ ] **Rates Task 57:** Verify desktop, laptop, narrow, and mobile-adjacent layouts have no overlapping text, no raw concatenated labels, no page-wide horizontal scroll outside the table, stable focus order, accessible names, visible focus states, and usable keyboard operation.
+- [ ] **Rates Task 58:** Verify empty, loading, no-results, denied, degraded, failed, stale-version, conflict, approval-blocked, import-failed, export-empty, and support-denied states preserve context and never expose SQL, stack traces, tokens, credentials, route internals, or provider payloads.
+- [ ] **Rates Task 59:** Confirm `apiroutes.md` includes every final Rates browser route and API route touched during the freeze, including any saved-view, lookup, import batch, support, usage, version, activity, and export routes.
+- [ ] **Rates Task 60:** Run targeted final Rates checks only: frontend Rates route tests, backend finance-rates tests, middleware permission tests, route-doc checks, redaction/export tests, import tests, approval tests, saved-view tests, and focused viewport/accessibility checks. Remove this batch and all completed Rates batches from `enterpriseproduction.md` only after completion is verified.
+
+##### Rates Batch K - Calculation, Precedence, Performance, And Operations Freeze
+
+- [ ] **Rates Task 61:** Define and wire rate calculation rules for flat, per-mile, per-hundredweight, per-pallet, per-stop, minimum-charge, maximum-charge, rounding, unit system, currency, and locale behavior; keep calculation previews route-backed and permission-redacted.
+- [ ] **Rates Task 62:** Define and enforce rate matching precedence across customer-specific, carrier-specific, lane, region, tariff, contract, spot, quote-promoted, mode, equipment, commodity, hazmat, service-level, effective-date, and fallback rates; show tie-breaker explanations when multiple rates match.
+- [ ] **Rates Task 63:** Complete accessorial and fuel surcharge depth: schedule linking, customer-bill vs carrier-pay separation, fuel table/rule linking, permission-redacted buy-side values, and approval/evidence requirements for accessorial or fuel changes.
+- [ ] **Rates Task 64:** Complete document and evidence workflow for contracts, rate sheets, email approvals, customer agreements, carrier agreements, import source files, approval notes, retention state, redaction state, and evidence-required approval blockers.
+- [ ] **Rates Task 65:** Document and test stable API consumer contracts for quoting, load creation, billing, carrier pay, rating preview, disputes, and historical rating; define no-match, multi-match, expired-match, permission-redacted, and stale-version outcomes.
+- [ ] **Rates Task 66:** Add bulk action workflows outside import for submit for approval, approve/reject where allowed, expire, renew, assign owner, archive/reactivate, export selected, and conflict review; summarize selected, eligible, skipped, blocked, and high-risk rows before mutation.
+- [ ] **Rates Task 67:** Add performance budgets for large rate books: indexed filters, cursor/pagination behavior, bounded limits, saved-view query safety, export size limits, import size limits, slow-query protection, and operator-safe degraded states.
+- [ ] **Rates Task 68:** Add retention and legal-hold behavior for expired rates, superseded versions, import batches, evidence files, audit trails, dispute-linked rates, closed-period rates, and export records.
+- [ ] **Rates Task 69:** Add an operations runbook surface or support-only workflow for broken imports, stuck approvals, incorrect uploads, duplicate conflicts, failed exports, permission/redaction questions, rate-match disputes, and rollback/recovery decisions.
+- [ ] **Rates Task 70:** Add the final acceptance matrix proving every Rates tab, button, filter, table action, inspector action, modal/drawer, import/export path, approval path, calculation path, precedence path, redaction path, audit path, middleware path, and route-doc entry is covered. Update or confirm `apiroutes.md` for every route touched by this batch, then run targeted calculation, precedence, accessorial/fuel, evidence, consumer-contract, bulk-action, performance, retention, runbook, and acceptance-matrix checks only. Remove this batch from `enterpriseproduction.md` only after completion is verified.
+
+##### Rates Batch L - Recovery, Notifications, Ownership, And Observability Freeze
+
+- [ ] **Rates Task 71:** Define and enforce the Rates deletion policy: approved, used, imported, closed-period, disputed, or evidence-linked rates cannot be hard-deleted; use archive, expire, supersede, restore, or legal hold with audit evidence instead.
+- [ ] **Rates Task 72:** Add route-backed rollback, restore, and supersede workflows for bad approvals, incorrect manual edits, and bad imports; preserve version history, tenant scope, approval rules, closed-period protection, and audit evidence.
+- [ ] **Rates Task 73:** Add notification event contracts for approval requested, approval rejected, request changes, rate expiring soon, renewal due, import validated, import failed, import applied, conflict detected, export completed, export failed, rollback completed, and support intervention needed.
+- [ ] **Rates Task 74:** Add an expiration and renewal operations queue for rates expiring in configured windows such as 7, 14, 30, 60, and 90 days; support owner assignment, renewal state, replacement link, blocked reason, and safe next action.
+- [ ] **Rates Task 75:** Complete rate ownership and assignment workflows for owner, team queue, reassignment, watcher/subscriber state, assignment audit, and workload filters without exposing unauthorized customer, carrier, cost, or margin details.
+- [ ] **Rates Task 76:** Define external and internal API boundaries for Rates consumers, including quoting, load creation, billing, carrier pay, customer portal, carrier portal, EDI, reporting, and rating engines; document API versioning, backwards compatibility, permission redaction, and unsupported external mutation paths.
+- [ ] **Rates Task 77:** Complete concurrency and stale-edit UX so simultaneous edits show changed fields, latest version, safe reload, duplicate-as-draft, abandon changes, or resubmit paths without silent overwrite.
+- [ ] **Rates Task 78:** Add data migration and backfill readiness checks for existing rates: missing required fields, malformed rows, duplicate/overlap windows, missing customer or carrier links, invalid dates, bad currency, unsupported mode/equipment, missing accessorial/fuel links, and unsafe margin visibility.
+- [ ] **Rates Task 79:** Add observability for Rates route health, import failures, approval bottlenecks, export failures, slow queries, permission denials, conflict counts, rating no-match events, stale edit conflicts, rollback events, and redaction decisions; expose only operator-safe support summaries.
+- [ ] **Rates Task 80:** Add bad-import disaster recovery: identify import batch, preview affected rates, archive/supersede created rates, preserve audit and evidence, notify affected owners, block unsafe rollback for closed/disputed records, and document every touched route in `apiroutes.md`. Run targeted deletion-policy, rollback, notification, renewal, ownership, API-boundary, concurrency, migration, observability, and bad-import recovery checks only. Remove this batch from `enterpriseproduction.md` only after completion is verified.
+
+
+#### IFTA Production Freeze Batches
+
+Complete these IFTA batches in file order. Each batch is complete only when its frontend, backend, middleware/permission, audit/redaction, route documentation, and targeted checks are done together. Record every browser route and API route touched in `apiroutes.md` in the same batch that adds or changes the route. Remove each completed batch from this file only after implementation is complete, `apiroutes.md` is current, targeted checks pass, and the final handoff records the verification. Do not add fake/demo business rows. Keep route-backed data only. Preserve tenant boundaries, permissions, restricted IFTA redaction, CSRF, idempotency, audit evidence, stable errors, and the existing dark enterprise UI/UX language. Run only targeted checks for the batch being completed.
 
 ### Shared UI Pattern Contract
 

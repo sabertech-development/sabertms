@@ -57,7 +57,7 @@ const EDI_COMMAND_CONTROLS: &[EdiCommandControl] = &[
 ];
 
 const EDI_TENDER_TABLE_COLUMNS: &[EdiTenderTableColumn] = &[
-    EdiTenderTableColumn::open("tender_id", "Tender ID", 180),
+    EdiTenderTableColumn::open("tender_id", "Tender", 150),
     EdiTenderTableColumn::open("customer", "Customer", 190),
     EdiTenderTableColumn::open("partner", "Partner", 150),
     EdiTenderTableColumn::open("status", "Status", 125),
@@ -65,21 +65,9 @@ const EDI_TENDER_TABLE_COLUMNS: &[EdiTenderTableColumn] = &[
     EdiTenderTableColumn::open("time_remaining", "Time Left", 125),
     EdiTenderTableColumn::open("origin", "Origin", 180),
     EdiTenderTableColumn::open("destination", "Destination", 180),
-    EdiTenderTableColumn::open("pickup", "Pickup", 150),
-    EdiTenderTableColumn::open("delivery", "Delivery", 150),
-    EdiTenderTableColumn::open("mode", "Mode", 120),
-    EdiTenderTableColumn::open("equipment", "Equip", 130),
-    EdiTenderTableColumn::open("weight", "Weight", 120),
-    EdiTenderTableColumn::open("commodity", "Commodity", 170),
+    EdiTenderTableColumn::open("equipment", "Equipment", 130),
     EdiTenderTableColumn::restricted("rate", "Rate", 120, "loads.tenders.pricing"),
-    EdiTenderTableColumn::restricted("margin", "Margin", 120, "loads.tenders.margin"),
-    EdiTenderTableColumn::open("capacity", "Capacity", 140),
-    EdiTenderTableColumn::open("pricing", "Pricing", 130),
-    EdiTenderTableColumn::open("conflict", "Conflict", 140),
-    EdiTenderTableColumn::open("edi_api", "EDI/API", 130),
-    EdiTenderTableColumn::open("owner", "Owner", 190),
-    EdiTenderTableColumn::open("source", "Source", 110),
-    EdiTenderTableColumn::open("updated", "Updated", 150),
+    EdiTenderTableColumn::open("next_action", "Next Action", 160),
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -128,6 +116,7 @@ struct EdiCommandFilters {
     deadline: String,
     pickup_window: String,
     delivery_window: String,
+    updated: String,
     lane: String,
     mode: String,
     equipment: String,
@@ -185,6 +174,7 @@ impl EdiCommandFilters {
             "deadline" => self.deadline = value,
             "pickup_window" => self.pickup_window = value,
             "delivery_window" => self.delivery_window = value,
+            "updated" => self.updated = value,
             "lane" => self.lane = value,
             "mode" => self.mode = value,
             "equipment" => self.equipment = value,
@@ -3443,7 +3433,13 @@ pub fn EdiPage() -> impl IntoView {
                     <p class="eyebrow">"Operations"</p>
                     <h1>"EDI / Tenders"</h1>
                 </div>
-                <button class="primary-action" type="button">"Import"</button>
+                <button
+                    class="edi-import-secondary-action"
+                    type="button"
+                    aria-label="Import EDI tenders"
+                >
+                    "Import"
+                </button>
             </header>
 
             <section
@@ -3456,6 +3452,66 @@ pub fn EdiPage() -> impl IntoView {
                 class:edi-inspector-wide=move || inspector_width.get() == "wide"
             >
                 <section class="work-area edi-work-area">
+                    <section class="edi-deadline-route-header" aria-label="EDI tender route header">
+                        <div>
+                            <p class="eyebrow">"Deadline-driven tender queue"</p>
+                            <h2>"Tender Queue"</h2>
+                            <p>"Prioritize customer tenders by response deadline, review blockers, and response readiness."</p>
+                        </div>
+                        <div class="edi-deadline-route-card" aria-label="Next tender deadline">
+                            <span>"Next tender deadline"</span>
+                            <strong>{move || edi_next_tender_deadline_label(&visible_tenders.get())}</strong>
+                        </div>
+                    </section>
+                    <div class="edi-deadline-status-strip" aria-label="EDI tender status summary">
+                        <span>
+                            <b>"Visible"</b>
+                            <strong>{move || visible_tenders.get().len()}</strong>
+                        </span>
+                        <span>
+                            <b>"Incoming"</b>
+                            <strong>{move || edi_queue_count(&visible_tenders.get(), "new_tenders")}</strong>
+                        </span>
+                        <span>
+                            <b>"Pending Review"</b>
+                            <strong>{move || edi_queue_count(&visible_tenders.get(), "pending_review")}</strong>
+                        </span>
+                        <span>
+                            <b>"Expiring Soon"</b>
+                            <strong>{move || edi_queue_count(&visible_tenders.get(), "expiring_soon")}</strong>
+                        </span>
+                        <span>
+                            <b>"Response Issues"</b>
+                            <strong>{move || edi_queue_count(&visible_tenders.get(), "failed_responses")}</strong>
+                        </span>
+                    </div>
+                    <div class="edi-status-indicator-row" aria-label="EDI tender status indicators">
+                        <span class="edi-status-indicator edi-status-indicator-new">
+                            <b>"New"</b>
+                            <strong>{move || edi_queue_count(&visible_tenders.get(), "new_tenders")}</strong>
+                        </span>
+                        <span class="edi-status-indicator edi-status-indicator-review">
+                            <b>"Pending Review"</b>
+                            <strong>{move || edi_queue_count(&visible_tenders.get(), "pending_review")}</strong>
+                        </span>
+                        <span class="edi-status-indicator edi-status-indicator-pricing">
+                            <b>"Needs Pricing"</b>
+                            <strong>{move || edi_queue_count(&visible_tenders.get(), "needs_pricing")}</strong>
+                        </span>
+                        <span class="edi-status-indicator edi-status-indicator-capacity">
+                            <b>"Needs Capacity"</b>
+                            <strong>{move || edi_queue_count(&visible_tenders.get(), "needs_capacity")}</strong>
+                        </span>
+                        <span class="edi-status-indicator edi-status-indicator-expiring">
+                            <b>"Expiring Soon"</b>
+                            <strong>{move || edi_queue_count(&visible_tenders.get(), "expiring_soon")}</strong>
+                        </span>
+                        <span class="edi-status-indicator edi-status-indicator-failed">
+                            <b>"Failed Response"</b>
+                            <strong>{move || edi_queue_count(&visible_tenders.get(), "failed_responses")}</strong>
+                        </span>
+                    </div>
+                    <div class="edi-deadline-queue-shell">
                     <nav class="queue-tabs" aria-label="EDI tender queues">
                         {EDI_TENDER_TABS.iter().map(|tab| {
                             let tab_filter = edi_tender_tab_filter(tab).unwrap_or("new_tenders");
@@ -3480,124 +3536,197 @@ pub fn EdiPage() -> impl IntoView {
                             }
                         }).collect_view()}
                     </nav>
-                    <div class="grid-header">
+                    <div class="grid-header edi-queue-title-row">
                         <div>
-                            <h2>"Tender Queue"</h2>
+                            <h2>"Queue workspace"</h2>
                             <p class="edi-route-note">"Incoming customer tenders"</p>
                         </div>
                     </div>
+                    <div
+                        class="table-wrap edi-table-scroll edi-queue-table-region"
+                        role="region"
+                        aria-label="EDI tender table"
+                        tabindex="0"
+                        on:keydown=move |event| {
+                            let action = edi_keyboard_navigation_action(
+                                &event.key(),
+                                edi_should_ignore_keyboard_event(&event),
+                                !selected_tender_id.get_untracked().is_empty(),
+                            );
+                            if let Some(action) = action {
+                                event.prevent_default();
+                                match action {
+                                    EdiKeyboardAction::Move(direction) => {
+                                        if let Some(tender_id) = edi_next_selected_tender(
+                                            &selected_tender_id.get_untracked(),
+                                            &visible_tenders.get_untracked(),
+                                            direction,
+                                        ) {
+                                            selected_tender_id.set(tender_id);
+                                        }
+                                    }
+                                    EdiKeyboardAction::OpenInspector => edi_inspector_open.set(true),
+                                    EdiKeyboardAction::CloseInspector => edi_inspector_open.set(false),
+                                }
+                            }
+                        }
+                    >
+                        <table class="edi-tender-table" role="grid" aria-label="EDI tender results">
+                            <colgroup>
+                                {move || visible_columns.get().iter().map(|column| view! {
+                                    <col style=format!("min-width: {}px; width: {}px;", column.min_width_px, column.min_width_px)/>
+                                }).collect_view()}
+                            </colgroup>
+                            <thead role="rowgroup">
+                                <tr role="row">
+                                    {move || visible_columns.get().iter().map(|column| view! {
+                                        <th scope="col" role="columnheader" data-column=column.id>{column.label}</th>
+                                    }).collect_view()}
+                                </tr>
+                            </thead>
+                            <tbody role="rowgroup">
+                                {move || {
+                                    edi_table_body(
+                                        loading.get(),
+                                        error.get(),
+                                        visible_tenders.get(),
+                                        visible_columns.get(),
+                                        selected_tender_id,
+                                    )
+                                }}
+                            </tbody>
+                        </table>
+                    </div>
                     <div class="edi-preference-bar" aria-label="EDI tender preferences">
-                        <div class="edi-density-toggle" aria-label="EDI tender density">
-                            <button
-                                type="button"
-                                class:active=move || edi_density.get() == "compact"
-                                aria-label="Use compact EDI tender density"
-                                on:click=move |_| {
-                                    edi_density.set("compact".to_string());
-                                    edi_save_density_preference(&user_scope.get_untracked(), "compact");
-                                }
-                            >
-                                "Compact"
-                            </button>
-                            <button
-                                type="button"
-                                class:active=move || edi_density.get() == "comfortable"
-                                aria-label="Use comfortable EDI tender density"
-                                on:click=move |_| {
-                                    edi_density.set("comfortable".to_string());
-                                    edi_save_density_preference(&user_scope.get_untracked(), "comfortable");
-                                }
-                            >
-                                "Comfort"
-                            </button>
-                        </div>
-                        <details class="edi-column-menu">
-                            <summary aria-label="EDI tender column visibility">"Columns"</summary>
-                            <div>
-                                {move || EDI_TENDER_TABLE_COLUMNS.iter().map(|column| {
-                                    let id = column.id.to_string();
-                                    let id_for_class = id.clone();
-                                    let id_for_click = id.clone();
-                                    let label = column.label;
-                                    let permitted = column
-                                        .permission
-                                        .map(|permission| edi_has_permission(&permissions.get(), permission))
-                                        .unwrap_or(true);
-                                    let hidden = hidden_columns.get().contains(&id);
-                                    view! {
+                        <details class="edi-table-settings">
+                            <summary aria-label="EDI tender table settings">"View"</summary>
+                            <div class="edi-table-settings-panel" aria-label="EDI tender table settings">
+                                <div class="edi-table-settings-header">
+                                    <strong>"Table settings"</strong>
+                                    <span>"Density, columns, and inspector"</span>
+                                </div>
+                                <div class="edi-table-settings-group">
+                                    <span class="edi-table-settings-label">"Density"</span>
+                                    <div class="edi-density-toggle" aria-label="EDI tender density">
                                         <button
                                             type="button"
-                                            disabled=!permitted || column.id == "tender_id"
-                                            class:active-column=move || !hidden_columns.get().contains(&id_for_class)
-                                            aria-label=format!("Toggle EDI tender column {label}")
+                                            class:active=move || edi_density.get() == "compact"
+                                            aria-label="Use compact EDI tender density"
                                             on:click=move |_| {
-                                                if !permitted || id_for_click == "tender_id" {
-                                                    return;
-                                                }
-                                                let next = edi_toggle_hidden_column(
-                                                    &hidden_columns.get_untracked(),
-                                                    &id_for_click,
-                                                );
-                                                edi_save_hidden_columns_preference(
-                                                    &user_scope.get_untracked(),
-                                                    &next,
-                                                );
-                                                hidden_columns.set(next);
+                                                edi_density.set("compact".to_string());
+                                                edi_save_density_preference(&user_scope.get_untracked(), "compact");
                                             }
                                         >
-                                            {if hidden { "Hide" } else { "Show" }}
-                                            " "
-                                            {label}
+                                            "Compact"
                                         </button>
+                                        <button
+                                            type="button"
+                                            class:active=move || edi_density.get() == "comfortable"
+                                            aria-label="Use comfortable EDI tender density"
+                                            on:click=move |_| {
+                                                edi_density.set("comfortable".to_string());
+                                                edi_save_density_preference(&user_scope.get_untracked(), "comfortable");
+                                            }
+                                        >
+                                            "Comfort"
+                                        </button>
+                                    </div>
+                                </div>
+                                <div class="edi-table-settings-group">
+                                    <span class="edi-table-settings-label">"Columns"</span>
+                                    <details class="edi-column-menu">
+                                        <summary aria-label="EDI tender column visibility">"Columns"</summary>
+                                        <div>
+                                            {move || EDI_TENDER_TABLE_COLUMNS.iter().map(|column| {
+                                                let id = column.id.to_string();
+                                                let id_for_class = id.clone();
+                                                let id_for_click = id.clone();
+                                                let label = column.label;
+                                                let permitted = column
+                                                    .permission
+                                                    .map(|permission| edi_has_permission(&permissions.get(), permission))
+                                                    .unwrap_or(true);
+                                                let hidden = hidden_columns.get().contains(&id);
+                                                view! {
+                                                    <button
+                                                        type="button"
+                                                        disabled=!permitted || column.id == "tender_id"
+                                                        class:active-column=move || !hidden_columns.get().contains(&id_for_class)
+                                                        aria-label=format!("Toggle EDI tender column {label}")
+                                                        on:click=move |_| {
+                                                            if !permitted || id_for_click == "tender_id" {
+                                                                return;
+                                                            }
+                                                            let next = edi_toggle_hidden_column(
+                                                                &hidden_columns.get_untracked(),
+                                                                &id_for_click,
+                                                            );
+                                                            edi_save_hidden_columns_preference(
+                                                                &user_scope.get_untracked(),
+                                                                &next,
+                                                            );
+                                                            hidden_columns.set(next);
+                                                        }
+                                                    >
+                                                        {if hidden { "Hide" } else { "Show" }}
+                                                        " "
+                                                        {label}
+                                                    </button>
+                                                }
+                                            }).collect_view()}
+                                        </div>
+                                    </details>
+                                </div>
+                                <div class="edi-table-settings-group">
+                                    <span class="edi-table-settings-label">"Inspector"</span>
+                                    <div class="edi-inspector-width-toggle" aria-label="EDI tender inspector width">
+                                        <button
+                                            type="button"
+                                            class:active=move || inspector_width.get() == "standard"
+                                            aria-label="Use standard EDI tender inspector width"
+                                            on:click=move |_| {
+                                                inspector_width.set("standard".to_string());
+                                                edi_save_inspector_width_preference(&user_scope.get_untracked(), "standard");
+                                            }
+                                        >
+                                            "Standard"
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class:active=move || inspector_width.get() == "wide"
+                                            aria-label="Use wide EDI tender inspector width"
+                                            on:click=move |_| {
+                                                inspector_width.set("wide".to_string());
+                                                edi_save_inspector_width_preference(&user_scope.get_untracked(), "wide");
+                                            }
+                                        >
+                                            "Wide"
+                                        </button>
+                                    </div>
+                                </div>
+                                <button
+                                    type="button"
+                                    class="edi-preferences-reset"
+                                    aria-label="Reset EDI tender preferences"
+                                    on:click=move |_| {
+                                        let defaults = edi_default_user_preferences();
+                                        edi_reset_user_preferences(&user_scope.get_untracked());
+                                        hidden_columns.set(defaults.hidden_columns.clone());
+                                        edi_density.set(defaults.density.clone());
+                                        inspector_width.set(defaults.inspector_width.clone());
+                                        selected_view.set(defaults.selected_view.clone());
+                                        custom_saved_views.set(defaults.custom_saved_views.clone());
+                                        command_filters.set(defaults.filters.clone());
+                                        edi_replace_command_route(&defaults.filters);
                                     }
-                                }).collect_view()}
+                                >
+                                    "Reset"
+                                </button>
                             </div>
                         </details>
-                        <div class="edi-inspector-width-toggle" aria-label="EDI tender inspector width">
-                            <button
-                                type="button"
-                                class:active=move || inspector_width.get() == "standard"
-                                aria-label="Use standard EDI tender inspector width"
-                                on:click=move |_| {
-                                    inspector_width.set("standard".to_string());
-                                    edi_save_inspector_width_preference(&user_scope.get_untracked(), "standard");
-                                }
-                            >
-                                "Standard"
-                            </button>
-                            <button
-                                type="button"
-                                class:active=move || inspector_width.get() == "wide"
-                                aria-label="Use wide EDI tender inspector width"
-                                on:click=move |_| {
-                                    inspector_width.set("wide".to_string());
-                                    edi_save_inspector_width_preference(&user_scope.get_untracked(), "wide");
-                                }
-                            >
-                                "Wide"
-                            </button>
-                        </div>
-                        <button
-                            type="button"
-                            class="edi-preferences-reset"
-                            aria-label="Reset EDI tender preferences"
-                            on:click=move |_| {
-                                let defaults = edi_default_user_preferences();
-                                edi_reset_user_preferences(&user_scope.get_untracked());
-                                hidden_columns.set(defaults.hidden_columns.clone());
-                                edi_density.set(defaults.density.clone());
-                                inspector_width.set(defaults.inspector_width.clone());
-                                selected_view.set(defaults.selected_view.clone());
-                                custom_saved_views.set(defaults.custom_saved_views.clone());
-                                command_filters.set(defaults.filters.clone());
-                                edi_replace_command_route(&defaults.filters);
-                            }
-                        >
-                            "Reset"
-                        </button>
                     </div>
                     <div class="edi-command-bar" aria-label="EDI tender command bar">
-                        <div class="edi-command-filters">
+                        <div class="edi-command-filters edi-compact-filter-row">
                             {let schedule_search_navigation = search_navigation_handle.clone();
                             view! {
                             <input
@@ -3657,20 +3786,6 @@ pub fn EdiPage() -> impl IntoView {
                                 }
                             />
                             <select
-                                aria-label="Date range"
-                                prop:value=move || command_filters.get().date_range
-                                on:change=move |event| {
-                                    let mut filters = command_filters.get();
-                                    filters.date_range = event_target_value(&event);
-                                    command_filters.set(filters.clone());
-                                    edi_replace_command_route(&filters);
-                                }
-                            >
-                                <option value="">"Date"</option>
-                                <option value="today">"Today"</option>
-                                <option value="this_week">"Week"</option>
-                            </select>
-                            <select
                                 aria-label="Response deadline"
                                 prop:value=move || command_filters.get().deadline
                                 on:change=move |event| {
@@ -3696,56 +3811,9 @@ pub fn EdiPage() -> impl IntoView {
                                     edi_replace_command_route(&filters);
                                 }
                             />
-                            <select
-                                aria-label="Mode"
-                                prop:value=move || command_filters.get().mode
-                                on:change=move |event| {
-                                    let mut filters = command_filters.get();
-                                    filters.mode = event_target_value(&event);
-                                    command_filters.set(filters.clone());
-                                    edi_replace_command_route(&filters);
-                                }
-                            >
-                                <option value="">"Mode"</option>
-                                <option value="truckload">"Truckload"</option>
-                                <option value="ltl">"LTL"</option>
-                                <option value="intermodal">"Intermodal"</option>
-                            </select>
-                            <select
-                                aria-label="Exception"
-                                prop:value=move || command_filters.get().exception
-                                on:change=move |event| {
-                                    let mut filters = command_filters.get();
-                                    filters.exception = event_target_value(&event);
-                                    command_filters.set(filters.clone());
-                                    edi_replace_command_route(&filters);
-                                }
-                            >
-                                <option value="">"Exception"</option>
-                                <option value="needs_pricing">"Pricing"</option>
-                                <option value="needs_capacity">"Capacity"</option>
-                                <option value="duplicate_conflict">"Conflict"</option>
-                                <option value="failed_responses">"Failed"</option>
-                            </select>
-                            <select
-                                aria-label="Sort EDI tenders"
-                                prop:value=move || command_filters.get().sort
-                                on:change=move |event| {
-                                    let mut filters = command_filters.get();
-                                    filters.sort = normalize_edi_sort_token(&event_target_value(&event));
-                                    command_filters.set(filters.clone());
-                                    edi_save_sort_preference(&user_scope.get_untracked(), &filters.sort);
-                                    edi_replace_command_route(&filters);
-                                }
-                            >
-                                {move || edi_sort_options(&permissions.get()).into_iter().map(|(value, label)| view! {
-                                    <option value=value>{label}</option>
-                                }).collect_view()}
-                            </select>
                         </div>
                         <div class="edi-command-actions">
                             {move || {
-                                let action_permissions = edi_command_permissions(&permissions.get());
                                 view! {
                                     <button
                                         type="button"
@@ -3787,96 +3855,213 @@ pub fn EdiPage() -> impl IntoView {
                                     >
                                         "Export"
                                     </a>
-                                    <button
-                                        type="button"
-                                        aria-label="Create task from selected EDI tender"
-                                        disabled=!action_permissions.can_create_task
-                                    >
-                                        "Task"
-                                    </button>
-                                    <button
-                                        type="button"
-                                        aria-label="Review selected EDI tender bulk action"
-                                        title=move || {
-                                            edi_tender_bulk_action(
-                                                "mark_reviewed",
-                                                &[selected_tender_id.get()],
-                                                &permissions.get(),
-                                                false,
-                                            )
-                                            .disabled_reason
-                                            .unwrap_or("Bulk")
+                                    {move || selected_tender.get().map(|row| {
+                                        let permission_list = permissions.get();
+                                        let accept_action = edi_accept_tender_action(&row, &permission_list);
+                                        let reject_action = edi_reject_tender_action(
+                                            &row,
+                                            &permission_list,
+                                            "operator_prompt",
+                                            None,
+                                        );
+                                        let pricing_action = edi_pricing_review_action(
+                                            &row,
+                                            &permission_list,
+                                            Some("operator_toolbar"),
+                                        );
+                                        let task_action = edi_tender_task_creation_action(&row, &permission_list);
+                                        view! {
+                                            <div class="edi-selected-action-bar" aria-label="Selected EDI tender actions">
+                                                <span class="edi-selected-count">"1 selected"</span>
+                                                <button
+                                                    type="button"
+                                                    aria-label="Assign task to selected EDI tender"
+                                                    title=task_action.state
+                                                    disabled=!task_action.enabled
+                                                    on:click=move |_| edi_inspector_open.set(true)
+                                                >
+                                                    "Assign task"
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    aria-label="Accept selected EDI tender"
+                                                    title=accept_action.state
+                                                    disabled=!accept_action.enabled
+                                                    on:click=move |_| edi_inspector_open.set(true)
+                                                >
+                                                    "Accept"
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    aria-label="Reject selected EDI tender"
+                                                    title=reject_action.state
+                                                    disabled=!reject_action.enabled
+                                                    on:click=move |_| edi_inspector_open.set(true)
+                                                >
+                                                    "Reject"
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    aria-label="Request pricing for selected EDI tender"
+                                                    title=pricing_action.state
+                                                    disabled=!pricing_action.enabled
+                                                    on:click=move |_| edi_inspector_open.set(true)
+                                                >
+                                                    "Request pricing"
+                                                </button>
+                                                <details class="edi-selected-more-menu">
+                                                    <summary aria-label="More selected EDI tender actions">"More"</summary>
+                                                    <div>
+                                                        <button
+                                                            type="button"
+                                                            aria-label="Review selected EDI tender bulk action"
+                                                            title=move || {
+                                                                edi_tender_bulk_action(
+                                                                    "mark_reviewed",
+                                                                    &[selected_tender_id.get()],
+                                                                    &permissions.get(),
+                                                                    false,
+                                                                )
+                                                                .disabled_reason
+                                                                .unwrap_or("Bulk preview")
+                                                            }
+                                                            on:click=move |_| {
+                                                                let action = edi_tender_bulk_action(
+                                                                    "mark_reviewed",
+                                                                    &[selected_tender_id.get_untracked()],
+                                                                    &permissions.get_untracked(),
+                                                                    false,
+                                                                );
+                                                                if let Some(reason) = action.disabled_reason {
+                                                                    bulk_status.set(Some(reason.to_string()));
+                                                                    return;
+                                                                }
+                                                                let route = action.route.to_string();
+                                                                let idempotency_key = action.idempotency_key.clone();
+                                                                let payload = serde_json::json!({
+                                                                    "action": action.action,
+                                                                    "tender_ids": action.tender_ids,
+                                                                    "confirmed": false,
+                                                                    "reason": "operator_bulk_preview"
+                                                                });
+                                                                let bulk_status_after = bulk_status;
+                                                                let refresh_after_bulk = refresh_token;
+                                                                bulk_status.set(Some("Reviewing bulk action".to_string()));
+                                                                spawn_local(async move {
+                                                                    let request = Request::post(&route)
+                                                                        .header("x-sabertms-csrf", "loads.v1")
+                                                                        .header("idempotency-key", &idempotency_key)
+                                                                        .json(&payload);
+                                                                    match request {
+                                                                        Ok(request) => match request.send().await {
+                                                                            Ok(response) if response.ok() => {
+                                                                                let _ = bulk_status_after.try_set(Some(
+                                                                                    "Bulk preview ready".to_string(),
+                                                                                ));
+                                                                                let _ = refresh_after_bulk.try_update(|token| *token += 1);
+                                                                            }
+                                                                            _ => {
+                                                                                let _ = bulk_status_after.try_set(Some(
+                                                                                    "Bulk preview failed".to_string(),
+                                                                                ));
+                                                                            }
+                                                                        },
+                                                                        Err(_) => {
+                                                                            let _ = bulk_status_after.try_set(Some(
+                                                                                "Bulk preview failed".to_string(),
+                                                                            ));
+                                                                        }
+                                                                    }
+                                                                });
+                                                            }
+                                                            disabled=move || {
+                                                                edi_tender_bulk_action(
+                                                                    "mark_reviewed",
+                                                                    &[selected_tender_id.get()],
+                                                                    &permissions.get(),
+                                                                    false,
+                                                                )
+                                                                .disabled_reason
+                                                                .is_some()
+                                                            }
+                                                        >
+                                                            "Bulk preview"
+                                                        </button>
+                                                    </div>
+                                                </details>
+                                                <span class="edi-bulk-status" aria-live="polite">
+                                                    {move || bulk_status.get().unwrap_or_default()}
+                                                </span>
+                                            </div>
                                         }
-                                        on:click=move |_| {
-                                            let action = edi_tender_bulk_action(
-                                                "mark_reviewed",
-                                                &[selected_tender_id.get_untracked()],
-                                                &permissions.get_untracked(),
-                                                false,
-                                            );
-                                            if let Some(reason) = action.disabled_reason {
-                                                bulk_status.set(Some(reason.to_string()));
-                                                return;
-                                            }
-                                            let route = action.route.to_string();
-                                            let idempotency_key = action.idempotency_key.clone();
-                                            let payload = serde_json::json!({
-                                                "action": action.action,
-                                                "tender_ids": action.tender_ids,
-                                                "confirmed": false,
-                                                "reason": "operator_bulk_preview"
-                                            });
-                                            let bulk_status_after = bulk_status;
-                                            let refresh_after_bulk = refresh_token;
-                                            bulk_status.set(Some("Reviewing bulk action".to_string()));
-                                            spawn_local(async move {
-                                                let request = Request::post(&route)
-                                                    .header("x-sabertms-csrf", "loads.v1")
-                                                    .header("idempotency-key", &idempotency_key)
-                                                    .json(&payload);
-                                                match request {
-                                                    Ok(request) => match request.send().await {
-                                                        Ok(response) if response.ok() => {
-                                                            let _ = bulk_status_after.try_set(Some(
-                                                                "Bulk preview ready".to_string(),
-                                                            ));
-                                                            let _ = refresh_after_bulk.try_update(|token| *token += 1);
-                                                        }
-                                                        _ => {
-                                                            let _ = bulk_status_after.try_set(Some(
-                                                                "Bulk preview failed".to_string(),
-                                                            ));
-                                                        }
-                                                    },
-                                                    Err(_) => {
-                                                        let _ = bulk_status_after.try_set(Some(
-                                                            "Bulk preview failed".to_string(),
-                                                        ));
-                                                    }
-                                                }
-                                            });
-                                        }
-                                        disabled=move || {
-                                            edi_tender_bulk_action(
-                                                "mark_reviewed",
-                                                &[selected_tender_id.get()],
-                                                &permissions.get(),
-                                                false,
-                                            )
-                                            .disabled_reason
-                                            .is_some()
-                                        }
-                                    >
-                                        "Bulk"
-                                    </button>
-                                    <span class="edi-bulk-status" aria-live="polite">
-                                        {move || bulk_status.get().unwrap_or_default()}
-                                    </span>
+                                    })}
                                 }
                             }}
                         </div>
                     </div>
+                    <details class="edi-advanced-filter-disclosure">
+                        <summary aria-label="Open advanced EDI tender filters">"More filters"</summary>
                     <div class="edi-advanced-filter-panel" aria-label="Advanced EDI tender filters">
+                        <select
+                            aria-label="Date range"
+                            prop:value=move || command_filters.get().date_range
+                            on:change=move |event| {
+                                let mut filters = command_filters.get();
+                                filters.date_range = event_target_value(&event);
+                                command_filters.set(filters.clone());
+                                edi_replace_command_route(&filters);
+                            }
+                        >
+                            <option value="">"Date"</option>
+                            <option value="today">"Today"</option>
+                            <option value="this_week">"Week"</option>
+                        </select>
+                        <select
+                            aria-label="Mode"
+                            prop:value=move || command_filters.get().mode
+                            on:change=move |event| {
+                                let mut filters = command_filters.get();
+                                filters.mode = event_target_value(&event);
+                                command_filters.set(filters.clone());
+                                edi_replace_command_route(&filters);
+                            }
+                        >
+                            <option value="">"Mode"</option>
+                            <option value="truckload">"Truckload"</option>
+                            <option value="ltl">"LTL"</option>
+                            <option value="intermodal">"Intermodal"</option>
+                        </select>
+                        <select
+                            aria-label="Exception"
+                            prop:value=move || command_filters.get().exception
+                            on:change=move |event| {
+                                let mut filters = command_filters.get();
+                                filters.exception = event_target_value(&event);
+                                command_filters.set(filters.clone());
+                                edi_replace_command_route(&filters);
+                            }
+                        >
+                            <option value="">"Exception"</option>
+                            <option value="needs_pricing">"Pricing"</option>
+                            <option value="needs_capacity">"Capacity"</option>
+                            <option value="duplicate_conflict">"Conflict"</option>
+                            <option value="failed_responses">"Failed"</option>
+                        </select>
+                        <select
+                            aria-label="Sort EDI tenders"
+                            prop:value=move || command_filters.get().sort
+                            on:change=move |event| {
+                                let mut filters = command_filters.get();
+                                filters.sort = normalize_edi_sort_token(&event_target_value(&event));
+                                command_filters.set(filters.clone());
+                                edi_save_sort_preference(&user_scope.get_untracked(), &filters.sort);
+                                edi_replace_command_route(&filters);
+                            }
+                        >
+                            {move || edi_sort_options(&permissions.get()).into_iter().map(|(value, label)| view! {
+                                <option value=value>{label}</option>
+                            }).collect_view()}
+                        </select>
                         <input
                             type="text"
                             aria-label="Owner"
@@ -3909,6 +4094,18 @@ pub fn EdiPage() -> impl IntoView {
                             on:input=move |event| {
                                 let mut filters = command_filters.get();
                                 filters.delivery_window = event_target_value(&event);
+                                command_filters.set(filters.clone());
+                                edi_replace_command_route(&filters);
+                            }
+                        />
+                        <input
+                            type="text"
+                            aria-label="Updated"
+                            placeholder="Updated"
+                            prop:value=move || command_filters.get().updated
+                            on:input=move |event| {
+                                let mut filters = command_filters.get();
+                                filters.updated = event_target_value(&event);
                                 command_filters.set(filters.clone());
                                 edi_replace_command_route(&filters);
                             }
@@ -4016,35 +4213,39 @@ pub fn EdiPage() -> impl IntoView {
                             <option value="rejected">"Rejected"</option>
                         </select>
                     </div>
-                    <div class="edi-filter-chip-row" aria-label="Active EDI tender filters">
-                        {move || active_edi_filter_chips(&command_filters.get(), &permissions.get()).into_iter().map(|chip| {
-                            view! {
-                                <button
-                                    type="button"
-                                    aria-label=format!("Clear {} filter", chip.label)
-                                    on:click=move |_| {
-                                        let filters = clear_edi_filter(command_filters.get(), chip.id);
-                                        command_filters.set(filters.clone());
-                                        edi_replace_command_route(&filters);
-                                    }
-                                >
-                                    <span>{chip.label}</span>
-                                    <strong>"Clear"</strong>
-                                </button>
-                            }
-                        }).collect_view()}
-                        <button
-                            type="button"
-                            aria-label="Clear all EDI tender filters"
-                            on:click=move |_| {
-                                let filters = clear_edi_filter(command_filters.get(), "all");
-                                command_filters.set(filters.clone());
-                                edi_replace_command_route(&filters);
-                            }
-                        >
-                            <span>"All"</span>
-                            <strong>"Clear"</strong>
-                        </button>
+                    </details>
+                    <div class="edi-secondary-filter-surface edi-active-filter-surface" aria-label="Active EDI tender filter chips">
+                        <span class="edi-secondary-filter-label">"Active filters"</span>
+                        <div class="edi-filter-chip-row" aria-label="Active EDI tender filters">
+                            {move || active_edi_filter_chips(&command_filters.get(), &permissions.get()).into_iter().map(|chip| {
+                                view! {
+                                    <button
+                                        type="button"
+                                        aria-label=format!("Clear {} filter", chip.label)
+                                        on:click=move |_| {
+                                            let filters = clear_edi_filter(command_filters.get(), chip.id);
+                                            command_filters.set(filters.clone());
+                                            edi_replace_command_route(&filters);
+                                        }
+                                    >
+                                        <span>{chip.label}</span>
+                                        <strong>"Clear"</strong>
+                                    </button>
+                                }
+                            }).collect_view()}
+                            <button
+                                type="button"
+                                aria-label="Clear all EDI tender filters"
+                                on:click=move |_| {
+                                    let filters = clear_edi_filter(command_filters.get(), "all");
+                                    command_filters.set(filters.clone());
+                                    edi_replace_command_route(&filters);
+                                }
+                            >
+                                <span>"All"</span>
+                                <strong>"Clear"</strong>
+                            </button>
+                        </div>
                     </div>
                     <div class="edi-pagination-footer" aria-label="EDI tender pagination">
                         <button
@@ -4056,8 +4257,11 @@ pub fn EdiPage() -> impl IntoView {
                                 edi_replace_command_route(&filters);
                             }
                         >
-                            "Prev"
+                            "Previous"
                         </button>
+                        <span class="edi-pagination-size">
+                            {move || format!("Rows per page: {}", page_limit.get())}
+                        </span>
                         <select
                             aria-label="EDI tender page size"
                             prop:value=move || page_limit.get().to_string()
@@ -4074,7 +4278,13 @@ pub fn EdiPage() -> impl IntoView {
                             <option value="50">"50"</option>
                             <option value="100">"100"</option>
                         </select>
-                        <span>{move || if page_loading.get() { "Loading page".to_string() } else { format!("Cursor {}", page_cursor.get()) }}</span>
+                        <span class="edi-pagination-page">
+                            {move || if page_loading.get() {
+                                "Loading page".to_string()
+                            } else {
+                                edi_page_label(page_cursor.get(), page_limit.get())
+                            }}
+                        </span>
                         <button
                             type="button"
                             disabled=move || next_cursor.get().is_none() || page_loading.get()
@@ -4087,6 +4297,8 @@ pub fn EdiPage() -> impl IntoView {
                             "Next"
                         </button>
                     </div>
+                    <div class="edi-secondary-filter-surface edi-saved-view-surface" aria-label="EDI tender saved view presets">
+                        <span class="edi-secondary-filter-label">"Saved view presets"</span>
                     <div class="edi-saved-view-bar" aria-label="EDI tender saved views">
                         <div class="edi-saved-view-list">
                             {move || edi_all_saved_views(&custom_saved_views.get()).into_iter().map(|view| {
@@ -4135,6 +4347,7 @@ pub fn EdiPage() -> impl IntoView {
                             </button>
                         </div>
                     </div>
+                    </div>
 
                     <div class="edi-selected-tender-summary" aria-live="polite">
                         {move || {
@@ -4151,64 +4364,10 @@ pub fn EdiPage() -> impl IntoView {
                         }}
                     </div>
 
-                    <div
-                        class="table-wrap edi-table-scroll"
-                        role="region"
-                        aria-label="EDI tender table"
-                        tabindex="0"
-                        on:keydown=move |event| {
-                            let action = edi_keyboard_navigation_action(
-                                &event.key(),
-                                edi_should_ignore_keyboard_event(&event),
-                                !selected_tender_id.get_untracked().is_empty(),
-                            );
-                            if let Some(action) = action {
-                                event.prevent_default();
-                                match action {
-                                    EdiKeyboardAction::Move(direction) => {
-                                        if let Some(tender_id) = edi_next_selected_tender(
-                                            &selected_tender_id.get_untracked(),
-                                            &visible_tenders.get_untracked(),
-                                            direction,
-                                        ) {
-                                            selected_tender_id.set(tender_id);
-                                        }
-                                    }
-                                    EdiKeyboardAction::OpenInspector => edi_inspector_open.set(true),
-                                    EdiKeyboardAction::CloseInspector => edi_inspector_open.set(false),
-                                }
-                            }
-                        }
-                    >
-                        <table class="edi-tender-table" role="grid" aria-label="EDI tender results">
-                            <colgroup>
-                                {move || visible_columns.get().iter().map(|column| view! {
-                                    <col style=format!("min-width: {}px; width: {}px;", column.min_width_px, column.min_width_px)/>
-                                }).collect_view()}
-                            </colgroup>
-                            <thead role="rowgroup">
-                                <tr role="row">
-                                    {move || visible_columns.get().iter().map(|column| view! {
-                                        <th scope="col" role="columnheader" data-column=column.id>{column.label}</th>
-                                    }).collect_view()}
-                                </tr>
-                            </thead>
-                            <tbody role="rowgroup">
-                                {move || {
-                                    edi_table_body(
-                                        loading.get(),
-                                        error.get(),
-                                        visible_tenders.get(),
-                                        visible_columns.get(),
-                                        selected_tender_id,
-                                    )
-                                }}
-                            </tbody>
-                        </table>
                     </div>
                 </section>
                 <aside
-                    class="edi-tender-inspector edi-keyboard-inspector"
+                    class="edi-tender-inspector edi-keyboard-inspector edi-deadline-inspector"
                     aria-label="EDI tender inspector"
                     hidden=move || !edi_inspector_open.get()
                 >
@@ -4479,7 +4638,10 @@ pub fn EdiPage() -> impl IntoView {
                                 <button type="button" on:click=move |_| edi_inspector_open.set(false)>"Close"</button>
                             </div>
                             <div class="edi-tender-inspector-empty">
-                                <p>"No tender selected"</p>
+                                <strong>"No tender selected"</strong>
+                                <p>
+                                    "Select a tender row to review customer, lane, deadline, pricing, capacity, EDI response status, and available actions."
+                                </p>
                             </div>
                         })
                     }}
@@ -4521,6 +4683,20 @@ fn edi_all_saved_views(custom_views: &[EdiSavedView]) -> Vec<EdiSavedView> {
     let mut views = edi_default_saved_views();
     views.extend(custom_views.iter().cloned());
     views
+}
+
+fn edi_queue_count(rows: &[EdiTenderRow], filter: &str) -> usize {
+    rows.iter()
+        .filter(|row| edi_tender_matches_saved_view(row, filter))
+        .count()
+}
+
+fn edi_next_tender_deadline_label(rows: &[EdiTenderRow]) -> String {
+    rows.iter()
+        .map(|row| row.response_deadline.trim())
+        .find(|deadline| !deadline.is_empty() && *deadline != "-")
+        .unwrap_or("-")
+        .to_string()
 }
 
 fn edi_custom_saved_view(label: &str, selected_filter: &str) -> Option<EdiSavedView> {
@@ -5097,6 +5273,7 @@ fn edi_command_route(filters: &EdiCommandFilters) -> String {
         ("deadline", filters.deadline.as_str()),
         ("pickup_window", filters.pickup_window.as_str()),
         ("delivery_window", filters.delivery_window.as_str()),
+        ("updated", filters.updated.as_str()),
         ("lane", filters.lane.as_str()),
         ("mode", filters.mode.as_str()),
         ("equipment", filters.equipment.as_str()),
@@ -5283,6 +5460,7 @@ fn edi_tender_filter_params(filters: &EdiCommandFilters) -> Vec<String> {
         ("deadline", filters.deadline.as_str()),
         ("pickup_window", filters.pickup_window.as_str()),
         ("delivery_window", filters.delivery_window.as_str()),
+        ("updated", filters.updated.as_str()),
         ("lane", filters.lane.as_str()),
         ("mode", filters.mode.as_str()),
         ("equipment", filters.equipment.as_str()),
@@ -5315,10 +5493,29 @@ fn push_edi_param(params: &mut Vec<String>, key: &str, value: &str) {
 }
 
 fn edi_tender_export_columns(permissions: &[String]) -> Vec<&'static str> {
-    edi_visible_table_columns(permissions)
-        .into_iter()
-        .map(|column| column.id)
-        .collect()
+    let mut columns = vec![
+        "tender_id",
+        "customer",
+        "partner",
+        "status",
+        "response_deadline",
+        "time_remaining",
+        "origin",
+        "destination",
+        "equipment",
+        "pricing",
+        "capacity",
+        "edi_api",
+        "owner",
+        "updated",
+    ];
+    if edi_can_view_financials(permissions) {
+        columns.push("rate");
+    }
+    if edi_has_permission(permissions, "loads.tenders.margin") {
+        columns.push("margin");
+    }
+    columns
 }
 
 fn edi_tender_export_redacted_fields() -> Vec<&'static str> {
@@ -5343,6 +5540,15 @@ fn normalize_edi_page_limit(value: &str) -> usize {
 
 fn normalize_edi_page_cursor(value: &str) -> usize {
     value.parse::<usize>().unwrap_or(0).min(5000)
+}
+
+fn edi_page_number(cursor: usize, limit: usize) -> usize {
+    let limit = limit.max(1);
+    cursor / limit + 1
+}
+
+fn edi_page_label(cursor: usize, limit: usize) -> String {
+    format!("Page {}", edi_page_number(cursor, limit))
 }
 
 fn normalize_edi_archive_scope(value: &str) -> &'static str {
@@ -5554,22 +5760,6 @@ fn edi_tender_inspector_sections(
 ) -> Vec<EdiInspectorSection> {
     vec![
         EdiInspectorSection {
-            title: "Tender Summary",
-            rows: edi_inspector_text_rows(edi_tender_summary_rows(row, permissions)),
-        },
-        EdiInspectorSection {
-            title: "Response SLA",
-            rows: edi_response_sla_rows(row, permissions),
-        },
-        EdiInspectorSection {
-            title: "Tender Versions",
-            rows: edi_tender_revision_rows(row, permissions),
-        },
-        EdiInspectorSection {
-            title: "Cancellation",
-            rows: edi_tender_cancellation_rows(row, permissions),
-        },
-        EdiInspectorSection {
             title: "Customer / Partner",
             rows: edi_customer_partner_rows(row, permissions),
         },
@@ -5578,8 +5768,8 @@ fn edi_tender_inspector_sections(
             rows: edi_route_stop_rows(row),
         },
         EdiInspectorSection {
-            title: "Shipment Requirements",
-            rows: edi_shipment_requirement_rows(row, permissions),
+            title: "Response SLA",
+            rows: edi_response_sla_rows(row, permissions),
         },
         EdiInspectorSection {
             title: "Pricing / Revenue",
@@ -5606,12 +5796,36 @@ fn edi_tender_inspector_sections(
             rows: edi_validation_error_rows(row, permissions),
         },
         EdiInspectorSection {
-            title: "Related Load",
-            rows: edi_related_load_rows(row, permissions),
-        },
-        EdiInspectorSection {
             title: "Response History",
             rows: edi_response_history_rows(row, permissions),
+        },
+        EdiInspectorSection {
+            title: "Audit Trail",
+            rows: edi_audit_trail_rows(row),
+        },
+        EdiInspectorSection {
+            title: "Actions",
+            rows: edi_tender_action_rows(row, permissions),
+        },
+        EdiInspectorSection {
+            title: "Tender Summary",
+            rows: edi_inspector_text_rows(edi_tender_summary_rows(row, permissions)),
+        },
+        EdiInspectorSection {
+            title: "Shipment Requirements",
+            rows: edi_shipment_requirement_rows(row, permissions),
+        },
+        EdiInspectorSection {
+            title: "Tender Versions",
+            rows: edi_tender_revision_rows(row, permissions),
+        },
+        EdiInspectorSection {
+            title: "Cancellation",
+            rows: edi_tender_cancellation_rows(row, permissions),
+        },
+        EdiInspectorSection {
+            title: "Related Load",
+            rows: edi_related_load_rows(row, permissions),
         },
         EdiInspectorSection {
             title: "Partner Ack",
@@ -5628,10 +5842,6 @@ fn edi_tender_inspector_sections(
         EdiInspectorSection {
             title: "Degradation",
             rows: edi_tender_degradation_rows(row),
-        },
-        EdiInspectorSection {
-            title: "Actions",
-            rows: edi_tender_action_rows(row, permissions),
         },
     ]
 }
@@ -10645,6 +10855,7 @@ fn edi_blocks_broad_empty_search(filters: &EdiCommandFilters) -> bool {
         && filters.deadline.trim().is_empty()
         && filters.pickup_window.trim().is_empty()
         && filters.delivery_window.trim().is_empty()
+        && filters.updated.trim().is_empty()
         && filters.lane.trim().is_empty()
         && filters.mode.trim().is_empty()
         && filters.equipment.trim().is_empty()
@@ -10687,6 +10898,7 @@ fn edi_row_matches_command_filters(row: &EdiTenderRow, filters: &EdiCommandFilte
         && edi_matches_deadline(row, &filters.deadline)
         && edi_matches_text(&row.pickup, &filters.pickup_window)
         && edi_matches_text(&row.delivery, &filters.delivery_window)
+        && edi_matches_text(&row.updated, &filters.updated)
         && edi_matches_lane(row, &filters.lane)
         && edi_matches_token(&row.mode, &filters.mode)
         && edi_matches_token(&row.equipment, &filters.equipment)
@@ -10845,6 +11057,12 @@ fn active_edi_filter_chips(
             !filters.delivery_window.trim().is_empty(),
             true,
         ),
+        (
+            "updated",
+            "Updated",
+            !filters.updated.trim().is_empty(),
+            true,
+        ),
         ("lane", "Lane", !filters.lane.trim().is_empty(), true),
         ("mode", "Mode", !filters.mode.trim().is_empty(), true),
         (
@@ -10923,6 +11141,7 @@ fn clear_edi_filter(mut filters: EdiCommandFilters, filter_id: &str) -> EdiComma
         "deadline" => filters.deadline.clear(),
         "pickup_window" => filters.pickup_window.clear(),
         "delivery_window" => filters.delivery_window.clear(),
+        "updated" => filters.updated.clear(),
         "lane" => filters.lane.clear(),
         "mode" => filters.mode.clear(),
         "equipment" => filters.equipment.clear(),
@@ -11316,7 +11535,30 @@ fn edi_row_value(row: &EdiTenderRow, column_id: &str) -> String {
         "owner" => row.owner.clone(),
         "source" => row.source.clone(),
         "updated" => row.updated.clone(),
+        "next_action" => edi_tender_next_action_label(row),
         _ => empty_value(),
+    }
+}
+
+fn edi_tender_next_action_label(row: &EdiTenderRow) -> String {
+    if edi_text_has_any(&row.edi_api, &["failed", "error", "response failed"]) {
+        "Retry response".to_string()
+    } else if !edi_text_has_any(&row.conflict, &["clear", "none", "-"]) {
+        "Resolve duplicate".to_string()
+    } else if edi_text_has_any(&row.validation, &["failed", "invalid", "error"]) {
+        "Resolve validation".to_string()
+    } else if edi_text_has_any(&row.pricing, &["needs", "required", "review"]) {
+        "Request pricing".to_string()
+    } else if edi_text_has_any(&row.capacity, &["needs", "required", "review"]) {
+        "Request capacity".to_string()
+    } else if edi_text_has_any(&row.time_remaining, &["expired"]) {
+        "Review deadline".to_string()
+    } else if edi_text_has_any(&row.status, &["accepted"]) {
+        "Accepted".to_string()
+    } else if edi_text_has_any(&row.status, &["rejected"]) {
+        "Rejected".to_string()
+    } else {
+        "Review tender".to_string()
     }
 }
 
@@ -11545,7 +11787,7 @@ mod tests {
         assert_eq!(
             labels,
             vec![
-                "Tender ID",
+                "Tender",
                 "Customer",
                 "Partner",
                 "Status",
@@ -11553,22 +11795,22 @@ mod tests {
                 "Time Left",
                 "Origin",
                 "Destination",
-                "Pickup",
-                "Delivery",
-                "Mode",
-                "Equip",
-                "Weight",
-                "Commodity",
+                "Equipment",
                 "Rate",
-                "Margin",
-                "Capacity",
-                "Pricing",
-                "Conflict",
-                "EDI/API",
-                "Owner",
-                "Source",
-                "Updated",
+                "Next Action",
             ]
+        );
+        assert_eq!(
+            edi_row_value(&test_edi_row(), "next_action"),
+            "Review tender"
+        );
+        let pricing_row = EdiTenderRow {
+            pricing: "Needs Pricing".to_string(),
+            ..test_edi_row()
+        };
+        assert_eq!(
+            edi_row_value(&pricing_row, "next_action"),
+            "Request pricing"
         );
 
         assert!(
@@ -11591,6 +11833,97 @@ mod tests {
     }
 
     #[test]
+    fn edi_tenders_use_deadline_driven_queue_shell() {
+        let source = include_str!("edi.rs");
+        let styles = include_str!("../../styles.css");
+        let page_source = source
+            .split("pub fn EdiPage")
+            .nth(1)
+            .expect("EDI page source")
+            .split("fn edi_default_saved_views")
+            .next()
+            .expect("EDI page boundary");
+
+        for marker in [
+            "edi-deadline-route-header",
+            "edi-deadline-status-strip",
+            "edi-deadline-queue-shell",
+            "edi-compact-filter-row",
+            "edi-queue-table-region",
+            "edi-deadline-inspector",
+            "\"Deadline-driven tender queue\"",
+            "\"Next tender deadline\"",
+            "\"Response Issues\"",
+            "edi_next_tender_deadline_label(&visible_tenders.get())",
+            "edi_queue_count(&visible_tenders.get(), \"expiring_soon\")",
+        ] {
+            assert!(
+                page_source.contains(marker),
+                "missing queue shell marker {marker}"
+            );
+        }
+        for selector in [
+            ".edi-deadline-route-header",
+            ".edi-deadline-status-strip",
+            ".edi-deadline-queue-shell",
+            ".edi-compact-filter-row",
+            ".edi-queue-table-region",
+        ] {
+            assert!(styles.contains(selector), "missing {selector}");
+        }
+        assert!(source.contains("fn edi_next_tender_deadline_label"));
+        assert!(source.contains("fn edi_queue_count"));
+    }
+
+    #[test]
+    fn edi_tender_status_indicators_show_required_operator_states() {
+        let source = include_str!("edi.rs");
+        let styles = include_str!("../../styles.css");
+        let page_source = source
+            .split("pub fn EdiPage")
+            .nth(1)
+            .expect("EDI page source")
+            .split("fn edi_default_saved_views")
+            .next()
+            .expect("EDI page boundary");
+
+        for marker in [
+            "edi-status-indicator-row",
+            "edi-status-indicator-new",
+            "edi-status-indicator-review",
+            "edi-status-indicator-pricing",
+            "edi-status-indicator-capacity",
+            "edi-status-indicator-expiring",
+            "edi-status-indicator-failed",
+            "\"New\"",
+            "\"Pending Review\"",
+            "\"Needs Pricing\"",
+            "\"Needs Capacity\"",
+            "\"Expiring Soon\"",
+            "\"Failed Response\"",
+            "edi_queue_count(&visible_tenders.get(), \"needs_pricing\")",
+            "edi_queue_count(&visible_tenders.get(), \"needs_capacity\")",
+        ] {
+            assert!(
+                page_source.contains(marker),
+                "missing status indicator marker {marker}"
+            );
+        }
+        for selector in [
+            ".edi-status-indicator-row",
+            ".edi-status-indicator",
+            ".edi-status-indicator-new",
+            ".edi-status-indicator-review",
+            ".edi-status-indicator-pricing",
+            ".edi-status-indicator-capacity",
+            ".edi-status-indicator-expiring",
+            ".edi-status-indicator-failed",
+        ] {
+            assert!(styles.contains(selector), "missing {selector}");
+        }
+    }
+
+    #[test]
     fn edi_tender_columns_hide_restricted_financial_fields_without_permission() {
         let labels: Vec<&str> = edi_visible_table_columns(&[])
             .iter()
@@ -11598,9 +11931,7 @@ mod tests {
             .collect();
 
         assert!(!labels.contains(&"Rate"));
-        assert!(!labels.contains(&"Margin"));
-        assert!(labels.contains(&"Capacity"));
-        assert!(labels.contains(&"Pricing"));
+        assert!(labels.contains(&"Next Action"));
     }
 
     #[test]
@@ -12601,6 +12932,292 @@ mod tests {
     }
 
     #[test]
+    fn edi_tender_primary_queue_tabs_stay_exact_and_ordered() {
+        assert_eq!(
+            EDI_TENDER_TABS,
+            &[
+                "Incoming",
+                "Pending Review",
+                "Accepted",
+                "Rejected",
+                "Response Issues"
+            ]
+        );
+
+        let source = include_str!("edi.rs");
+        let page_source = source
+            .split("pub fn EdiPage")
+            .nth(1)
+            .expect("EDI page source")
+            .split("fn edi_default_saved_views")
+            .next()
+            .expect("EDI page boundary");
+
+        assert!(page_source.contains("<nav class=\"queue-tabs\" aria-label=\"EDI tender queues\">"));
+        assert!(page_source.contains("EDI_TENDER_TABS.iter().map(|tab|"));
+        assert!(!page_source.contains("Auto Accept</button>"));
+        assert!(!page_source.contains("Needs Pricing</button>"));
+        assert!(!page_source.contains("Needs Capacity</button>"));
+    }
+
+    #[test]
+    fn edi_tender_table_is_first_useful_queue_surface() {
+        let source = include_str!("edi.rs");
+        let page_source = source
+            .split("pub fn EdiPage")
+            .nth(1)
+            .expect("EDI page source")
+            .split("fn edi_default_saved_views")
+            .next()
+            .expect("EDI page boundary");
+
+        let table_index = page_source
+            .find("edi-queue-table-region")
+            .expect("table region should exist");
+        for delayed_surface in [
+            "edi-preference-bar",
+            "edi-command-bar",
+            "edi-advanced-filter-panel",
+            "edi-filter-chip-row",
+            "edi-pagination-footer",
+            "edi-saved-view-bar",
+            "edi-selected-tender-summary",
+        ] {
+            let delayed_index = page_source
+                .find(delayed_surface)
+                .unwrap_or_else(|| panic!("missing delayed surface {delayed_surface}"));
+            assert!(
+                table_index < delayed_index,
+                "table should appear before {delayed_surface}"
+            );
+        }
+        assert_eq!(page_source.matches("edi-queue-table-region").count(), 1);
+    }
+
+    #[test]
+    fn edi_tender_view_controls_live_inside_table_settings() {
+        let source = include_str!("edi.rs");
+        let styles = include_str!("../../styles.css");
+        let page_source = source
+            .split("pub fn EdiPage")
+            .nth(1)
+            .expect("EDI page source")
+            .split("fn edi_default_saved_views")
+            .next()
+            .expect("EDI page boundary");
+        let preference_source = page_source
+            .split("class=\"edi-preference-bar\"")
+            .nth(1)
+            .expect("preference bar")
+            .split("class=\"edi-command-bar\"")
+            .next()
+            .expect("preference bar boundary");
+
+        for marker in [
+            "class=\"edi-table-settings\"",
+            "aria-label=\"EDI tender table settings\"",
+            "\"View\"",
+            "\"Table settings\"",
+            "\"Density\"",
+            "\"Inspector\"",
+            "\"Compact\"",
+            "\"Comfort\"",
+            "\"Columns\"",
+            "\"Standard\"",
+            "\"Wide\"",
+        ] {
+            assert!(
+                preference_source.contains(marker),
+                "table settings missing {marker}"
+            );
+        }
+        assert!(
+            preference_source.find("\"View\"").unwrap()
+                < preference_source.find("\"Compact\"").unwrap()
+        );
+        assert!(
+            preference_source.find("\"View\"").unwrap()
+                < preference_source.find("\"Columns\"").unwrap()
+        );
+        assert!(
+            preference_source.find("\"View\"").unwrap()
+                < preference_source.find("\"Standard\"").unwrap()
+        );
+
+        for selector in [
+            ".edi-table-settings",
+            ".edi-table-settings-panel",
+            ".edi-table-settings-group",
+            ".edi-table-settings-label",
+        ] {
+            assert!(styles.contains(selector), "missing {selector}");
+        }
+    }
+
+    #[test]
+    fn edi_tender_bulk_actions_only_show_after_selection() {
+        let source = include_str!("edi.rs");
+        let styles = include_str!("../../styles.css");
+        let page_source = source
+            .split("pub fn EdiPage")
+            .nth(1)
+            .expect("EDI page source")
+            .split("fn edi_default_saved_views")
+            .next()
+            .expect("EDI page boundary");
+        let command_actions = page_source
+            .split("class=\"edi-command-actions\"")
+            .nth(1)
+            .expect("command actions")
+            .split("class=\"edi-advanced-filter-disclosure\"")
+            .next()
+            .expect("command actions boundary");
+
+        for marker in [
+            "selected_tender.get().map(|row|",
+            "class=\"edi-selected-action-bar\"",
+            "class=\"edi-selected-count\"",
+            "\"1 selected\"",
+            "\"Assign task\"",
+            "\"Accept\"",
+            "\"Reject\"",
+            "\"Request pricing\"",
+            "\"More\"",
+            "class=\"edi-selected-more-menu\"",
+            "\"Bulk preview\"",
+        ] {
+            assert!(
+                command_actions.contains(marker),
+                "missing selected action marker {marker}"
+            );
+        }
+        assert!(!command_actions.contains(">\"Task\"</button>"));
+        assert!(!command_actions.contains(">\"Bulk\"</button>"));
+
+        for selector in [
+            ".edi-selected-action-bar",
+            ".edi-selected-count",
+            ".edi-selected-more-menu",
+        ] {
+            assert!(styles.contains(selector), "missing {selector}");
+        }
+    }
+
+    #[test]
+    fn edi_secondary_chip_rows_are_filters_or_saved_views_only() {
+        let source = include_str!("edi.rs");
+        let styles = include_str!("../../styles.css");
+        let page_source = source
+            .split("pub fn EdiPage")
+            .nth(1)
+            .expect("EDI page source")
+            .split("fn edi_default_saved_views")
+            .next()
+            .expect("EDI page boundary");
+
+        for marker in [
+            "edi-secondary-filter-surface",
+            "edi-active-filter-surface",
+            "edi-saved-view-surface",
+            "edi-secondary-filter-label",
+            "\"Active filters\"",
+            "\"Saved view presets\"",
+            "aria-label=\"Active EDI tender filter chips\"",
+            "aria-label=\"EDI tender saved view presets\"",
+            "active_edi_filter_chips(&command_filters.get(), &permissions.get())",
+            "edi_all_saved_views(&custom_saved_views.get())",
+        ] {
+            assert!(
+                page_source.contains(marker),
+                "missing secondary chip marker {marker}"
+            );
+        }
+
+        let primary_tabs_index = page_source.find("<nav class=\"queue-tabs\"").unwrap();
+        let filter_surface_index = page_source.find("edi-active-filter-surface").unwrap();
+        let saved_view_index = page_source.find("edi-saved-view-surface").unwrap();
+        assert!(primary_tabs_index < filter_surface_index);
+        assert!(primary_tabs_index < saved_view_index);
+        assert_eq!(page_source.matches("<nav class=\"queue-tabs\"").count(), 1);
+        assert!(!page_source.contains("aria-label=\"EDI tender saved view navigation\""));
+
+        for selector in [
+            ".edi-secondary-filter-surface",
+            ".edi-secondary-filter-label",
+            ".edi-saved-view-list button.active",
+        ] {
+            assert!(styles.contains(selector), "missing {selector}");
+        }
+    }
+
+    #[test]
+    fn edi_compact_filter_row_keeps_only_primary_filters() {
+        let source = include_str!("edi.rs");
+        let styles = include_str!("../../styles.css");
+        let page_source = source
+            .split("pub fn EdiPage")
+            .nth(1)
+            .expect("EDI page source")
+            .split("fn edi_default_saved_views")
+            .next()
+            .expect("EDI page boundary");
+        let compact_source = page_source
+            .split("edi-command-filters edi-compact-filter-row")
+            .nth(1)
+            .expect("compact filter row")
+            .split("<div class=\"edi-command-actions\">")
+            .next()
+            .expect("compact filter row boundary");
+        let advanced_source = page_source
+            .split("edi-advanced-filter-disclosure")
+            .nth(1)
+            .expect("advanced filter disclosure")
+            .split("edi-secondary-filter-surface edi-active-filter-surface")
+            .next()
+            .expect("advanced filter disclosure boundary");
+
+        for marker in [
+            "Search EDI tenders",
+            "aria-label=\"Status\"",
+            "aria-label=\"Customer\"",
+            "aria-label=\"Partner\"",
+            "aria-label=\"Response deadline\"",
+            "aria-label=\"Lane\"",
+        ] {
+            assert!(
+                compact_source.contains(marker),
+                "missing compact filter {marker}"
+            );
+        }
+        for advanced_marker in [
+            "aria-label=\"Date range\"",
+            "aria-label=\"Mode\"",
+            "aria-label=\"Exception\"",
+            "aria-label=\"Sort EDI tenders\"",
+            "aria-label=\"Owner\"",
+            "aria-label=\"Pickup window\"",
+            "aria-label=\"Delivery window\"",
+            "aria-label=\"Updated\"",
+            "aria-label=\"Equipment\"",
+            "aria-label=\"Commodity\"",
+            "aria-label=\"Pricing state\"",
+            "aria-label=\"Capacity state\"",
+            "aria-label=\"Duplicate state\"",
+        ] {
+            assert!(
+                !compact_source.contains(advanced_marker),
+                "advanced filter {advanced_marker} should not be in the compact row"
+            );
+            assert!(
+                advanced_source.contains(advanced_marker),
+                "advanced disclosure missing {advanced_marker}"
+            );
+        }
+        assert!(advanced_source.contains("\"More filters\""));
+        assert!(styles.contains(".edi-advanced-filter-disclosure"));
+    }
+
+    #[test]
     fn edi_tender_saved_view_storage_keys_are_user_scoped() {
         assert_eq!(
             edi_saved_views_storage_key("ops@saber.test"),
@@ -13420,6 +14037,7 @@ mod tests {
             deadline: "expiring_soon".to_string(),
             pickup_window: "2026-05-25".to_string(),
             delivery_window: "2026-05-26".to_string(),
+            updated: "2026-05-27".to_string(),
             lane: "Dallas Atlanta".to_string(),
             mode: "truckload".to_string(),
             equipment: "dry_van".to_string(),
@@ -13437,6 +14055,7 @@ mod tests {
         assert!(route.contains("owner=ops%40sabertms.com"));
         assert!(route.contains("pickup_window=2026-05-25"));
         assert!(route.contains("delivery_window=2026-05-26"));
+        assert!(route.contains("updated=2026-05-27"));
         assert!(route.contains("equipment=dry_van"));
         assert!(route.contains("commodity=Frozen"));
         assert!(route.contains("pricing_state=needs_pricing"));
@@ -13463,6 +14082,7 @@ mod tests {
                 ("deadline", "Deadline"),
                 ("pickup_window", "Pickup"),
                 ("delivery_window", "Delivery"),
+                ("updated", "Updated"),
                 ("lane", "Lane"),
                 ("mode", "Mode"),
                 ("equipment", "Equip"),
@@ -13479,6 +14099,9 @@ mod tests {
         let cleared = clear_edi_filter(filters.clone(), "equipment");
         assert!(cleared.equipment.is_empty());
         assert_eq!(cleared.customer, filters.customer);
+        let updated_cleared = clear_edi_filter(filters.clone(), "updated");
+        assert!(updated_cleared.updated.is_empty());
+        assert_eq!(updated_cleared.delivery_window, filters.delivery_window);
         assert_eq!(
             clear_edi_filter(filters, "all"),
             EdiCommandFilters::default()
@@ -13578,6 +14201,56 @@ mod tests {
         assert!(source.contains("clear_edi_filter"));
         assert!(styles.contains(".edi-filter-chip-row"));
         assert!(styles.contains(".edi-advanced-filter-panel"));
+    }
+
+    #[test]
+    fn edi_tender_overflow_stays_inside_queue_surfaces() {
+        let source = include_str!("edi.rs");
+        let styles = include_str!("../../styles.css");
+
+        for marker in [
+            "class=\"table-wrap edi-table-scroll edi-queue-table-region\"",
+            "class=\"edi-command-filters edi-compact-filter-row\"",
+            "class=\"edi-advanced-filter-panel\"",
+            "class=\"edi-filter-chip-row\"",
+            "class=\"edi-saved-view-list\"",
+            "class=\"edi-table-settings-panel\"",
+        ] {
+            assert!(source.contains(marker), "missing overflow surface {marker}");
+        }
+
+        for selector in [
+            ".edi-page,\n.edi-layout",
+            ".edi-work-area",
+            ".edi-deadline-queue-shell",
+            ".edi-preference-bar",
+            ".edi-command-bar",
+            ".edi-command-filters",
+            ".edi-advanced-filter-disclosure",
+            ".edi-advanced-filter-panel",
+            ".edi-secondary-filter-surface",
+            ".edi-filter-chip-row",
+            ".edi-saved-view-bar",
+            ".edi-saved-view-list",
+            ".edi-table-scroll",
+            ".edi-queue-table-region",
+        ] {
+            assert!(
+                styles.contains(selector),
+                "missing overflow selector {selector}"
+            );
+        }
+
+        for rule in [
+            "overflow-x: clip",
+            "overflow-x: auto",
+            "overscroll-behavior-x: contain",
+            "max-width: 100%",
+            "min-width: 0",
+            "scrollbar-gutter: stable",
+        ] {
+            assert!(styles.contains(rule), "missing overflow rule {rule}");
+        }
     }
 
     #[test]
@@ -13708,9 +14381,19 @@ mod tests {
         assert!(source.contains("next_cursor"));
         assert!(source.contains("edi-pagination-footer"));
         assert!(source.contains("aria-label=\"EDI tender pagination\""));
+        assert!(source.contains("\"Previous\""));
+        assert!(source.contains("\"Rows per page: {}\""));
+        assert!(source.contains("edi_page_label(page_cursor.get(), page_limit.get())"));
+        assert!(source.contains("\"Next\""));
+        assert!(!source.contains("format!(\"Cursor {}\""));
+        assert_eq!(edi_page_number(0, 50), 1);
+        assert_eq!(edi_page_number(50, 50), 2);
+        assert_eq!(edi_page_label(100, 50), "Page 3");
         assert!(source.contains("Loading page"));
         assert!(source.contains("set_edi_page_limit"));
         assert!(styles.contains(".edi-pagination-footer"));
+        assert!(styles.contains(".edi-pagination-size"));
+        assert!(styles.contains(".edi-pagination-page"));
         assert!(styles.contains("min-height"));
     }
 
@@ -13833,8 +14516,13 @@ mod tests {
         let source = include_str!("edi.rs");
         let styles = include_str!("../../styles.css");
 
+        assert!(source.contains("class=\"edi-import-secondary-action\""));
+        assert!(source.contains("aria-label=\"Import EDI tenders\""));
+        assert!(!source
+            .contains("<button class=\"primary-action\" type=\"button\">\"Import\"</button>"));
+        assert!(styles.contains(".feature-page .edi-import-secondary-action"));
         assert!(source.contains("aria-label=\"Refresh EDI tenders\""));
-        assert!(source.contains("aria-label=\"Create task from selected EDI tender\""));
+        assert!(source.contains("aria-label=\"Assign task to selected EDI tender\""));
         assert!(source.contains("aria-label=\"Export EDI tenders\""));
         assert!(source.contains("aria-label=\"Review selected EDI tender bulk action\""));
         assert!(source.contains("aria-label=format!(\"Clear {} filter\", chip.label)"));
@@ -13982,8 +14670,12 @@ mod tests {
             "aria-label=\"EDI tender saved views\"",
             "aria-label=\"Sort EDI tenders\"",
             "aria-label=\"Export EDI tenders\"",
-            "aria-label=\"Create task from selected EDI tender\"",
+            "aria-label=\"Assign task to selected EDI tender\"",
+            "aria-label=\"Accept selected EDI tender\"",
+            "aria-label=\"Reject selected EDI tender\"",
+            "aria-label=\"Request pricing for selected EDI tender\"",
             "aria-label=\"Review selected EDI tender bulk action\"",
+            "class=\"edi-selected-action-bar\"",
             "Bulk preview ready",
             "ArrowDown",
             "ArrowUp",
@@ -14146,28 +14838,49 @@ mod tests {
         assert_eq!(
             titles,
             vec![
-                "Tender Summary",
-                "Response SLA",
-                "Tender Versions",
-                "Cancellation",
                 "Customer / Partner",
                 "Route / Stops",
-                "Shipment Requirements",
+                "Response SLA",
                 "Pricing / Revenue",
                 "Capacity Check",
                 "Duplicate / Conflict",
-                "Payload",
-                "Legal Hold",
                 "Validation",
-                "Related Load",
                 "Response History",
+                "Audit Trail",
+                "Actions",
+                "Tender Summary",
+                "Shipment Requirements",
+                "Tender Versions",
+                "Cancellation",
+                "Related Load",
                 "Partner Ack",
                 "Internal Notes",
-                "Audit Trail",
+                "Payload",
+                "Legal Hold",
                 "Degradation",
-                "Actions",
             ]
         );
+        assert_eq!(sections[0].title, "Customer / Partner");
+        assert!(sections[0]
+            .rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Customer", "Saber Foods")));
+        assert!(sections[0]
+            .rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Partner", "STLoads EDI")));
+        assert_eq!(sections[1].title, "Route / Stops");
+        assert!(sections[1]
+            .rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Origin", "Chicago, IL")));
+        assert!(sections[1]
+            .rows
+            .iter()
+            .any(|row| row == &EdiInspectorRow::text("Dest", "Dallas, TX")));
+        assert_eq!(sections[2].title, "Response SLA");
+        assert!(sections[2].rows.iter().any(|row| row.label == "Deadline"));
+        assert!(sections[2].rows.iter().any(|row| row.label == "Time Left"));
         assert!(sections
             .iter()
             .any(|section| section.rows.iter().any(|row| row.value == "$2,450.00")));
@@ -17895,8 +18608,11 @@ mod tests {
         assert!(source.contains("edi-inspector-link"));
         assert!(source.contains("edi-inspector-action"));
         assert!(source.contains("No tender selected"));
+        assert!(source.contains("customer, lane, deadline, pricing, capacity, EDI response status, and available actions"));
         assert!(source.contains("aria-label=\"EDI tender inspector\""));
         assert!(styles.contains(".edi-tender-inspector"));
+        assert!(styles.contains(".edi-tender-inspector-empty strong"));
+        assert!(styles.contains(".edi-tender-inspector-empty p"));
         assert!(styles.contains(".edi-inspector-link"));
         assert!(styles.contains(".edi-inspector-action"));
         assert!(styles.contains("overflow-y: auto"));

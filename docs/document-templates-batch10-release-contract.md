@@ -45,6 +45,24 @@ Route coverage:
 
 `GET /api/document-templates/visual-contract` documents the production Saber visual contract for the template list, editor, preview panel, validation panel, version history, approval workflow, usage panel, and action bars. It blocks raw API labels, raw variable noise, weak outlines, giant empty boxes, clipped columns, overlapping labels, inconsistent buttons, HTML-looking links, and blank screens across desktop, tablet, keyboard focus, hover, disabled, loading, selected, and error states.
 
+Template part controls for Body, Header, Footer, Logo, Signatures, Page, Terms, metadata, and editor sections live in the selected-template inspector/editor surface, not in the main template library work area. The library work area remains focused on state, filters, and the table.
+
+Document Templates filters stay compact: the primary filter row shows search templates, type, status, owner, customer, and `More filters`. Carrier, branch, usage, approval state, updated time, and other secondary filters live inside the `More filters` disclosure.
+
+The validation dashboard renders as a compact status strip with `Templates`, `Publish Blockers`, `Generation Blockers`, and `Approvals`; bulky validation cards stay out of the main template library surface.
+
+Template bulk actions stay hidden until at least one template row is selected. Before selection, the bulk area shows only guidance to select templates; after selection, selected count, archive/action, owner, reason, and run controls appear together.
+
+The Document Templates table presents the operator-facing columns `Template`, `Category`, `Status`, `Version`, `Owner`, `Usage`, `Updated`, and `Next Action`. Row selection is folded into the `Template` cell, while ownership depth, assignment health, and other secondary diagnostics stay in the inspector.
+
+When no template is selected, the template inspector title is `Select a template` and the empty state guides operators toward versions, dependencies, assignments, usage, approvals, audit, preview, and exports. It does not show placeholder rows or selected-template actions before selection.
+
+Preview, PDF generation, DOCX export, export summaries, body, header, footer, terms, merge-field, and generation controls are hidden until a template is selected. The unselected template workspace shows a focused selection prompt instead of editable fields or output controls.
+
+Document Templates must not create page-wide horizontal scroll. The page, work area, and inspector clip horizontal overflow; horizontal scrolling is reserved for the template table region, while filters and editor controls wrap inside their available space.
+
+Template previews, generated PDF summaries, DOCX export summaries, downloads, and customer-facing output surfaces preserve paper styling with the shared paper background, foreground, and border tokens. Output content must not render as a dark application card.
+
 ## Accessibility
 
 `GET /api/document-templates/accessibility` covers keyboard editor, preview, validation messages, approval modals, version history, import/export, rollback review, and action buttons. Required checks include accessible names, focus order, focus indicators, contrast compliance, reduced-motion behavior, semantic labels, screen-reader-friendly validation messages, keyboard-only workflow, focus traps, labels, disabled states, confirmation dialogs, and no inaccessible actions.

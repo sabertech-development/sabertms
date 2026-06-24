@@ -45,6 +45,7 @@ pub const FINANCE_IFTA_RECALCULATE: &str = "finance.ifta.recalculate";
 pub const FINANCE_IFTA_CLOSE: &str = "finance.ifta.close";
 pub const FINANCE_IFTA_EXPORT: &str = "finance.ifta.export";
 pub const FINANCE_IFTA_RESTRICTED: &str = "finance.ifta.restricted";
+pub const FINANCE_IFTA_SUPPORT: &str = "finance.ifta.support";
 pub const FINANCE_FUEL_READ: &str = "finance.fuel.read";
 pub const FINANCE_FUEL_WRITE: &str = "finance.fuel.write";
 pub const FINANCE_FUEL_IMPORT: &str = "finance.fuel.import";
@@ -216,6 +217,7 @@ mod tests {
             FINANCE_IFTA_CLOSE,
             FINANCE_IFTA_EXPORT,
             FINANCE_IFTA_RESTRICTED,
+            FINANCE_IFTA_SUPPORT,
             FINANCE_FUEL_READ,
             FINANCE_FUEL_WRITE,
             FINANCE_FUEL_IMPORT,

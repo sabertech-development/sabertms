@@ -475,14 +475,51 @@ mod route_integration_tests {
                 ),
             ),
             (
+                Method::PATCH,
+                format!("/api/finance/ifta/periods/{id}"),
+                Some(
+                    r#"{"period_key":"2026-Q2","expected_version":1,"reason":"Evidence intake correction","unit_ids":["00000000-0000-0000-0000-000000000001"],"fuel_purchase_ids":["00000000-0000-0000-0000-000000000002"],"trip_evidence_refs":["trip-1"],"jurisdiction_lines":[{"jurisdiction":"TX","miles":"100","taxable_gallons":"10","tax_rate":"0.20"}]}"#,
+                ),
+            ),
+            (
+                Method::GET,
+                format!("/api/finance/ifta/periods/{id}/versions"),
+                None,
+            ),
+            (
+                Method::GET,
+                format!("/api/finance/ifta/periods/{id}/support"),
+                None,
+            ),
+            (
+                Method::GET,
+                format!("/api/finance/ifta/periods/{id}/evidence"),
+                None,
+            ),
+            (
+                Method::GET,
+                format!("/api/finance/ifta/periods/{id}/recalculate/preview"),
+                None,
+            ),
+            (
+                Method::GET,
+                format!("/api/finance/ifta/periods/{id}/close/preview"),
+                None,
+            ),
+            (
+                Method::GET,
+                format!("/api/finance/ifta/periods/{id}/filing-package"),
+                None,
+            ),
+            (
                 Method::POST,
                 format!("/api/finance/ifta/periods/{id}/recalculate"),
-                Some(r#"{"reason":"Refresh jurisdiction totals"}"#),
+                Some(r#"{"reason":"Refresh jurisdiction totals","expected_version":1}"#),
             ),
             (
                 Method::POST,
                 format!("/api/finance/ifta/periods/{id}/close"),
-                Some(r#"{"reason":"Quarter closeout approved"}"#),
+                Some(r#"{"reason":"Quarter closeout approved","expected_version":1}"#),
             ),
             (
                 Method::GET,
@@ -2170,7 +2207,11 @@ mod route_integration_tests {
         let batch26_routes = routes
             .split("Unified Batch 26 final acceptance gate route inventory")
             .nth(1)
-            .and_then(|section| section.split("Unified product registry future-gating contract").next())
+            .and_then(|section| {
+                section
+                    .split("Unified product registry future-gating contract")
+                    .next()
+            })
             .expect("Batch 26 route docs");
 
         assert!(routes.contains("Unified Batch 26 final acceptance gate route inventory"));
@@ -2179,9 +2220,9 @@ mod route_integration_tests {
             "https://stloads-rust-frontend.28hm0zrfwqqw.us-south.codeengine.appdomain.cloud/"
         ));
         assert!(config_source.contains("validate_required_stloads_code_engine_target"));
-        assert!(config_source.contains(
-            "STLoads target must be exactly the approved Code Engine URL"
-        ));
+        assert!(
+            config_source.contains("STLoads target must be exactly the approved Code Engine URL")
+        );
         assert!(loadboard_source.contains("fn starter_stloads_target_guard"));
         assert!(loadboard_source.contains("require_starter_tms_broker_readiness"));
         assert!(loadboard_source.contains("starter_tms_stloads_target_invalid"));

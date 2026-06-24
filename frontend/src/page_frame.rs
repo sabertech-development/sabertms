@@ -1,5 +1,6 @@
 use gloo_net::http::Request;
 use leptos::*;
+use serde::{Deserialize, Serialize};
 use wasm_bindgen_futures::spawn_local;
 
 #[derive(Clone, Copy)]
@@ -27,14 +28,215 @@ pub const FINANCE_ADMIN_SHELL_CONTRACT_POINTS: &[&str] = &[
     "no visible raw route/debug text",
 ];
 
+#[derive(Clone, Debug, Default, Deserialize)]
+struct FinanceRateListResponse {
+    #[serde(default)]
+    records: Vec<FinanceRateRecord>,
+    #[serde(default)]
+    empty_state: Option<String>,
+    #[serde(default)]
+    saved_views: Vec<FinanceRateSavedView>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct FinanceRateRecord {
+    #[serde(default)]
+    rate_id: Option<String>,
+    #[serde(default)]
+    customer: Option<String>,
+    #[serde(default)]
+    carrier: Option<String>,
+    #[serde(default)]
+    lane: Option<String>,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    equipment: Option<String>,
+    #[serde(default)]
+    service_level: Option<String>,
+    #[serde(default)]
+    sell_amount: Option<String>,
+    #[serde(default)]
+    cost_amount: Option<String>,
+    #[serde(default)]
+    margin_amount: Option<String>,
+    #[serde(default)]
+    margin_percent: Option<String>,
+    #[serde(default)]
+    effective_date: Option<String>,
+    #[serde(default)]
+    expiration_date: Option<String>,
+    #[serde(default)]
+    approval_state: Option<String>,
+    #[serde(default)]
+    effective_status: Option<String>,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    version: Option<i32>,
+    #[serde(default)]
+    submitted_at: Option<String>,
+    #[serde(default)]
+    required_approver_role: Option<String>,
+    #[serde(default)]
+    approval_sla: Option<String>,
+    #[serde(default)]
+    change_summary: Option<String>,
+    #[serde(default)]
+    evidence_status: Option<String>,
+    #[serde(default)]
+    next_approval_action: Option<String>,
+    #[serde(default)]
+    renewal_next_action: Option<String>,
+    #[serde(default)]
+    replacement_rate_id: Option<String>,
+    #[serde(default)]
+    last_used_at: Option<String>,
+    #[serde(default)]
+    historical_usage_count: Option<i64>,
+    #[serde(default)]
+    affected_loads_count: Option<i64>,
+    #[serde(default)]
+    affected_invoices_count: Option<i64>,
+    #[serde(default)]
+    renewal_candidate: Option<bool>,
+    #[serde(default)]
+    historical_lock_state: Option<String>,
+    #[serde(default)]
+    billing_closeout_blocked_reason: Option<String>,
+    #[serde(default)]
+    inspector_detail_summary: Option<String>,
+    #[serde(default)]
+    activity_timeline_summary: Option<String>,
+    #[serde(default)]
+    support_details_summary: Option<String>,
+    #[serde(default)]
+    usage_visibility_summary: Option<String>,
+    #[serde(default)]
+    conflict_warning_summary: Option<String>,
+    #[serde(default)]
+    rating_explanation_summary: Option<String>,
+    #[serde(default)]
+    test_rate_simulator_summary: Option<String>,
+    #[serde(default)]
+    quote_promotion_summary: Option<String>,
+    #[serde(default)]
+    selected_rate_state: Option<String>,
+    #[serde(default)]
+    selected_import_row_state: Option<String>,
+    #[serde(default)]
+    selected_saved_view_state: Option<String>,
+    #[serde(default)]
+    selected_approval_item_state: Option<String>,
+    #[serde(default)]
+    redaction_state: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct FinanceRateSavedView {
+    #[serde(default)]
+    view_id: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    tab: String,
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    customer: Option<String>,
+    #[serde(default)]
+    carrier: Option<String>,
+    #[serde(default)]
+    lane: Option<String>,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    equipment: Option<String>,
+    #[serde(default)]
+    effective_status: Option<String>,
+    #[serde(default)]
+    approval_state: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct RateFilterState {
+    q: String,
+    customer: String,
+    carrier: String,
+    lane: String,
+    mode: String,
+    equipment: String,
+    effective_status: String,
+    approval_state: String,
+    source: String,
+    service_level: String,
+    currency: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+struct RateDraftRow {
+    customer_name: String,
+    carrier_name: String,
+    origin: String,
+    destination: String,
+    mode: String,
+    equipment: String,
+    service_level: String,
+    currency: String,
+    sell_amount: String,
+    cost_amount: String,
+    effective_date: String,
+    expiration_date: String,
+    approval_state: String,
+    effective_status: String,
+    notes: String,
+    reason: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+struct RateImportRequest {
+    csv: String,
+    validation_token: Option<String>,
+    idempotency_key: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct RateImportResponse {
+    #[serde(default)]
+    validation_token: Option<String>,
+    #[serde(default)]
+    accepted_count: Option<usize>,
+    #[serde(default)]
+    rejected_count: Option<usize>,
+    #[serde(default)]
+    created_count: Option<usize>,
+    #[serde(default)]
+    skipped_rows: Option<usize>,
+    #[serde(default)]
+    failed_rows: Option<usize>,
+}
+
 #[component]
 pub fn FeaturePage(spec: PageSpec) -> impl IntoView {
     let unavailable = create_rw_signal(None::<&'static str>);
+    let rate_records = create_rw_signal(Vec::<FinanceRateRecord>::new());
+    let rate_empty_state = create_rw_signal(None::<String>);
+    let rate_saved_views = create_rw_signal(Vec::<FinanceRateSavedView>::new());
+    let rate_filter_state = create_rw_signal(RateFilterState::default());
+    let selected_rate_id = create_rw_signal(None::<String>);
+    let active_tab = create_rw_signal(spec.tabs.first().copied().unwrap_or("Active"));
+    let refresh_nonce = create_rw_signal(0_u32);
+    let columns_open = create_rw_signal(false);
+    let more_filters_open = create_rw_signal(false);
+    let rate_draft_rows = create_rw_signal(vec![new_rate_draft_row()]);
+    let show_rate_new_rate_workflow = create_rw_signal(false);
+    let rate_draft_feedback = create_rw_signal(None::<String>);
+    let rate_import_csv = create_rw_signal(String::new());
+    let rate_import_token = create_rw_signal(None::<String>);
+    let rate_import_feedback = create_rw_signal(None::<String>);
     let phase5_route_class = phase5_feature_page_route_class(&spec);
     let filter_labels = feature_page_filter_labels(&spec);
     let show_refresh_action = feature_page_show_refresh_action(&spec);
-    let form_sections = feature_page_form_sections(&spec);
-    let form_fields = feature_page_form_fields(&spec);
     let inspector_actions = feature_page_inspector_actions(&spec);
     let approval_labels = feature_page_approval_labels(&spec);
     let margin_labels = feature_page_margin_labels(&spec);
@@ -89,14 +291,46 @@ pub fn FeaturePage(spec: PageSpec) -> impl IntoView {
         let Some(route) = spec.read_api_route else {
             return;
         };
+        let tab = active_tab.get();
+        let filters = rate_filter_state.get();
+        let _refresh = refresh_nonce.get();
 
         spawn_local(async move {
-            match Request::get(route).send().await {
-                Ok(response) if response.ok() => unavailable.set(None),
+            match Request::get(&load_rates_for_tab(route, tab, &filters))
+                .send()
+                .await
+            {
+                Ok(response) if response.ok() => {
+                    unavailable.set(None);
+                    if is_rates_spec(&spec) {
+                        match response.json::<FinanceRateListResponse>().await {
+                            Ok(payload) => {
+                                rate_empty_state.set(payload.empty_state);
+                                rate_saved_views.set(if payload.saved_views.is_empty() {
+                                    default_rate_saved_views()
+                                } else {
+                                    payload.saved_views
+                                });
+                                selected_rate_id.set(payload.records.first().and_then(|record| {
+                                    record.rate_id.as_ref().filter(|id| !id.is_empty()).cloned()
+                                }));
+                                rate_records.set(payload.records);
+                            }
+                            Err(_) => {
+                                rate_records.set(Vec::new());
+                                rate_empty_state.set(Some("Rates unavailable".to_string()));
+                            }
+                        }
+                    }
+                }
                 Ok(response) if response.status() == 401 || response.status() == 403 => {
+                    rate_records.set(Vec::new());
                     unavailable.set(Some("Not available in this workspace"))
                 }
-                Ok(_) | Err(_) => unavailable.set(Some("Workspace temporarily unavailable")),
+                Ok(_) | Err(_) => {
+                    rate_records.set(Vec::new());
+                    unavailable.set(Some("Workspace temporarily unavailable"));
+                }
             }
         });
     });
@@ -108,7 +342,18 @@ pub fn FeaturePage(spec: PageSpec) -> impl IntoView {
                     <p class="eyebrow">{spec.eyebrow}</p>
                     <h1>{spec.title}</h1>
                 </div>
-                <button class="primary-action">{spec.primary_action}</button>
+                <button
+                    class="primary-action"
+                    on:click=move |_| {
+                        if is_rates_spec(&spec) {
+                            show_rate_new_rate_workflow.set(true);
+                            active_tab.set("Drafts");
+                            apply_rate_tab_defaults("Drafts", rate_filter_state);
+                        }
+                    }
+                >
+                    {spec.primary_action}
+                </button>
             </header>
             <div class="sales-ready-trust-strip phase6-data-trust" aria-label="Workspace trust indicators">
                 <span class="phase6-product-naming">"Saber TMS"</span>
@@ -128,43 +373,281 @@ pub fn FeaturePage(spec: PageSpec) -> impl IntoView {
             <section class="feature-layout">
                 <section class="work-area">
                     <nav class="queue-tabs enterprise-saved-view-tabs" aria-label="Work queues">
-                        {spec.tabs.iter().enumerate().map(|(index, tab)| view! {
-                            <button class:active=move || index == 0>{*tab}</button>
+                        {spec.tabs.iter().map(|tab| view! {
+                            <button
+                                class:active=move || active_tab.get() == *tab
+                                on:click=move |_| {
+                                    active_tab.set(*tab);
+                                    apply_rate_tab_defaults(*tab, rate_filter_state);
+                                    selected_rate_id.set(None);
+                                }
+                            >
+                                {*tab}
+                            </button>
                         }).collect_view()}
                     </nav>
-                    {(!filter_labels.is_empty()).then(|| view! {
+                    {is_rates_spec(&spec).then(|| view! {
+                        <div class="enterprise-filter-bar route-filter-row" aria-label="Rate filters">
+                            <input
+                                aria-label="Search rates"
+                                placeholder="Search rates"
+                                prop:value=move || rate_filter_state.get().q
+                                on:input=move |event| update_rate_filter(rate_filter_state, |filters| filters.q = event_target_value(&event))
+                            />
+                            <input
+                                aria-label="Customer"
+                                placeholder="Customer"
+                                prop:value=move || rate_filter_state.get().customer
+                                on:input=move |event| update_rate_filter(rate_filter_state, |filters| filters.customer = event_target_value(&event))
+                            />
+                            <input
+                                aria-label="Carrier"
+                                placeholder="Carrier"
+                                prop:value=move || rate_filter_state.get().carrier
+                                on:input=move |event| update_rate_filter(rate_filter_state, |filters| filters.carrier = event_target_value(&event))
+                            />
+                            <input
+                                aria-label="Lane"
+                                placeholder="Lane"
+                                prop:value=move || rate_filter_state.get().lane
+                                on:input=move |event| update_rate_filter(rate_filter_state, |filters| filters.lane = event_target_value(&event))
+                            />
+                            <input
+                                aria-label="Mode"
+                                placeholder="Mode"
+                                prop:value=move || rate_filter_state.get().mode
+                                on:input=move |event| update_rate_filter(rate_filter_state, |filters| filters.mode = event_target_value(&event))
+                            />
+                            <input
+                                aria-label="Equipment"
+                                placeholder="Equipment"
+                                prop:value=move || rate_filter_state.get().equipment
+                                on:input=move |event| update_rate_filter(rate_filter_state, |filters| filters.equipment = event_target_value(&event))
+                            />
+                            <select
+                                aria-label="Effective status"
+                                prop:value=move || rate_filter_state.get().effective_status
+                                on:change=move |event| update_rate_filter(rate_filter_state, |filters| filters.effective_status = event_target_value(&event))
+                            >
+                                <option value="">"Effective status"</option>
+                                <option value="active">"Active"</option>
+                                <option value="pending">"Pending"</option>
+                                <option value="expired">"Expired"</option>
+                                <option value="archived">"Archived"</option>
+                            </select>
+                            <select
+                                aria-label="Approval state"
+                                prop:value=move || rate_filter_state.get().approval_state
+                                on:change=move |event| update_rate_filter(rate_filter_state, |filters| filters.approval_state = event_target_value(&event))
+                            >
+                                <option value="">"Approval state"</option>
+                                <option value="draft">"Draft"</option>
+                                <option value="pending">"Pending"</option>
+                                <option value="approved">"Approved"</option>
+                                <option value="rejected">"Rejected"</option>
+                            </select>
+                            <button class="secondary-action" on:click=move |_| more_filters_open.update(|open| *open = !*open)>"More filters"</button>
+                        </div>
+                    })}
+                    {is_rates_spec(&spec).then(|| view! {
+                        <div class="enterprise-filter-bar route-filter-row" aria-label="Rate saved views">
+                            <span class="form-field-chip">"Saved Views"</span>
+                            {move || {
+                                let views = if rate_saved_views.get().is_empty() {
+                                    default_rate_saved_views()
+                                } else {
+                                    rate_saved_views.get()
+                                };
+                                views.into_iter().map(|saved_view| {
+                                    let label = if saved_view.label.trim().is_empty() {
+                                        "Saved view".to_string()
+                                    } else {
+                                        saved_view.label.clone()
+                                    };
+                                    view! {
+                                        <button
+                                            class="secondary-action"
+                                            title=saved_view.view_id.clone()
+                                            on:click=move |_| apply_rate_saved_view(&saved_view, active_tab, rate_filter_state, selected_rate_id)
+                                        >
+                                            {label}
+                                        </button>
+                                    }
+                                }).collect_view()
+                            }}
+                        </div>
+                    })}
+                    {(is_rates_spec(&spec) && show_rate_new_rate_workflow.get()).then(|| view! {
+                        <section class="enterprise-drawer-panel rate-new-rate-workflow" aria-label="New Rate draft workflow">
+                            <div class="grid-header">
+                                <h2>"New Rate"</h2>
+                                <div class="grid-tools enterprise-filter-bar">
+                                    <button on:click=move |_| add_rate_draft_row(rate_draft_rows)>"Add another rate"</button>
+                                    <button
+                                        on:click=move |_| save_rate_draft_rows(
+                                            spec.read_api_route,
+                                            rate_draft_rows,
+                                            rate_draft_feedback,
+                                            refresh_nonce,
+                                            false
+                                        )
+                                    >
+                                        "Save all drafts"
+                                    </button>
+                                    <button
+                                        on:click=move |_| save_rate_draft_rows(
+                                            spec.read_api_route,
+                                            rate_draft_rows,
+                                            rate_draft_feedback,
+                                            refresh_nonce,
+                                            true
+                                        )
+                                    >
+                                        "Submit all for approval"
+                                    </button>
+                                    <button on:click=move |_| show_rate_new_rate_workflow.set(false)>"Close"</button>
+                                </div>
+                            </div>
+                            <div class="enterprise-filter-bar route-filter-row" aria-label="Draft rate policy">
+                                <span class="form-field-chip">"Use existing Rates API"</span>
+                                <span class="form-field-chip">"row-level validation"</span>
+                                <span class="form-field-chip">"partial-success review"</span>
+                                <span class="form-field-chip">"No draft autosave"</span>
+                                <span class="form-field-chip">"Create rate from load"</span>
+                                <span class="form-field-chip">"Save as draft rate"</span>
+                            </div>
+                            {move || rate_draft_feedback.get().map(|message| view! {
+                                <p class="inspector-guidance">{message}</p>
+                            })}
+                            <div class="table-wrap enterprise-work-table-region">
+                                <table class="enterprise-work-table">
+                                    <thead>
+                                        <tr>
+                                            <th>"Customer"</th>
+                                            <th>"Carrier"</th>
+                                            <th>"Origin"</th>
+                                            <th>"Destination"</th>
+                                            <th>"Mode"</th>
+                                            <th>"Equipment"</th>
+                                            <th>"Sell"</th>
+                                            <th>"Cost"</th>
+                                            <th>"Effective"</th>
+                                            <th>"Status"</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {move || rate_draft_rows.get().into_iter().enumerate().map(|(index, row)| {
+                                            let status = rate_draft_disabled_reason(&row).unwrap_or_else(|| format!("Draft {}", index + 1));
+                                            view! {
+                                            <tr class="rate-draft-row route-backed-record">
+                                                <td><input aria-label="Draft customer" prop:value=row.customer_name on:input=move |event| update_rate_draft_field(rate_draft_rows, index, event_target_value(&event), |draft, value| draft.customer_name = value)/></td>
+                                                <td><input aria-label="Draft carrier" prop:value=row.carrier_name on:input=move |event| update_rate_draft_field(rate_draft_rows, index, event_target_value(&event), |draft, value| draft.carrier_name = value)/></td>
+                                                <td><input aria-label="Draft origin" prop:value=row.origin on:input=move |event| update_rate_draft_field(rate_draft_rows, index, event_target_value(&event), |draft, value| draft.origin = value)/></td>
+                                                <td><input aria-label="Draft destination" prop:value=row.destination on:input=move |event| update_rate_draft_field(rate_draft_rows, index, event_target_value(&event), |draft, value| draft.destination = value)/></td>
+                                                <td><input aria-label="Draft mode" prop:value=row.mode on:input=move |event| update_rate_draft_field(rate_draft_rows, index, event_target_value(&event), |draft, value| draft.mode = value)/></td>
+                                                <td><input aria-label="Draft equipment" prop:value=row.equipment on:input=move |event| update_rate_draft_field(rate_draft_rows, index, event_target_value(&event), |draft, value| draft.equipment = value)/></td>
+                                                <td><input aria-label="Draft sell" prop:value=row.sell_amount on:input=move |event| update_rate_draft_field(rate_draft_rows, index, event_target_value(&event), |draft, value| draft.sell_amount = value)/></td>
+                                                <td><input aria-label="Draft cost" prop:value=row.cost_amount on:input=move |event| update_rate_draft_field(rate_draft_rows, index, event_target_value(&event), |draft, value| draft.cost_amount = value)/></td>
+                                                <td><input aria-label="Draft effective date" prop:value=row.effective_date on:input=move |event| update_rate_draft_field(rate_draft_rows, index, event_target_value(&event), |draft, value| draft.effective_date = value)/></td>
+                                                <td>{status}</td>
+                                            </tr>
+                                        }}).collect_view()}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </section>
+                    })}
+                    {(is_rates_spec(&spec) && active_tab.get() == "Import Review").then(|| view! {
+                        <section class="enterprise-drawer-panel rate-import-review-control-room" aria-label="Import Review control room">
+                            <div class="grid-header">
+                                <h2>"Import Review"</h2>
+                                <div class="grid-tools enterprise-filter-bar">
+                                    <button on:click=move |_| validate_rate_import(
+                                        spec.read_api_route,
+                                        rate_import_csv,
+                                        rate_import_token,
+                                        rate_import_feedback
+                                    )>
+                                        "Validate import"
+                                    </button>
+                                    <button on:click=move |_| apply_rate_import(
+                                        spec.read_api_route,
+                                        rate_import_csv,
+                                        rate_import_token,
+                                        rate_import_feedback,
+                                        refresh_nonce
+                                    )>
+                                        "Apply import"
+                                    </button>
+                                    <button disabled>"Rejected rows download"</button>
+                                </div>
+                            </div>
+                            <textarea
+                                aria-label="Rate import CSV"
+                                placeholder="customer,carrier,origin,destination,equipment,mode,service_level,sell_amount,cost_amount,effective_date"
+                                prop:value=move || rate_import_csv.get()
+                                on:input=move |event| rate_import_csv.set(event_target_value(&event))
+                            />
+                            <div class="enterprise-filter-bar route-filter-row" aria-label="Import review summary">
+                                <span class="form-field-chip">"accepted rows"</span>
+                                <span class="form-field-chip">"rejected rows"</span>
+                                <span class="form-field-chip">"duplicate rows"</span>
+                                <span class="form-field-chip">"overlap conflicts"</span>
+                                <span class="form-field-chip">"validation token"</span>
+                                <span class="form-field-chip">"import batch history"</span>
+                                <span class="form-field-chip">"selected import row"</span>
+                            </div>
+                            {move || rate_import_feedback.get().map(|message| view! {
+                                <p class="inspector-guidance">{message}</p>
+                            })}
+                        </section>
+                    })}
+                    {more_filters_open.get().then(|| view! {
+                        <div class="enterprise-filter-bar route-filter-row" aria-label="Advanced rate filters">
+                            <input
+                                aria-label="Source"
+                                placeholder="Source"
+                                prop:value=move || rate_filter_state.get().source
+                                on:input=move |event| update_rate_filter(rate_filter_state, |filters| filters.source = event_target_value(&event))
+                            />
+                            <input
+                                aria-label="Service level"
+                                placeholder="Service level"
+                                prop:value=move || rate_filter_state.get().service_level
+                                on:input=move |event| update_rate_filter(rate_filter_state, |filters| filters.service_level = event_target_value(&event))
+                            />
+                            <input
+                                aria-label="Currency"
+                                placeholder="Currency"
+                                prop:value=move || rate_filter_state.get().currency
+                                on:input=move |event| update_rate_filter(rate_filter_state, |filters| filters.currency = event_target_value(&event))
+                            />
+                        </div>
+                    })}
+                    {(!is_rates_spec(&spec) && !filter_labels.is_empty()).then(|| view! {
                         <div class="enterprise-filter-bar route-filter-row" aria-label="Rate filters">
                             {filter_labels.iter().map(|filter| view! {
                                 <button class="secondary-action">{*filter}</button>
                             }).collect_view()}
                         </div>
                     })}
-                    {(!form_sections.is_empty()).then(|| view! {
-                        <section class="enterprise-form-surface rates-new-rate-workflow" aria-label="New Rate workflow">
-                            <div class="form-section-list">
-                                {form_sections.iter().map(|section| view! {
-                                    <span class="form-section-status">{*section}</span>
-                                }).collect_view()}
-                            </div>
-                            <div class="form-field-list" aria-label="Rate fields">
-                                {form_fields.iter().map(|field| view! {
-                                    <span class="form-field-chip">{*field}</span>
-                                }).collect_view()}
-                            </div>
-                            <div class="submit-status-bar">
-                                <span>"Needs customer, lane, equipment, pricing, and effective date"</span>
-                                <span>"Changes use the route-backed Rates API"</span>
-                            </div>
-                        </section>
-                    })}
                     <div class="grid-header">
                         <h2>{spec.title}</h2>
                         <div class="grid-tools enterprise-filter-bar">
-                            {show_refresh_action.then(|| view! { <button>"Refresh"</button> })}
-                            <button>"Columns"</button>
+                            {show_refresh_action.then(|| view! {
+                                <button on:click=move |_| refresh_nonce.update(|value| *value += 1)>"Refresh"</button>
+                            })}
+                            <button on:click=move |_| columns_open.update(|open| *open = !*open)>"Columns"</button>
                             <button>"Export"</button>
                         </div>
                     </div>
+                    {columns_open.get().then(|| view! {
+                        <div class="enterprise-filter-bar route-filter-row" aria-label="Column settings">
+                            {spec.columns.iter().map(|column| view! {
+                                <span class="form-field-chip">{*column}</span>
+                            }).collect_view()}
+                        </div>
+                    })}
                     <div class="table-wrap enterprise-work-table-region">
                         <table class="enterprise-work-table">
                             <thead>
@@ -174,8 +657,32 @@ pub fn FeaturePage(spec: PageSpec) -> impl IntoView {
                             </thead>
                             <tbody>
                                 {move || {
+                                    let records = rate_records.get();
+                                    if is_rates_spec(&spec) && !records.is_empty() {
+                                        return view! {
+                                            <>
+                                                {records.into_iter().map(|record| {
+                                                    let rate_id = record.rate_id.clone().unwrap_or_default();
+                                                    let selected_id = rate_id.clone();
+                                                    let cells = rate_table_cells(&record);
+                                                    view! {
+                                                        <tr
+                                                            class="rate-table-row route-backed-record"
+                                                            class:selected=move || selected_rate_id.get().as_deref() == Some(selected_id.as_str())
+                                                            on:click=move |_| selected_rate_id.set(Some(rate_id.clone()))
+                                                        >
+                                                            {cells.into_iter().map(|cell| view! { <td>{cell}</td> }).collect_view()}
+                                                        </tr>
+                                                    }
+                                                }).collect_view()}
+                                            </>
+                                        }.into_view();
+                                    }
                                     let is_unavailable = unavailable.get().is_some();
-                                    let message = unavailable.get().unwrap_or("No records yet");
+                                    let empty_message = rate_empty_state.get();
+                                    let message = unavailable.get().map(str::to_string)
+                                        .or(empty_message)
+                                        .unwrap_or_else(|| "No records yet".to_string());
                                     let state_class = if is_unavailable {
                                         "empty-row enterprise-empty-state phase6-first-run-state phase6-locked-state"
                                     } else {
@@ -185,7 +692,7 @@ pub fn FeaturePage(spec: PageSpec) -> impl IntoView {
                                         <tr class=state_class>
                                             <td colspan=spec.columns.len().to_string() class=state_class>{message}</td>
                                         </tr>
-                                    }
+                                    }.into_view()
                                 }}
                             </tbody>
                         </table>
@@ -201,12 +708,22 @@ pub fn FeaturePage(spec: PageSpec) -> impl IntoView {
                         })}
                     </div>
                     <dl class="inspector-list">
-                        {spec.inspector.iter().map(|field| view! {
-                            <div>
-                                <dt>{*field}</dt>
-                                <dd>"-"</dd>
-                            </div>
-                        }).collect_view()}
+                        {move || {
+                            let records = rate_records.get();
+                            let selected = selected_rate_record(&records, selected_rate_id.get().as_deref());
+                            spec.inspector.iter().map(|field| {
+                                let value = selected
+                                    .as_ref()
+                                    .map(|record| rate_inspector_value(field, record))
+                                    .unwrap_or_else(|| "-".to_string());
+                                view! {
+                                    <div>
+                                        <dt>{*field}</dt>
+                                        <dd>{value}</dd>
+                                    </div>
+                                }
+                            }).collect_view()
+                        }}
                     </dl>
                     {(!inspector_actions.is_empty()).then(|| view! {
                         <div class="inspector-actions" aria-label="Rate actions">
@@ -269,7 +786,7 @@ pub fn FeaturePage(spec: PageSpec) -> impl IntoView {
                             {expiration_labels.iter().map(|label| view! {
                                 <span class="form-field-chip">{*label}</span>
                             }).collect_view()}
-                            <p class="inspector-guidance">"Expiring or replacing a rate must show active load usage, replacement rate, and blocked / unavailable reasons."</p>
+                            <p class="inspector-guidance">"Renewal context"</p>
                         </div>
                     })}
                     {(!usage_labels.is_empty()).then(|| view! {
@@ -387,7 +904,7 @@ pub fn FeaturePage(spec: PageSpec) -> impl IntoView {
                             {historical_lock_labels.iter().map(|label| view! {
                                 <span class="form-field-chip">{*label}</span>
                             }).collect_view()}
-                            <p class="inspector-guidance">"Rated loads, quotes, tenders, postings, invoices, and settlements keep the used version and calculated amounts from rating time; recalculation is only available through a controlled workflow."</p>
+                            <p class="inspector-guidance">"History locked"</p>
                         </div>
                     })}
                     {(!recalculation_labels.is_empty()).then(|| view! {
@@ -596,6 +1113,572 @@ pub fn FeaturePage(spec: PageSpec) -> impl IntoView {
     }
 }
 
+fn is_rates_spec(spec: &PageSpec) -> bool {
+    spec.eyebrow == "Finance" && spec.title == "Rates"
+}
+
+fn update_rate_filter(
+    rate_filter_state: RwSignal<RateFilterState>,
+    update: impl FnOnce(&mut RateFilterState),
+) {
+    rate_filter_state.update(|filters| update(filters));
+}
+
+fn new_rate_draft_row() -> RateDraftRow {
+    RateDraftRow {
+        mode: "truckload".to_string(),
+        currency: "USD".to_string(),
+        approval_state: "draft".to_string(),
+        effective_status: "draft".to_string(),
+        reason: "manual draft".to_string(),
+        ..RateDraftRow::default()
+    }
+}
+
+fn add_rate_draft_row(rate_draft_rows: RwSignal<Vec<RateDraftRow>>) {
+    rate_draft_rows.update(|rows| rows.push(new_rate_draft_row()));
+}
+
+fn update_rate_draft_field(
+    rate_draft_rows: RwSignal<Vec<RateDraftRow>>,
+    index: usize,
+    value: String,
+    update: impl FnOnce(&mut RateDraftRow, String),
+) {
+    rate_draft_rows.update(|rows| {
+        if let Some(row) = rows.get_mut(index) {
+            update(row, value);
+        }
+    });
+}
+
+fn rate_draft_disabled_reason(row: &RateDraftRow) -> Option<String> {
+    for (label, value) in [
+        ("Customer", row.customer_name.as_str()),
+        ("Origin", row.origin.as_str()),
+        ("Destination", row.destination.as_str()),
+        ("Equipment", row.equipment.as_str()),
+        ("Sell", row.sell_amount.as_str()),
+        ("Effective", row.effective_date.as_str()),
+    ] {
+        if value.trim().is_empty() {
+            return Some(format!("{label} required"));
+        }
+    }
+    None
+}
+
+fn save_rate_draft_rows(
+    route: Option<&'static str>,
+    rate_draft_rows: RwSignal<Vec<RateDraftRow>>,
+    rate_draft_feedback: RwSignal<Option<String>>,
+    refresh_nonce: RwSignal<u32>,
+    submit_for_approval: bool,
+) {
+    let Some(route) = route else {
+        rate_draft_feedback.set(Some("Rates route unavailable".to_string()));
+        return;
+    };
+    let rows = rate_draft_rows.get();
+    let mut valid_rows = Vec::new();
+    let mut blocked = 0usize;
+    for mut row in rows {
+        if rate_draft_disabled_reason(&row).is_some() {
+            blocked += 1;
+            continue;
+        }
+        if submit_for_approval {
+            row.approval_state = "pending".to_string();
+            row.effective_status = "pending".to_string();
+        } else {
+            row.approval_state = "draft".to_string();
+            row.effective_status = "draft".to_string();
+        }
+        valid_rows.push(row);
+    }
+    if valid_rows.is_empty() {
+        rate_draft_feedback.set(Some("row-level validation blocked save".to_string()));
+        return;
+    }
+
+    rate_draft_feedback.set(Some("partial-success review pending".to_string()));
+    spawn_local(async move {
+        let mut saved = 0usize;
+        let mut failed = blocked;
+        for (index, row) in valid_rows.into_iter().enumerate() {
+            let request = Request::post(route)
+                .header("x-sabertms-csrf", "finance.v1")
+                .header(
+                    "idempotency-key",
+                    &format!(
+                        "rates-draft-row-{}-{}",
+                        if submit_for_approval {
+                            "submit"
+                        } else {
+                            "save"
+                        },
+                        index
+                    ),
+                )
+                .json(&row);
+            match request {
+                Ok(request) => match request.send().await {
+                    Ok(response) if response.ok() => saved += 1,
+                    _ => failed += 1,
+                },
+                Err(_) => failed += 1,
+            }
+        }
+        rate_draft_feedback.set(Some(format!(
+            "partial-success review: {saved} saved, {failed} blocked or failed"
+        )));
+        refresh_nonce.update(|value| *value += 1);
+    });
+}
+
+fn validate_rate_import(
+    route: Option<&'static str>,
+    rate_import_csv: RwSignal<String>,
+    rate_import_token: RwSignal<Option<String>>,
+    rate_import_feedback: RwSignal<Option<String>>,
+) {
+    let Some(route) = route else {
+        rate_import_feedback.set(Some("Rates route unavailable".to_string()));
+        return;
+    };
+    let csv = rate_import_csv.get();
+    if csv.trim().is_empty() {
+        rate_import_feedback.set(Some("Import CSV required".to_string()));
+        return;
+    }
+    let request = RateImportRequest {
+        csv,
+        validation_token: None,
+        idempotency_key: None,
+    };
+    let validate_route = format!("{route}/import/validate");
+    spawn_local(async move {
+        let response = Request::post(validate_route.as_str())
+            .json(&request)
+            .ok()
+            .map(|request| request.send());
+        let Some(response) = response else {
+            rate_import_feedback.set(Some("Import validation unavailable".to_string()));
+            return;
+        };
+        match response.await {
+            Ok(response) if response.ok() => match response.json::<RateImportResponse>().await {
+                Ok(payload) => {
+                    rate_import_token.set(payload.validation_token.clone());
+                    rate_import_feedback.set(Some(format!(
+                        "accepted rows: {} / rejected rows: {} / validation token: {}",
+                        payload.accepted_count.unwrap_or(0),
+                        payload.rejected_count.unwrap_or(0),
+                        payload
+                            .validation_token
+                            .as_deref()
+                            .unwrap_or("not available")
+                    )));
+                }
+                Err(_) => rate_import_feedback
+                    .set(Some("Import validation response unavailable".to_string())),
+            },
+            _ => rate_import_feedback.set(Some("Import validation failed".to_string())),
+        }
+    });
+}
+
+fn apply_rate_import(
+    route: Option<&'static str>,
+    rate_import_csv: RwSignal<String>,
+    rate_import_token: RwSignal<Option<String>>,
+    rate_import_feedback: RwSignal<Option<String>>,
+    refresh_nonce: RwSignal<u32>,
+) {
+    let Some(route) = route else {
+        rate_import_feedback.set(Some("Rates route unavailable".to_string()));
+        return;
+    };
+    let Some(validation_token) = rate_import_token.get() else {
+        rate_import_feedback.set(Some("validation token required".to_string()));
+        return;
+    };
+    let csv = rate_import_csv.get();
+    let request = RateImportRequest {
+        csv,
+        validation_token: Some(validation_token),
+        idempotency_key: Some("rates-import-apply".to_string()),
+    };
+    let import_route = format!("{route}/import");
+    spawn_local(async move {
+        let response = Request::post(import_route.as_str())
+            .header("x-sabertms-csrf", "finance.v1")
+            .header("idempotency-key", "rates-import-apply")
+            .json(&request)
+            .ok()
+            .map(|request| request.send());
+        let Some(response) = response else {
+            rate_import_feedback.set(Some("Import apply unavailable".to_string()));
+            return;
+        };
+        match response.await {
+            Ok(response) if response.ok() => match response.json::<RateImportResponse>().await {
+                Ok(payload) => {
+                    rate_import_feedback.set(Some(format!(
+                        "import batch history: {} created, {} skipped, {} failed",
+                        payload.created_count.unwrap_or(0),
+                        payload.skipped_rows.unwrap_or(0),
+                        payload.failed_rows.unwrap_or(0)
+                    )));
+                    refresh_nonce.update(|value| *value += 1);
+                }
+                Err(_) => {
+                    rate_import_feedback.set(Some("Import apply response unavailable".to_string()))
+                }
+            },
+            _ => rate_import_feedback.set(Some("Import apply failed".to_string())),
+        }
+    });
+}
+
+fn apply_rate_tab_defaults(tab: &str, rate_filter_state: RwSignal<RateFilterState>) {
+    rate_filter_state.update(|filters| match tab {
+        "Pending Approval" => {
+            filters.effective_status.clear();
+            filters.approval_state = "pending".to_string();
+        }
+        "Expired" => {
+            filters.effective_status = "expired".to_string();
+            filters.approval_state.clear();
+        }
+        "Drafts" => {
+            filters.effective_status.clear();
+            filters.approval_state = "draft".to_string();
+        }
+        _ => {
+            filters.effective_status = "active".to_string();
+            filters.approval_state = "approved".to_string();
+        }
+    });
+}
+
+fn apply_rate_saved_view(
+    saved_view: &FinanceRateSavedView,
+    active_tab: RwSignal<&'static str>,
+    rate_filter_state: RwSignal<RateFilterState>,
+    selected_rate_id: RwSignal<Option<String>>,
+) {
+    active_tab.set(rate_tab_from_saved_view(saved_view.tab.as_str()));
+    selected_rate_id.set(None);
+    rate_filter_state.set(RateFilterState {
+        q: saved_view.q.clone().unwrap_or_default(),
+        customer: saved_view.customer.clone().unwrap_or_default(),
+        carrier: saved_view.carrier.clone().unwrap_or_default(),
+        lane: saved_view.lane.clone().unwrap_or_default(),
+        mode: saved_view.mode.clone().unwrap_or_default(),
+        equipment: saved_view.equipment.clone().unwrap_or_default(),
+        effective_status: saved_view.effective_status.clone().unwrap_or_default(),
+        approval_state: saved_view.approval_state.clone().unwrap_or_default(),
+        source: String::new(),
+        service_level: String::new(),
+        currency: String::new(),
+    });
+}
+
+fn rate_tab_from_saved_view(tab: &str) -> &'static str {
+    match tab {
+        "Pending Approval" => "Pending Approval",
+        "Expired" => "Expired",
+        "Drafts" => "Drafts",
+        "Import Review" => "Import Review",
+        "Saved Views" => "Saved Views",
+        _ => "Active",
+    }
+}
+
+fn load_rates_for_tab(route: &str, tab: &str, filters: &RateFilterState) -> String {
+    format!("{route}{}", rate_filter_query(tab, filters))
+}
+
+fn rate_filter_query(tab: &str, filters: &RateFilterState) -> String {
+    let mut params: Vec<(&str, String)> = Vec::new();
+    let mut effective_status = filters.effective_status.clone();
+    let mut approval_state = filters.approval_state.clone();
+
+    if effective_status.trim().is_empty() && approval_state.trim().is_empty() {
+        match tab {
+            "Pending Approval" | "Import Review" => approval_state = "pending".to_string(),
+            "Expired" => effective_status = "expired".to_string(),
+            "Drafts" => approval_state = "draft".to_string(),
+            "Saved Views" => {}
+            _ => {
+                effective_status = "active".to_string();
+                approval_state = "approved".to_string();
+            }
+        }
+    }
+
+    push_rate_query_param(&mut params, "q", filters.q.as_str());
+    push_rate_query_param(&mut params, "customer", filters.customer.as_str());
+    push_rate_query_param(&mut params, "carrier", filters.carrier.as_str());
+    push_rate_query_param(&mut params, "lane", filters.lane.as_str());
+    push_rate_query_param(&mut params, "mode", filters.mode.as_str());
+    push_rate_query_param(&mut params, "equipment", filters.equipment.as_str());
+    push_rate_query_param(&mut params, "effective_status", effective_status.as_str());
+    push_rate_query_param(&mut params, "approval_state", approval_state.as_str());
+    push_rate_query_param(&mut params, "source", filters.source.as_str());
+    push_rate_query_param(&mut params, "service_level", filters.service_level.as_str());
+    push_rate_query_param(&mut params, "currency", filters.currency.as_str());
+    params.push(("limit", "100".to_string()));
+
+    format!(
+        "?{}",
+        params
+            .into_iter()
+            .map(|(key, value)| format!("{key}={}", urlencoding::encode(value.as_str())))
+            .collect::<Vec<_>>()
+            .join("&")
+    )
+}
+
+fn push_rate_query_param(params: &mut Vec<(&str, String)>, key: &'static str, value: &str) {
+    let value = value.trim();
+    if !value.is_empty() {
+        params.push((key, value.to_string()));
+    }
+}
+
+fn default_rate_saved_views() -> Vec<FinanceRateSavedView> {
+    vec![
+        rate_saved_view("active", "Active", "Active", "active", "approved"),
+        rate_saved_view(
+            "pending-approval",
+            "Pending Approval",
+            "Pending Approval",
+            "",
+            "pending",
+        ),
+        rate_saved_view("expired", "Expired", "Expired", "expired", ""),
+        rate_saved_view("drafts", "Drafts", "Drafts", "", "draft"),
+    ]
+}
+
+fn rate_saved_view(
+    view_id: &str,
+    label: &str,
+    tab: &str,
+    effective_status: &str,
+    approval_state: &str,
+) -> FinanceRateSavedView {
+    FinanceRateSavedView {
+        view_id: view_id.to_string(),
+        label: label.to_string(),
+        tab: tab.to_string(),
+        effective_status: (!effective_status.is_empty()).then(|| effective_status.to_string()),
+        approval_state: (!approval_state.is_empty()).then(|| approval_state.to_string()),
+        ..FinanceRateSavedView::default()
+    }
+}
+
+fn selected_rate_record<'a>(
+    records: &'a [FinanceRateRecord],
+    selected_rate_id: Option<&str>,
+) -> Option<&'a FinanceRateRecord> {
+    selected_rate_id
+        .and_then(|selected| {
+            records
+                .iter()
+                .find(|record| record.rate_id.as_deref() == Some(selected))
+        })
+        .or_else(|| records.first())
+}
+
+fn rate_table_cells(record: &FinanceRateRecord) -> Vec<String> {
+    vec![
+        safe_text(record.customer.as_deref()),
+        safe_text(record.carrier.as_deref()),
+        safe_text(record.lane.as_deref()),
+        safe_text(record.mode.as_deref()),
+        safe_text(record.equipment.as_deref()),
+        safe_text(record.service_level.as_deref()),
+        "Contract".to_string(),
+        safe_rate_money(
+            record.sell_amount.as_deref(),
+            record.redaction_state.as_deref(),
+        ),
+        safe_rate_money(
+            record.cost_amount.as_deref(),
+            record.redaction_state.as_deref(),
+        ),
+        safe_margin(record),
+        safe_text(record.effective_date.as_deref()),
+        safe_text(record.expiration_date.as_deref()),
+        safe_text(record.approval_state.as_deref()),
+        safe_text(record.source.as_deref()),
+        rate_next_action(record),
+        safe_text(record.replacement_rate_id.as_deref()),
+        record
+            .historical_usage_count
+            .map(|count| count.to_string())
+            .unwrap_or_else(|| "-".to_string()),
+        safe_text(record.historical_lock_state.as_deref()),
+    ]
+}
+
+fn rate_inspector_value(field: &str, record: &FinanceRateRecord) -> String {
+    match field {
+        "Summary" => format!(
+            "{} / {}",
+            safe_text(record.customer.as_deref()),
+            safe_text(record.lane.as_deref())
+        ),
+        "Customer" => safe_text(record.customer.as_deref()),
+        "Carrier" => safe_text(record.carrier.as_deref()),
+        "Lane" => safe_text(record.lane.as_deref()),
+        "Equipment" => safe_text(record.equipment.as_deref()),
+        "Pricing" => format!(
+            "Sell {} / Cost {} / Margin {}",
+            safe_rate_money(
+                record.sell_amount.as_deref(),
+                record.redaction_state.as_deref()
+            ),
+            safe_rate_money(
+                record.cost_amount.as_deref(),
+                record.redaction_state.as_deref()
+            ),
+            safe_margin(record)
+        ),
+        "Effective Window" => format!(
+            "{} to {}",
+            safe_text(record.effective_date.as_deref()),
+            safe_text(record.expiration_date.as_deref())
+        ),
+        "Approval" => safe_text(record.approval_state.as_deref()),
+        "Active version" => record
+            .version
+            .map(|version| format!("v{version}"))
+            .unwrap_or_else(|| "-".to_string()),
+        "Previous version" => record
+            .version
+            .and_then(|version| (version > 1).then(|| format!("v{}", version - 1)))
+            .unwrap_or_else(|| "-".to_string()),
+        "Changed fields" => safe_text(record.change_summary.as_deref()),
+        "Actor" => safe_text(record.required_approver_role.as_deref()),
+        "Timestamp" => safe_text(record.submitted_at.as_deref()),
+        "Approval evidence" => safe_text(record.evidence_status.as_deref()),
+        "Replacement rate" => safe_text(record.replacement_rate_id.as_deref()),
+        "Last used date" => safe_text(record.last_used_at.as_deref()),
+        "Historical loads" => record
+            .historical_usage_count
+            .map(|count| count.to_string())
+            .unwrap_or_else(|| "-".to_string()),
+        "Affected loads" => record
+            .affected_loads_count
+            .map(|count| count.to_string())
+            .unwrap_or_else(|| "-".to_string()),
+        "Affected invoices" => record
+            .affected_invoices_count
+            .map(|count| count.to_string())
+            .unwrap_or_else(|| "-".to_string()),
+        "Renewal notes" => {
+            if record.renewal_candidate.unwrap_or(false) {
+                "Renewal candidate".to_string()
+            } else {
+                "-".to_string()
+            }
+        }
+        "Historical rate lock" => safe_text(record.historical_lock_state.as_deref()),
+        "Closed load locked" => safe_text(record.billing_closeout_blocked_reason.as_deref()),
+        "Version history" => safe_text(record.inspector_detail_summary.as_deref()),
+        "Activity timeline" => safe_text(record.activity_timeline_summary.as_deref()),
+        "Support details" => safe_text(record.support_details_summary.as_deref()),
+        "Route-backed usage visibility" => safe_text(record.usage_visibility_summary.as_deref()),
+        "Operator-safe conflict warnings" => safe_text(record.conflict_warning_summary.as_deref()),
+        "Rating match explanation" => safe_text(record.rating_explanation_summary.as_deref()),
+        "Preview only" => safe_text(record.test_rate_simulator_summary.as_deref()),
+        "No fake usage" => safe_text(record.test_rate_simulator_summary.as_deref()),
+        "Quote promotion usage limits" => safe_text(record.quote_promotion_summary.as_deref()),
+        "Cost/margin redacted" => {
+            if record.redaction_state.as_deref() == Some("financial_restricted") {
+                "Cost/margin redacted".to_string()
+            } else {
+                "Available".to_string()
+            }
+        }
+        "No raw SQL" => "No raw SQL".to_string(),
+        "No provider payloads" => "No provider payloads".to_string(),
+        "Selected rate state" => safe_text(record.selected_rate_state.as_deref()),
+        "Selected import row state" => safe_text(record.selected_import_row_state.as_deref()),
+        "Selected saved view state" => safe_text(record.selected_saved_view_state.as_deref()),
+        "Selected approval item state" => safe_text(record.selected_approval_item_state.as_deref()),
+        _ => "-".to_string(),
+    }
+}
+
+fn safe_text(value: Option<&str>) -> String {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("-")
+        .to_string()
+}
+
+fn safe_rate_money(value: Option<&str>, redaction_state: Option<&str>) -> String {
+    match value.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(value) => value.to_string(),
+        None if redaction_state == Some("financial_restricted") => "Restricted".to_string(),
+        None => "-".to_string(),
+    }
+}
+
+fn safe_margin(record: &FinanceRateRecord) -> String {
+    let amount = safe_rate_money(
+        record.margin_amount.as_deref(),
+        record.redaction_state.as_deref(),
+    );
+    let percent = safe_rate_money(
+        record.margin_percent.as_deref(),
+        record.redaction_state.as_deref(),
+    );
+    match (amount.as_str(), percent.as_str()) {
+        ("-", "-") => "-".to_string(),
+        ("Restricted", _) | (_, "Restricted") => "Restricted".to_string(),
+        (_, "-") => amount,
+        ("-", _) => percent,
+        _ => format!("{amount} / {percent}%"),
+    }
+}
+
+fn rate_next_action(record: &FinanceRateRecord) -> String {
+    if record.effective_status.as_deref() == Some("expired") {
+        if let Some(action) = record
+            .renewal_next_action
+            .as_deref()
+            .map(str::trim)
+            .filter(|action| !action.is_empty())
+        {
+            return action.to_string();
+        }
+    }
+    if let Some(action) = record
+        .next_approval_action
+        .as_deref()
+        .map(str::trim)
+        .filter(|action| !action.is_empty())
+    {
+        return action.to_string();
+    }
+    match (
+        record.approval_state.as_deref(),
+        record.effective_status.as_deref(),
+    ) {
+        (Some("pending"), _) => "Review approval".to_string(),
+        (_, Some("expired")) => "Review renewal".to_string(),
+        (Some("approved"), Some("active")) => "Ready".to_string(),
+        _ => "Review".to_string(),
+    }
+}
+
 fn feature_page_filter_labels(spec: &PageSpec) -> &'static [&'static str] {
     match (spec.eyebrow, spec.title) {
         ("Finance", "Rates") => &[
@@ -663,6 +1746,26 @@ fn feature_page_form_fields(spec: &PageSpec) -> &'static [&'static str] {
             "Expires",
             "Owner",
             "Notes",
+            "Next Action",
+            "Replacement rate",
+            "Historical loads",
+            "Historical lock",
+            "Version history",
+            "Activity timeline",
+            "Support details",
+            "Route-backed usage visibility",
+            "Operator-safe conflict warnings",
+            "Rating match explanation",
+            "Preview only",
+            "No fake usage",
+            "Quote promotion usage limits",
+            "Cost/margin redacted",
+            "No raw SQL",
+            "No provider payloads",
+            "Selected rate state",
+            "Selected import row state",
+            "Selected saved view state",
+            "Selected approval item state",
         ],
         _ => &[],
     }
@@ -676,9 +1779,15 @@ fn feature_page_inspector_actions(spec: &PageSpec) -> &'static [&'static str] {
             "Submit Approval",
             "Approve",
             "Reject",
+            "Request Changes",
             "Expire",
             "Create Quote",
             "View Loads",
+            "Duplicate as New",
+            "Renew",
+            "Reactivate",
+            "Archive",
+            "View History",
             "Export Evidence",
         ],
         _ => &[],
@@ -715,6 +1824,8 @@ fn feature_page_margin_labels(spec: &PageSpec) -> &'static [&'static str] {
 fn feature_page_accessorial_labels(spec: &PageSpec) -> &'static [&'static str] {
     match (spec.eyebrow, spec.title) {
         ("Finance", "Rates") => &[
+            "Customer bill vs carrier pay separation",
+            "Fuel table / rule linking",
             "Detention",
             "Layover",
             "TONU",
@@ -804,6 +1915,7 @@ fn feature_page_expiration_labels(spec: &PageSpec) -> &'static [&'static str] {
             "Used on Active Loads",
             "Active load usage",
             "Replacement rate",
+            "Renewal notes",
             "Blocked / unavailable reasons",
         ],
         _ => &[],
@@ -814,13 +1926,18 @@ fn feature_page_usage_labels(spec: &PageSpec) -> &'static [&'static str] {
     match (spec.eyebrow, spec.title) {
         ("Finance", "Rates") => &[
             "Usage visibility",
+            "Route-backed usage visibility",
             "Active loads",
             "Historical loads",
+            "Affected loads",
+            "Affected invoices",
             "Last used date",
             "Linked customer contract",
             "Linked carrier agreement",
             "Quote / loadboard references",
             "Permissioned revenue / cost / margin summary",
+            "Unauthorized usage details hidden",
+            "Cross-tenant usage hidden",
             "Loads",
             "Customers",
             "Carriers",
@@ -903,6 +2020,9 @@ fn feature_page_support_diagnostic_labels(spec: &PageSpec) -> &'static [&'static
             "No raw provider payloads",
             "No credentials or tokens",
             "No SQL or stack traces",
+            "No raw SQL",
+            "No provider payloads",
+            "Cost/margin redacted",
             "No unrestricted financial internals",
             "No debug-only route names",
         ],
@@ -947,6 +2067,9 @@ fn feature_page_rate_basis_labels(spec: &PageSpec) -> &'static [&'static str] {
     match (spec.eyebrow, spec.title) {
         ("Finance", "Rates") => &[
             "Rate basis",
+            "Calculation operations freeze",
+            "Route-backed calculation preview",
+            "Permission-redacted calculation preview",
             "Flat",
             "Per Mile",
             "Per Hundredweight",
@@ -999,6 +2122,10 @@ fn feature_page_precedence_labels(spec: &PageSpec) -> &'static [&'static str] {
     match (spec.eyebrow, spec.title) {
         ("Finance", "Rates") => &[
             "Rate precedence",
+            "Tie-breaker explanations",
+            "Customer-specific precedence",
+            "Carrier-specific precedence",
+            "Quote-promoted precedence",
             "Winning rate",
             "Why it won",
             "Skipped matching rates",
@@ -1019,6 +2146,7 @@ fn feature_page_conflict_labels(spec: &PageSpec) -> &'static [&'static str] {
     match (spec.eyebrow, spec.title) {
         ("Finance", "Rates") => &[
             "Conflict detection",
+            "Operator-safe conflict warnings",
             "Overlapping rate",
             "Replacement needed",
             "Precedence override",
@@ -1031,6 +2159,10 @@ fn feature_page_conflict_labels(spec: &PageSpec) -> &'static [&'static str] {
             "Same mode / equipment / service level",
             "Same accessorial schedule",
             "Effective-window overlap",
+            "Warn before create",
+            "Warn before update",
+            "Warn before approve",
+            "Warn before import apply",
         ],
         _ => &[],
     }
@@ -1040,6 +2172,7 @@ fn feature_page_document_evidence_labels(spec: &PageSpec) -> &'static [&'static 
     match (spec.eyebrow, spec.title) {
         ("Finance", "Rates") => &[
             "Contract and document evidence",
+            "Evidence-required approval blockers",
             "Customer contract document",
             "Carrier agreement document",
             "Rate sheet",
@@ -1063,6 +2196,7 @@ fn feature_page_quote_promotion_labels(spec: &PageSpec) -> &'static [&'static st
     match (spec.eyebrow, spec.title) {
         ("Finance", "Rates") => &[
             "Quote-to-rate promotion",
+            "Quote promotion usage limits",
             "Approved spot quote",
             "Pricing-review outcome",
             "Promote to reusable rate",
@@ -1074,6 +2208,10 @@ fn feature_page_quote_promotion_labels(spec: &PageSpec) -> &'static [&'static st
             "Original quote preserved",
             "Reusable fields preview",
             "No silent contract conversion",
+            "Source quote",
+            "Promotion state",
+            "Approval state",
+            "Usage limits",
         ],
         _ => &[],
     }
@@ -1103,6 +2241,7 @@ fn feature_page_historical_lock_labels(spec: &PageSpec) -> &'static [&'static st
     match (spec.eyebrow, spec.title) {
         ("Finance", "Rates") => &[
             "Historical rate lock",
+            "Closed load locked",
             "Used version",
             "Rated load snapshot",
             "Quote snapshot",
@@ -1301,6 +2440,7 @@ fn feature_page_rating_explanation_labels(spec: &PageSpec) -> &'static [&'static
     match (spec.eyebrow, spec.title) {
         ("Finance", "Rates") => &[
             "Rating explainability",
+            "Rating match explanation",
             "Selected rate",
             "Selected version",
             "Precedence reason",
@@ -1322,6 +2462,9 @@ fn feature_page_rating_explanation_labels(spec: &PageSpec) -> &'static [&'static
             "Available from posting usage",
             "Available from invoice usage",
             "Available from settlement usage",
+            "Explains why matched",
+            "Explains why not matched",
+            "Lane / equipment / effective date scenario",
         ],
         _ => &[],
     }
@@ -1331,6 +2474,7 @@ fn feature_page_test_rate_simulator_labels(spec: &PageSpec) -> &'static [&'stati
     match (spec.eyebrow, spec.title) {
         ("Finance", "Rates") => &[
             "Test Rate",
+            "Preview only",
             "Permissioned simulator",
             "Customer input",
             "Carrier input",
@@ -1354,6 +2498,8 @@ fn feature_page_test_rate_simulator_labels(spec: &PageSpec) -> &'static [&'stati
             "Does not create settlements",
             "Does not create audit-sensitive mutations",
             "Does not create fake production rows",
+            "Does not create carrier payments",
+            "No fake usage",
         ],
         _ => &[],
     }
@@ -1461,6 +2607,20 @@ fn feature_page_api_contract_labels(spec: &PageSpec) -> &'static [&'static str] 
     match (spec.eyebrow, spec.title) {
         ("Finance", "Rates") => &[
             "API and integration contracts",
+            "API consumer outcomes",
+            "No-match outcome",
+            "Multi-match outcome",
+            "Expired-match outcome",
+            "Middleware freeze",
+            "Authenticated session",
+            "Tenant company scope",
+            "Route permission",
+            "Cost / margin permission",
+            "Support diagnostics permission",
+            "Stable error response shape",
+            "Server-side redaction",
+            "Company-scoped route surfaces",
+            "Denied action audit",
             "Rate lookup contract",
             "Rate explanation contract",
             "Quote creation from rate contract",
@@ -1510,7 +2670,21 @@ fn feature_page_final_hardening_labels(spec: &PageSpec) -> &'static [&'static st
     match (spec.eyebrow, spec.title) {
         ("Finance", "Rates") => &[
             "Final hardening smoke",
+            "Final UI freeze",
             "Release blockers",
+            "All visible actions route-backed or disabled",
+            "Operator-safe disabled reasons",
+            "No overlapping text",
+            "No raw concatenated labels",
+            "No page-wide horizontal scroll outside table",
+            "Stable focus order",
+            "Accessible names",
+            "Visible focus states",
+            "Keyboard operation",
+            "Safe state coverage",
+            "No SQL, stack traces, tokens, credentials, route internals, or provider payloads",
+            "Final Rates route inventory",
+            "Removal gate blocked until targeted tests pass",
             "Browser smoke coverage",
             "Frontend coverage",
             "Backend coverage",
@@ -1528,6 +2702,10 @@ fn feature_page_final_hardening_labels(spec: &PageSpec) -> &'static [&'static st
             "Failure blocks Rates release",
             "Explicit descoped owner signoff",
             "Release blocker until fixed",
+            "Cross-company leakage blocker",
+            "Unredacted cost / margin blocker",
+            "Missing CSRF blocker",
+            "Missing idempotency blocker",
         ],
         _ => &[],
     }
@@ -1559,6 +2737,8 @@ fn feature_page_bulk_action_labels(spec: &PageSpec) -> &'static [&'static str] {
     match (spec.eyebrow, spec.title) {
         ("Finance", "Rates") => &[
             "Bulk rate actions",
+            "Non-import bulk actions",
+            "Bulk pre-mutation summary",
             "Permissioned bulk actions",
             "Submit approval bulk action",
             "Assign owner bulk action",
@@ -1613,6 +2793,9 @@ fn feature_page_retention_legal_hold_labels(spec: &PageSpec) -> &'static [&'stat
     match (spec.eyebrow, spec.title) {
         ("Finance", "Rates") => &[
             "Retention and legal hold",
+            "Hard delete blocked",
+            "Archive / expire / supersede / restore",
+            "Closed or disputed rollback blocked",
             "Rate record retention",
             "Rate version retention",
             "Approval retention",
@@ -1638,6 +2821,7 @@ fn feature_page_external_visibility_labels(spec: &PageSpec) -> &'static [&'stati
     match (spec.eyebrow, spec.title) {
         ("Finance", "Rates") => &[
             "External visibility rules",
+            "External and internal API boundaries",
             "Customer visibility",
             "Carrier visibility",
             "Customer portal visibility",
@@ -1669,6 +2853,8 @@ fn feature_page_data_quality_labels(spec: &PageSpec) -> &'static [&'static str] 
     match (spec.eyebrow, spec.title) {
         ("Finance", "Rates") => &[
             "Data quality dashboard",
+            "Migration and backfill readiness",
+            "Operator-safe observability summaries",
             "Missing lanes",
             "Expired agreements",
             "Rates without documents",
@@ -1696,6 +2882,14 @@ fn feature_page_operational_runbook_labels(spec: &PageSpec) -> &'static [&'stati
     match (spec.eyebrow, spec.title) {
         ("Finance", "Rates") => &[
             "Operational runbook",
+            "Recovery observability freeze",
+            "Rollback, restore, and supersede",
+            "Notification event contracts",
+            "Expiration renewal operations queue",
+            "Owner / team assignment",
+            "Watcher / subscriber state",
+            "Stale edit recovery paths",
+            "Bad-import disaster recovery",
             "Rate matching failure",
             "Wrong rate used on active load",
             "Wrong rate discovered after closeout",
@@ -1747,9 +2941,7 @@ fn feature_page_inspector_empty_title(spec: &PageSpec) -> &'static str {
 
 fn feature_page_inspector_empty_guidance(spec: &PageSpec) -> Option<&'static str> {
     match (spec.eyebrow, spec.title) {
-        ("Finance", "Rates") => Some(
-            "Select a rate to review customer, carrier, lane, equipment, pricing, effective window, approval state, version, usage, and activity.",
-        ),
+        ("Finance", "Rates") => Some("Select a rate to review details."),
         _ => None,
     }
 }
@@ -1820,6 +3012,423 @@ mod tests {
                     .iter()
                     .any(|point| point.contains("state"))
                     || !safe_copy.is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn rates_batch_a_frontend_uses_route_backed_records_and_selection() {
+        let source = include_str!("page_frame.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("page frame source should contain production module body");
+
+        for required in [
+            "FinanceRateListResponse",
+            "FinanceRateRecord",
+            "rate_records",
+            "selected_rate_id",
+            "rate_table_cells",
+            "safe_rate_money",
+            "rate_query_for_tab",
+            "load_rates_for_tab",
+            "records",
+            "redaction_state",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Rates Batch A route-backed frontend contract {required}"
+            );
+        }
+
+        for forbidden in [
+            "rates-new-rate-workflow",
+            "Needs customer, lane, equipment, pricing, and effective date",
+            "Changes use the route-backed Rates API",
+            "Select a rate to review customer, carrier, lane, equipment, pricing, effective window, approval state, version, usage, and activity.",
+        ] {
+            assert!(
+                !source.contains(forbidden),
+                "Rates Batch A must not expose verbose planning copy {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn rates_batch_b_filters_and_saved_views_are_route_backed() {
+        let source = include_str!("page_frame.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("page frame source should contain production module body");
+
+        for required in [
+            "FinanceRateSavedView",
+            "saved_views",
+            "rate_filter_state",
+            "rate_filter_query",
+            "apply_rate_saved_view",
+            "rate_saved_views",
+            "Rate saved views",
+            "Search rates",
+            "Customer",
+            "Carrier",
+            "Lane",
+            "Mode",
+            "Equipment",
+            "Effective status",
+            "Approval state",
+            "More filters",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Rates Batch B filter/saved-view contract {required}"
+            );
+        }
+
+        let mut filters = RateFilterState::default();
+        filters.q = "atlas".to_string();
+        filters.customer = "Acme".to_string();
+        filters.carrier = "Northwind".to_string();
+        filters.lane = "Dallas Atlanta".to_string();
+        filters.mode = "truckload".to_string();
+        filters.equipment = "van".to_string();
+        filters.effective_status = "active".to_string();
+        filters.approval_state = "approved".to_string();
+
+        let query = rate_filter_query("Active", &filters);
+        for expected in [
+            "q=atlas",
+            "customer=Acme",
+            "carrier=Northwind",
+            "lane=Dallas%20Atlanta",
+            "mode=truckload",
+            "equipment=van",
+            "effective_status=active",
+            "approval_state=approved",
+            "limit=100",
+        ] {
+            assert!(
+                query.contains(expected),
+                "Rates Batch B query missing {expected}: {query}"
+            );
+        }
+        assert!(!query.contains("cost_amount"));
+        assert!(!query.contains("margin_amount"));
+    }
+
+    #[test]
+    fn rates_batch_c_pending_approval_context_is_visible_without_verbose_copy() {
+        let source = include_str!("page_frame.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("page frame source should contain production module body");
+
+        for required in [
+            "submitted_at",
+            "required_approver_role",
+            "approval_sla",
+            "change_summary",
+            "evidence_status",
+            "next_approval_action",
+            "Previous version",
+            "Changed fields",
+            "Approval evidence",
+            "Request Changes",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Rates Batch C frontend approval context {required}"
+            );
+        }
+
+        for forbidden in [
+            "Select a rate to review customer, carrier, lane, equipment, pricing, effective window, approval state, version, usage, and activity.",
+            "Approval cannot be bypassed because this enterprise governance workflow requires",
+        ] {
+            assert!(
+                !source.contains(forbidden),
+                "Rates Batch C must avoid verbose approval copy {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn rates_batch_d_expired_renewal_and_historical_locking_are_route_backed() {
+        let source = include_str!("page_frame.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("page frame source should contain production module body");
+
+        for required in [
+            "renewal_next_action",
+            "replacement_rate_id",
+            "last_used_at",
+            "historical_usage_count",
+            "affected_loads_count",
+            "affected_invoices_count",
+            "renewal_candidate",
+            "historical_lock_state",
+            "billing_closeout_blocked_reason",
+            "Duplicate as New",
+            "Renew",
+            "Reactivate",
+            "View History",
+            "Replacement rate",
+            "Historical loads",
+            "Historical lock",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Rates Batch D frontend expired/renewal contract {required}"
+            );
+        }
+
+        for forbidden in [
+            concat!(
+                "Expiring or replacing",
+                " a rate must show active load usage, replacement rate, and blocked / unavailable reasons."
+            ),
+            concat!(
+                "Rated loads, quotes, tenders, postings, invoices, and settlements",
+                " keep the used version and calculated amounts from rating time; recalculation is only available through a controlled workflow."
+            ),
+        ] {
+            assert!(
+                !source.contains(forbidden),
+                "Rates Batch D should avoid verbose inspector copy {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn rates_batch_e_draft_workspace_and_multi_rate_new_rate_flow_are_route_backed() {
+        let source = include_str!("page_frame.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("page frame source should contain production module body");
+
+        for required in [
+            "rate_draft_rows",
+            "show_rate_new_rate_workflow",
+            "Add another rate",
+            "Save all drafts",
+            "Submit all for approval",
+            "Use existing Rates API",
+            "row-level validation",
+            "partial-success review",
+            "No draft autosave",
+            "Create rate from load",
+            "Save as draft rate",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Rates Batch E frontend draft/new-rate contract {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn rates_batch_f_import_review_control_room_is_route_backed() {
+        let source = include_str!("page_frame.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("page frame source should contain production module body");
+
+        for required in [
+            "rate_import_csv",
+            "rate_import_feedback",
+            "Validate import",
+            "Apply import",
+            "Rejected rows download",
+            "accepted rows",
+            "rejected rows",
+            "duplicate rows",
+            "overlap conflicts",
+            "validation token",
+            "import batch history",
+            "selected import row",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Rates Batch F frontend import review contract {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn rates_batch_g_inspector_activity_and_support_details_are_route_backed() {
+        let source = include_str!("page_frame.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("page frame source should contain production module body");
+
+        for required in [
+            "inspector_detail_summary",
+            "activity_timeline_summary",
+            "support_details_summary",
+            "selected_rate_state",
+            "selected_import_row_state",
+            "selected_saved_view_state",
+            "selected_approval_item_state",
+            "Version history",
+            "Activity timeline",
+            "Support details",
+            "Cost/margin redacted",
+            "No raw SQL",
+            "No provider payloads",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Rates Batch G frontend inspector/activity contract {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn rates_batch_h_usage_conflict_explanation_simulator_and_quote_promotion_are_route_backed() {
+        let source = include_str!("page_frame.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("page frame source should contain production module body");
+
+        for required in [
+            "usage_visibility_summary",
+            "conflict_warning_summary",
+            "rating_explanation_summary",
+            "test_rate_simulator_summary",
+            "quote_promotion_summary",
+            "Route-backed usage visibility",
+            "Operator-safe conflict warnings",
+            "Rating match explanation",
+            "Preview only",
+            "No fake usage",
+            "Quote promotion usage limits",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Rates Batch H frontend usage/conflict/explanation contract {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn rates_batch_i_middleware_permissions_audit_tenant_freeze_is_visible() {
+        let source = include_str!("page_frame.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("page frame source should contain production module body");
+
+        for required in [
+            "Middleware freeze",
+            "Authenticated session",
+            "Tenant company scope",
+            "Route permission",
+            "Cost / margin permission",
+            "Support diagnostics permission",
+            "Stable error response shape",
+            "Server-side redaction",
+            "Company-scoped route surfaces",
+            "Denied action audit",
+            "Cross-company leakage blocker",
+            "Unredacted cost / margin blocker",
+            "Missing CSRF blocker",
+            "Missing idempotency blocker",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Rates Batch I frontend middleware freeze label {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn rates_batch_j_final_ui_freeze_accessibility_and_removal_gate_is_visible() {
+        let source = include_str!("page_frame.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("page frame source should contain production module body");
+
+        for required in [
+            "Final UI freeze",
+            "All visible actions route-backed or disabled",
+            "Operator-safe disabled reasons",
+            "No overlapping text",
+            "No raw concatenated labels",
+            "No page-wide horizontal scroll outside table",
+            "Stable focus order",
+            "Accessible names",
+            "Visible focus states",
+            "Keyboard operation",
+            "Safe state coverage",
+            "No SQL, stack traces, tokens, credentials, route internals, or provider payloads",
+            "Final Rates route inventory",
+            "Removal gate blocked until targeted tests pass",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Rates Batch J frontend final UI freeze label {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn rates_batch_k_calculation_precedence_performance_and_operations_freeze_is_visible() {
+        let source = include_str!("page_frame.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("page frame source should contain production module body");
+
+        for required in [
+            "Calculation operations freeze",
+            "Route-backed calculation preview",
+            "Permission-redacted calculation preview",
+            "Tie-breaker explanations",
+            "Customer-specific precedence",
+            "Carrier-specific precedence",
+            "Quote-promoted precedence",
+            "Customer bill vs carrier pay separation",
+            "Fuel table / rule linking",
+            "Evidence-required approval blockers",
+            "API consumer outcomes",
+            "No-match outcome",
+            "Multi-match outcome",
+            "Expired-match outcome",
+            "Non-import bulk actions",
+            "Bulk pre-mutation summary",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Rates Batch K calculation/operations freeze label {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn rates_batch_l_recovery_notifications_ownership_and_observability_freeze_is_visible() {
+        let source = include_str!("page_frame.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("page frame source should contain production module body");
+
+        for required in [
+            "Recovery observability freeze",
+            "Hard delete blocked",
+            "Archive / expire / supersede / restore",
+            "Rollback, restore, and supersede",
+            "Notification event contracts",
+            "Expiration renewal operations queue",
+            "Owner / team assignment",
+            "Watcher / subscriber state",
+            "External and internal API boundaries",
+            "Stale edit recovery paths",
+            "Migration and backfill readiness",
+            "Operator-safe observability summaries",
+            "Bad-import disaster recovery",
+            "Closed or disputed rollback blocked",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Rates Batch L recovery/observability freeze label {required}"
             );
         }
     }
