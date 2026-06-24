@@ -54,6 +54,10 @@ const STARTER_STLOADS_IDEMPOTENCY_HEADER: &str = "idempotency-key";
 const STARTER_PLACE_AUTOCOMPLETE_ROUTE: &str = "/api/places/autocomplete";
 const STARTER_PLACE_DISTANCE_ROUTE: &str = "/api/places/distance";
 const STARTER_LOAD_CREATE_ROUTE: &str = "/api/loadboard/loads";
+const NEW_LOAD_RATE_LOOKUP_ROUTE: &str = "/api/finance/rates";
+const QUOTE_RATE_LOOKUP_ROUTE: &str = "/api/finance/rates";
+const NEW_LOAD_RATE_DRAFT_HANDOFF_ROUTE: &str = "/api/finance/rates";
+const NEW_LOAD_RATE_DRAFT_HANDOFF_CSRF_TOKEN: &str = "finance.v1";
 const STARTER_LOAD_CREATE_CSRF_HEADER: &str = "x-sabertms-csrf";
 const STARTER_LOAD_CREATE_CSRF_TOKEN: &str = "loads.v1";
 const STARTER_LOAD_CREATE_IDEMPOTENCY_HEADER: &str = "idempotency-key";
@@ -510,6 +514,32 @@ enum StarterRatesState {
     Ready,
     Saving,
     Saved,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum NewLoadRateSelectorState {
+    Loading,
+    Ready,
+    NoMatch,
+    Denied,
+    Stale,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NewLoadRateDisposition {
+    SelectedRate,
+    NoMatchingRate,
+    SpotRateRequest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NewLoadRateDraftHandoffState {
+    Idle,
+    Saving,
+    Saved,
+    Denied,
     Failed,
 }
 
@@ -1553,6 +1583,68 @@ struct StarterRatesResponse {
     audit_evidence: String,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct NewLoadRateLookupResponse {
+    #[serde(default)]
+    records: Vec<NewLoadRateOption>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct NewLoadRateOption {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    customer_name: String,
+    #[serde(default)]
+    carrier_name: Option<String>,
+    #[serde(default)]
+    origin: String,
+    #[serde(default)]
+    destination: String,
+    #[serde(default)]
+    equipment: Option<String>,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    service_level: Option<String>,
+    #[serde(default)]
+    commodity: Option<String>,
+    #[serde(default)]
+    hazmat_allowed: Option<bool>,
+    #[serde(default)]
+    rate_type: Option<String>,
+    #[serde(default)]
+    sell_amount: Option<String>,
+    #[serde(default)]
+    cost_amount: Option<String>,
+    #[serde(default)]
+    margin_amount: Option<String>,
+    #[serde(default)]
+    margin_percent: Option<String>,
+    #[serde(default)]
+    currency: Option<String>,
+    #[serde(default)]
+    effective_date: Option<String>,
+    #[serde(default)]
+    expiration_date: Option<String>,
+    #[serde(default)]
+    effective_status: Option<String>,
+    #[serde(default)]
+    approval_state: Option<String>,
+    #[serde(default)]
+    version: Option<i32>,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    accessorial_indicator: Option<String>,
+    #[serde(default)]
+    fuel_indicator: Option<String>,
+    #[serde(default)]
+    conflict_warning: Option<String>,
+    #[serde(default)]
+    replacement_warning: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 struct StarterBrokerRateConfiguration {
     #[serde(default = "starter_default_pricing_mode")]
@@ -2042,6 +2134,95 @@ struct StarterLoadCreatePayload {
     source_label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     source_already_created: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selected_rate_snapshot: Option<StarterSelectedRateSnapshot>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+struct NewLoadRateDraftHandoffPayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    customer_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    carrier_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    destination: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    equipment: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    service_level: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    currency: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sell_amount: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cost_amount: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effective_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expiration_date: Option<String>,
+    approval_state: String,
+    effective_status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notes: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterSelectedRatePricingSnapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sell_amount: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    currency: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cost_amount: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    margin_amount: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    margin_percent: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterSelectedRateEffectiveWindow {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effective_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expiration_date: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+struct StarterSelectedRateSnapshot {
+    immutable_rate_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<i32>,
+    pricing_snapshot: StarterSelectedRatePricingSnapshot,
+    effective_window: StarterSelectedRateEffectiveWindow,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    accessorial_reference: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fuel_reference: Option<String>,
+    selected_actor: String,
+    selected_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rate_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    carrier_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effective_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    approval_state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    conflict_warning: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replacement_warning: Option<String>,
+    origin: String,
+    destination: String,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -2117,17 +2298,22 @@ struct StarterTmsDraft {
     customer_name: String,
     customer_contact: String,
     load_reference: String,
+    carrier_name: String,
     pickup_location: String,
     pickup_date: String,
     dropoff_location: String,
     delivery_date: String,
+    mode: String,
     equipment: String,
+    service_level: String,
     commodity: String,
+    hazmat: bool,
     weight: String,
     required_docs: StarterDocumentChecklist,
     pickup_selection: Option<StarterPlaceSelection>,
     dropoff_selection: Option<StarterPlaceSelection>,
     mileage: StarterMileageDraft,
+    selected_rate_snapshot: Option<StarterSelectedRateSnapshot>,
 }
 
 impl Default for StarterTmsDraft {
@@ -2136,17 +2322,22 @@ impl Default for StarterTmsDraft {
             customer_name: String::new(),
             customer_contact: String::new(),
             load_reference: String::new(),
+            carrier_name: String::new(),
             pickup_location: String::new(),
             pickup_date: String::new(),
             dropoff_location: String::new(),
             delivery_date: String::new(),
+            mode: String::new(),
             equipment: String::new(),
+            service_level: String::new(),
             commodity: String::new(),
+            hazmat: false,
             weight: String::new(),
             required_docs: StarterDocumentChecklist::default(),
             pickup_selection: None,
             dropoff_selection: None,
             mileage: StarterMileageDraft::default(),
+            selected_rate_snapshot: None,
         }
     }
 }
@@ -3395,6 +3586,12 @@ fn apply_unified_tms_network_selection_to_draft(
             }
         }
         UnifiedTmsNetworkKind::Carriers | UnifiedTmsNetworkKind::Assets => {
+            if selection.kind == UnifiedTmsNetworkKind::Carriers
+                && draft.carrier_name.trim().is_empty()
+                && !selection.name.trim().is_empty()
+            {
+                draft.carrier_name = selection.name.clone();
+            }
             if draft.equipment.trim().is_empty() && !selection.equipment.trim().is_empty() {
                 draft.equipment = selection.equipment.clone();
             }
@@ -5064,6 +5261,7 @@ fn starter_update_draft_field(
         "customer_name" => draft.customer_name = value,
         "customer_contact" => draft.customer_contact = value,
         "load_reference" => draft.load_reference = value,
+        "carrier_name" => draft.carrier_name = value,
         "pickup_location" => {
             draft.pickup_location = value;
             starter_update_place_selection(draft, field_id, suggestions);
@@ -5076,8 +5274,14 @@ fn starter_update_draft_field(
             starter_update_mileage_state(draft);
         }
         "delivery_date" => draft.delivery_date = value,
+        "mode" => draft.mode = value,
         "equipment" => draft.equipment = value,
+        "service_level" => draft.service_level = value,
         "commodity" => draft.commodity = value,
+        "hazmat" => draft.hazmat = matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "true" | "yes" | "1" | "hazmat"
+        ),
         "weight" => draft.weight = value,
         "required_docs" => draft.required_docs = starter_document_checklist_from_text(&value),
         _ => {}
@@ -5089,12 +5293,16 @@ fn starter_draft_field_value(draft: &StarterTmsDraft, field_id: &'static str) ->
         "customer_name" => draft.customer_name.clone(),
         "customer_contact" => draft.customer_contact.clone(),
         "load_reference" => draft.load_reference.clone(),
+        "carrier_name" => draft.carrier_name.clone(),
         "pickup_location" => draft.pickup_location.clone(),
         "pickup_date" => draft.pickup_date.clone(),
         "dropoff_location" => draft.dropoff_location.clone(),
         "delivery_date" => draft.delivery_date.clone(),
+        "mode" => draft.mode.clone(),
         "equipment" => draft.equipment.clone(),
+        "service_level" => draft.service_level.clone(),
         "commodity" => draft.commodity.clone(),
+        "hazmat" => draft.hazmat.to_string(),
         "weight" => draft.weight.clone(),
         "required_docs" => starter_document_checklist_field_value(&draft.required_docs),
         _ => String::new(),
@@ -5106,19 +5314,24 @@ fn starter_tms_draft_has_data(draft: &StarterTmsDraft) -> bool {
         &draft.customer_name,
         &draft.customer_contact,
         &draft.load_reference,
+        &draft.carrier_name,
         &draft.pickup_location,
         &draft.pickup_date,
         &draft.dropoff_location,
         &draft.delivery_date,
+        &draft.mode,
         &draft.equipment,
+        &draft.service_level,
         &draft.commodity,
         &draft.weight,
     ]
     .iter()
     .any(|value| !value.trim().is_empty())
         || draft.required_docs.has_selection()
+        || draft.hazmat
         || draft.pickup_selection.is_some()
         || draft.dropoff_selection.is_some()
+        || draft.selected_rate_snapshot.is_some()
 }
 
 fn starter_field_label(field_id: &'static str) -> &'static str {
@@ -5964,6 +6177,7 @@ fn starter_load_create_payload(draft: &StarterTmsDraft) -> Option<StarterLoadCre
             source_mode: Some("blank".to_string()),
             source_label: Some("Starter TMS /tms".to_string()),
             source_already_created: Some(false),
+            selected_rate_snapshot: draft.selected_rate_snapshot.clone(),
         }
     })
 }
@@ -5991,6 +6205,18 @@ fn starter_load_create_idempotency_key(draft: &StarterTmsDraft) -> String {
         draft.weight.trim(),
         &starter_required_documents(&draft.required_docs).join(","),
         draft.mileage.estimated_miles.as_deref().unwrap_or_default(),
+        &draft
+            .selected_rate_snapshot
+            .as_ref()
+            .map(|snapshot| {
+                format!(
+                    "{}:{}:{}",
+                    snapshot.immutable_rate_id,
+                    snapshot.version.unwrap_or_default(),
+                    snapshot.selected_at
+                )
+            })
+            .unwrap_or_default(),
     ]
     .join("|");
 
@@ -6431,6 +6657,16 @@ fn starter_validation_issues(draft: &StarterTmsDraft) -> Vec<StarterValidationIs
         });
     }
 
+    if let Some(message) = starter_selected_rate_submission_blocker(draft) {
+        issues.push(StarterValidationIssue {
+            section: StarterTmsSection::Rate,
+            field_id: Some("selected_rate_snapshot"),
+            field_label: "Selected rate",
+            message,
+            severity: StarterValidationSeverity::Blocker,
+        });
+    }
+
     issues
 }
 
@@ -6521,6 +6757,9 @@ fn starter_submit_readiness_message(
 ) -> String {
     if !starter_broker_readiness_ready(settings, settings_state) {
         return "Broker validation needs attention before this load can be created.".to_string();
+    }
+    if let Some(message) = starter_selected_rate_submission_blocker(draft) {
+        return message.to_string();
     }
 
     let issues = starter_validation_issues(draft);
@@ -7101,6 +7340,215 @@ fn starter_rates_state_label(state: StarterRatesState) -> &'static str {
     }
 }
 
+fn starter_new_load_rate_selector_state_label(state: NewLoadRateSelectorState) -> &'static str {
+    match state {
+        NewLoadRateSelectorState::Loading => "Loading rates",
+        NewLoadRateSelectorState::Ready => "Matching rates",
+        NewLoadRateSelectorState::NoMatch => "No matching rates",
+        NewLoadRateSelectorState::Denied => "Rate access denied",
+        NewLoadRateSelectorState::Stale => "Refresh rates",
+        NewLoadRateSelectorState::Unavailable => "Rates unavailable",
+    }
+}
+
+fn starter_new_load_rate_keyboard_hint() -> &'static str {
+    "Type to search rates. Use Arrow Up and Arrow Down to move through results, Enter to choose, and Escape to clear."
+}
+
+fn starter_new_load_rate_disposition_label(disposition: NewLoadRateDisposition) -> &'static str {
+    match disposition {
+        NewLoadRateDisposition::SelectedRate => "Use selected rate",
+        NewLoadRateDisposition::NoMatchingRate => "No matching rate",
+        NewLoadRateDisposition::SpotRateRequest => "Request/enter spot rate",
+    }
+}
+
+fn starter_new_load_rate_disposition_audit_key(
+    disposition: NewLoadRateDisposition,
+) -> &'static str {
+    match disposition {
+        NewLoadRateDisposition::SelectedRate => "new_load_rate_use_selected",
+        NewLoadRateDisposition::NoMatchingRate => "new_load_rate_no_match",
+        NewLoadRateDisposition::SpotRateRequest => "new_load_rate_spot_request",
+    }
+}
+
+fn starter_new_load_rate_can_use_selected(
+    state: NewLoadRateSelectorState,
+    selected_rate_id: Option<&str>,
+) -> bool {
+    state == NewLoadRateSelectorState::Ready && selected_rate_id.is_some()
+}
+
+fn starter_new_load_rate_can_mark_no_match(state: NewLoadRateSelectorState) -> bool {
+    matches!(
+        state,
+        NewLoadRateSelectorState::Ready | NewLoadRateSelectorState::NoMatch
+    )
+}
+
+fn starter_new_load_rate_spot_entry_allowed(rates: &StarterRatesResponse) -> bool {
+    let _manual_rate_permission_available = rates.write_enabled;
+    false
+}
+
+fn starter_new_load_rate_disposition_status(
+    disposition: Option<NewLoadRateDisposition>,
+    selected_rate_id: Option<&str>,
+    spot_allowed: bool,
+) -> String {
+    match disposition {
+        Some(NewLoadRateDisposition::SelectedRate) => selected_rate_id
+            .map(|rate_id| format!("Selected saved rate {rate_id}."))
+            .unwrap_or_else(|| "Choose a saved approved active rate first.".to_string()),
+        Some(NewLoadRateDisposition::NoMatchingRate) => {
+            "This load is marked as having no matching saved master rate.".to_string()
+        }
+        Some(NewLoadRateDisposition::SpotRateRequest) if spot_allowed => {
+            "Spot rate request is available through the audited spot workflow.".to_string()
+        }
+        Some(NewLoadRateDisposition::SpotRateRequest) => {
+            "Spot rate entry requires a permissioned audited backend route before manual pricing can be entered.".to_string()
+        }
+        None => "Choose how this load should proceed when matching rates are reviewed.".to_string(),
+    }
+}
+
+fn starter_new_load_rate_draft_handoff_state_label(
+    state: NewLoadRateDraftHandoffState,
+) -> &'static str {
+    match state {
+        NewLoadRateDraftHandoffState::Idle => "Ready for draft handoff",
+        NewLoadRateDraftHandoffState::Saving => "Saving draft rate",
+        NewLoadRateDraftHandoffState::Saved => "Draft rate saved",
+        NewLoadRateDraftHandoffState::Denied => "Rate draft permission required",
+        NewLoadRateDraftHandoffState::Failed => "Draft rate save failed",
+    }
+}
+
+fn starter_new_load_rate_draft_handoff_allowed(rates: &StarterRatesResponse) -> bool {
+    rates.write_enabled
+}
+
+fn starter_new_load_rate_handoff_sell_amount(
+    draft: &StarterTmsDraft,
+    rates: &StarterRatesResponse,
+) -> Option<String> {
+    draft
+        .selected_rate_snapshot
+        .as_ref()
+        .and_then(|snapshot| snapshot.pricing_snapshot.sell_amount.clone())
+        .or_else(|| {
+            starter_rates_quote_miles(draft)
+                .and_then(|miles| starter_rates_quote_total_cents(&rates.configuration, miles))
+                .map(|cents| format!("{}.{:02}", cents / 100, cents % 100))
+        })
+}
+
+fn starter_new_load_rate_handoff_currency(
+    draft: &StarterTmsDraft,
+    rates: &StarterRatesResponse,
+) -> Option<String> {
+    draft
+        .selected_rate_snapshot
+        .as_ref()
+        .and_then(|snapshot| snapshot.pricing_snapshot.currency.clone())
+        .or_else(|| trimmed_or_none(Some(&rates.configuration.currency)))
+}
+
+fn starter_new_load_rate_draft_handoff_payload(
+    draft: &StarterTmsDraft,
+    rates: &StarterRatesResponse,
+    actor: &str,
+) -> Option<NewLoadRateDraftHandoffPayload> {
+    let customer_name = trimmed_or_none(Some(&draft.customer_name))?;
+    let origin = trimmed_or_none(Some(&draft.pickup_location))?;
+    let destination = trimmed_or_none(Some(&draft.dropoff_location))?;
+    let equipment = trimmed_or_none(Some(&draft.equipment))?;
+    let sell_amount = starter_new_load_rate_handoff_sell_amount(draft, rates)?;
+    let evidence = draft
+        .selected_rate_snapshot
+        .as_ref()
+        .map(|snapshot| {
+            format!(
+                "New Load draft handoff from selected rate {} v{} by {} at {}",
+                snapshot.immutable_rate_id,
+                snapshot.version.unwrap_or_default(),
+                snapshot.selected_actor,
+                snapshot.selected_at
+            )
+        })
+        .unwrap_or_else(|| {
+            format!(
+                "New Load draft handoff from load {} by {}",
+                draft.load_reference.trim(),
+                actor.trim()
+            )
+        });
+    Some(NewLoadRateDraftHandoffPayload {
+        customer_name: Some(customer_name),
+        carrier_name: trimmed_or_none(Some(&draft.carrier_name)).or_else(|| {
+            draft
+                .selected_rate_snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.carrier_name.clone())
+        }),
+        origin: Some(origin),
+        destination: Some(destination),
+        equipment: Some(equipment),
+        mode: trimmed_or_none(Some(&draft.mode)),
+        service_level: trimmed_or_none(Some(&draft.service_level)),
+        currency: starter_new_load_rate_handoff_currency(draft, rates),
+        sell_amount: Some(sell_amount),
+        cost_amount: draft
+            .selected_rate_snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.pricing_snapshot.cost_amount.clone()),
+        effective_date: trimmed_or_none(Some(&draft.pickup_date)).or_else(|| {
+            draft
+                .selected_rate_snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.effective_window.effective_date.clone())
+        }),
+        expiration_date: draft
+            .selected_rate_snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.effective_window.expiration_date.clone()),
+        approval_state: "draft".to_string(),
+        effective_status: "draft".to_string(),
+        notes: Some(format!(
+            "{evidence}; carrier={}; service={}; commodity={}; source=New Load Rate Task 7",
+            draft.carrier_name.trim(),
+            draft.service_level.trim(),
+            draft.commodity.trim()
+        )),
+        reason: Some("new_load_rate_draft_handoff".to_string()),
+    })
+}
+
+fn starter_new_load_rate_draft_handoff_blocker(
+    draft: &StarterTmsDraft,
+    rates: &StarterRatesResponse,
+) -> Option<&'static str> {
+    if !starter_new_load_rate_draft_handoff_allowed(rates) {
+        return Some("Finance rate write permission is required.");
+    }
+    if starter_new_load_rate_draft_handoff_payload(draft, rates, "Signed in").is_none() {
+        return Some("Add customer, lane, equipment, pricing, and effective date before saving a draft rate.");
+    }
+    None
+}
+
+fn starter_new_load_rate_draft_handoff_idempotency_key(
+    payload: &NewLoadRateDraftHandoffPayload,
+) -> String {
+    let seed = serde_json::to_string(payload).unwrap_or_default();
+    format!(
+        "new-load-rate-draft:{:016x}",
+        starter_hash_token(&seed)
+    )
+}
+
 fn starter_team_state_label(state: StarterTeamState) -> &'static str {
     match state {
         StarterTeamState::Loading => "Checking",
@@ -7373,6 +7821,529 @@ fn starter_rates_update_blocker(payload: &StarterRatesUpdatePayload) -> Option<&
 fn starter_rates_idempotency_key(payload: &StarterRatesUpdatePayload) -> String {
     let seed = serde_json::to_string(payload).unwrap_or_default();
     format!("starter-rates:{:016x}", starter_hash_token(&seed))
+}
+
+fn starter_new_load_rate_lookup_route(draft: &StarterTmsDraft, query: &str) -> String {
+    let mut params = vec![
+        ("effective_status", "active".to_string()),
+        ("approval_state", "approved".to_string()),
+        ("limit", "25".to_string()),
+    ];
+    starter_push_rate_lookup_param(&mut params, "customer", Some(&draft.customer_name));
+    starter_push_rate_lookup_param(&mut params, "carrier", Some(&draft.carrier_name));
+    starter_push_rate_lookup_param(
+        &mut params,
+        "origin",
+        Some(&draft.pickup_location),
+    );
+    starter_push_rate_lookup_param(
+        &mut params,
+        "destination",
+        Some(&draft.dropoff_location),
+    );
+    starter_push_rate_lookup_param(
+        &mut params,
+        "lane",
+        starter_new_load_rate_lane(draft).as_deref(),
+    );
+    starter_push_rate_lookup_param(
+        &mut params,
+        "lane_direction",
+        starter_new_load_rate_lane_direction(draft).as_deref(),
+    );
+    starter_push_rate_lookup_param(&mut params, "mode", Some(&draft.mode));
+    starter_push_rate_lookup_param(&mut params, "equipment", Some(&draft.equipment));
+    starter_push_rate_lookup_param(&mut params, "service_level", Some(&draft.service_level));
+    starter_push_rate_lookup_param(&mut params, "commodity", Some(&draft.commodity));
+    if starter_new_load_rate_hazmat_context(draft) {
+        params.push(("hazmat", "true".to_string()));
+    }
+    starter_push_rate_lookup_param(&mut params, "pickup_date", Some(&draft.pickup_date));
+    starter_push_rate_lookup_param(&mut params, "delivery_date", Some(&draft.delivery_date));
+    starter_push_rate_lookup_param(
+        &mut params,
+        "effective_on",
+        starter_new_load_rate_effective_on(draft).as_deref(),
+    );
+    starter_push_rate_lookup_param(&mut params, "q", Some(query));
+    let query = params
+        .into_iter()
+        .map(|(key, value)| format!("{key}={}", urlencoding::encode(&value)))
+        .collect::<Vec<_>>()
+        .join("&");
+    format!("{NEW_LOAD_RATE_LOOKUP_ROUTE}?{query}")
+}
+
+fn starter_quote_rate_lookup_route(draft: &StarterTmsDraft, query: &str) -> String {
+    let mut params = vec![
+        ("effective_status", "active".to_string()),
+        ("approval_state", "approved".to_string()),
+        ("limit", "25".to_string()),
+    ];
+    starter_push_rate_lookup_param(&mut params, "customer", Some(&draft.customer_name));
+    starter_push_rate_lookup_param(
+        &mut params,
+        "lane",
+        starter_new_load_rate_lane(draft).as_deref(),
+    );
+    starter_push_rate_lookup_param(&mut params, "mode", Some(&draft.mode));
+    starter_push_rate_lookup_param(&mut params, "equipment", Some(&draft.equipment));
+    starter_push_rate_lookup_param(&mut params, "service_level", Some(&draft.service_level));
+    starter_push_rate_lookup_param(
+        &mut params,
+        "effective_on",
+        starter_new_load_rate_effective_on(draft).as_deref(),
+    );
+    starter_push_rate_lookup_param(&mut params, "q", Some(query));
+    let query = params
+        .into_iter()
+        .map(|(key, value)| format!("{key}={}", urlencoding::encode(&value)))
+        .collect::<Vec<_>>()
+        .join("&");
+    format!("{QUOTE_RATE_LOOKUP_ROUTE}?{query}")
+}
+
+fn starter_quote_selected_rate_snapshot(
+    rate: &NewLoadRateOption,
+    selected_actor: &str,
+    selected_at: &str,
+) -> Option<StarterSelectedRateSnapshot> {
+    starter_selected_rate_snapshot(rate, selected_actor, selected_at)
+}
+
+fn quote_rate_selection_context() -> &'static [&'static str] {
+    &[
+        "Quote builder rate selector",
+        "route-backed eligible active approved rates",
+        "selected_rate_version_preserved",
+        "no_match",
+        "multi_match",
+        "expired_match",
+        "stale_version",
+        "permission_redacted",
+    ]
+}
+
+fn starter_push_rate_lookup_param(
+    params: &mut Vec<(&'static str, String)>,
+    key: &'static str,
+    value: Option<&str>,
+) {
+    if let Some(value) = value.and_then(|value| trimmed_or_none(Some(value))) {
+        params.push((key, value));
+    }
+}
+
+fn starter_new_load_rate_lane(draft: &StarterTmsDraft) -> Option<String> {
+    let origin = trimmed_or_none(Some(&draft.pickup_location))?;
+    let destination = trimmed_or_none(Some(&draft.dropoff_location))?;
+    Some(format!("{origin} {destination}"))
+}
+
+fn starter_new_load_rate_lane_direction(draft: &StarterTmsDraft) -> Option<String> {
+    let origin = trimmed_or_none(Some(&draft.pickup_location))?;
+    let destination = trimmed_or_none(Some(&draft.dropoff_location))?;
+    Some(format!("{origin}->{destination}"))
+}
+
+fn starter_new_load_rate_effective_on(draft: &StarterTmsDraft) -> Option<String> {
+    trimmed_or_none(Some(&draft.pickup_date))
+        .or_else(|| trimmed_or_none(Some(&draft.delivery_date)))
+}
+
+fn starter_new_load_rate_hazmat_context(draft: &StarterTmsDraft) -> bool {
+    draft.hazmat || draft.required_docs.selected("hazmat_certification")
+}
+
+fn starter_new_load_rate_matches_context(rate: &NewLoadRateOption, draft: &StarterTmsDraft) -> bool {
+    starter_optional_text_matches(Some(rate.customer_name.as_str()), Some(draft.customer_name.as_str()))
+        && starter_optional_text_matches(rate.carrier_name.as_deref(), Some(draft.carrier_name.as_str()))
+        && starter_rate_lane_matches(rate, draft)
+        && starter_optional_text_matches(rate.mode.as_deref(), Some(draft.mode.as_str()))
+        && starter_optional_text_matches(rate.equipment.as_deref(), Some(draft.equipment.as_str()))
+        && starter_optional_text_matches(rate.service_level.as_deref(), Some(draft.service_level.as_str()))
+        && starter_optional_text_matches(rate.commodity.as_deref(), Some(draft.commodity.as_str()))
+        && starter_rate_hazmat_matches(rate, draft)
+        && starter_rate_effective_window_matches(rate, draft)
+        && rate
+            .effective_status
+            .as_deref()
+            .map(|status| status.eq_ignore_ascii_case("active"))
+            .unwrap_or(true)
+        && rate
+            .approval_state
+            .as_deref()
+            .map(|state| state.eq_ignore_ascii_case("approved"))
+            .unwrap_or(true)
+}
+
+fn starter_optional_text_matches(candidate: Option<&str>, expected: Option<&str>) -> bool {
+    let Some(expected) = expected.and_then(|value| trimmed_or_none(Some(value))) else {
+        return true;
+    };
+    candidate
+        .and_then(|value| trimmed_or_none(Some(value)))
+        .map(|candidate| candidate.eq_ignore_ascii_case(&expected))
+        .unwrap_or(false)
+}
+
+fn starter_rate_text_matches(candidate: &str, expected: &str) -> bool {
+    trimmed_or_none(Some(candidate))
+        .zip(trimmed_or_none(Some(expected)))
+        .map(|(candidate, expected)| candidate.eq_ignore_ascii_case(&expected))
+        .unwrap_or(false)
+}
+
+fn starter_rate_lane_matches(rate: &NewLoadRateOption, draft: &StarterTmsDraft) -> bool {
+    let origin_matches = trimmed_or_none(Some(&draft.pickup_location))
+        .map(|origin| rate.origin.eq_ignore_ascii_case(&origin))
+        .unwrap_or(true);
+    let destination_matches = trimmed_or_none(Some(&draft.dropoff_location))
+        .map(|destination| rate.destination.eq_ignore_ascii_case(&destination))
+        .unwrap_or(true);
+    origin_matches && destination_matches
+}
+
+fn starter_rate_hazmat_matches(rate: &NewLoadRateOption, draft: &StarterTmsDraft) -> bool {
+    !starter_new_load_rate_hazmat_context(draft) || rate.hazmat_allowed.unwrap_or(true)
+}
+
+fn starter_rate_effective_window_matches(rate: &NewLoadRateOption, draft: &StarterTmsDraft) -> bool {
+    starter_rate_effective_window_covers(
+        rate.effective_date.as_deref(),
+        rate.expiration_date.as_deref(),
+        starter_new_load_rate_effective_on(draft).as_deref(),
+    )
+}
+
+fn starter_rate_effective_window_covers(
+    effective_date: Option<&str>,
+    expiration_date: Option<&str>,
+    effective_on: Option<&str>,
+) -> bool {
+    let Some(effective_on) = effective_on else {
+        return true;
+    };
+    let starts_before = effective_date
+        .map(|effective_date| effective_date <= effective_on)
+        .unwrap_or(true);
+    let expires_after = expiration_date
+        .map(|expiration_date| expiration_date >= effective_on)
+        .unwrap_or(true);
+    starts_before && expires_after
+}
+
+fn starter_new_load_rate_option_title(rate: &NewLoadRateOption) -> String {
+    let carrier = rate
+        .carrier_name
+        .as_deref()
+        .and_then(|value| trimmed_or_none(Some(value)))
+        .unwrap_or_else(|| "Carrier open".to_string());
+    format!("{} to {} with {carrier}", rate.origin, rate.destination)
+}
+
+fn starter_new_load_rate_option_detail(rate: &NewLoadRateOption) -> String {
+    let equipment = rate
+        .equipment
+        .as_deref()
+        .and_then(|value| trimmed_or_none(Some(value)))
+        .unwrap_or_else(|| "Equipment open".to_string());
+    let mode = rate
+        .mode
+        .as_deref()
+        .and_then(|value| trimmed_or_none(Some(value)))
+        .unwrap_or_else(|| "Mode open".to_string());
+    let rate_type = rate
+        .rate_type
+        .as_deref()
+        .and_then(|value| trimmed_or_none(Some(value)))
+        .unwrap_or_else(|| "Saved rate".to_string());
+    let service_level = rate
+        .service_level
+        .as_deref()
+        .and_then(|value| trimmed_or_none(Some(value)))
+        .unwrap_or_else(|| "Service open".to_string());
+    format!("{rate_type} | {equipment} | {mode} | {service_level}")
+}
+
+fn starter_new_load_rate_pricing_context(rate: &NewLoadRateOption) -> String {
+    let price = rate
+        .sell_amount
+        .as_deref()
+        .and_then(|value| trimmed_or_none(Some(value)))
+        .unwrap_or_else(|| "Sell amount pending".to_string());
+    let currency = rate.currency.as_deref().unwrap_or("USD");
+    format!(
+        "Sell {price} {currency} | {}",
+        starter_new_load_rate_restricted_financial_label(rate)
+    )
+}
+
+fn starter_new_load_rate_restricted_financial_label(rate: &NewLoadRateOption) -> String {
+    let cost = rate
+        .cost_amount
+        .as_deref()
+        .and_then(|value| trimmed_or_none(Some(value)));
+    let margin_percent = rate
+        .margin_percent
+        .as_deref()
+        .and_then(|value| trimmed_or_none(Some(value)));
+    let margin_amount = rate
+        .margin_amount
+        .as_deref()
+        .and_then(|value| trimmed_or_none(Some(value)));
+    match (cost, margin_percent, margin_amount) {
+        (Some(cost), Some(margin_percent), _) => format!("Cost {cost} | Margin {margin_percent}%"),
+        (Some(cost), None, Some(margin_amount)) => format!("Cost {cost} | Margin {margin_amount}"),
+        (Some(cost), None, None) => format!("Cost {cost} | Margin restricted"),
+        (None, Some(margin_percent), _) => format!("Cost restricted | Margin {margin_percent}%"),
+        (None, None, Some(margin_amount)) => format!("Cost restricted | Margin {margin_amount}"),
+        (None, None, None) => "Cost/margin restricted".to_string(),
+    }
+}
+
+fn starter_new_load_rate_option_window(rate: &NewLoadRateOption) -> String {
+    let effective = rate.effective_date.as_deref().unwrap_or("effective date open");
+    let expiration = rate.expiration_date.as_deref().unwrap_or("expiration open");
+    let version = rate
+        .version
+        .map(|version| format!("v{version}"))
+        .unwrap_or_else(|| "version pending".to_string());
+    format!("{effective} to {expiration} | {version}")
+}
+
+fn starter_new_load_rate_source_context(rate: &NewLoadRateOption) -> String {
+    let source = rate
+        .source
+        .as_deref()
+        .and_then(|value| trimmed_or_none(Some(value)))
+        .unwrap_or_else(|| "Source not provided".to_string());
+    format!("Source {source}")
+}
+
+fn starter_new_load_rate_indicators(rate: &NewLoadRateOption) -> String {
+    let accessorial = rate
+        .accessorial_indicator
+        .as_deref()
+        .and_then(|value| trimmed_or_none(Some(value)))
+        .unwrap_or_else(|| "Accessorials not linked".to_string());
+    let fuel = rate
+        .fuel_indicator
+        .as_deref()
+        .and_then(|value| trimmed_or_none(Some(value)))
+        .unwrap_or_else(|| "Fuel not linked".to_string());
+    format!("{accessorial} | {fuel}")
+}
+
+fn starter_new_load_rate_warning_context(rate: &NewLoadRateOption) -> String {
+    let conflict = rate
+        .conflict_warning
+        .as_deref()
+        .and_then(|value| trimmed_or_none(Some(value)))
+        .unwrap_or_else(|| "No conflict warning".to_string());
+    let replacement = rate
+        .replacement_warning
+        .as_deref()
+        .and_then(|value| trimmed_or_none(Some(value)))
+        .or_else(|| {
+            rate.expiration_date
+                .as_deref()
+                .and_then(|expiration| trimmed_or_none(Some(expiration)))
+                .map(|expiration| format!("Expires {expiration}"))
+        })
+        .unwrap_or_else(|| "No replacement warning".to_string());
+    format!("{conflict} | {replacement}")
+}
+
+#[cfg(target_arch = "wasm32")]
+fn starter_new_load_rate_selected_timestamp() -> String {
+    format!("{}", js_sys::Date::now() as u64)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn starter_new_load_rate_selected_timestamp() -> String {
+    "0".to_string()
+}
+
+fn starter_selected_rate_snapshot(
+    rate: &NewLoadRateOption,
+    selected_actor: &str,
+    selected_at: &str,
+) -> Option<StarterSelectedRateSnapshot> {
+    let immutable_rate_id = trimmed_or_none(Some(&rate.id))?;
+    Some(StarterSelectedRateSnapshot {
+        immutable_rate_id,
+        version: rate.version,
+        pricing_snapshot: StarterSelectedRatePricingSnapshot {
+            sell_amount: rate
+                .sell_amount
+                .as_deref()
+                .and_then(|value| trimmed_or_none(Some(value))),
+            currency: rate
+                .currency
+                .as_deref()
+                .and_then(|value| trimmed_or_none(Some(value))),
+            cost_amount: rate
+                .cost_amount
+                .as_deref()
+                .and_then(|value| trimmed_or_none(Some(value))),
+            margin_amount: rate
+                .margin_amount
+                .as_deref()
+                .and_then(|value| trimmed_or_none(Some(value))),
+            margin_percent: rate
+                .margin_percent
+                .as_deref()
+                .and_then(|value| trimmed_or_none(Some(value))),
+        },
+        effective_window: StarterSelectedRateEffectiveWindow {
+            effective_date: rate
+                .effective_date
+                .as_deref()
+                .and_then(|value| trimmed_or_none(Some(value))),
+            expiration_date: rate
+                .expiration_date
+                .as_deref()
+                .and_then(|value| trimmed_or_none(Some(value))),
+        },
+        accessorial_reference: rate
+            .accessorial_indicator
+            .as_deref()
+            .and_then(|value| trimmed_or_none(Some(value))),
+        fuel_reference: rate
+            .fuel_indicator
+            .as_deref()
+            .and_then(|value| trimmed_or_none(Some(value))),
+        selected_actor: trimmed_or_none(Some(selected_actor)).unwrap_or_else(|| "Signed in".to_string()),
+        selected_at: trimmed_or_none(Some(selected_at)).unwrap_or_else(starter_new_load_rate_selected_timestamp),
+        source: rate
+            .source
+            .as_deref()
+            .and_then(|value| trimmed_or_none(Some(value))),
+        rate_type: rate
+            .rate_type
+            .as_deref()
+            .and_then(|value| trimmed_or_none(Some(value))),
+        carrier_name: rate
+            .carrier_name
+            .as_deref()
+            .and_then(|value| trimmed_or_none(Some(value))),
+        effective_status: rate
+            .effective_status
+            .as_deref()
+            .and_then(|value| trimmed_or_none(Some(value))),
+        approval_state: rate
+            .approval_state
+            .as_deref()
+            .and_then(|value| trimmed_or_none(Some(value))),
+        conflict_warning: rate
+            .conflict_warning
+            .as_deref()
+            .and_then(|value| trimmed_or_none(Some(value))),
+        replacement_warning: rate
+            .replacement_warning
+            .as_deref()
+            .and_then(|value| trimmed_or_none(Some(value))),
+        origin: rate.origin.trim().to_string(),
+        destination: rate.destination.trim().to_string(),
+    })
+}
+
+fn starter_apply_selected_rate_snapshot(
+    draft: &mut StarterTmsDraft,
+    rate: &NewLoadRateOption,
+    selected_actor: &str,
+) -> bool {
+    let Some(snapshot) = starter_selected_rate_snapshot(
+        rate,
+        selected_actor,
+        &starter_new_load_rate_selected_timestamp(),
+    ) else {
+        return false;
+    };
+    draft.selected_rate_snapshot = Some(snapshot);
+    true
+}
+
+fn starter_new_load_selected_rate(
+    rate_matches: &[NewLoadRateOption],
+    selected_rate_id: Option<&str>,
+) -> Option<NewLoadRateOption> {
+    let selected_rate_id = selected_rate_id?;
+    rate_matches
+        .iter()
+        .find(|rate| rate.id == selected_rate_id)
+        .cloned()
+}
+
+fn starter_selected_rate_warning_is_clear(value: Option<&str>) -> bool {
+    value
+        .and_then(|value| trimmed_or_none(Some(value)))
+        .map(|value| {
+            let value = value.to_ascii_lowercase();
+            value.contains("no conflict")
+                || value.contains("not scheduled")
+                || value.contains("none")
+                || value.contains("clear")
+        })
+        .unwrap_or(true)
+}
+
+fn starter_selected_rate_snapshot_matches_draft(
+    snapshot: &StarterSelectedRateSnapshot,
+    draft: &StarterTmsDraft,
+) -> bool {
+    trimmed_or_none(Some(&draft.pickup_location))
+        .map(|pickup| starter_rate_text_matches(&snapshot.origin, &pickup))
+        .unwrap_or(true)
+        && trimmed_or_none(Some(&draft.dropoff_location))
+            .map(|dropoff| starter_rate_text_matches(&snapshot.destination, &dropoff))
+            .unwrap_or(true)
+}
+
+fn starter_selected_rate_submission_blocker(draft: &StarterTmsDraft) -> Option<&'static str> {
+    let snapshot = draft.selected_rate_snapshot.as_ref()?;
+    if snapshot
+        .effective_status
+        .as_deref()
+        .map(|status| !status.eq_ignore_ascii_case("active"))
+        .unwrap_or(false)
+    {
+        return Some("Refresh rates before creating the load; the selected rate is no longer active.");
+    }
+    if snapshot
+        .approval_state
+        .as_deref()
+        .map(|state| !state.eq_ignore_ascii_case("approved"))
+        .unwrap_or(false)
+    {
+        return Some("Choose another rate before creating the load; the selected rate is no longer approved for this user.");
+    }
+    if !starter_selected_rate_snapshot_matches_draft(snapshot, draft) {
+        return Some("Choose another rate before creating the load; the selected rate no longer matches this load draft.");
+    }
+    if !starter_rate_effective_window_covers(
+        snapshot.effective_window.effective_date.as_deref(),
+        snapshot.effective_window.expiration_date.as_deref(),
+        starter_new_load_rate_effective_on(draft).as_deref(),
+    ) {
+        return Some("Refresh rates before creating the load; the selected rate is expired or outside the load dates.");
+    }
+    if !starter_selected_rate_warning_is_clear(snapshot.replacement_warning.as_deref()) {
+        return Some("Refresh rates before creating the load; the selected rate has a replacement or superseded warning.");
+    }
+    if !starter_selected_rate_warning_is_clear(snapshot.conflict_warning.as_deref()) {
+        return Some("Choose another rate before creating the load; the selected rate has a conflict warning.");
+    }
+    None
+}
+
+fn starter_selected_rate_safe_actions(spot_allowed: bool) -> Vec<&'static str> {
+    let mut actions = vec!["Refresh rates", "Choose another rate", "Save draft"];
+    if spot_allowed {
+        actions.push("Duplicate as spot request");
+    }
+    actions
 }
 
 fn starter_money_label(cents: i64, currency: &str) -> String {
@@ -8411,6 +9382,104 @@ fn fetch_starter_rates(
                 starter_rates_state.set(StarterRatesState::Failed);
             }
             Ok(_) | Err(_) => starter_rates_state.set(StarterRatesState::Failed),
+        }
+    });
+}
+
+fn fetch_new_load_rate_matches(
+    draft: StarterTmsDraft,
+    query: String,
+    rate_matches: RwSignal<Vec<NewLoadRateOption>>,
+    selector_state: RwSignal<NewLoadRateSelectorState>,
+) {
+    selector_state.set(NewLoadRateSelectorState::Loading);
+    spawn_local(async move {
+        let route = starter_new_load_rate_lookup_route(&draft, &query);
+        match Request::get(&route).send().await {
+            Ok(response) if response.ok() => {
+                match response.json::<NewLoadRateLookupResponse>().await {
+                    Ok(payload) => {
+                        let records = payload
+                            .records
+                            .into_iter()
+                            .filter(|rate| starter_new_load_rate_matches_context(rate, &draft))
+                            .collect::<Vec<_>>();
+                        let state = if records.is_empty() {
+                            NewLoadRateSelectorState::NoMatch
+                        } else {
+                            NewLoadRateSelectorState::Ready
+                        };
+                        rate_matches.set(records);
+                        selector_state.set(state);
+                    }
+                    Err(_) => {
+                        rate_matches.set(Vec::new());
+                        selector_state.set(NewLoadRateSelectorState::Unavailable);
+                    }
+                }
+            }
+            Ok(response) if response.status() == 401 || response.status() == 403 => {
+                rate_matches.set(Vec::new());
+                selector_state.set(NewLoadRateSelectorState::Denied);
+            }
+            Ok(response) if response.status() == 409 || response.status() == 412 => {
+                rate_matches.set(Vec::new());
+                selector_state.set(NewLoadRateSelectorState::Stale);
+            }
+            Ok(_) | Err(_) => {
+                rate_matches.set(Vec::new());
+                selector_state.set(NewLoadRateSelectorState::Unavailable);
+            }
+        }
+    });
+}
+
+fn save_new_load_rate_draft_handoff(
+    draft: StarterTmsDraft,
+    rates: StarterRatesResponse,
+    actor: String,
+    handoff_state: RwSignal<NewLoadRateDraftHandoffState>,
+    handoff_notice: RwSignal<Option<String>>,
+) {
+    if handoff_state.get_untracked() == NewLoadRateDraftHandoffState::Saving {
+        return;
+    }
+    if let Some(message) = starter_new_load_rate_draft_handoff_blocker(&draft, &rates) {
+        handoff_state.set(NewLoadRateDraftHandoffState::Denied);
+        handoff_notice.set(Some(message.to_string()));
+        return;
+    }
+    let Some(payload) = starter_new_load_rate_draft_handoff_payload(&draft, &rates, &actor) else {
+        handoff_state.set(NewLoadRateDraftHandoffState::Failed);
+        handoff_notice.set(Some("Draft rate handoff could not prepare the route payload.".to_string()));
+        return;
+    };
+    let idempotency_key = starter_new_load_rate_draft_handoff_idempotency_key(&payload);
+    handoff_state.set(NewLoadRateDraftHandoffState::Saving);
+    handoff_notice.set(Some("Saving draft rate through Finance Rates.".to_string()));
+    spawn_local(async move {
+        let request = Request::post(NEW_LOAD_RATE_DRAFT_HANDOFF_ROUTE)
+            .header("x-sabertms-csrf", NEW_LOAD_RATE_DRAFT_HANDOFF_CSRF_TOKEN)
+            .header("idempotency-key", &idempotency_key)
+            .json(&payload);
+        let Ok(request) = request else {
+            handoff_state.set(NewLoadRateDraftHandoffState::Failed);
+            handoff_notice.set(Some("Draft rate handoff payload was rejected before send.".to_string()));
+            return;
+        };
+        match request.send().await {
+            Ok(response) if response.ok() => {
+                handoff_state.set(NewLoadRateDraftHandoffState::Saved);
+                handoff_notice.set(Some("Draft rate saved in Rates for review; it was not activated or approved.".to_string()));
+            }
+            Ok(response) if response.status() == 401 || response.status() == 403 => {
+                handoff_state.set(NewLoadRateDraftHandoffState::Denied);
+                handoff_notice.set(Some("Finance rate write permission is required.".to_string()));
+            }
+            Ok(_) | Err(_) => {
+                handoff_state.set(NewLoadRateDraftHandoffState::Failed);
+                handoff_notice.set(Some("Draft rate handoff failed; no active approved rate was created.".to_string()));
+            }
         }
     });
 }
@@ -13134,9 +14203,27 @@ fn starter_rate_readiness_view(
     starter_rates: RwSignal<StarterRatesResponse>,
     starter_rates_state: RwSignal<StarterRatesState>,
     draft: RwSignal<StarterTmsDraft>,
+    account: RwSignal<String>,
     active_module: RwSignal<UnifiedTmsModuleId>,
     active_area: RwSignal<StarterTmsWorkspaceArea>,
 ) -> View {
+    let rate_query = create_rw_signal(String::new());
+    let rate_matches = create_rw_signal(Vec::<NewLoadRateOption>::new());
+    let selector_state = create_rw_signal(NewLoadRateSelectorState::Loading);
+    let selected_rate_id = create_rw_signal(None::<String>);
+    let selected_rate_disposition = create_rw_signal(None::<NewLoadRateDisposition>);
+    let draft_handoff_state = create_rw_signal(NewLoadRateDraftHandoffState::Idle);
+    let draft_handoff_notice = create_rw_signal(None::<String>);
+
+    create_effect(move |_| {
+        fetch_new_load_rate_matches(
+            draft.get(),
+            rate_query.get(),
+            rate_matches,
+            selector_state,
+        );
+    });
+
     view! {
         <section class="starter-rate-readiness" aria-label="Load rate readiness">
             <div class="starter-settings-header">
@@ -13172,6 +14259,281 @@ fn starter_rate_readiness_view(
             <p class="starter-settings-message">
                 "Rate settings are saved in the Rates module and used by packet generation, carrier-facing rate confirmation, and STLoads readiness."
             </p>
+            <div class="starter-new-load-rate-selector" aria-label="Approved active rate selector">
+                <div class="starter-rate-selector-toolbar">
+                    <label>
+                        <span>"Search approved active rates"</span>
+                        <input
+                            type="search"
+                            autocomplete="off"
+                            placeholder="Customer, lane, carrier, equipment"
+                            prop:value=move || rate_query.get()
+                            aria-describedby="starter-new-load-rate-keyboard-hint"
+                            on:input=move |event| {
+                                rate_query.set(event_target_value(&event));
+                                selected_rate_id.set(None);
+                                selected_rate_disposition.set(None);
+                            }
+                            on:keydown=move |event: leptos::ev::KeyboardEvent| {
+                                let key = event.key();
+                                if key == "Escape" {
+                                    rate_query.set(String::new());
+                                    selected_rate_id.set(None);
+                                    selected_rate_disposition.set(None);
+                                } else if key == "Enter" {
+                                    if let Some(first_rate) = rate_matches.get_untracked().first() {
+                                        selected_rate_id.set(Some(first_rate.id.clone()));
+                                        selected_rate_disposition.set(None);
+                                        event.prevent_default();
+                                    }
+                                } else if key == "ArrowDown" || key == "ArrowUp" {
+                                    event.prevent_default();
+                                }
+                            }
+                        />
+                    </label>
+                    <div class="starter-rate-selector-tabs" role="tablist" aria-label="Rate selector states">
+                        <button type="button" class="starter-rate-selector-tab" aria-selected="true">
+                            "Approved Active"
+                        </button>
+                        <button type="button" class="starter-rate-selector-tab" disabled=true aria-disabled="true">
+                            "Spot request"
+                        </button>
+                    </div>
+                </div>
+                <p id="starter-new-load-rate-keyboard-hint" class="starter-settings-message">
+                    {starter_new_load_rate_keyboard_hint()}
+                </p>
+                <div class="starter-rate-selector-state" aria-live="polite">
+                    <span>{move || starter_new_load_rate_selector_state_label(selector_state.get())}</span>
+                    <button
+                        type="button"
+                        class="starter-submit-secondary-action"
+                        on:click=move |_| fetch_new_load_rate_matches(
+                            draft.get_untracked(),
+                            rate_query.get_untracked(),
+                            rate_matches,
+                            selector_state,
+                        )
+                    >
+                        "Refresh rates"
+                    </button>
+                </div>
+                {move || match selector_state.get() {
+                    NewLoadRateSelectorState::Loading => view! {
+                        <div class="starter-settings-message" role="status">"Loading approved active rates."</div>
+                    }.into_view(),
+                    NewLoadRateSelectorState::Denied => view! {
+                        <div class="starter-settings-message starter-settings-error" role="status">
+                            "Rate lookup permission is required."
+                        </div>
+                    }.into_view(),
+                    NewLoadRateSelectorState::Stale => view! {
+                        <div class="starter-settings-message starter-settings-error" role="status">
+                            "Rate results changed. Refresh before choosing a rate."
+                        </div>
+                    }.into_view(),
+                    NewLoadRateSelectorState::Unavailable => view! {
+                        <div class="starter-settings-message starter-settings-error" role="status">
+                            "Approved active rates are temporarily unavailable."
+                        </div>
+                    }.into_view(),
+                    NewLoadRateSelectorState::NoMatch => view! {
+                        <div class="starter-settings-message" role="status">
+                            "No approved active rates match this draft yet."
+                        </div>
+                    }.into_view(),
+                    NewLoadRateSelectorState::Ready => {
+                        let selected = selected_rate_id.get();
+                        view! {
+                            <div class="starter-rate-selector-list" role="listbox" aria-label="Matching approved active rates">
+                                {rate_matches
+                                    .get()
+                                    .into_iter()
+                                    .map(|rate| {
+                                        let rate_id = rate.id.clone();
+                                        let selected_option = selected.as_deref() == Some(rate_id.as_str());
+                                        view! {
+                                            <button
+                                                type="button"
+                                                class=if selected_option {
+                                                    "starter-rate-selector-option starter-rate-selector-option-selected"
+                                                } else {
+                                                    "starter-rate-selector-option"
+                                                }
+                                                role="option"
+                                                aria-selected=selected_option.to_string()
+                                                on:click=move |_| {
+                                                    selected_rate_id.set(Some(rate_id.clone()));
+                                                    selected_rate_disposition.set(None);
+                                                }
+                                            >
+                                                <span>{rate.customer_name.clone()}</span>
+                                                <strong>{starter_new_load_rate_option_title(&rate)}</strong>
+                                                <em>{starter_new_load_rate_option_detail(&rate)}</em>
+                                                <small>{starter_new_load_rate_pricing_context(&rate)}</small>
+                                                <small>{starter_new_load_rate_option_window(&rate)}</small>
+                                                <small>{starter_new_load_rate_source_context(&rate)}</small>
+                                                <small>{starter_new_load_rate_indicators(&rate)}</small>
+                                                <small>{starter_new_load_rate_warning_context(&rate)}</small>
+                                            </button>
+                                        }
+                                    })
+                                    .collect_view()}
+                            </div>
+                        }.into_view()
+                    }
+                }}
+                <div class="starter-rate-disposition-actions" aria-label="Rate disposition actions">
+                    <button
+                        type="button"
+                        data-action-audit=starter_new_load_rate_disposition_audit_key(NewLoadRateDisposition::SelectedRate)
+                        prop:disabled=move || !starter_new_load_rate_can_use_selected(
+                            selector_state.get(),
+                            selected_rate_id.get().as_deref(),
+                        )
+                        on:click=move |_| {
+                            if starter_new_load_rate_can_use_selected(
+                                selector_state.get_untracked(),
+                                selected_rate_id.get_untracked().as_deref(),
+                            ) {
+                                let selected = selected_rate_id.get_untracked();
+                                if let Some(rate) = starter_new_load_selected_rate(
+                                    &rate_matches.get_untracked(),
+                                    selected.as_deref(),
+                                ) {
+                                    draft.update(|draft| {
+                                        starter_apply_selected_rate_snapshot(
+                                            draft,
+                                            &rate,
+                                            &account.get_untracked(),
+                                        );
+                                    });
+                                    selected_rate_disposition.set(Some(NewLoadRateDisposition::SelectedRate));
+                                }
+                            }
+                        }
+                    >
+                        {starter_new_load_rate_disposition_label(NewLoadRateDisposition::SelectedRate)}
+                    </button>
+                    <button
+                        type="button"
+                        data-action-audit=starter_new_load_rate_disposition_audit_key(NewLoadRateDisposition::NoMatchingRate)
+                        prop:disabled=move || !starter_new_load_rate_can_mark_no_match(selector_state.get())
+                        on:click=move |_| {
+                            if starter_new_load_rate_can_mark_no_match(selector_state.get_untracked()) {
+                                selected_rate_id.set(None);
+                                draft.update(|draft| draft.selected_rate_snapshot = None);
+                                selected_rate_disposition.set(Some(NewLoadRateDisposition::NoMatchingRate));
+                            }
+                        }
+                    >
+                        {starter_new_load_rate_disposition_label(NewLoadRateDisposition::NoMatchingRate)}
+                    </button>
+                    <button
+                        type="button"
+                        class="starter-rate-disposition-spot"
+                        data-action-audit=starter_new_load_rate_disposition_audit_key(NewLoadRateDisposition::SpotRateRequest)
+                        prop:disabled=move || {
+                            let rates = starter_rates.get();
+                            !starter_new_load_rate_spot_entry_allowed(&rates)
+                        }
+                        aria-disabled=move || {
+                            let rates = starter_rates.get();
+                            (!starter_new_load_rate_spot_entry_allowed(&rates)).to_string()
+                        }
+                        on:click=move |_| {
+                            let rates = starter_rates.get_untracked();
+                            if starter_new_load_rate_spot_entry_allowed(&rates) {
+                                selected_rate_id.set(None);
+                                draft.update(|draft| draft.selected_rate_snapshot = None);
+                                selected_rate_disposition.set(Some(NewLoadRateDisposition::SpotRateRequest));
+                            }
+                        }
+                    >
+                        {starter_new_load_rate_disposition_label(NewLoadRateDisposition::SpotRateRequest)}
+                    </button>
+                </div>
+                <p class="starter-rate-disposition-status" aria-live="polite">
+                    {move || {
+                        let rates = starter_rates.get();
+                        let selected = selected_rate_id.get();
+                        starter_new_load_rate_disposition_status(
+                            selected_rate_disposition.get(),
+                            selected.as_deref(),
+                            starter_new_load_rate_spot_entry_allowed(&rates),
+                        )
+                    }}
+                </p>
+                {move || {
+                    let current_draft = draft.get();
+                    starter_selected_rate_submission_blocker(&current_draft)
+                        .map(|message| {
+                            let rates = starter_rates.get();
+                            view! {
+                                <div class="starter-rate-safety-actions" role="alert">
+                                    <span>"Selected rate needs review"</span>
+                                    <p>{message}</p>
+                                    <div>
+                                        {starter_selected_rate_safe_actions(
+                                            starter_new_load_rate_spot_entry_allowed(&rates),
+                                        )
+                                            .into_iter()
+                                            .map(|action| view! { <em>{action}</em> })
+                                            .collect_view()}
+                                    </div>
+                                </div>
+                            }
+                        })
+                }}
+                <div class="starter-rate-draft-handoff" aria-label="Create rate from load handoff">
+                    <div>
+                        <span>"Draft rate handoff"</span>
+                        <strong>{move || starter_new_load_rate_draft_handoff_state_label(draft_handoff_state.get())}</strong>
+                    </div>
+                    <p>
+                        "Save this load context as a draft Finance Rate for review. It will not create an active approved rate automatically."
+                    </p>
+                    <div class="starter-rate-draft-handoff-actions">
+                        <button
+                            type="button"
+                            prop:disabled=move || {
+                                draft_handoff_state.get() == NewLoadRateDraftHandoffState::Saving
+                                    || starter_new_load_rate_draft_handoff_blocker(
+                                        &draft.get(),
+                                        &starter_rates.get(),
+                                    ).is_some()
+                            }
+                            on:click=move |_| save_new_load_rate_draft_handoff(
+                                draft.get_untracked(),
+                                starter_rates.get_untracked(),
+                                account.get_untracked(),
+                                draft_handoff_state,
+                                draft_handoff_notice,
+                            )
+                        >
+                            "Save as draft rate"
+                        </button>
+                        <button
+                            type="button"
+                            disabled=true
+                            aria-disabled="true"
+                            title="Draft handoff is available; active approved rate creation requires the Rates approval workflow."
+                        >
+                            "Create rate from load"
+                        </button>
+                    </div>
+                    <small>{move || {
+                        draft_handoff_notice
+                            .get()
+                            .or_else(|| starter_new_load_rate_draft_handoff_blocker(
+                                &draft.get(),
+                                &starter_rates.get(),
+                            ).map(str::to_string))
+                            .unwrap_or_else(|| "Ready to save a draft rate through POST /api/finance/rates.".to_string())
+                    }}</small>
+                </div>
+            </div>
             <div class="starter-settings-actions">
                 <button
                     type="button"
@@ -14261,6 +15623,7 @@ fn starter_how_to_panel_view(
 fn starter_section_view(
     section: StarterTmsSection,
     company: RwSignal<String>,
+    account: RwSignal<String>,
     draft: RwSignal<StarterTmsDraft>,
     pickup_suggestions: RwSignal<Vec<StarterPlaceSuggestion>>,
     dropoff_suggestions: RwSignal<Vec<StarterPlaceSuggestion>>,
@@ -14383,6 +15746,7 @@ fn starter_section_view(
                         starter_rates,
                         starter_rates_state,
                         draft,
+                        account,
                         active_module,
                         active_area,
                     )
@@ -14548,6 +15912,7 @@ fn starter_section_view(
 fn starter_shell_area_view(
     area: StarterTmsWorkspaceArea,
     company: RwSignal<String>,
+    account: RwSignal<String>,
     active_module: RwSignal<UnifiedTmsModuleId>,
     active_area: RwSignal<StarterTmsWorkspaceArea>,
     active_section: RwSignal<StarterTmsSection>,
@@ -14602,6 +15967,7 @@ fn starter_shell_area_view(
                 {starter_section_view(
                     active_section.get(),
                     company,
+                    account,
                     draft,
                     pickup_suggestions,
                     dropoff_suggestions,
@@ -14882,6 +16248,7 @@ fn unified_tms_readiness_panel_view(module: UnifiedTmsShellModule) -> View {
 fn unified_tms_shell_module_view(
     module_id: UnifiedTmsModuleId,
     company: RwSignal<String>,
+    account: RwSignal<String>,
     active_module: RwSignal<UnifiedTmsModuleId>,
     active_area: RwSignal<StarterTmsWorkspaceArea>,
     active_section: RwSignal<StarterTmsSection>,
@@ -14982,6 +16349,7 @@ fn unified_tms_shell_module_view(
         return starter_shell_area_view(
             area,
             company,
+            account,
             active_module,
             active_area,
             active_section,
@@ -15362,6 +16730,7 @@ pub fn TmsShellPage() -> impl IntoView {
                     {move || unified_tms_shell_module_view(
                         active_module.get(),
                         company,
+                        account,
                         active_module,
                         active_area,
                         active_section,
@@ -17789,7 +19158,35 @@ mod tests {
 
     #[test]
     fn starter_create_payload_maps_valid_draft_to_load_create_contract() {
-        let draft = valid_starter_draft();
+        let mut draft = valid_starter_draft();
+        draft.selected_rate_snapshot = Some(StarterSelectedRateSnapshot {
+            immutable_rate_id: "rate_123".to_string(),
+            version: Some(7),
+            pricing_snapshot: StarterSelectedRatePricingSnapshot {
+                sell_amount: Some("2450.00".to_string()),
+                currency: Some("USD".to_string()),
+                cost_amount: Some("2100.00".to_string()),
+                margin_amount: Some("350.00".to_string()),
+                margin_percent: Some("14.3".to_string()),
+            },
+            effective_window: StarterSelectedRateEffectiveWindow {
+                effective_date: Some("2026-06-01".to_string()),
+                expiration_date: Some("2026-06-30".to_string()),
+            },
+            accessorial_reference: Some("Accessorials included".to_string()),
+            fuel_reference: Some("Fuel indexed".to_string()),
+            selected_actor: "Ops Lead".to_string(),
+            selected_at: "2026-06-24T12:00:00Z".to_string(),
+            source: Some("contract rate card".to_string()),
+            rate_type: Some("Contract".to_string()),
+            carrier_name: Some("Northwind Logistics".to_string()),
+            effective_status: Some("active".to_string()),
+            approval_state: Some("approved".to_string()),
+            conflict_warning: Some("No conflict warning".to_string()),
+            replacement_warning: Some("Replacement not scheduled".to_string()),
+            origin: "Dallas, TX, USA".to_string(),
+            destination: "Austin, TX, USA".to_string(),
+        });
         let payload = starter_load_create_payload(&draft).expect("create payload");
         let payload_json = serde_json::to_value(&payload).expect("payload json");
 
@@ -17815,6 +19212,28 @@ mod tests {
         assert_eq!(payload.source_mode.as_deref(), Some("blank"));
         assert_eq!(payload.source_label.as_deref(), Some("Starter TMS /tms"));
         assert_eq!(payload.source_already_created, Some(false));
+        let rate_snapshot = payload
+            .selected_rate_snapshot
+            .as_ref()
+            .expect("selected rate snapshot");
+        assert_eq!(rate_snapshot.immutable_rate_id, "rate_123");
+        assert_eq!(rate_snapshot.version, Some(7));
+        assert_eq!(
+            rate_snapshot.pricing_snapshot.sell_amount.as_deref(),
+            Some("2450.00")
+        );
+        assert_eq!(
+            rate_snapshot.effective_window.expiration_date.as_deref(),
+            Some("2026-06-30")
+        );
+        assert_eq!(rate_snapshot.selected_actor, "Ops Lead");
+        assert_eq!(rate_snapshot.selected_at, "2026-06-24T12:00:00Z");
+        assert_eq!(
+            payload_json
+                .pointer("/selected_rate_snapshot/immutable_rate_id")
+                .and_then(Value::as_str),
+            Some("rate_123")
+        );
         assert_eq!(payload_json.get("company_name"), None);
         assert_eq!(payload_json.get("company"), None);
         assert_eq!(payload_json.get("stloads_state"), None);
@@ -18574,6 +19993,360 @@ mod tests {
             starter_rates_update_blocker(&starter_rates_update_payload(&response)),
             Some("Quote expiration must be 1 to 90 days.")
         );
+    }
+
+    #[test]
+    fn starter_new_load_rate_selector_uses_route_backed_active_approved_rates() {
+        let source = include_str!("tms_shell.rs");
+        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let routes = include_str!("../../../apiroutes.md");
+        let mut draft = valid_starter_draft();
+        draft.customer_name = "Acme Foods".to_string();
+        draft.carrier_name = "Northwind Logistics".to_string();
+        draft.pickup_location = "Dallas, TX".to_string();
+        draft.dropoff_location = "Austin, TX".to_string();
+        draft.pickup_date = "2026-06-18".to_string();
+        draft.delivery_date = "2026-06-19".to_string();
+        draft.mode = "truckload".to_string();
+        draft.equipment = "Dry van".to_string();
+        draft.service_level = "standard".to_string();
+        draft.commodity = "Produce".to_string();
+        draft.hazmat = true;
+
+        let lookup_route = starter_new_load_rate_lookup_route(&draft, "Dallas Austin");
+
+        assert_eq!(NEW_LOAD_RATE_LOOKUP_ROUTE, "/api/finance/rates");
+        assert!(lookup_route.starts_with("/api/finance/rates?"));
+        assert!(lookup_route.contains("effective_status=active"));
+        assert!(lookup_route.contains("approval_state=approved"));
+        assert!(lookup_route.contains("limit=25"));
+        assert!(lookup_route.contains("customer=Acme%20Foods"));
+        assert!(lookup_route.contains("carrier=Northwind%20Logistics"));
+        assert!(lookup_route.contains("origin=Dallas%2C%20TX"));
+        assert!(lookup_route.contains("destination=Austin%2C%20TX"));
+        assert!(lookup_route.contains("lane=Dallas%2C%20TX%20Austin%2C%20TX"));
+        assert!(lookup_route.contains("lane_direction=Dallas%2C%20TX-%3EAustin%2C%20TX"));
+        assert!(lookup_route.contains("mode=truckload"));
+        assert!(lookup_route.contains("equipment=Dry%20van"));
+        assert!(lookup_route.contains("service_level=standard"));
+        assert!(lookup_route.contains("commodity=Produce"));
+        assert!(lookup_route.contains("hazmat=true"));
+        assert!(lookup_route.contains("pickup_date=2026-06-18"));
+        assert!(lookup_route.contains("delivery_date=2026-06-19"));
+        assert!(lookup_route.contains("effective_on=2026-06-18"));
+        assert!(lookup_route.contains("q=Dallas%20Austin"));
+        let matching_rate = NewLoadRateOption {
+            id: "rate_123".to_string(),
+            customer_name: "Acme Foods".to_string(),
+            carrier_name: Some("Northwind Logistics".to_string()),
+            origin: "Dallas, TX".to_string(),
+            destination: "Austin, TX".to_string(),
+            equipment: Some("Dry van".to_string()),
+            mode: Some("truckload".to_string()),
+            service_level: Some("standard".to_string()),
+            commodity: Some("Produce".to_string()),
+            hazmat_allowed: Some(true),
+            rate_type: Some("Contract".to_string()),
+            sell_amount: Some("2450.00".to_string()),
+            cost_amount: Some("2100.00".to_string()),
+            margin_amount: Some("350.00".to_string()),
+            margin_percent: Some("14.3".to_string()),
+            currency: Some("USD".to_string()),
+            effective_date: Some("2026-06-01".to_string()),
+            expiration_date: Some("2026-06-30".to_string()),
+            effective_status: Some("active".to_string()),
+            approval_state: Some("approved".to_string()),
+            version: Some(7),
+            source: Some("contract rate card".to_string()),
+            accessorial_indicator: Some("Accessorials included".to_string()),
+            fuel_indicator: Some("Fuel indexed".to_string()),
+            conflict_warning: Some("No conflict warning".to_string()),
+            replacement_warning: Some("Replacement not scheduled".to_string()),
+            ..NewLoadRateOption::default()
+        };
+        let expired_rate = NewLoadRateOption {
+            effective_status: Some("expired".to_string()),
+            ..matching_rate.clone()
+        };
+        let pending_rate = NewLoadRateOption {
+            approval_state: Some("pending".to_string()),
+            ..matching_rate.clone()
+        };
+        let cross_context_rate = NewLoadRateOption {
+            destination: "Houston, TX".to_string(),
+            ..matching_rate.clone()
+        };
+        assert!(starter_new_load_rate_matches_context(&matching_rate, &draft));
+        assert!(!starter_new_load_rate_matches_context(&expired_rate, &draft));
+        assert!(!starter_new_load_rate_matches_context(&pending_rate, &draft));
+        assert!(!starter_new_load_rate_matches_context(&cross_context_rate, &draft));
+        assert!(
+            starter_new_load_rate_option_detail(&matching_rate)
+                .contains("Contract | Dry van | truckload | standard")
+        );
+        assert!(
+            starter_new_load_rate_pricing_context(&matching_rate)
+                .contains("Sell 2450.00 USD | Cost 2100.00 | Margin 14.3%")
+        );
+        assert!(
+            starter_new_load_rate_source_context(&matching_rate).contains("contract rate card")
+        );
+        assert!(
+            starter_new_load_rate_indicators(&matching_rate)
+                .contains("Accessorials included | Fuel indexed")
+        );
+        assert!(
+            starter_new_load_rate_warning_context(&matching_rate)
+                .contains("No conflict warning | Replacement not scheduled")
+        );
+        let snapshot = starter_selected_rate_snapshot(
+            &matching_rate,
+            "Ops Lead",
+            "2026-06-24T12:00:00Z",
+        )
+        .expect("selected rate snapshot");
+        assert_eq!(snapshot.immutable_rate_id, "rate_123");
+        assert_eq!(snapshot.version, Some(7));
+        assert_eq!(
+            snapshot.pricing_snapshot.sell_amount.as_deref(),
+            Some("2450.00")
+        );
+        assert_eq!(
+            snapshot.effective_window.effective_date.as_deref(),
+            Some("2026-06-01")
+        );
+        assert_eq!(
+            snapshot.accessorial_reference.as_deref(),
+            Some("Accessorials included")
+        );
+        assert_eq!(snapshot.fuel_reference.as_deref(), Some("Fuel indexed"));
+        assert_eq!(snapshot.selected_actor, "Ops Lead");
+        assert_eq!(snapshot.selected_at, "2026-06-24T12:00:00Z");
+        assert_eq!(
+            starter_new_load_selected_rate(&[matching_rate.clone()], Some("rate_123"))
+                .map(|rate| rate.id),
+            Some("rate_123".to_string())
+        );
+        let mut snapshot_draft = draft.clone();
+        snapshot_draft.selected_rate_snapshot = Some(snapshot.clone());
+        assert!(starter_selected_rate_submission_blocker(&snapshot_draft).is_none());
+        let mut expired_snapshot_draft = snapshot_draft.clone();
+        expired_snapshot_draft
+            .selected_rate_snapshot
+            .as_mut()
+            .expect("snapshot")
+            .effective_window
+            .expiration_date = Some("2026-06-10".to_string());
+        assert_eq!(
+            starter_selected_rate_submission_blocker(&expired_snapshot_draft),
+            Some("Refresh rates before creating the load; the selected rate is expired or outside the load dates.")
+        );
+        let mut stale_snapshot_draft = snapshot_draft.clone();
+        stale_snapshot_draft.dropoff_location = "Houston, TX".to_string();
+        assert_eq!(
+            starter_selected_rate_submission_blocker(&stale_snapshot_draft),
+            Some("Choose another rate before creating the load; the selected rate no longer matches this load draft.")
+        );
+        let mut replaced_snapshot_draft = snapshot_draft.clone();
+        replaced_snapshot_draft
+            .selected_rate_snapshot
+            .as_mut()
+            .expect("snapshot")
+            .replacement_warning = Some("Superseded by rate_456".to_string());
+        assert_eq!(
+            starter_selected_rate_submission_blocker(&replaced_snapshot_draft),
+            Some("Refresh rates before creating the load; the selected rate has a replacement or superseded warning.")
+        );
+        let mut conflicted_snapshot_draft = snapshot_draft.clone();
+        conflicted_snapshot_draft
+            .selected_rate_snapshot
+            .as_mut()
+            .expect("snapshot")
+            .conflict_warning = Some("Lane conflict".to_string());
+        assert_eq!(
+            starter_selected_rate_submission_blocker(&conflicted_snapshot_draft),
+            Some("Choose another rate before creating the load; the selected rate has a conflict warning.")
+        );
+        let mut denied_snapshot_draft = snapshot_draft.clone();
+        denied_snapshot_draft
+            .selected_rate_snapshot
+            .as_mut()
+            .expect("snapshot")
+            .approval_state = Some("permission_denied".to_string());
+        assert_eq!(
+            starter_selected_rate_submission_blocker(&denied_snapshot_draft),
+            Some("Choose another rate before creating the load; the selected rate is no longer approved for this user.")
+        );
+        assert_eq!(
+            starter_selected_rate_safe_actions(false),
+            vec!["Refresh rates", "Choose another rate", "Save draft"]
+        );
+        let handoff_rates = StarterRatesResponse {
+            write_enabled: true,
+            configuration: StarterBrokerRateConfiguration {
+                currency: "USD".to_string(),
+                ..StarterBrokerRateConfiguration::default()
+            },
+            ..StarterRatesResponse::default()
+        };
+        let handoff_payload = starter_new_load_rate_draft_handoff_payload(
+            &snapshot_draft,
+            &handoff_rates,
+            "Ops Lead",
+        )
+        .expect("draft rate handoff payload");
+        assert_eq!(NEW_LOAD_RATE_DRAFT_HANDOFF_ROUTE, "/api/finance/rates");
+        assert_eq!(NEW_LOAD_RATE_DRAFT_HANDOFF_CSRF_TOKEN, "finance.v1");
+        assert_eq!(handoff_payload.customer_name.as_deref(), Some("Acme Foods"));
+        assert_eq!(handoff_payload.carrier_name.as_deref(), Some("Northwind Logistics"));
+        assert_eq!(handoff_payload.origin.as_deref(), Some("Dallas, TX"));
+        assert_eq!(handoff_payload.destination.as_deref(), Some("Austin, TX"));
+        assert_eq!(handoff_payload.mode.as_deref(), Some("truckload"));
+        assert_eq!(handoff_payload.equipment.as_deref(), Some("Dry van"));
+        assert_eq!(handoff_payload.service_level.as_deref(), Some("standard"));
+        assert_eq!(handoff_payload.sell_amount.as_deref(), Some("2450.00"));
+        assert_eq!(handoff_payload.effective_date.as_deref(), Some("2026-06-18"));
+        assert_eq!(handoff_payload.approval_state, "draft");
+        assert_eq!(handoff_payload.effective_status, "draft");
+        assert!(
+            handoff_payload
+                .notes
+                .as_deref()
+                .unwrap_or_default()
+                .contains("New Load draft handoff from selected rate rate_123")
+        );
+        assert!(starter_new_load_rate_draft_handoff_idempotency_key(&handoff_payload)
+            .starts_with("new-load-rate-draft:"));
+        assert!(starter_new_load_rate_draft_handoff_blocker(
+            &snapshot_draft,
+            &handoff_rates
+        )
+        .is_none());
+        assert_eq!(
+            starter_new_load_rate_draft_handoff_blocker(
+                &snapshot_draft,
+                &StarterRatesResponse::default(),
+            ),
+            Some("Finance rate write permission is required.")
+        );
+        assert_eq!(
+            starter_new_load_rate_selector_state_label(NewLoadRateSelectorState::Loading),
+            "Loading rates"
+        );
+        assert_eq!(
+            starter_new_load_rate_selector_state_label(NewLoadRateSelectorState::Denied),
+            "Rate access denied"
+        );
+        assert_eq!(
+            starter_new_load_rate_selector_state_label(NewLoadRateSelectorState::Stale),
+            "Refresh rates"
+        );
+        assert_eq!(
+            starter_new_load_rate_keyboard_hint(),
+            "Type to search rates. Use Arrow Up and Arrow Down to move through results, Enter to choose, and Escape to clear."
+        );
+        assert_eq!(
+            starter_new_load_rate_disposition_label(NewLoadRateDisposition::SelectedRate),
+            "Use selected rate"
+        );
+        assert_eq!(
+            starter_new_load_rate_disposition_label(NewLoadRateDisposition::NoMatchingRate),
+            "No matching rate"
+        );
+        assert_eq!(
+            starter_new_load_rate_disposition_label(NewLoadRateDisposition::SpotRateRequest),
+            "Request/enter spot rate"
+        );
+        assert_eq!(
+            starter_new_load_rate_disposition_audit_key(NewLoadRateDisposition::SpotRateRequest),
+            "new_load_rate_spot_request"
+        );
+        assert!(starter_new_load_rate_can_use_selected(
+            NewLoadRateSelectorState::Ready,
+            Some("rate_123")
+        ));
+        assert!(!starter_new_load_rate_can_use_selected(
+            NewLoadRateSelectorState::Ready,
+            None
+        ));
+        assert!(!starter_new_load_rate_can_use_selected(
+            NewLoadRateSelectorState::Denied,
+            Some("rate_123")
+        ));
+        assert!(starter_new_load_rate_can_mark_no_match(
+            NewLoadRateSelectorState::NoMatch
+        ));
+        assert!(!starter_new_load_rate_spot_entry_allowed(&StarterRatesResponse {
+            write_enabled: true,
+            ..StarterRatesResponse::default()
+        }));
+        assert!(
+            starter_new_load_rate_disposition_status(
+                Some(NewLoadRateDisposition::SpotRateRequest),
+                None,
+                false,
+            )
+            .contains("permissioned audited backend route")
+        );
+
+        for required in [
+            "starter-new-load-rate-selector",
+            "role=\"listbox\"",
+            "role=\"option\"",
+            "on:keydown",
+            "fetch_new_load_rate_matches",
+            "Request::get(&route)",
+            "starter_new_load_rate_matches_context",
+            "starter_new_load_rate_pricing_context",
+            "starter_new_load_rate_restricted_financial_label",
+            "starter_new_load_rate_source_context",
+            "starter_new_load_rate_indicators",
+            "starter_new_load_rate_warning_context",
+            "starter-rate-disposition-actions",
+            "starter_new_load_rate_can_use_selected",
+            "starter_new_load_rate_can_mark_no_match",
+            "starter_new_load_rate_spot_entry_allowed",
+            "StarterSelectedRateSnapshot",
+            "StarterSelectedRatePricingSnapshot",
+            "StarterSelectedRateEffectiveWindow",
+            "starter_selected_rate_snapshot",
+            "starter_apply_selected_rate_snapshot",
+            "starter_new_load_selected_rate",
+            "starter_selected_rate_submission_blocker",
+            "starter_selected_rate_safe_actions",
+            "starter-rate-safety-actions",
+            "NewLoadRateDraftHandoffState",
+            "NewLoadRateDraftHandoffPayload",
+            "starter_new_load_rate_draft_handoff_payload",
+            "starter_new_load_rate_draft_handoff_blocker",
+            "starter_new_load_rate_draft_handoff_idempotency_key",
+            "save_new_load_rate_draft_handoff",
+            "NEW_LOAD_RATE_DRAFT_HANDOFF_ROUTE",
+            "x-sabertms-csrf",
+            "finance.v1",
+            "Save as draft rate",
+            "Create rate from load",
+            "Draft rate saved in Rates for review; it was not activated or approved.",
+            "selected_rate_snapshot",
+            "selected_rate_snapshot",
+            "selected rate has a conflict warning",
+            "selected rate has a replacement or superseded warning",
+            "selected_rate_snapshot",
+            "immutable_rate_id",
+            "new_load_rate_spot_request",
+            "GET /api/finance/rates?effective_status=active&approval_state=approved",
+            "New Load Rate Task 3 route contract",
+            "New Load Rate Task 4 route contract",
+            "New Load Rate Task 5 route contract",
+            "New Load Rate Task 6 route contract",
+            "New Load Rate Task 7 route contract",
+            "New Load Rate Task 8 acceptance route contract",
+        ] {
+            assert!(
+                production_source.contains(required) || routes.contains(required),
+                "missing New Load rate selector contract {required}"
+            );
+        }
     }
 
     #[test]

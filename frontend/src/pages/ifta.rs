@@ -215,6 +215,7 @@ pub fn IftaPage() -> impl IntoView {
     let state = create_rw_signal(IftaWorkspaceState::Loading);
     let columns_open = create_rw_signal(false);
     let support_open = create_rw_signal(false);
+    let intake_open = create_rw_signal(false);
     let refresh_nonce = create_rw_signal(0_u32);
     let period_key = create_rw_signal(String::new());
     let date_start = create_rw_signal(String::new());
@@ -288,6 +289,16 @@ pub fn IftaPage() -> impl IntoView {
                 .or_else(|| current_records.first().cloned())
         }
     };
+    let search_navigate = navigate.clone();
+    let period_navigate = navigate.clone();
+    let jurisdiction_navigate = navigate.clone();
+    let date_start_navigate = navigate.clone();
+    let date_end_navigate = navigate.clone();
+    let blocker_navigate = navigate.clone();
+    let unit_navigate = navigate.clone();
+    let driver_navigate = navigate.clone();
+    let status_navigate = navigate.clone();
+    let evidence_navigate = navigate.clone();
 
     view! {
         <section class="feature-page enterprise-route-shell phase5-route-aligned phase5-finance-admin-route ifta-route-backed-workspace">
@@ -296,21 +307,18 @@ pub fn IftaPage() -> impl IntoView {
                     <p class="eyebrow">"Finance"</p>
                     <h1>"IFTA"</h1>
                 </div>
-                <button class="primary-action" type="button" disabled=move || !permissions.get().can_recalculate>
-                    "Recalculate"
-                </button>
             </header>
 
             <section class="sales-ready-trust-strip phase6-data-trust" aria-label="IFTA summary">
-                <span>{move || format!("{} periods", total_count.get())}</span>
-                <span>{move || ifta_permission_summary(&permissions.get())}</span>
-                <span>{move || ifta_state_summary(&state.get())}</span>
-                <span>"Route-backed workspace"</span>
+                <span class="ifta-summary-badge">{move || format!("{} periods", total_count.get())}</span>
+                <span class="ifta-summary-badge">{move || ifta_permission_summary(&permissions.get())}</span>
+                <span class="ifta-summary-badge">{move || ifta_state_summary(&state.get())}</span>
+                <span class="ifta-summary-badge">{move || ifta_restricted_summary(&permissions.get())}</span>
             </section>
 
             <section class="feature-layout ifta-workspace-layout">
                 <section class="work-area">
-                    <nav class="queue-tabs enterprise-saved-view-tabs" aria-label="IFTA work queues">
+                    <nav class="queue-tabs enterprise-saved-view-tabs ifta-queue-tabs" aria-label="IFTA work queues">
                         {TABS.iter().map(|(key, label)| {
                             let key = *key;
                             let label = *label;
@@ -328,45 +336,121 @@ pub fn IftaPage() -> impl IntoView {
                         }).collect_view()}
                     </nav>
 
-                    <div class="enterprise-filter-bar route-filter-row" aria-label="IFTA filters">
-                        <span class="form-field-chip">"Search"</span>
-                        <span class="form-field-chip">"Period"</span>
-                        <span class="form-field-chip">"Jurisdiction"</span>
-                        <span class="form-field-chip">"Date Range"</span>
-                        <span class="form-field-chip">"Blocker Type"</span>
-                        <span class="form-field-chip">"Unit"</span>
-                        <span class="form-field-chip">"Driver"</span>
-                        {STATUS_FILTERS.iter().map(|(value, label)| {
-                            let value = *value;
-                            let label = *label;
-                            let navigate = navigate.clone();
-                            view! {
-                                <button
-                                    type="button"
-                                    class:active=move || ifta_query_value(&query_string.get(), "status", "") == value
-                                    on:click=move |_| navigate(&ifta_filter_url(&query_string.get_untracked(), "status", value), Default::default())
-                                >
-                                    {label}
-                                </button>
-                            }
-                        }).collect_view()}
-                        {EVIDENCE_FILTERS.iter().map(|(value, label)| {
-                            let value = *value;
-                            let label = *label;
-                            let navigate = navigate.clone();
-                            view! {
-                                <button
-                                    type="button"
-                                    class:active=move || ifta_query_value(&query_string.get(), "evidence", "") == value
-                                    on:click=move |_| navigate(&ifta_filter_url(&query_string.get_untracked(), "evidence", value), Default::default())
-                                >
-                                    {label}
-                                </button>
-                            }
-                        }).collect_view()}
-                        <button type="button">"More filters"</button>
+                    <div class="enterprise-filter-bar route-filter-row ifta-compact-filters" aria-label="IFTA filters">
+                        <label>
+                            <span>"Search"</span>
+                            <input
+                                type="search"
+                                placeholder="Period, jurisdiction, evidence"
+                                prop:value=move || ifta_query_value(&query_string.get(), "q", "")
+                                on:change=move |event| search_navigate(&ifta_filter_url(&query_string.get_untracked(), "q", &event_target_value(&event)), Default::default())
+                            />
+                        </label>
+                        <label>
+                            <span>"Period"</span>
+                            <input
+                                type="text"
+                                placeholder="2026-Q2"
+                                prop:value=move || ifta_query_value(&query_string.get(), "period_key", "")
+                                on:change=move |event| period_navigate(&ifta_filter_url(&query_string.get_untracked(), "period_key", &event_target_value(&event)), Default::default())
+                            />
+                        </label>
+                        <label>
+                            <span>"Jurisdiction"</span>
+                            <input
+                                type="text"
+                                placeholder="TX"
+                                prop:value=move || ifta_query_value(&query_string.get(), "jurisdiction", "")
+                                on:change=move |event| jurisdiction_navigate(&ifta_filter_url(&query_string.get_untracked(), "jurisdiction", &event_target_value(&event)), Default::default())
+                            />
+                        </label>
+                        <label>
+                            <span>"Start"</span>
+                            <input
+                                type="date"
+                                prop:value=move || ifta_query_value(&query_string.get(), "date_start", "")
+                                on:change=move |event| date_start_navigate(&ifta_filter_url(&query_string.get_untracked(), "date_start", &event_target_value(&event)), Default::default())
+                            />
+                        </label>
+                        <label>
+                            <span>"End"</span>
+                            <input
+                                type="date"
+                                prop:value=move || ifta_query_value(&query_string.get(), "date_end", "")
+                                on:change=move |event| date_end_navigate(&ifta_filter_url(&query_string.get_untracked(), "date_end", &event_target_value(&event)), Default::default())
+                            />
+                        </label>
+                        <label>
+                            <span>"Blocker"</span>
+                            <input
+                                type="text"
+                                placeholder="Missing fuel"
+                                prop:value=move || ifta_query_value(&query_string.get(), "blocker", "")
+                                on:change=move |event| blocker_navigate(&ifta_filter_url(&query_string.get_untracked(), "blocker", &event_target_value(&event)), Default::default())
+                            />
+                        </label>
+                        <label>
+                            <span>"Unit"</span>
+                            <input
+                                type="text"
+                                placeholder="Unit"
+                                prop:value=move || ifta_query_value(&query_string.get(), "unit", "")
+                                on:change=move |event| unit_navigate(&ifta_filter_url(&query_string.get_untracked(), "unit", &event_target_value(&event)), Default::default())
+                            />
+                        </label>
+                        <label>
+                            <span>"Driver"</span>
+                            <input
+                                type="text"
+                                placeholder="Driver"
+                                prop:value=move || ifta_query_value(&query_string.get(), "driver", "")
+                                on:change=move |event| driver_navigate(&ifta_filter_url(&query_string.get_untracked(), "driver", &event_target_value(&event)), Default::default())
+                            />
+                        </label>
+                        <label>
+                            <span>"Status"</span>
+                            <select
+                                prop:value=move || ifta_query_value(&query_string.get(), "status", "")
+                                on:change=move |event| status_navigate(&ifta_filter_url(&query_string.get_untracked(), "status", &event_target_value(&event)), Default::default())
+                            >
+                                {STATUS_FILTERS.iter().map(|(value, label)| view! {
+                                    <option value=*value>{*label}</option>
+                                }).collect_view()}
+                            </select>
+                        </label>
+                        <label>
+                            <span>"Evidence"</span>
+                            <select
+                                prop:value=move || ifta_query_value(&query_string.get(), "evidence", "")
+                                on:change=move |event| evidence_navigate(&ifta_filter_url(&query_string.get_untracked(), "evidence", &event_target_value(&event)), Default::default())
+                            >
+                                {EVIDENCE_FILTERS.iter().map(|(value, label)| view! {
+                                    <option value=*value>{*label}</option>
+                                }).collect_view()}
+                            </select>
+                        </label>
                     </div>
 
+                    <div class="ifta-intake-toolbar" aria-label="IFTA period intake controls">
+                        <button
+                            type="button"
+                            disabled=move || !permissions.get().can_write
+                            title=move || if !permissions.get().can_write { "Write permission required" } else { "Open create-period intake" }
+                            on:click=move |_| intake_open.set(true)
+                        >
+                            "Create Period"
+                        </button>
+                        <button
+                            type="button"
+                            disabled=move || !permissions.get().can_write || selected_period().is_none()
+                            title=move || if selected_period().is_none() { "Select a period first" } else if !permissions.get().can_write { "Write permission required" } else { "Open selected-period amend intake" }
+                            on:click=move |_| intake_open.set(true)
+                        >
+                            "Amend Selected"
+                        </button>
+                    </div>
+
+                    {move || intake_open.get().then(|| view! {
                     <section class="enterprise-form-surface ifta-period-intake" aria-label="IFTA period evidence intake">
                         <div class="form-section-list">
                             <span class="form-section-status">"Period"</span>
@@ -561,6 +645,7 @@ pub fn IftaPage() -> impl IntoView {
                             </button>
                         </div>
                     </section>
+                    })}
 
                     <div class="grid-header">
                         <h2>{move || ifta_tab_label(&active_tab.get())}</h2>
@@ -607,7 +692,7 @@ pub fn IftaPage() -> impl IntoView {
                     <div class="inspector-header">
                         <p class="eyebrow">"Inspector"</p>
                         <h2>{move || selected_period().map(|record| record.period_key).unwrap_or_else(|| "No period selected".to_string())}</h2>
-                        <p class="inspector-guidance">"Review jurisdiction totals, blockers, trip evidence, fuel purchases, units, drivers, and safe next actions."</p>
+                        <p class="inspector-guidance">"Select a period to inspect totals, evidence, blockers, and next actions."</p>
                     </div>
                     {move || {
                         ifta_inspector(
@@ -619,15 +704,15 @@ pub fn IftaPage() -> impl IntoView {
                         )
                         .into_view()
                     }}
-                    <details class="inspector-support-panel admin-support-diagnostics" open=move || support_open.get()>
+                    <details class="inspector-support-panel admin-support-diagnostics ifta-support-details" open=move || support_open.get()>
                         <summary on:click=move |_| support_open.update(|open| *open = !*open)>"Support details"</summary>
                         <div class="form-field-list">
-                            <span class="form-field-chip">"Browser route /ifta"</span>
-                            <span class="form-field-chip">"GET /api/finance/ifta"</span>
+                            <span class="form-field-chip">"Workspace route verified"</span>
+                            <span class="form-field-chip">"Read hydration verified"</span>
                             <span class="form-field-chip">"Correlation-safe errors"</span>
                             <span class="form-field-chip">"Restricted fields redacted"</span>
                             <span class="form-field-chip">"Role matrix enforced"</span>
-                            <span class="form-field-chip">"finance.ifta.support diagnostics"</span>
+                            <span class="form-field-chip">"Support diagnostics gated"</span>
                             <span class="form-field-chip">"Rate-limit protected actions"</span>
                             <span class="form-field-chip">"IFTA freeze evidence"</span>
                             <span class="form-field-chip">"Runbook linked"</span>
@@ -709,7 +794,7 @@ fn ifta_inspector(
     refresh_nonce: RwSignal<u32>,
 ) -> View {
     let Some(record) = record else {
-        return view! { <div class="preview-message">"Select an IFTA period to review jurisdiction totals, evidence, blockers, and actions."</div> }.into_view();
+        return view! { <div class="preview-message ifta-inspector-empty">"Select a period to inspect."</div> }.into_view();
     };
     let trip_refs = if permissions.can_view_restricted {
         value_count(&record.trip_evidence_refs)
@@ -1104,6 +1189,7 @@ fn ifta_api_route_from_query(query: &str) -> String {
     let tab = ifta_query_value(query, "tab", "open");
     let mut params = vec!["limit=100".to_string()];
     let status = ifta_query_value(query, "status", "");
+    let period_key = ifta_query_value(query, "period_key", "");
     let jurisdiction = ifta_query_value(query, "jurisdiction", "");
     let search = ifta_query_value(query, "q", "");
     let tab_status = match tab.as_str() {
@@ -1118,6 +1204,9 @@ fn ifta_api_route_from_query(query: &str) -> String {
     };
     if !effective_status.is_empty() {
         params.push(format!("status={effective_status}"));
+    }
+    if !period_key.is_empty() {
+        params.push(format!("period_key={period_key}"));
     }
     if !jurisdiction.is_empty() {
         params.push(format!("jurisdiction={jurisdiction}"));
@@ -1141,9 +1230,27 @@ fn ifta_url_with(query: &str, replacements: &[(&str, &str)]) -> String {
         ("tab".to_string(), ifta_query_value(query, "tab", "open")),
         ("status".to_string(), ifta_query_value(query, "status", "")),
         (
+            "period_key".to_string(),
+            ifta_query_value(query, "period_key", ""),
+        ),
+        (
             "jurisdiction".to_string(),
             ifta_query_value(query, "jurisdiction", ""),
         ),
+        (
+            "date_start".to_string(),
+            ifta_query_value(query, "date_start", ""),
+        ),
+        (
+            "date_end".to_string(),
+            ifta_query_value(query, "date_end", ""),
+        ),
+        (
+            "blocker".to_string(),
+            ifta_query_value(query, "blocker", ""),
+        ),
+        ("unit".to_string(), ifta_query_value(query, "unit", "")),
+        ("driver".to_string(), ifta_query_value(query, "driver", "")),
         (
             "evidence".to_string(),
             ifta_query_value(query, "evidence", ""),
@@ -1200,26 +1307,22 @@ fn ifta_tab_label(tab: &str) -> String {
 }
 
 fn ifta_permission_summary(permissions: &IftaPermissions) -> String {
-    let mut enabled = Vec::new();
-    if permissions.can_write {
-        enabled.push("write");
-    }
-    if permissions.can_recalculate {
-        enabled.push("recalculate");
-    }
-    if permissions.can_close {
-        enabled.push("close");
-    }
-    if permissions.can_export {
-        enabled.push("export");
-    }
-    if permissions.can_view_restricted {
-        enabled.push("restricted");
-    }
-    if enabled.is_empty() {
-        "Read only".to_string()
+    if permissions.can_write && permissions.can_recalculate && permissions.can_close {
+        "Lifecycle ready".to_string()
+    } else if permissions.can_write {
+        "Period edits available".to_string()
+    } else if permissions.can_export {
+        "Export-only access".to_string()
     } else {
-        format!("Allowed: {}", enabled.join(", "))
+        "Read-only access".to_string()
+    }
+}
+
+fn ifta_restricted_summary(permissions: &IftaPermissions) -> &'static str {
+    if permissions.can_view_restricted {
+        "Restricted fields visible"
+    } else {
+        "Restricted fields redacted"
     }
 }
 
@@ -1308,6 +1411,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ifta_cleanup_batch_1_keeps_first_viewport_compact() {
+        let source = include_str!("ifta.rs");
+        let styles = include_str!("../../styles.css");
+        let docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "ifta-compact-filters",
+            "ifta-intake-toolbar",
+            "intake_open",
+            "ifta-queue-tabs",
+            "ifta-summary-badge",
+            "ifta_restricted_summary",
+            "ifta-inspector-empty",
+            "ifta-support-details",
+            "Create Period",
+            "Amend Selected",
+            "IFTA Cleanup Batch 1 UI/UX route impact",
+        ] {
+            assert!(
+                source.contains(required) || styles.contains(required) || docs.contains(required),
+                "missing IFTA Cleanup Batch 1 compact UI contract {required}"
+            );
+        }
+
+        assert!(
+            !source.contains(&format!("{}:", "Allowed")),
+            "raw permission-list copy must not return to the IFTA summary strip"
+        );
+        assert!(
+            !source.contains("form-field-chip\">\"Search\""),
+            "fake filter label chips must not return to the first viewport"
+        );
+        assert!(
+            !source.contains("primary-action\" type=\"button\" disabled=move || !permissions.get().can_recalculate"),
+            "global recalculate action must remain selected-period scoped"
+        );
+    }
+
+    #[test]
     fn ifta_batch_a_contract_requires_route_backed_workspace() {
         let source = include_str!("ifta.rs");
         let docs = include_str!("../../../apiroutes.md");
@@ -1341,6 +1483,10 @@ mod tests {
             ifta_api_route_from_query("tab=open"),
             "/api/finance/ifta?limit=100&status=open"
         );
+        assert_eq!(
+            ifta_api_route_from_query("period_key=2026-Q2&jurisdiction=TX"),
+            "/api/finance/ifta?limit=100&period_key=2026-Q2&jurisdiction=TX"
+        );
     }
 
     #[test]
@@ -1352,6 +1498,10 @@ mod tests {
         assert_eq!(
             ifta_filter_url("tab=open&status=open", "status", "closed"),
             "/ifta?tab=open&status=closed"
+        );
+        assert_eq!(
+            ifta_filter_url("tab=open&period_key=2026-Q2", "unit", "truck 42"),
+            "/ifta?tab=open&period_key=2026-Q2&unit=truck+42"
         );
     }
 

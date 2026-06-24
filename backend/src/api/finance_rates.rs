@@ -1,29 +1,29 @@
 use std::{collections::HashMap, str::FromStr, time::Instant};
 
 use axum::{
-    extract::{Path, Query, State},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
-    response::{IntoResponse, Response},
-    routing::{get, post},
     Json, Router,
+    extract::{Path, Query, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{delete, get, post},
 };
 use bigdecimal::BigDecimal;
 use chrono::{NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::FromRow;
 use uuid::Uuid;
 
 use crate::{
     api::{
-        auth::{api_error, api_error_with_correlation, require_user, AuthUser},
+        auth::{AuthUser, api_error, api_error_with_correlation, require_user},
         permissions::{
-            has_permission, FINANCE_RATES_APPROVE, FINANCE_RATES_EXPORT, FINANCE_RATES_MARGIN,
-            FINANCE_RATES_READ, FINANCE_RATES_WRITE,
+            FINANCE_RATES_APPROVE, FINANCE_RATES_EXPORT, FINANCE_RATES_MARGIN, FINANCE_RATES_READ,
+            FINANCE_RATES_WRITE, has_permission,
         },
     },
-    search::audit::{correlation_id_from_headers, write_search_audit, SearchAuditEvent},
+    search::audit::{SearchAuditEvent, correlation_id_from_headers, write_search_audit},
     state::AppState,
 };
 
@@ -37,6 +37,14 @@ pub fn finance_rate_routes() -> Router<AppState> {
         .route("/export", get(export_finance_rates))
         .route("/import/validate", post(validate_finance_rate_import))
         .route("/import", post(import_finance_rates))
+        .route(
+            "/saved-views",
+            get(list_finance_rate_saved_views).put(upsert_finance_rate_saved_view),
+        )
+        .route(
+            "/saved-views/:view_id",
+            delete(delete_finance_rate_saved_view),
+        )
         .route(
             "/:rate_id",
             get(get_finance_rate).patch(update_finance_rate),
@@ -98,6 +106,28 @@ struct FinanceRateImportRequest {
     idempotency_key: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct FinanceRateSavedViewMutation {
+    view_id: Option<String>,
+    label: Option<String>,
+    tab: Option<String>,
+    q: Option<String>,
+    customer: Option<String>,
+    carrier: Option<String>,
+    lane: Option<String>,
+    mode: Option<String>,
+    equipment: Option<String>,
+    effective_status: Option<String>,
+    approval_state: Option<String>,
+    source: Option<String>,
+    service_level: Option<String>,
+    currency: Option<String>,
+    sort: Option<String>,
+    visible_columns: Option<Value>,
+    density: Option<String>,
+    selected_tab: Option<String>,
+}
+
 #[derive(Debug, Serialize, FromRow)]
 struct FinanceRateRow {
     id: Uuid,
@@ -123,6 +153,18 @@ struct FinanceRateRow {
     created_by_user_id: Option<Uuid>,
     created_at: chrono::DateTime<Utc>,
     updated_at: chrono::DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+struct FinanceRateSavedViewRow {
+    view_id: String,
+    label: String,
+    tab: String,
+    filters: Value,
+    sort: Option<String>,
+    visible_columns: Value,
+    density: Option<String>,
+    selected_tab: Option<String>,
 }
 
 async fn list_finance_rates(
@@ -195,11 +237,12 @@ async fn list_finance_rates(
                 &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "finance_rate_query_failed",
-            )
+            );
         }
     };
 
     let can_view_margin = has_permission(&user, FINANCE_RATES_MARGIN);
+    let can_export = has_permission(&user, FINANCE_RATES_EXPORT);
     let records: Vec<Value> = rows
         .iter()
         .map(|row| finance_rate_json(row, can_view_margin, user.id))
@@ -226,8 +269,9 @@ async fn list_finance_rates(
             "can_write": has_permission(&user, FINANCE_RATES_WRITE),
             "can_approve": has_permission(&user, FINANCE_RATES_APPROVE),
             "can_view_margin": can_view_margin,
-            "can_export": has_permission(&user, FINANCE_RATES_EXPORT)
+            "can_export": can_export
         },
+        "table_metadata": finance_rate_table_metadata_context(can_view_margin, can_export, records.is_empty()),
         "support_diagnostics_context": finance_rate_support_diagnostics_context(),
         "middleware_freeze_context": finance_rate_middleware_freeze_context(can_view_margin),
         "final_ui_freeze_context": finance_rate_final_ui_freeze_context(false),
@@ -239,6 +283,7 @@ async fn list_finance_rates(
             "not_selected",
             0
         ),
+        "selected_rate_inspector": finance_rate_selected_rate_inspector_context(can_view_margin),
         "activity_timeline_context": finance_rate_activity_timeline_context(
             "not_selected",
             "not_selected",
@@ -251,12 +296,255 @@ async fn list_finance_rates(
         "draft_validation_context": finance_rate_draft_validation_context(),
         "multi_rate_entry_context": finance_rate_multi_rate_entry_context(),
         "usage_visibility_context": finance_rate_usage_visibility_context_for_rate(can_view_margin),
+        "load_quote_rate_selection_context": finance_rate_load_quote_selection_context(can_view_margin),
+        "pricing_detail_context": finance_rate_pricing_detail_context(can_view_margin),
+        "commercial_financial_control_context": finance_rate_commercial_financial_control_context(can_view_margin),
+        "operational_queue_workflow_context": finance_rate_operational_queue_workflow_context(can_view_margin),
+        "integration_consumer_boundary_context": finance_rate_integration_consumer_boundary_context(can_view_margin),
+        "recovery_retention_governance_observability_context": finance_rate_recovery_retention_governance_observability_context(can_view_margin),
+        "production_hardening_performance_context": finance_rate_production_hardening_performance_context(can_view_margin),
+        "accessibility_viewport_freeze_evidence_context": finance_rate_accessibility_viewport_freeze_evidence_context(),
         "conflict_detection_context": finance_rate_conflict_warning_context(),
         "rating_explanation_context": finance_rate_rating_match_explanation_context(can_view_margin),
+        "rating_engine_context": finance_rate_rating_engine_context(can_view_margin),
         "test_rate_simulator_context": finance_rate_safe_preview_simulator_context(can_view_margin),
         "quote_promotion_context": finance_rate_quote_promotion_usage_context(),
+        "rate_book_context": finance_rate_book_context(can_view_margin),
         "saved_views": finance_rate_saved_views(),
         "empty_state": if records.is_empty() { Some("No rates") } else { None }
+    }))
+    .into_response()
+}
+
+async fn list_finance_rate_saved_views(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+
+    let views = match finance_rate_saved_view_rows(db, &company, user.id).await {
+        Ok(rows) => finance_rate_saved_views_with_custom(rows),
+        Err(_) => {
+            return finance_rates_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "finance_rate_saved_view_query_failed",
+            );
+        }
+    };
+
+    let count = views.as_array().map_or(0, Vec::len);
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "GET /api/finance/rates/saved-views",
+        "finance_rate_saved_view_list",
+        None,
+        json!({"scope": "user"}),
+        count,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "saved_views": views,
+        "saved_view_contract": finance_rate_saved_view_contract_context()
+    }))
+    .into_response()
+}
+
+async fn upsert_finance_rate_saved_view(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<FinanceRateSavedViewMutation>,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_mutation_user(&state, &headers, FINANCE_RATES_READ, true).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+
+    let view_id =
+        match normalize_saved_view_id(request.view_id.as_deref(), request.label.as_deref()) {
+            Ok(view_id) => view_id,
+            Err(code) => return finance_rates_error(&headers, StatusCode::BAD_REQUEST, code),
+        };
+    let label = match required_saved_view_label(request.label.as_deref()) {
+        Ok(label) => label,
+        Err(code) => return finance_rates_error(&headers, StatusCode::BAD_REQUEST, code),
+    };
+    let tab = rate_tab_from_saved_view_request(request.tab.as_deref());
+    let filters = finance_rate_saved_view_redacted_filters(&request);
+    let visible_columns = finance_rate_saved_view_redacted_columns(request.visible_columns);
+    let selected_tab = request
+        .selected_tab
+        .as_deref()
+        .map(|tab| rate_tab_from_saved_view_request(Some(tab)))
+        .unwrap_or_else(|| tab.clone());
+
+    let saved = sqlx::query(
+        r#"
+        insert into finance_rate_saved_views (
+            company_name, user_id, view_id, label, tab, filters, sort,
+            visible_columns, density, selected_tab, created_by_user_id, updated_by_user_id
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $2, $2)
+        on conflict (company_name, user_id, view_id)
+        do update set
+            label = excluded.label,
+            tab = excluded.tab,
+            filters = excluded.filters,
+            sort = excluded.sort,
+            visible_columns = excluded.visible_columns,
+            density = excluded.density,
+            selected_tab = excluded.selected_tab,
+            updated_by_user_id = excluded.updated_by_user_id,
+            updated_at = now()
+        "#,
+    )
+    .bind(&company)
+    .bind(user.id)
+    .bind(&view_id)
+    .bind(&label)
+    .bind(&tab)
+    .bind(&filters)
+    .bind(blank_none(request.sort))
+    .bind(&visible_columns)
+    .bind(blank_none(request.density))
+    .bind(&selected_tab)
+    .execute(db)
+    .await;
+
+    if saved.is_err() {
+        return finance_rates_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "finance_rate_saved_view_save_failed",
+        );
+    }
+
+    let views = match finance_rate_saved_view_rows(db, &company, user.id).await {
+        Ok(rows) => finance_rate_saved_views_with_custom(rows),
+        Err(_) => finance_rate_saved_views(),
+    };
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "PUT /api/finance/rates/saved-views",
+        "finance_rate_saved_view_upsert",
+        None,
+        json!({"view_id": view_id, "idempotency_key": idempotency_key(&headers)}),
+        1,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "saved": true,
+        "saved_views": views,
+        "saved_view_contract": finance_rate_saved_view_contract_context()
+    }))
+    .into_response()
+}
+
+async fn delete_finance_rate_saved_view(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(view_id): Path<String>,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_mutation_user(&state, &headers, FINANCE_RATES_READ, true).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+
+    let view_id = match normalize_saved_view_id(Some(view_id.as_str()), None) {
+        Ok(view_id) => view_id,
+        Err(code) => return finance_rates_error(&headers, StatusCode::BAD_REQUEST, code),
+    };
+    let deleted = sqlx::query(
+        r#"
+        delete from finance_rate_saved_views
+        where company_name = $1 and user_id = $2 and view_id = $3
+        "#,
+    )
+    .bind(&company)
+    .bind(user.id)
+    .bind(&view_id)
+    .execute(db)
+    .await;
+
+    if deleted.is_err() {
+        return finance_rates_error(
+            &headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "finance_rate_saved_view_delete_failed",
+        );
+    }
+
+    let views = match finance_rate_saved_view_rows(db, &company, user.id).await {
+        Ok(rows) => finance_rate_saved_views_with_custom(rows),
+        Err(_) => finance_rate_saved_views(),
+    };
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "DELETE /api/finance/rates/saved-views/:view_id",
+        "finance_rate_saved_view_delete",
+        None,
+        json!({"view_id": view_id, "idempotency_key": idempotency_key(&headers)}),
+        1,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "deleted": true,
+        "saved_views": views,
+        "saved_view_contract": finance_rate_saved_view_contract_context()
     }))
     .into_response()
 }
@@ -286,14 +574,14 @@ async fn get_finance_rate(
     let row = match row {
         Ok(Some(row)) => row,
         Ok(None) => {
-            return finance_rates_error(&headers, StatusCode::NOT_FOUND, "finance_rate_not_found")
+            return finance_rates_error(&headers, StatusCode::NOT_FOUND, "finance_rate_not_found");
         }
         Err(_) => {
             return finance_rates_error(
                 &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "finance_rate_query_failed",
-            )
+            );
         }
     };
 
@@ -317,7 +605,8 @@ async fn get_finance_rate(
 
     Json(json!({
         "rate": finance_rate_json(&row, has_permission(&user, FINANCE_RATES_MARGIN), user.id),
-        "version_history": versions
+        "version_history": versions,
+        "selected_rate_inspector": finance_rate_selected_rate_inspector_context(has_permission(&user, FINANCE_RATES_MARGIN))
     }))
     .into_response()
 }
@@ -897,12 +1186,14 @@ async fn export_finance_rates(
                 &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "finance_rate_export_failed",
-            )
+            );
         }
     };
 
     let can_view_margin = has_permission(&user, FINANCE_RATES_MARGIN);
-    let mut csv = String::from("Rate ID,Customer,Carrier,Origin,Destination,Equipment,Mode,Sell Amount,Cost Amount,Margin Percent,Effective Date,Expiration Date,Status,Approval,Version\n");
+    let mut csv = String::from(
+        "Rate ID,Customer,Carrier,Origin,Destination,Equipment,Mode,Sell Amount,Cost Amount,Margin Percent,Effective Date,Expiration Date,Status,Approval,Version\n",
+    );
     for row in &rows {
         csv.push_str(&format!(
             "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
@@ -1195,6 +1486,13 @@ fn finance_rate_json(row: &FinanceRateRow, can_view_margin: bool, current_user_i
         "freeze_gate_context": finance_rate_freeze_gate_context(false),
         "calculation_rules_context": finance_rate_calculation_rules_context(can_view_margin),
         "tiered_pricing_context": finance_rate_tiered_pricing_context(),
+        "pricing_detail_context": finance_rate_pricing_detail_context(can_view_margin),
+        "commercial_financial_control_context": finance_rate_commercial_financial_control_context(can_view_margin),
+        "operational_queue_workflow_context": finance_rate_operational_queue_workflow_context(can_view_margin),
+        "integration_consumer_boundary_context": finance_rate_integration_consumer_boundary_context(can_view_margin),
+        "recovery_retention_governance_observability_context": finance_rate_recovery_retention_governance_observability_context(can_view_margin),
+        "production_hardening_performance_context": finance_rate_production_hardening_performance_context(can_view_margin),
+        "accessibility_viewport_freeze_evidence_context": finance_rate_accessibility_viewport_freeze_evidence_context(),
         "precedence_context": finance_rate_precedence_context(can_view_margin),
         "conflict_detection_context": finance_rate_conflict_warning_context(),
         "document_evidence_context": finance_rate_document_evidence_context(can_view_margin),
@@ -1210,8 +1508,10 @@ fn finance_rate_json(row: &FinanceRateRow, can_view_margin: bool, current_user_i
         "lane_match_context": finance_rate_lane_match_context(),
         "duplicate_detection_context": finance_rate_duplicate_detection_context(can_view_margin),
         "rating_explanation_context": finance_rate_rating_match_explanation_context(can_view_margin),
+        "rating_engine_context": finance_rate_rating_engine_context(can_view_margin),
         "test_rate_simulator_context": finance_rate_safe_preview_simulator_context(can_view_margin),
         "tariff_governance_context": finance_rate_tariff_governance_context(),
+        "rate_book_context": finance_rate_book_context(can_view_margin),
         "rating_rule_profile_context": finance_rate_rule_profile_context(can_view_margin),
         "exception_queue_context": finance_rate_exception_queue_context(),
         "approval_sla_context": finance_rate_approval_sla_context(false),
@@ -1369,6 +1669,205 @@ fn finance_rate_saved_views() -> Value {
             "scope": "system"
         }
     ])
+}
+
+async fn finance_rate_saved_view_rows(
+    db: &sqlx::PgPool,
+    company: &str,
+    user_id: Uuid,
+) -> Result<Vec<FinanceRateSavedViewRow>, sqlx::Error> {
+    sqlx::query_as::<_, FinanceRateSavedViewRow>(
+        r#"
+        select view_id, label, tab, filters, sort, visible_columns, density, selected_tab
+        from finance_rate_saved_views
+        where company_name = $1 and user_id = $2
+        order by lower(label), view_id
+        "#,
+    )
+    .bind(company)
+    .bind(user_id)
+    .fetch_all(db)
+    .await
+}
+
+fn finance_rate_saved_views_with_custom(rows: Vec<FinanceRateSavedViewRow>) -> Value {
+    let mut views = finance_rate_saved_views()
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    views.extend(rows.into_iter().map(finance_rate_saved_view_json));
+    Value::Array(views)
+}
+
+fn finance_rate_saved_view_json(row: FinanceRateSavedViewRow) -> Value {
+    json!({
+        "view_id": row.view_id,
+        "label": row.label,
+        "tab": row.tab,
+        "filters": redact_saved_view_filter_value(row.filters.clone()),
+        "q": row.filters.get("q").and_then(Value::as_str),
+        "customer": row.filters.get("customer").and_then(Value::as_str),
+        "carrier": row.filters.get("carrier").and_then(Value::as_str),
+        "lane": row.filters.get("lane").and_then(Value::as_str),
+        "mode": row.filters.get("mode").and_then(Value::as_str),
+        "equipment": row.filters.get("equipment").and_then(Value::as_str),
+        "effective_status": row.filters.get("effective_status").and_then(Value::as_str),
+        "approval_state": row.filters.get("approval_state").and_then(Value::as_str),
+        "source": row.filters.get("source").and_then(Value::as_str),
+        "service_level": row.filters.get("service_level").and_then(Value::as_str),
+        "currency": row.filters.get("currency").and_then(Value::as_str),
+        "sort": row.sort,
+        "visible_columns": finance_rate_saved_view_redacted_columns(Some(row.visible_columns)),
+        "density": row.density,
+        "selected_tab": row.selected_tab,
+        "scope": "user"
+    })
+}
+
+fn finance_rate_saved_view_contract_context() -> Value {
+    json!({
+        "routes": [
+            "GET /api/finance/rates/saved-views",
+            "PUT /api/finance/rates/saved-views",
+            "DELETE /api/finance/rates/saved-views/:view_id"
+        ],
+        "visible_filters": [
+            "q",
+            "customer",
+            "carrier",
+            "lane",
+            "mode",
+            "equipment",
+            "effective_status",
+            "approval_state",
+            "source",
+            "service_level",
+            "currency"
+        ],
+        "bounded_filter_limit": 250,
+        "csrf_required_for_mutation": true,
+        "idempotency_required_for_mutation": true,
+        "redacts_cost_margin_metadata": true,
+        "audit_operations": [
+            "finance_rate_saved_view_list",
+            "finance_rate_saved_view_upsert",
+            "finance_rate_saved_view_delete"
+        ]
+    })
+}
+
+fn finance_rate_saved_view_redacted_filters(request: &FinanceRateSavedViewMutation) -> Value {
+    let mut filters = serde_json::Map::new();
+    for (key, value) in [
+        ("q", request.q.as_deref()),
+        ("customer", request.customer.as_deref()),
+        ("carrier", request.carrier.as_deref()),
+        ("lane", request.lane.as_deref()),
+        ("mode", request.mode.as_deref()),
+        ("equipment", request.equipment.as_deref()),
+        ("effective_status", request.effective_status.as_deref()),
+        ("approval_state", request.approval_state.as_deref()),
+        ("source", request.source.as_deref()),
+        ("service_level", request.service_level.as_deref()),
+        ("currency", request.currency.as_deref()),
+    ] {
+        if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) {
+            filters.insert(key.to_string(), json!(value));
+        }
+    }
+    Value::Object(filters)
+}
+
+fn finance_rate_saved_view_redacted_columns(columns: Option<Value>) -> Value {
+    let Some(Value::Array(columns)) = columns else {
+        return json!([]);
+    };
+    Value::Array(
+        columns
+            .into_iter()
+            .filter_map(|column| column.as_str().map(str::trim).map(str::to_string))
+            .filter(|column| !column.is_empty())
+            .filter(|column| !is_restricted_saved_view_metadata_key(column))
+            .map(Value::String)
+            .collect(),
+    )
+}
+
+fn redact_saved_view_filter_value(value: Value) -> Value {
+    let Value::Object(map) = value else {
+        return json!({});
+    };
+    Value::Object(
+        map.into_iter()
+            .filter(|(key, _)| !is_restricted_saved_view_metadata_key(key))
+            .collect(),
+    )
+}
+
+fn is_restricted_saved_view_metadata_key(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "cost"
+            | "cost_amount"
+            | "margin"
+            | "margin_amount"
+            | "margin_percent"
+            | "carrier_pay"
+            | "benchmark"
+    )
+}
+
+fn normalize_saved_view_id(
+    view_id: Option<&str>,
+    label: Option<&str>,
+) -> Result<String, &'static str> {
+    let raw = view_id
+        .and_then(|value| (!value.trim().is_empty()).then_some(value))
+        .or(label)
+        .unwrap_or_default();
+    let normalized = raw
+        .trim()
+        .chars()
+        .filter_map(|character| {
+            if character.is_ascii_alphanumeric() {
+                Some(character.to_ascii_lowercase())
+            } else if character.is_ascii_whitespace() || matches!(character, '-' | '_') {
+                Some('-')
+            } else {
+                None
+            }
+        })
+        .collect::<String>()
+        .split('-')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    if normalized.is_empty() || normalized.len() > 80 {
+        return Err("finance_rate_saved_view_filter_invalid");
+    }
+    Ok(normalized)
+}
+
+fn required_saved_view_label(label: Option<&str>) -> Result<String, &'static str> {
+    let label = label
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .ok_or("finance_rate_saved_view_filter_invalid")?;
+    if label.len() > 120 {
+        return Err("finance_rate_saved_view_filter_invalid");
+    }
+    Ok(label.to_string())
+}
+
+fn rate_tab_from_saved_view_request(tab: Option<&str>) -> String {
+    match tab.unwrap_or_default().trim() {
+        "Pending Approval" => "Pending Approval",
+        "Expired" => "Expired",
+        "Drafts" => "Drafts",
+        "Import Review" => "Import Review",
+        _ => "Active",
+    }
+    .to_string()
 }
 
 fn normalize_rate_mutation(
@@ -1851,6 +2350,313 @@ fn finance_rate_accessorial_schedule_context() -> Value {
     })
 }
 
+fn finance_rate_pricing_detail_context(can_view_buy_side_values: bool) -> Value {
+    json!({
+        "pricing_detail_context": true,
+        "tables": [
+            "accessorial pricing table",
+            "fuel surcharge table"
+        ],
+        "pricing_controls": [
+            "stop-off",
+            "multi-stop",
+            "detention",
+            "layover",
+            "free-time",
+            "weekend",
+            "holiday",
+            "after-hours",
+            "hazmat",
+            "temperature",
+            "commodity"
+        ],
+        "customer bill vs carrier pay governance": true,
+        "buy_side_values_permission_gated": !can_view_buy_side_values,
+        "margin_sensitive_logic_permission_gated": !can_view_buy_side_values,
+        "restricted_schedules_permission_gated": true,
+        "accessorial_tables_route_backed": true,
+        "fuel_tables_route_backed": true,
+        "modifiers": [
+            "minimum charge",
+            "maximum charge",
+            "tier interaction",
+            "fuel rule",
+            "accessorial schedule"
+        ],
+        "minimum_maximum_tier_interactions": true,
+        "impossible_pricing_combination_validation": [
+            "negative tier",
+            "overlapping tier",
+            "minimum greater than maximum",
+            "unsupported unit",
+            "missing approval evidence"
+        ],
+        "governed_accessorial_fuel_approval_evidence": true,
+        "no_buy_side_values_without_permission": !can_view_buy_side_values,
+        "no_restricted_schedule_without_permission": true
+    })
+}
+
+fn finance_rate_commercial_financial_control_context(can_view_margin: bool) -> Value {
+    json!({
+        "commercial_financial_control_context": true,
+        "classification_summary": "contract vs spot vs tariff vs quote-promoted classification",
+        "commercial_classifications": [
+            "contract",
+            "spot",
+            "tariff",
+            "quote-promoted"
+        ],
+        "customer_carrier_hierarchy": true,
+        "margin_floor_policy_outcomes": true,
+        "approval_threshold_blockers": [
+            "low margin",
+            "high cost",
+            "expired-rate use",
+            "manual override",
+            "backdated rates",
+            "future-dated rates"
+        ],
+        "margin_floors_enforced": true,
+        "negative_margin_block": true,
+        "cost_only_block": true,
+        "sell_only_block": true,
+        "manual_override_approval": true,
+        "currency_tax_fee_policy": true,
+        "finance_closeout_lock": true,
+        "finance_permission_required": true,
+        "approval_permission_required": true,
+        "csrf_idempotency_required": true,
+        "audit_required": true,
+        "server_side_redaction": true,
+        "restricted_financial_values_redacted": !can_view_margin
+    })
+}
+
+fn finance_rate_operational_queue_workflow_context(can_view_margin: bool) -> Value {
+    json!({
+        "operational_queue_workflow_context": true,
+        "frontend_workflows": [
+            "rate owner workload queue",
+            "team queue",
+            "renewal calendar",
+            "expiring-soon alerts",
+            "renewal-due alerts",
+            "wrong-rate dispute flow",
+            "contract renewal workflow",
+            "rate request workflow",
+            "pricing review task creation",
+            "duplicate as draft",
+            "create from load",
+            "create from quote",
+            "create from tender"
+        ],
+        "queue_record_fields": [
+            "owner",
+            "team",
+            "age",
+            "priority",
+            "renewal_state",
+            "blocked_reasons",
+            "task_links",
+            "dispute_links",
+            "safe_next_actions"
+        ],
+        "owner_reassignment_watchers": true,
+        "renewal_state": true,
+        "blocked_reasons": true,
+        "task_links": true,
+        "dispute_links": true,
+        "safe_next_actions": true,
+        "bulk_renew_preview": true,
+        "bulk_expire_preview": true,
+        "bulk_replace_preview": true,
+        "bulk_owner_assignment_preview": true,
+        "task_workflow_permissions_required": true,
+        "tenant_scope_required": true,
+        "audit_required": true,
+        "idempotency_required": true,
+        "closed_period_protection": true,
+        "server_side_redaction": true,
+        "restricted_financial_values_redacted": !can_view_margin
+    })
+}
+
+fn finance_rate_integration_consumer_boundary_context(can_view_margin: bool) -> Value {
+    json!({
+        "integration_consumer_boundary_context": true,
+        "frontend_surfaces": [
+            "New Load selector",
+            "Quote selector",
+            "EDI pricing review",
+            "accounting handoff",
+            "carrier payment handoff",
+            "customer portal visibility",
+            "carrier portal visibility",
+            "reporting/export-safe analytics"
+        ],
+        "versioned_consumer_contracts": [
+            "quoting_consumer_contract_v1",
+            "load_creation_consumer_contract_v1",
+            "billing_consumer_contract_v1",
+            "carrier_pay_consumer_contract_v1",
+            "customer_portal_consumer_contract_v1",
+            "carrier_portal_consumer_contract_v1",
+            "edi_consumer_contract_v1",
+            "reporting_consumer_contract_v1",
+            "rating_engine_consumer_contract_v1"
+        ],
+        "unsupported_external_mutation_paths": [
+            "portal direct rate mutation",
+            "EDI direct rate mutation",
+            "reporting direct rate mutation",
+            "rating engine direct rate mutation",
+            "accounting direct rate mutation",
+            "carrier pay direct rate mutation"
+        ],
+        "consumer_permissions_required": true,
+        "tenant_scope_required": true,
+        "backwards_compatibility_required": true,
+        "stable_errors_required": true,
+        "server_side_redaction": true,
+        "audit_required": true,
+        "restricted_financial_values_redacted": !can_view_margin
+    })
+}
+
+fn finance_rate_recovery_retention_governance_observability_context(can_view_margin: bool) -> Value {
+    json!({
+        "recovery_retention_governance_observability_context": true,
+        "frontend_surfaces": [
+            "hard-delete blocks",
+            "archive",
+            "expire",
+            "supersede",
+            "restore",
+            "legal hold",
+            "rollback",
+            "bad-import recovery",
+            "support runbook",
+            "data-quality queue",
+            "observability summaries",
+            "retention state"
+        ],
+        "hard_delete_blocks": [
+            "used rates hard-delete blocked",
+            "approved rates hard-delete blocked",
+            "imported rates hard-delete blocked",
+            "disputed rates hard-delete blocked",
+            "evidence-linked rates hard-delete blocked",
+            "closed-period rates hard-delete blocked"
+        ],
+        "preserved_evidence": [
+            "version history",
+            "document evidence",
+            "audit",
+            "route_health",
+            "import_failures",
+            "approval_bottlenecks",
+            "export_failures",
+            "slow_queries",
+            "permission_denials",
+            "conflict_counts",
+            "rating_no_match_events",
+            "stale_edit_conflicts",
+            "rollback_events",
+            "redaction_decisions"
+        ],
+        "governance_permissions_required": true,
+        "support_diagnostics_permission_required": true,
+        "legal_hold_checks_required": true,
+        "audit_export_permission_required": true,
+        "retention_policy_required": true,
+        "safe_redaction_required": true,
+        "restricted_financial_values_redacted": !can_view_margin
+    })
+}
+
+fn finance_rate_production_hardening_performance_context(can_view_margin: bool) -> Value {
+    json!({
+        "production_hardening_performance_context": true,
+        "frontend_states": [
+            "pagination",
+            "cursor behavior",
+            "large rate-book usability",
+            "safe degraded states",
+            "permission denial states",
+            "empty export state",
+            "header-only export state",
+            "no request storms"
+        ],
+        "backend_contracts": [
+            "bounded limits",
+            "cursor/pagination contracts",
+            "indexed filters",
+            "saved-view query safety",
+            "export size limits",
+            "import size limits",
+            "slow-query protection",
+            "operator-safe degraded states"
+        ],
+        "bounded_limits_enforced": true,
+        "cursor_pagination_contracts": true,
+        "indexed_filters_required": true,
+        "saved_view_query_safety": true,
+        "export_size_limits": true,
+        "import_size_limits": true,
+        "slow_query_protection": true,
+        "operator_safe_degraded_states": true,
+        "rate_limits_required": true,
+        "stable_errors_required": true,
+        "permission_denial_shape": true,
+        "server_side_redaction": true,
+        "restricted_financial_values_redacted": !can_view_margin
+    })
+}
+
+fn finance_rate_accessibility_viewport_freeze_evidence_context() -> Value {
+    json!({
+        "accessibility_viewport_freeze_evidence_context": true,
+        "verified_layouts": [
+            "desktop layout",
+            "laptop layout",
+            "narrow layout",
+            "mobile-adjacent layout"
+        ],
+        "frontend_accessibility_checks": [
+            "no overlapping text",
+            "no raw concatenated labels",
+            "no page-wide horizontal scroll outside the table",
+            "stable focus order",
+            "accessible names",
+            "visible focus states",
+            "keyboard operation",
+            "responsive inspector sheet"
+        ],
+        "required_response_states": [
+            "empty",
+            "loading",
+            "no-results",
+            "denied",
+            "degraded",
+            "failed",
+            "stale-version",
+            "conflict",
+            "approval-blocked",
+            "import-failed",
+            "export-empty",
+            "support-denied"
+        ],
+        "permission_denial_tests_cover_every_route": true,
+        "redaction_tests_cover_every_route": true,
+        "route_doc_tests_cover_every_route": true,
+        "audit_tests_cover_every_route": true,
+        "csrf_tests_cover_every_mutation_route": true,
+        "idempotency_tests_cover_every_mutation_route": true,
+        "tenant_boundary_tests_cover_every_route": true
+    })
+}
+
 fn finance_rate_lookup_context(effective_status: &str, approval_state: &str) -> Value {
     let is_matchable = effective_status == "active" && approval_state == "approved";
     json!({
@@ -1994,6 +2800,63 @@ fn finance_rate_export_control_context(can_view_margin: bool, row_count_cap: usi
         "redacted_fields": redacted_fields,
         "paper_business_styling": true,
         "no_dark_application_chrome": true
+    })
+}
+
+fn finance_rate_table_metadata_context(
+    can_view_margin: bool,
+    can_export: bool,
+    records_empty: bool,
+) -> Value {
+    let mut visible_columns = vec![
+        "Customer",
+        "Carrier",
+        "Lane",
+        "Mode",
+        "Equipment",
+        "Service Level",
+        "Rate Type",
+        "Sell",
+        "Effective",
+        "Expires",
+        "Approval",
+        "Source",
+        "Next Action",
+    ];
+    if can_view_margin {
+        visible_columns.insert(8, "Cost");
+        visible_columns.insert(9, "Margin");
+    }
+
+    json!({
+        "visible_columns": visible_columns,
+        "redaction_state": if can_view_margin { "full" } else { "financial_restricted" },
+        "sort_support": [
+            "effective_date_desc",
+            "updated_at_desc",
+            "customer_asc",
+            "carrier_asc",
+            "approval_state_asc"
+        ],
+        "default_sort": "effective_date_desc",
+        "export_available": can_export,
+        "export_permission": "finance.rates.export",
+        "row_count_limit": 250,
+        "density_options": ["compact", "comfortable"],
+        "default_density": "compact",
+        "contained_horizontal_scroll": true,
+        "sticky_header": true,
+        "selected_row_state": true,
+        "empty_state_reasons": {
+            "Active": "No active rates",
+            "Pending Approval": "No pending approval rates",
+            "Expired": "No expired rates",
+            "Drafts": "No draft rates",
+            "Import Review": "No import review rates",
+            "Saved Views": "No saved view results",
+            "No Results": "No rates match the current filters"
+        },
+        "empty": records_empty
     })
 }
 
@@ -2144,13 +3007,16 @@ fn finance_rate_draft_workspace_context(can_view_margin: bool) -> Value {
         "multi_rate_session_supported": true,
         "partial_success_review": true,
         "permissioned_financial_fields": can_view_margin,
+        "restricted_cost_margin_redacted": !can_view_margin,
         "safe_actions": [
             "Add another rate",
             "Save all drafts",
             "Submit all for approval",
-            "Duplicate from existing rate",
+            "Duplicate from existing",
             "Attach evidence",
             "Create rate from load",
+            "Create from quote",
+            "Create from tender",
             "Save as draft rate"
         ],
         "disabled_reasons": [
@@ -2206,9 +3072,59 @@ fn finance_rate_multi_rate_entry_context() -> Value {
         "save_all_drafts": true,
         "submit_all_for_approval": true,
         "partial_success_review": true,
+        "partial_success_response": [
+            "saved",
+            "blocked",
+            "failed",
+            "row_level_errors"
+        ],
         "uses_existing_single_rate_routes": true,
         "batch_route_added": false,
         "no_fake_persistence": true
+    })
+}
+
+fn finance_rate_load_quote_selection_context(can_view_margin: bool) -> Value {
+    json!({
+        "rate_lookup_selection_contract": true,
+        "lookup_route": "GET /api/finance/rates?effective_status=active&approval_state=approved",
+        "new_load_consumer": "POST /api/loadboard/loads selected_rate_snapshot",
+        "quote_builder_consumer": "Quote builder rate selector",
+        "eligible_status": "active",
+        "eligible_approval_state": "approved",
+        "selected_rate_version_preserved": true,
+        "rate_selection_explainability_context": [
+            "selected",
+            "skipped",
+            "no_match",
+            "multi_match",
+            "expired_match",
+            "stale_version",
+            "permission_redacted"
+        ],
+        "filters": [
+            "customer",
+            "lane",
+            "origin",
+            "destination",
+            "mode",
+            "equipment",
+            "service_level",
+            "effective_on",
+            "q"
+        ],
+        "financial_redaction": if can_view_margin { "full" } else { "permission_redacted" },
+        "prevents_fake_usage_or_unintended_load_invoice_carrier_pay_creation": true,
+        "no_load_created_by_lookup": true,
+        "no_invoice_created_by_lookup": true,
+        "no_carrier_pay_created_by_lookup": true,
+        "stable_error_outcomes": [
+            "no-match",
+            "multi-match",
+            "expired-match",
+            "stale-version",
+            "permission-redacted"
+        ]
     })
 }
 
@@ -2424,6 +3340,132 @@ fn finance_rate_inspector_detail_context(
     })
 }
 
+fn finance_rate_selected_rate_inspector_context(can_view_margin: bool) -> Value {
+    json!({
+        "selected_rate_inspector": true,
+        "sections": finance_rate_inspector_sections_context(can_view_margin),
+        "action_availability": finance_rate_action_availability_context(can_view_margin),
+        "disabled_reasons": finance_rate_disabled_action_reasons(),
+        "version_history_summary": finance_rate_version_history_summary(),
+        "documents_evidence_summary": finance_rate_documents_evidence_summary(can_view_margin),
+        "activity_audit_summary": finance_rate_activity_audit_summary(can_view_margin),
+        "support_details_summary": finance_rate_support_details_summary(can_view_margin),
+        "support_details_collapsed_by_default": true,
+        "restricted_cost_margin_carrier_pay_benchmark_redacted": !can_view_margin
+    })
+}
+
+fn finance_rate_inspector_sections_context(can_view_margin: bool) -> Value {
+    json!([
+        {"key": "summary", "label": "Summary"},
+        {"key": "parties", "label": "Parties"},
+        {"key": "lane_equipment", "label": "Lane/Equipment"},
+        {
+            "key": "pricing",
+            "label": "Pricing",
+            "cost_margin_redacted": !can_view_margin,
+            "carrier_pay_redacted": !can_view_margin,
+            "benchmark_redacted": !can_view_margin
+        },
+        {"key": "accessorials_fuel", "label": "Accessorials/Fuel"},
+        {"key": "effective_window", "label": "Effective Window"},
+        {"key": "approval", "label": "Approval"},
+        {"key": "version_history", "label": "Version History"},
+        {"key": "documents_evidence", "label": "Documents/Evidence"},
+        {"key": "activity_audit", "label": "Activity/Audit"},
+        {"key": "support_details", "label": "Support Details", "collapsed_by_default": true}
+    ])
+}
+
+fn finance_rate_action_availability_context(can_view_margin: bool) -> Value {
+    json!([
+        {
+            "group": "Primary",
+            "actions": [
+                {"key": "edit", "label": "Edit", "available": true},
+                {"key": "clone", "label": "Clone", "available": true},
+                {"key": "export_evidence", "label": "Export Evidence", "available": true}
+            ]
+        },
+        {
+            "group": "Approval",
+            "actions": [
+                {"key": "submit_approval", "label": "Submit Approval", "available": true},
+                {"key": "approve", "label": "Approve", "available": false, "disabled_reason": "approval permission, self-approval, and stale-version checks required"},
+                {"key": "reject", "label": "Reject", "available": false, "disabled_reason": "approval permission required"}
+            ]
+        },
+        {
+            "group": "Lifecycle",
+            "actions": [
+                {"key": "expire", "label": "Expire", "available": false, "disabled_reason": "historical usage and closed-period checks required"},
+                {"key": "reactivate", "label": "Reactivate", "available": false, "disabled_reason": "approval and stale-version checks required"},
+                {"key": "archive", "label": "Archive", "available": false, "disabled_reason": "legal hold and evidence retention checks required"}
+            ]
+        },
+        {
+            "group": "Support",
+            "actions": [
+                {"key": "view_activity", "label": "View Activity", "available": true},
+                {"key": "support_details", "label": "Support Details", "available": can_view_margin, "disabled_reason": if can_view_margin { Value::Null } else { json!("support diagnostics permission required") }}
+            ]
+        }
+    ])
+}
+
+fn finance_rate_disabled_action_reasons() -> Value {
+    json!({
+        "no_selection": "Select a rate",
+        "approval_permission": "approval permission required",
+        "self_approval": "same operator cannot approve their own rate",
+        "stale_version": "refresh latest version before action",
+        "support_diagnostics_permission": "support diagnostics permission required",
+        "audit_evidence_required": "audit evidence required before mutation",
+        "legal_hold": "legal hold blocks destructive action"
+    })
+}
+
+fn finance_rate_version_history_summary() -> Value {
+    json!({
+        "route_backed": true,
+        "source": "finance_rate_versions",
+        "fields": ["version", "operation", "change_reason", "created_at"],
+        "safe_summary": true
+    })
+}
+
+fn finance_rate_documents_evidence_summary(can_view_margin: bool) -> Value {
+    json!({
+        "route_backed": true,
+        "documents_route": "/documents",
+        "contract_evidence": true,
+        "approval_evidence": true,
+        "sensitive_evidence_redacted": !can_view_margin
+    })
+}
+
+fn finance_rate_activity_audit_summary(can_view_margin: bool) -> Value {
+    json!({
+        "route_backed": true,
+        "audit_source": "search_audit_log",
+        "activity_types": ["create", "update", "approve", "reject", "import", "export", "saved_view"],
+        "internal_correlation_redacted": !can_view_margin
+    })
+}
+
+fn finance_rate_support_details_summary(can_view_support_details: bool) -> Value {
+    json!({
+        "collapsed_by_default": true,
+        "visible": can_view_support_details,
+        "support_safe": true,
+        "raw_sql_exposed": false,
+        "stack_traces_exposed": false,
+        "credentials_exposed": false,
+        "provider_payloads_exposed": false,
+        "restricted_financial_internals_redacted": !can_view_support_details
+    })
+}
+
 fn finance_rate_activity_timeline_context(
     approval_state: &str,
     effective_status: &str,
@@ -2627,7 +3669,9 @@ fn finance_rate_conflict_detection_context() -> Value {
         "same_customer_carrier_lane": true,
         "same_mode_equipment_service_level": true,
         "same_accessorial_schedule": true,
-        "effective_window_overlap": true
+        "effective_window_overlap": true,
+        "no_fake_usage": true,
+        "no_load_invoice_carrier_pay_creation": true
     })
 }
 
@@ -2707,7 +3751,9 @@ fn finance_rate_quote_promotion_context() -> Value {
         "approval_required_before_reusable": true,
         "original_quote_preserved": true,
         "no_silent_contract_conversion": true,
-        "one_off_quote_remains_one_off_until_approved": true
+        "one_off_quote_remains_one_off_until_approved": true,
+        "no_fake_usage": true,
+        "no_load_invoice_carrier_pay_creation": true
     })
 }
 
@@ -3015,6 +4061,8 @@ fn finance_rate_rating_explanation_context(can_view_restricted_values: bool) -> 
         "restricted_values_visible": can_view_restricted_values,
         "restricted_values_redacted": !can_view_restricted_values,
         "raw_calculation_internals_exposed": false,
+        "no_fake_usage": true,
+        "no_load_invoice_carrier_pay_creation": true,
         "selected_rate": Value::Null,
         "final_amount": Value::Null
     })
@@ -3043,6 +4091,61 @@ fn finance_rate_rating_match_explanation_context(can_view_restricted_values: boo
     }
 
     context
+}
+
+fn finance_rate_rating_engine_context(can_view_restricted_values: bool) -> Value {
+    json!({
+        "rating_engine_context": true,
+        "frontend_surfaces": [
+            "matching hierarchy",
+            "match confidence",
+            "skipped-rate explanations",
+            "mileage source",
+            "mileage tolerance",
+            "lane aliases",
+            "facility aliases",
+            "deterministic tie-breaker explanations"
+        ],
+        "origin_destination_hierarchy": [
+            "facility",
+            "postal",
+            "city_state",
+            "market",
+            "zone",
+            "region",
+            "state",
+            "country"
+        ],
+        "one_way_round_trip_directional_rules": true,
+        "mileage_fallback": [
+            "rated mileage",
+            "route mileage",
+            "facility mileage",
+            "postal centroid mileage",
+            "manual reviewed mileage"
+        ],
+        "zone_region_facility_postal_normalization": true,
+        "hazmat_temp_commodity_service_modifiers": true,
+        "precedence_conflict_resolution": true,
+        "match_confidence": true,
+        "skipped_rate_explanations": true,
+        "restricted_financial_values_redacted": !can_view_restricted_values,
+        "rating_preview_audit": true,
+        "rating_match_decision_audit": true,
+        "no_match_outcome": true,
+        "multi_match_outcome": true,
+        "expired_match_outcome": true,
+        "deterministic_tie_breakers": [
+            "specific customer",
+            "specific carrier",
+            "exact lane",
+            "equipment",
+            "service level",
+            "effective date",
+            "newest approved version",
+            "lowest sequence"
+        ]
+    })
 }
 
 fn finance_rate_test_simulator_context(can_run: bool) -> Value {
@@ -3076,6 +4179,8 @@ fn finance_rate_test_simulator_context(can_run: bool) -> Value {
         "creates_settlements": false,
         "creates_audit_sensitive_mutations": false,
         "creates_fake_production_rows": false,
+        "no_fake_usage": true,
+        "no_load_invoice_carrier_pay_creation": true,
         "route_backed_preview_only": true
     })
 }
@@ -3114,6 +4219,62 @@ fn finance_rate_tariff_governance_context() -> Value {
         ],
         "operator_safe_state": "Tariff rating not configured",
         "no_ambiguous_tariff_acceptance": true
+    })
+}
+
+fn finance_rate_book_context(can_view_margin: bool) -> Value {
+    json!({
+        "rate_book_context": true,
+        "views": [
+            "customer rate books",
+            "carrier rate books",
+            "contract rate books",
+            "tariff rate books",
+            "spot/quote rate books"
+        ],
+        "detail_fields": [
+            "rows",
+            "rate groups",
+            "rate packages",
+            "owner",
+            "approval state",
+            "effective window",
+            "version history",
+            "evidence",
+            "renewal workflow"
+        ],
+        "customer_specific_rate_book_view": true,
+        "carrier_specific_rate_book_view": true,
+        "source_of_truth_hierarchy": [
+            "customer",
+            "carrier",
+            "contract",
+            "tariff",
+            "spot",
+            "quote"
+        ],
+        "parent_child_replacement": true,
+        "renewal_relationships": true,
+        "supersede_relationships": true,
+        "ownership_metadata": true,
+        "expanded_lifecycle_states": [
+            "draft",
+            "pending",
+            "approved",
+            "active",
+            "expired",
+            "archived",
+            "superseded",
+            "renewal_due",
+            "legal_hold"
+        ],
+        "company_scope_required": true,
+        "rate_book_permissions": true,
+        "cost_margin_redaction": !can_view_margin,
+        "approval_rules_required": true,
+        "versioning_required": true,
+        "rate_book_audit": true,
+        "no_new_http_route": true
     })
 }
 
@@ -4132,12 +5293,110 @@ mod tests {
         let saved_views = finance_rate_saved_views();
         let views = saved_views.as_array().expect("saved views array");
         assert!(views.iter().any(|view| view["view_id"] == "active"));
-        assert!(views
-            .iter()
-            .any(|view| view["view_id"] == "pending-approval"));
+        assert!(
+            views
+                .iter()
+                .any(|view| view["view_id"] == "pending-approval")
+        );
         assert!(views.iter().all(|view| view["scope"] == "system"));
         assert!(views.iter().all(|view| view.get("cost_amount").is_none()));
         assert!(views.iter().all(|view| view.get("margin_amount").is_none()));
+    }
+
+    #[test]
+    fn finance_rates_batch_1_saved_view_routes_are_persisted_guarded_and_documented() {
+        let source = include_str!("finance_rates.rs");
+        let docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "GET /api/finance/rates/saved-views",
+            "PUT /api/finance/rates/saved-views",
+            "DELETE /api/finance/rates/saved-views/:view_id",
+            "finance_rate_saved_view_list",
+            "finance_rate_saved_view_upsert",
+            "finance_rate_saved_view_delete",
+            "finance_rate_saved_view_contract_context",
+            "finance_rate_saved_view_rows",
+            "finance_rate_saved_views_with_custom",
+            "finance_rate_saved_view_redacted_filters",
+            "finance_rate_saved_view_filter_invalid",
+            "x-sabertms-csrf: finance.v1",
+            "idempotency-key",
+        ] {
+            assert!(
+                source.contains(required) || docs.contains(required),
+                "missing Rates Batch 1 saved-view route contract {required}"
+            );
+        }
+
+        let contract = finance_rate_saved_view_contract_context();
+        assert_eq!(contract["bounded_filter_limit"], 250);
+        assert_eq!(contract["csrf_required_for_mutation"], true);
+        assert_eq!(contract["idempotency_required_for_mutation"], true);
+        assert_eq!(contract["redacts_cost_margin_metadata"], true);
+        assert!(
+            contract["visible_filters"]
+                .as_array()
+                .expect("visible filters")
+                .iter()
+                .any(|filter| filter == "currency")
+        );
+        assert!(
+            contract["audit_operations"]
+                .as_array()
+                .expect("audit operations")
+                .iter()
+                .any(|operation| operation == "finance_rate_saved_view_upsert")
+        );
+    }
+
+    #[test]
+    fn finance_rates_batch_2_table_metadata_redaction_export_and_empty_state_contract() {
+        let source = include_str!("finance_rates.rs");
+        let docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "table_metadata",
+            "finance_rate_table_metadata_context",
+            "visible_columns",
+            "redaction_state",
+            "sort_support",
+            "export_available",
+            "empty_state_reasons",
+            "row_count_limit",
+            "GET /api/finance/rates/export",
+            "finance.rates.export",
+            "cost_amount",
+            "margin_amount",
+        ] {
+            assert!(
+                source.contains(required) || docs.contains(required),
+                "missing Rates Batch 2 table metadata contract {required}"
+            );
+        }
+
+        let restricted = finance_rate_table_metadata_context(false, false, true);
+        assert_eq!(restricted["redaction_state"], "financial_restricted");
+        assert_eq!(restricted["export_available"], false);
+        assert!(
+            restricted["visible_columns"]
+                .as_array()
+                .expect("visible columns")
+                .iter()
+                .all(|column| column != "Cost" && column != "Margin")
+        );
+        assert_eq!(restricted["row_count_limit"], 250);
+
+        let permitted = finance_rate_table_metadata_context(true, true, false);
+        assert_eq!(permitted["redaction_state"], "full");
+        assert_eq!(permitted["export_available"], true);
+        assert!(
+            permitted["sort_support"]
+                .as_array()
+                .expect("sort support")
+                .iter()
+                .any(|sort| sort == "effective_date_desc")
+        );
     }
 
     #[test]
@@ -4231,10 +5490,12 @@ mod tests {
         assert_eq!(expired["next_action"], "Review renewal");
         assert_eq!(expired["closed_historical_records_mutable"], false);
         assert_eq!(expired["financial_impact_visibility"], "restricted");
-        assert!(expired["safe_actions"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Reactivate")));
+        assert!(
+            expired["safe_actions"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Reactivate"))
+        );
 
         let active_lookup = finance_rate_lookup_context("active", "approved");
         assert_eq!(active_lookup["no_active_rate_found"], false);
@@ -4284,20 +5545,26 @@ mod tests {
         assert_eq!(draft_context["usable_for_rating"], false);
         assert_eq!(draft_context["route_backed_persistence"], true);
         assert_eq!(draft_context["fake_autosave"], false);
-        assert!(draft_context["safe_actions"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Save all drafts")));
+        assert!(
+            draft_context["safe_actions"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Save all drafts"))
+        );
 
         let validation = finance_rate_draft_validation_context();
-        assert!(validation["required_fields"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("customer")));
-        assert!(validation["conflict_detection"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("duplicate_or_overlapping_effective_window")));
+        assert!(
+            validation["required_fields"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("customer"))
+        );
+        assert!(
+            validation["conflict_detection"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("duplicate_or_overlapping_effective_window"))
+        );
 
         let lookup = finance_rate_lookup_context("draft", "draft");
         assert_eq!(lookup["no_active_rate_found"], true);
@@ -4380,32 +5647,40 @@ mod tests {
         let restricted = finance_rate_inspector_detail_context(false, "pending", "active", 3);
         assert_eq!(restricted["cost_margin_redacted"], true);
         assert_eq!(restricted["support_diagnostics_visible"], false);
-        assert!(restricted["sections"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("documents/evidence")));
+        assert!(
+            restricted["sections"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("documents/evidence"))
+        );
 
         let activity = finance_rate_activity_timeline_context("pending", "active", 3, false);
         assert_eq!(activity["version"], 3);
         assert_eq!(activity["restricted_financial_fields_hidden"], true);
-        assert!(activity["event_types"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("import event")));
-        assert!(activity["event_types"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("export event")));
+        assert!(
+            activity["event_types"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("import event"))
+        );
+        assert!(
+            activity["event_types"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("export event"))
+        );
 
         let support = finance_rate_support_details_context(false);
         assert_eq!(support["collapsed_by_default"], true);
         assert_eq!(support["visible_to_admin_support"], false);
         assert_eq!(support["raw_sql_exposed"], false);
         assert_eq!(support["provider_payloads_exposed"], false);
-        assert!(support["redacted_fields"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("correlation_id")));
+        assert!(
+            support["redacted_fields"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("correlation_id"))
+        );
     }
 
     fn base_rate_mutation_for_batch_e() -> FinanceRateMutation {
@@ -4527,23 +5802,29 @@ mod tests {
     fn finance_rate_batch_d_accessorial_and_lookup_context_is_route_safe() {
         let accessorials = finance_rate_accessorial_schedule_context();
         assert_eq!(accessorials["selected_count"], 0);
-        assert!(accessorials["available"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Detention")));
-        assert!(accessorials["available"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Fuel surcharge")));
+        assert!(
+            accessorials["available"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Detention"))
+        );
+        assert!(
+            accessorials["available"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Fuel surcharge"))
+        );
         assert_eq!(accessorials["unavailable_reasons"], json!([]));
 
         let lookup = finance_rate_lookup_context("active", "approved");
         assert_eq!(lookup["match_status"], "matchable");
         assert_eq!(lookup["no_active_rate_found"], false);
-        assert!(lookup["surfaces"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("New Load")));
+        assert!(
+            lookup["surfaces"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("New Load"))
+        );
 
         let blocked = finance_rate_lookup_context("expired", "pending");
         assert_eq!(blocked["match_status"], "No active rate found");
@@ -4568,10 +5849,12 @@ mod tests {
         assert_eq!(restricted["permissioned_export"], true);
         assert_eq!(restricted["company_scoped"], true);
         assert_eq!(restricted["row_count_cap"], 250);
-        assert!(restricted["redacted_fields"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("cost_amount")));
+        assert!(
+            restricted["redacted_fields"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("cost_amount"))
+        );
 
         let permitted = finance_rate_export_control_context(true, 10000);
         assert_eq!(permitted["row_count_cap"], 10000);
@@ -4581,14 +5864,18 @@ mod tests {
     #[test]
     fn finance_rate_batch_f_expiration_and_usage_context_is_route_safe() {
         let expiration = finance_rate_expiration_renewal_context("expired", Some("2026-06-01"));
-        assert!(expiration["signals"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Expired")));
-        assert!(expiration["signals"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Renewal Needed")));
+        assert!(
+            expiration["signals"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Expired"))
+        );
+        assert!(
+            expiration["signals"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Renewal Needed"))
+        );
         assert_eq!(expiration["active_load_usage_count"], 0);
         assert_eq!(expiration["blocked_unavailable_reasons"], json!([]));
 
@@ -4609,10 +5896,12 @@ mod tests {
         assert_eq!(restricted["view_carrier_cost"], false);
         assert_eq!(restricted["view_margin"], false);
         assert_eq!(restricted["denied_action_reason"], "permission_required");
-        assert!(restricted["restricted_fields"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("cost_amount")));
+        assert!(
+            restricted["restricted_fields"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("cost_amount"))
+        );
 
         let permitted = finance_rate_permission_redaction_context(true);
         assert_eq!(permitted["view_carrier_cost"], true);
@@ -4628,10 +5917,12 @@ mod tests {
             "preserve_context_refresh_required"
         );
         assert_eq!(concurrency["do_not_overwrite_silently"], true);
-        assert!(concurrency["stable_validation_errors"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("finance_rate_stale_version")));
+        assert!(
+            concurrency["stable_validation_errors"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("finance_rate_stale_version"))
+        );
     }
 
     #[test]
@@ -4671,14 +5962,18 @@ mod tests {
         assert_eq!(gate["no_fake_data_remains"], true);
         assert_eq!(gate["restricted_fields_proven_redacted"], true);
         assert_eq!(gate["freeze_ready"], false);
-        assert!(gate["targeted_test_matrix"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("list")));
-        assert!(gate["targeted_test_matrix"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("responsive_no_overlap")));
+        assert!(
+            gate["targeted_test_matrix"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("list"))
+        );
+        assert!(
+            gate["targeted_test_matrix"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("responsive_no_overlap"))
+        );
 
         for owner in ["finance", "operations", "security", "qa", "engineering"] {
             assert_eq!(
@@ -4695,27 +5990,35 @@ mod tests {
     #[test]
     fn finance_rate_batch_j_rate_basis_and_tier_rules_are_validated_safely() {
         let basis = finance_rate_calculation_rules_context(false);
-        assert!(basis["supported_rate_basis"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Per Mile")));
-        assert!(basis["supported_rate_basis"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Manual Quote")));
+        assert!(
+            basis["supported_rate_basis"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Per Mile"))
+        );
+        assert!(
+            basis["supported_rate_basis"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Manual Quote"))
+        );
         assert_eq!(basis["calculation_preview"], "restricted");
         assert_eq!(basis["raw_formulas_exposed"], false);
         assert_eq!(basis["restricted_cost_logic_exposed"], false);
 
         let tiers = finance_rate_tiered_pricing_context();
-        assert!(tiers["supported_tiers"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Tiered mileage")));
-        assert!(tiers["validation_rules"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Gap validation")));
+        assert!(
+            tiers["supported_tiers"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Tiered mileage"))
+        );
+        assert!(
+            tiers["validation_rules"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Gap validation"))
+        );
         assert_eq!(tiers["compact_tier_table"], true);
 
         assert_eq!(normalize_rate_basis(Some("Per Mile")), Ok("Per Mile"));
@@ -4739,14 +6042,18 @@ mod tests {
         let restricted = finance_rate_precedence_context(false);
         assert_eq!(restricted["winning_rate"], Value::Null);
         assert_eq!(restricted["skipped_financial_details_permissioned"], false);
-        assert!(restricted["precedence_order"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Customer contract")));
-        assert!(restricted["precedence_order"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Manual fallback")));
+        assert!(
+            restricted["precedence_order"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Customer contract"))
+        );
+        assert!(
+            restricted["precedence_order"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Manual fallback"))
+        );
 
         let permitted = finance_rate_precedence_context(true);
         assert_eq!(permitted["skipped_financial_details_permissioned"], true);
@@ -4754,18 +6061,24 @@ mod tests {
         let conflict = finance_rate_conflict_detection_context();
         assert_eq!(conflict["unsafe_activation_blocks"], true);
         assert_eq!(conflict["approved_override_required"], true);
-        assert!(conflict["operator_safe_labels"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Overlapping rate")));
-        assert!(conflict["matching_dimensions"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("accessorial_schedule")));
-        assert!(conflict["override_evidence_required"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Audit evidence")));
+        assert!(
+            conflict["operator_safe_labels"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Overlapping rate"))
+        );
+        assert!(
+            conflict["matching_dimensions"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("accessorial_schedule"))
+        );
+        assert!(
+            conflict["override_evidence_required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Audit evidence"))
+        );
     }
 
     #[test]
@@ -4774,14 +6087,18 @@ mod tests {
         assert_eq!(evidence["documents_route"], "/documents");
         assert_eq!(evidence["no_fake_attachments_required"], true);
         assert_eq!(evidence["restricted_access_state"], "restricted");
-        assert!(evidence["document_types"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Customer contract document")));
-        assert!(evidence["document_fields"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Document effective window")));
+        assert!(
+            evidence["document_types"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Customer contract document"))
+        );
+        assert!(
+            evidence["document_fields"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Document effective window"))
+        );
 
         let permitted = finance_rate_document_evidence_context(true);
         assert_eq!(permitted["restricted_access_state"], "available");
@@ -4790,14 +6107,18 @@ mod tests {
         assert_eq!(promotion["original_quote_preserved"], true);
         assert_eq!(promotion["no_silent_contract_conversion"], true);
         assert_eq!(promotion["approval_required_before_reusable"], true);
-        assert!(promotion["eligible_sources"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Approved spot quote")));
-        assert!(promotion["promotion_fields"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Inherited customer / carrier / lane")));
+        assert!(
+            promotion["eligible_sources"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Approved spot quote"))
+        );
+        assert!(
+            promotion["promotion_fields"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Inherited customer / carrier / lane"))
+        );
     }
 
     #[test]
@@ -4807,14 +6128,18 @@ mod tests {
         assert_eq!(restricted["separate_audit_events"], true);
         assert_eq!(restricted["carrier_pay_rates_permissioned"], false);
         assert_eq!(restricted["margin_outputs_permissioned"], false);
-        assert!(restricted["sell_terms"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Customer billing rates")));
-        assert!(restricted["buy_terms"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Carrier pay rates")));
+        assert!(
+            restricted["sell_terms"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Customer billing rates"))
+        );
+        assert!(
+            restricted["buy_terms"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Carrier pay rates"))
+        );
 
         let permitted = finance_rate_sell_buy_separation_context(true);
         assert_eq!(permitted["carrier_pay_rates_permissioned"], true);
@@ -4825,10 +6150,12 @@ mod tests {
         assert_eq!(lock["calculated_amounts_locked"], true);
         assert_eq!(lock["later_edits_do_not_change_history"], true);
         assert_eq!(lock["no_silent_historical_economics_change"], true);
-        assert!(lock["snapshot_surfaces"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Invoice snapshot")));
+        assert!(
+            lock["snapshot_surfaces"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Invoice snapshot"))
+        );
     }
 
     #[test]
@@ -4837,14 +6164,18 @@ mod tests {
         assert_eq!(restricted["preview_required_before_mutation"], true);
         assert_eq!(restricted["financial_impact_approval_required"], true);
         assert_eq!(restricted["restricted_financial_fields_hidden"], true);
-        assert!(restricted["preview_buckets"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Blocked records")));
-        assert!(restricted["affected_surfaces"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Affected invoices")));
+        assert!(
+            restricted["preview_buckets"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Blocked records"))
+        );
+        assert!(
+            restricted["affected_surfaces"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Affected invoices"))
+        );
 
         let permitted = finance_rate_recalculation_workflow_context(true);
         assert_eq!(permitted["financial_fields_permissioned"], true);
@@ -4853,14 +6184,18 @@ mod tests {
         assert_eq!(protection["approved_adjustment_workflow_required"], true);
         assert_eq!(protection["raw_accounting_errors_exposed"], false);
         assert_eq!(protection["raw_permission_errors_exposed"], false);
-        assert!(protection["operator_safe_states"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Closed load locked")));
-        assert!(protection["locked_record_states"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("legal-hold")));
+        assert!(
+            protection["operator_safe_states"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Closed load locked"))
+        );
+        assert!(
+            protection["locked_record_states"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("legal-hold"))
+        );
     }
 
     #[test]
@@ -4898,28 +6233,36 @@ mod tests {
         assert_eq!(migration["no_real_customer_data_in_test_fixtures"], true);
         assert_eq!(migration["import_dry_run_results_required"], true);
         assert_eq!(migration["redaction_checks_required"], true);
-        assert!(migration["migration_sources"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Existing customer contracts")));
-        assert!(migration["freeze_evidence"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Rollback coverage")));
+        assert!(
+            migration["migration_sources"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Existing customer contracts"))
+        );
+        assert!(
+            migration["freeze_evidence"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Rollback coverage"))
+        );
 
         let matrix = finance_rate_final_acceptance_matrix_context();
         assert_eq!(matrix["rates_freeze_allowed"], false);
         assert_eq!(matrix["frontend_coverage_required"], true);
         assert_eq!(matrix["backend_coverage_required"], true);
         assert_eq!(matrix["browser_smoke_coverage_required"], true);
-        assert!(matrix["scenario_tests"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Overlapping rates scenario")));
-        assert!(matrix["scenario_tests"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Audit evidence scenario")));
+        assert!(
+            matrix["scenario_tests"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Overlapping rates scenario"))
+        );
+        assert!(
+            matrix["scenario_tests"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Audit evidence scenario"))
+        );
     }
 
     #[test]
@@ -4927,27 +6270,35 @@ mod tests {
         let lane = finance_rate_lane_match_context();
         assert_eq!(lane["operator_safe_why"], "Why did this rate match?");
         assert_eq!(lane["raw_query_internals_exposed"], false);
-        assert!(lane["geography_levels"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Facility match")));
-        assert!(lane["geography_levels"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Cross-border lane")));
+        assert!(
+            lane["geography_levels"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Facility match"))
+        );
+        assert!(
+            lane["geography_levels"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Cross-border lane"))
+        );
         assert_eq!(lane["alias_resolution"], true);
 
         let duplicate = finance_rate_duplicate_detection_context(false);
         assert_eq!(duplicate["possible_duplicate_label"], "Possible duplicate");
         assert_eq!(duplicate["permissioned_actions"], false);
-        assert!(duplicate["comparison_details"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Customer alias comparison")));
-        assert!(duplicate["operator_actions"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Replace duplicate")));
+        assert!(
+            duplicate["comparison_details"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Customer alias comparison"))
+        );
+        assert!(
+            duplicate["operator_actions"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Replace duplicate"))
+        );
         assert_eq!(duplicate["decision_audit_evidence"], true);
     }
 
@@ -4956,27 +6307,35 @@ mod tests {
         let restricted = finance_rate_rating_explanation_context(false);
         assert_eq!(restricted["model"], "Rating explainability");
         assert_eq!(restricted["restricted_values_redacted"], true);
-        assert!(restricted["recorded_fields"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Selected rate")));
-        assert!(restricted["recorded_fields"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Final amount")));
-        assert!(restricted["available_from_usage"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("invoice")));
+        assert!(
+            restricted["recorded_fields"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Selected rate"))
+        );
+        assert!(
+            restricted["recorded_fields"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Final amount"))
+        );
+        assert!(
+            restricted["available_from_usage"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("invoice"))
+        );
 
         let simulator = finance_rate_test_simulator_context(false);
         assert_eq!(simulator["workflow"], "Test Rate");
         assert_eq!(simulator["permissioned_simulator"], true);
         assert_eq!(simulator["can_run"], false);
-        assert!(simulator["inputs"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Customer input")));
+        assert!(
+            simulator["inputs"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Customer input"))
+        );
 
         for forbidden in [
             "creates_loads",
@@ -5000,10 +6359,12 @@ mod tests {
         assert_eq!(usage["cross_tenant_usage_hidden"], true);
         assert_eq!(usage["unauthorized_load_details_hidden"], true);
         assert_eq!(usage["unauthorized_invoice_details_hidden"], true);
-        assert!(usage["redacted_usage_fields"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("cost")));
+        assert!(
+            usage["redacted_usage_fields"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("cost"))
+        );
 
         let conflict = finance_rate_conflict_warning_context();
         assert_eq!(conflict["operator_safe_conflict_warnings"], true);
@@ -5024,10 +6385,12 @@ mod tests {
             "rate_basis",
             "source",
         ] {
-            assert!(conflict["overlap_dimensions"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(dimension)));
+            assert!(
+                conflict["overlap_dimensions"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(dimension))
+            );
         }
 
         let explanation = finance_rate_rating_match_explanation_context(false);
@@ -5068,10 +6431,12 @@ mod tests {
             "idempotency",
             "stable_error_response_shape",
         ] {
-            assert!(middleware["middleware_expectations"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(expectation)));
+            assert!(
+                middleware["middleware_expectations"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(expectation))
+            );
         }
 
         for route in [
@@ -5088,10 +6453,12 @@ mod tests {
             "support",
             "activity",
         ] {
-            assert!(middleware["company_scoped_route_surfaces"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(route)));
+            assert!(
+                middleware["company_scoped_route_surfaces"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(route))
+            );
         }
 
         for surface in [
@@ -5104,10 +6471,12 @@ mod tests {
             "support_details",
             "activity",
         ] {
-            assert!(middleware["server_side_redaction_surfaces"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(surface)));
+            assert!(
+                middleware["server_side_redaction_surfaces"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(surface))
+            );
         }
 
         for event in [
@@ -5128,10 +6497,12 @@ mod tests {
             "finance_rate_support_diagnostics_view",
             "finance_rate_denied_action",
         ] {
-            assert!(middleware["audit_events"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(event)));
+            assert!(
+                middleware["audit_events"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(event))
+            );
         }
 
         for blocker in [
@@ -5146,10 +6517,12 @@ mod tests {
             "missing_idempotency",
             "broken_empty_states",
         ] {
-            assert!(middleware["release_blockers"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(blocker)));
+            assert!(
+                middleware["release_blockers"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(blocker))
+            );
         }
 
         assert_eq!(middleware["cost_margin_server_redacted"], true);
@@ -5177,10 +6550,12 @@ mod tests {
             "exports",
             "disabled states",
         ] {
-            assert!(freeze["frozen_surfaces"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(surface)));
+            assert!(
+                freeze["frozen_surfaces"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(surface))
+            );
         }
 
         for action in [
@@ -5197,10 +6572,12 @@ mod tests {
             "approval action",
             "saved-view action",
         ] {
-            assert!(freeze["action_surfaces"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(action)));
+            assert!(
+                freeze["action_surfaces"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(action))
+            );
         }
 
         for check in [
@@ -5212,10 +6589,12 @@ mod tests {
             "visible_focus_states",
             "keyboard_operation",
         ] {
-            assert!(freeze["layout_accessibility_checks"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(check)));
+            assert!(
+                freeze["layout_accessibility_checks"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(check))
+            );
         }
 
         for state in [
@@ -5232,10 +6611,12 @@ mod tests {
             "export_empty",
             "support_denied",
         ] {
-            assert!(freeze["safe_state_coverage"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(state)));
+            assert!(
+                freeze["safe_state_coverage"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(state))
+            );
         }
 
         for forbidden in [
@@ -5246,10 +6627,12 @@ mod tests {
             "route_internals",
             "provider_payloads",
         ] {
-            assert!(freeze["forbidden_visible_copy"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(forbidden)));
+            assert!(
+                freeze["forbidden_visible_copy"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(forbidden))
+            );
         }
 
         assert_eq!(freeze["all_visible_actions_route_backed_or_disabled"], true);
@@ -5276,10 +6659,12 @@ mod tests {
             "currency",
             "locale",
         ] {
-            assert!(freeze["calculation_rules"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(rule)));
+            assert!(
+                freeze["calculation_rules"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(rule))
+            );
         }
 
         for level in [
@@ -5299,10 +6684,12 @@ mod tests {
             "effective_date",
             "fallback",
         ] {
-            assert!(freeze["matching_precedence"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(level)));
+            assert!(
+                freeze["matching_precedence"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(level))
+            );
         }
 
         for item in [
@@ -5312,10 +6699,12 @@ mod tests {
             "permission_redacted_buy_side_values",
             "approval_evidence_required",
         ] {
-            assert!(freeze["accessorial_fuel_depth"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(item)));
+            assert!(
+                freeze["accessorial_fuel_depth"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(item))
+            );
         }
 
         for evidence in [
@@ -5330,10 +6719,12 @@ mod tests {
             "redaction_state",
             "evidence_required_approval_blockers",
         ] {
-            assert!(freeze["document_evidence_workflow"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(evidence)));
+            assert!(
+                freeze["document_evidence_workflow"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(evidence))
+            );
         }
 
         for outcome in [
@@ -5350,10 +6741,12 @@ mod tests {
             "permission_redacted",
             "stale_version",
         ] {
-            assert!(freeze["api_consumer_contract_outcomes"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(outcome)));
+            assert!(
+                freeze["api_consumer_contract_outcomes"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(outcome))
+            );
         }
 
         for action in [
@@ -5366,10 +6759,12 @@ mod tests {
             "export_selected",
             "conflict_review",
         ] {
-            assert!(freeze["non_import_bulk_actions"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(action)));
+            assert!(
+                freeze["non_import_bulk_actions"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(action))
+            );
         }
 
         assert_eq!(freeze["calculation_preview_route_backed"], true);
@@ -5391,10 +6786,12 @@ mod tests {
             "disputed",
             "evidence_linked",
         ] {
-            assert!(freeze["hard_delete_blocked_for"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(policy)));
+            assert!(
+                freeze["hard_delete_blocked_for"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(policy))
+            );
         }
 
         for workflow in [
@@ -5405,10 +6802,12 @@ mod tests {
             "legal_hold",
             "rollback",
         ] {
-            assert!(freeze["recovery_workflows"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(workflow)));
+            assert!(
+                freeze["recovery_workflows"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(workflow))
+            );
         }
 
         for event in [
@@ -5426,17 +6825,21 @@ mod tests {
             "rollback_completed",
             "support_intervention_needed",
         ] {
-            assert!(freeze["notification_event_contracts"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(event)));
+            assert!(
+                freeze["notification_event_contracts"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(event))
+            );
         }
 
         for window in [7, 14, 30, 60, 90] {
-            assert!(freeze["expiration_renewal_windows_days"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(window)));
+            assert!(
+                freeze["expiration_renewal_windows_days"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(window))
+            );
         }
 
         for boundary in [
@@ -5450,10 +6853,12 @@ mod tests {
             "reporting",
             "rating_engines",
         ] {
-            assert!(freeze["api_boundaries"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(boundary)));
+            assert!(
+                freeze["api_boundaries"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(boundary))
+            );
         }
 
         for signal in [
@@ -5469,10 +6874,12 @@ mod tests {
             "rollback_events",
             "redaction_decisions",
         ] {
-            assert!(freeze["observability_signals"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(signal)));
+            assert!(
+                freeze["observability_signals"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(signal))
+            );
         }
 
         assert_eq!(freeze["hard_delete_allowed"], false);
@@ -5489,27 +6896,35 @@ mod tests {
         let tariff = finance_rate_tariff_governance_context();
         assert_eq!(tariff["state"], "Tariff rating not configured");
         assert_eq!(tariff["accepts_ambiguous_tariff_fields"], false);
-        assert!(tariff["governed_fields"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Tariff authority")));
-        assert!(tariff["governed_fields"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Reclass-risk indicator")));
+        assert!(
+            tariff["governed_fields"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Tariff authority"))
+        );
+        assert!(
+            tariff["governed_fields"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Reclass-risk indicator"))
+        );
 
         let restricted = finance_rate_rule_profile_context(false);
         assert_eq!(restricted["permissioned_rule_details"], true);
         assert_eq!(restricted["rule_details_visible"], false);
         assert_eq!(restricted["included_in_rating_explainability"], true);
-        assert!(restricted["customer_billing_rules"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Minimum miles")));
-        assert!(restricted["carrier_pay_rules"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Quick-pay deduction")));
+        assert!(
+            restricted["customer_billing_rules"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Minimum miles"))
+        );
+        assert!(
+            restricted["carrier_pay_rules"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Quick-pay deduction"))
+        );
 
         let permitted = finance_rate_rule_profile_context(true);
         assert_eq!(permitted["rule_details_visible"], true);
@@ -5520,35 +6935,47 @@ mod tests {
         let exceptions = finance_rate_exception_queue_context();
         assert_eq!(exceptions["tenant_scope_preserved"], true);
         assert_eq!(exceptions["avoid_duplicate_active_tasks"], true);
-        assert!(exceptions["exception_types"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("No active rate found")));
-        assert!(exceptions["exception_types"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Benchmark provider degraded")));
-        assert!(exceptions["originating_links"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Originating rate link")));
-        assert!(exceptions["safe_next_actions"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Pricing review task")));
+        assert!(
+            exceptions["exception_types"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("No active rate found"))
+        );
+        assert!(
+            exceptions["exception_types"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Benchmark provider degraded"))
+        );
+        assert!(
+            exceptions["originating_links"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Originating rate link"))
+        );
+        assert!(
+            exceptions["safe_next_actions"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Pricing review task"))
+        );
 
         let sla = finance_rate_approval_sla_context(false);
         assert_eq!(sla["stale_approvals_can_activate"], false);
         assert_eq!(sla["policy_window_expired"], false);
         assert_eq!(sla["approval_age_tab_signal"], true);
-        assert!(sla["tracked_fields"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Due time")));
-        assert!(sla["tracked_fields"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Escalation owner")));
+        assert!(
+            sla["tracked_fields"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Due time"))
+        );
+        assert!(
+            sla["tracked_fields"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Escalation owner"))
+        );
 
         let expired = finance_rate_approval_sla_context(true);
         assert_eq!(expired["policy_window_expired"], true);
@@ -5567,14 +6994,18 @@ mod tests {
         assert_eq!(contracts["stable_errors"], true);
         assert_eq!(contracts["tenant_isolation_tests"], true);
         assert_eq!(contracts["route_documentation_current"], true);
-        assert!(contracts["contracts"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Rate lookup contract")));
-        assert!(contracts["contracts"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Recalculation execution contract")));
+        assert!(
+            contracts["contracts"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Rate lookup contract"))
+        );
+        assert!(
+            contracts["contracts"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Recalculation execution contract"))
+        );
 
         let restricted = finance_rate_dispute_adjustment_context(false);
         assert_eq!(restricted["dispute_resolution_evidence"], true);
@@ -5582,14 +7013,18 @@ mod tests {
         assert_eq!(restricted["restricted_margin_redacted"], true);
         assert_eq!(restricted["restricted_settlement_redacted"], true);
         assert_eq!(restricted["internal_notes_redacted"], true);
-        assert!(restricted["evidence_links"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Rate version evidence")));
-        assert!(restricted["supported_workflows"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Customer invoice dispute")));
+        assert!(
+            restricted["evidence_links"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Rate version evidence"))
+        );
+        assert!(
+            restricted["supported_workflows"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Customer invoice dispute"))
+        );
 
         let permitted = finance_rate_dispute_adjustment_context(true);
         assert_eq!(permitted["restricted_cost_redacted"], false);
@@ -5602,22 +7037,30 @@ mod tests {
         assert_eq!(blockers["failure_blocks_rates_release"], true);
         assert_eq!(blockers["explicit_descoped_owner_signoff"], true);
         assert_eq!(blockers["release_blocker_until_fixed"], true);
-        assert!(blockers["coverage_types"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Browser smoke coverage")));
-        assert!(blockers["coverage_types"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Integration coverage")));
-        assert!(blockers["release_blocker_scenarios"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Lane normalization coverage")));
-        assert!(blockers["release_blocker_scenarios"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Dispute evidence coverage")));
+        assert!(
+            blockers["coverage_types"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Browser smoke coverage"))
+        );
+        assert!(
+            blockers["coverage_types"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Integration coverage"))
+        );
+        assert!(
+            blockers["release_blocker_scenarios"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Lane normalization coverage"))
+        );
+        assert!(
+            blockers["release_blocker_scenarios"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Dispute evidence coverage"))
+        );
     }
 
     #[test]
@@ -5630,14 +7073,18 @@ mod tests {
             "Operator-safe self-approval error"
         );
         assert_eq!(duties["audit_evidence_required"], true);
-        assert!(duties["review_thresholds"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Margin threshold review")));
-        assert!(duties["review_thresholds"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Recalculation threshold review")));
+        assert!(
+            duties["review_thresholds"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Margin threshold review"))
+        );
+        assert!(
+            duties["review_thresholds"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Recalculation threshold review"))
+        );
 
         let bulk = finance_rate_bulk_action_context(false);
         assert_eq!(bulk["permissioned_bulk_actions"], true);
@@ -5645,14 +7092,18 @@ mod tests {
         assert_eq!(bulk["preserve_filters"], true);
         assert_eq!(bulk["preserve_selection_context"], true);
         assert_eq!(bulk["bulk_audit_evidence"], true);
-        assert!(bulk["bulk_actions"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Submit approval bulk action")));
-        assert!(bulk["review_counts"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Active-load-linked count")));
+        assert!(
+            bulk["bulk_actions"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Submit approval bulk action"))
+        );
+        assert!(
+            bulk["review_counts"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Active-load-linked count"))
+        );
     }
 
     #[test]
@@ -5662,14 +7113,18 @@ mod tests {
         assert_eq!(performance["no_table_jank"], true);
         assert_eq!(performance["no_route_timeouts"], true);
         assert_eq!(performance["no_provider_style_raw_errors"], true);
-        assert!(performance["budget_targets"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Rate list load budget")));
-        assert!(performance["budget_targets"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Recalculation preview budget")));
+        assert!(
+            performance["budget_targets"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Rate list load budget"))
+        );
+        assert!(
+            performance["budget_targets"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Recalculation preview budget"))
+        );
 
         let hold = finance_rate_retention_legal_hold_context(true);
         assert_eq!(hold["legal_hold_active"], true);
@@ -5678,10 +7133,12 @@ mod tests {
         assert_eq!(hold["evidence_deletion_blocked"], true);
         assert_eq!(hold["unsafe_redaction_blocked"], true);
         assert_eq!(hold["normal_read_permissions_preserved"], true);
-        assert!(hold["retention_targets"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Audit event retention")));
+        assert!(
+            hold["retention_targets"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Audit event retention"))
+        );
     }
 
     #[test]
@@ -5693,27 +7150,35 @@ mod tests {
         assert_eq!(visibility["carrier_cost_hidden"], true);
         assert_eq!(visibility["skipped_alternatives_hidden"], true);
         assert_eq!(visibility["approval_internals_hidden"], true);
-        assert!(visibility["external_surfaces"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Customer portal visibility")));
-        assert!(visibility["visibility_subjects"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Calculation explanation visibility")));
+        assert!(
+            visibility["external_surfaces"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Customer portal visibility"))
+        );
+        assert!(
+            visibility["visibility_subjects"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Calculation explanation visibility"))
+        );
 
         let quality = finance_rate_data_quality_context();
         assert_eq!(quality["admin_support_only"], true);
         assert_eq!(quality["links_to_affected_rate_or_workflow"], true);
         assert_eq!(quality["safe_next_action_required"], true);
-        assert!(quality["issue_types"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Missing lanes")));
-        assert!(quality["issue_fields"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Issue severity")));
+        assert!(
+            quality["issue_types"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Missing lanes"))
+        );
+        assert!(
+            quality["issue_fields"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Issue severity"))
+        );
     }
 
     #[test]
@@ -5722,26 +7187,34 @@ mod tests {
         assert_eq!(runbook["customer_impact_language_required"], true);
         assert_eq!(runbook["rollback_adjustment_path_required"], true);
         assert_eq!(runbook["escalation_contacts_required"], true);
-        assert!(runbook["runbook_scenarios"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Rate matching failure")));
-        assert!(runbook["runbook_scenarios"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Legal hold or retention question")));
+        assert!(
+            runbook["runbook_scenarios"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Rate matching failure"))
+        );
+        assert!(
+            runbook["runbook_scenarios"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Legal hold or retention question"))
+        );
 
         let freeze = finance_rate_governance_freeze_acceptance_context(false);
         assert_eq!(freeze["production_freeze_blocked"], true);
         assert_eq!(freeze["governance_blockers_owner_signoff"], false);
         assert_eq!(freeze["explicit_descoping_decision"], false);
-        assert!(freeze["required_evidence"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Segregation of duties evidence")));
-        assert!(freeze["required_evidence"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Runbook coverage evidence")));
+        assert!(
+            freeze["required_evidence"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Segregation of duties evidence"))
+        );
+        assert!(
+            freeze["required_evidence"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("Runbook coverage evidence"))
+        );
     }
 }

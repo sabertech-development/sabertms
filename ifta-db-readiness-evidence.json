@@ -1,0 +1,19 @@
+{
+    "evidence_type":  "IftaDatabaseReadinessEvidence",
+    "generated_at":  "2026-06-24T05:36:02.8139565Z",
+    "database_target":  "not_configured",
+    "destructive":  false,
+    "sql_mode":  "select_only",
+    "decision":  "blocked",
+    "checks":  [
+                   {
+                       "name":  "approved_database_target",
+                       "category":  "environment",
+                       "status":  "blocked",
+                       "expected":  "DATABASE_URL points at the approved IFTA readiness target",
+                       "observed":  "",
+                       "query":  "",
+                       "blocker":  "DATABASE_URL is not set; no approved target database was provided"
+                   }
+               ]
+}

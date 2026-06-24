@@ -45,6 +45,8 @@ const DEFAULT_IFTA_EVIDENCE_BURST: u32 = 90;
 const DEFAULT_IFTA_ACTION_BURST: u32 = 30;
 const DEFAULT_IFTA_EXPORT_BURST: u32 = 12;
 const DEFAULT_IFTA_SUPPORT_BURST: u32 = 30;
+const DEFAULT_REPORTING_RUN_BURST: u32 = 30;
+const DEFAULT_REPORTING_EXPORT_BURST: u32 = 12;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RateLimitTier {
@@ -88,6 +90,8 @@ pub enum RateLimitTier {
     IftaAction,
     IftaExport,
     IftaSupport,
+    ReportingRun,
+    ReportingExport,
 }
 
 impl RateLimitTier {
@@ -133,6 +137,8 @@ impl RateLimitTier {
             Self::IftaAction => "ifta_action",
             Self::IftaExport => "ifta_export",
             Self::IftaSupport => "ifta_support",
+            Self::ReportingRun => "reporting_run",
+            Self::ReportingExport => "reporting_export",
         }
     }
 }
@@ -244,6 +250,8 @@ impl RateLimiter {
             RateLimitTier::IftaAction => DEFAULT_IFTA_ACTION_BURST,
             RateLimitTier::IftaExport => DEFAULT_IFTA_EXPORT_BURST,
             RateLimitTier::IftaSupport => DEFAULT_IFTA_SUPPORT_BURST,
+            RateLimitTier::ReportingRun => DEFAULT_REPORTING_RUN_BURST,
+            RateLimitTier::ReportingExport => DEFAULT_REPORTING_EXPORT_BURST,
         }
     }
 
@@ -375,6 +383,19 @@ mod tests {
             RateLimitTier::IftaExport,
             RateLimitTier::IftaSupport,
         ];
+
+        for tier in tiers {
+            assert!(limiter.check_user_tier(tier, "user-1"));
+            assert!(!limiter.check_user_tier(tier, "user-1"));
+            assert!(limiter.check_company_tier(tier, Some("Saber Logistics")));
+            assert!(!limiter.check_company_tier(tier, Some("Saber Logistics")));
+        }
+    }
+
+    #[test]
+    fn reporting_tiers_have_independent_user_and_company_buckets() {
+        let limiter = RateLimiter::new(1, Duration::from_secs(60));
+        let tiers = [RateLimitTier::ReportingRun, RateLimitTier::ReportingExport];
 
         for tier in tiers {
             assert!(limiter.check_user_tier(tier, "user-1"));

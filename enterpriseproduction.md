@@ -100,14 +100,6 @@ Each task below is UI/UX-only implementation scope. A task is complete only when
 
 #### New Load Guided Build Tasks
 
-- [ ] **New Load Rate Task 1:** Add a route-backed rate selector to the New Load guided build `Rate` step so operators can choose from matching approved active rates while building a load. The selector must behave like an enterprise dropdown/tab control with search, keyboard support, loading, no-match, denied, stale, and unavailable states.
-- [ ] **New Load Rate Task 2:** Filter selectable rates by the in-progress load context: customer, carrier when selected, origin, destination, lane direction, mode, equipment, service level, commodity, hazmat, pickup/delivery dates, effective window, and company scope. Do not show expired, draft, rejected, archived, cross-company, or approval-pending rates as selectable for live load pricing.
-- [ ] **New Load Rate Task 3:** Show enough operator context in each selectable rate option to choose safely: customer, carrier, lane, equipment, rate type, sell amount, permission-gated cost/margin, effective/expiration dates, source, accessorial/fuel indicators, conflict warning, and replacement/expiration warning.
-- [ ] **New Load Rate Task 4:** Let operators choose `Use selected rate`, `No matching rate`, or `Request/enter spot rate` only where permissions and backend contracts allow. Manual spot entry must be permissioned, audited, and clearly separate from saved master rates.
-- [ ] **New Load Rate Task 5:** When a rate is selected, attach the immutable rate id, version, pricing snapshot, effective window, accessorial/fuel references, selected actor, and timestamp to the load draft/create payload so later rate edits do not silently rewrite the created load's financial basis.
-- [ ] **New Load Rate Task 6:** If the selected rate becomes stale, expired, superseded, permission-denied, or conflicted before load creation, block silent submission and show safe actions: refresh rates, choose another rate, duplicate as spot request where allowed, or save the load draft.
-- [ ] **New Load Rate Task 7:** Support a route-backed `Create rate from load` or `Save as draft rate` handoff only when permissions allow. The handoff must carry customer, carrier, lane, mode, equipment, service level, pricing, effective date, notes, and evidence into the Rates workflow without creating an active approved rate automatically.
-- [ ] **New Load Rate Task 8:** Update or confirm `apiroutes.md` for every New Load rate lookup, rate match, selected-rate snapshot, spot-rate, load-create, draft-save, and create-rate-from-load route touched. Run targeted New Load rate-step tests, Rates lookup tests, permission/redaction tests, stale-version tests, and no-overlap dropdown viewport checks only.
 
 
 #### Rates Tabs, Buttons, API Wiring, And Middleware Batches
@@ -185,15 +177,6 @@ Complete these Rates batches in file order. Each batch is complete only when its
 - [ ] **Rates Task 52:** Add or verify audit events for list, detail, create, update, approve, reject, request changes, expire, reactivate, duplicate, import validate, import apply, export, saved-view changes, support diagnostics view, and denied actions.
 - [ ] **Rates Task 53:** Add final release blockers for raw API copy, fake rows, route-doc drift, missing permission denial, cross-company leakage, unredacted cost/margin, missing audit, missing CSRF, missing idempotency, and broken empty states.
 - [ ] **Rates Task 54:** Update or confirm `apiroutes.md` for all middleware-affected Rates routes and documented permissions. Run targeted middleware tests, tenant-isolation tests, redaction tests, audit tests, and route-doc contract checks only.
-
-##### Rates Batch J - Final UI Freeze, Accessibility, And Removal Gate
-
-- [ ] **Rates Task 55:** Perform the final Rates UI freeze pass across `Active`, `Pending Approval`, `Expired`, `Drafts`, `Import Review`, `Saved Views`, filters, table, inspector, modals, drawers, exports, and disabled states.
-- [ ] **Rates Task 56:** Verify every visible Rates button, tab, filter, table action, row action, inspector action, modal action, drawer action, export action, import action, approval action, and saved-view action either works through a route-backed API or is disabled/omitted with an operator-safe reason.
-- [ ] **Rates Task 57:** Verify desktop, laptop, narrow, and mobile-adjacent layouts have no overlapping text, no raw concatenated labels, no page-wide horizontal scroll outside the table, stable focus order, accessible names, visible focus states, and usable keyboard operation.
-- [ ] **Rates Task 58:** Verify empty, loading, no-results, denied, degraded, failed, stale-version, conflict, approval-blocked, import-failed, export-empty, and support-denied states preserve context and never expose SQL, stack traces, tokens, credentials, route internals, or provider payloads.
-- [ ] **Rates Task 59:** Confirm `apiroutes.md` includes every final Rates browser route and API route touched during the freeze, including any saved-view, lookup, import batch, support, usage, version, activity, and export routes.
-- [ ] **Rates Task 60:** Run targeted final Rates checks only: frontend Rates route tests, backend finance-rates tests, middleware permission tests, route-doc checks, redaction/export tests, import tests, approval tests, saved-view tests, and focused viewport/accessibility checks. Remove this batch and all completed Rates batches from `enterpriseproduction.md` only after completion is verified.
 
 ##### Rates Batch K - Calculation, Precedence, Performance, And Operations Freeze
 

@@ -34,6 +34,19 @@ $required = @(
     "laptop_tablet",
     "narrow_width",
     "owner_signoff_required"
+    "Final Freeze Evidence And Signoff Status"
+    "final_freeze_status"
+    "owner_signoff_status"
+    "database_readiness_status"
+    "compile_runtime_status"
+    "route_inventory_status"
+    "browser_evidence_status"
+    "api_contract_status"
+    "observability_status"
+    "negative_path_status"
+    "export_status"
+    "remaining_release_blockers"
+    "IFTA Cleanup Batch 6 final freeze evidence route impact"
 )
 
 $missing = @()
