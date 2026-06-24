@@ -15,14 +15,128 @@ const TABS: &[&str] = &[
 const COLUMNS: &[&str] = &[
     "Customer", "Load", "Invoice", "Packet", "Amount", "Billing", "Payment", "Aging", "Blockers",
 ];
+#[allow(dead_code)]
+const SUMMARY_METRICS: &[&str] = &[
+    "Receivables",
+    "Overdue",
+    "Disputes",
+    "Pending Approval",
+    "Paid",
+    "Adjustments",
+    "Export readiness",
+];
 const INSPECTOR: &[&str] = &[
     "Load Link",
+    "Lifecycle State",
+    "Blockers",
+    "Audit Summary",
     "Documents",
+    "Disputes",
+    "Payments",
+    "Adjustments",
     "Accessorial Evidence",
     "Packet Checklist",
     "Submit State",
     "Void Audit",
     "Redaction",
+    "Safe Next Actions",
+    "Support Details (collapsed)",
+];
+#[allow(dead_code)]
+const ACCOUNTING_WORKSPACE_POLICY: &[&str] = &[
+    "Route-backed Accounting table",
+    "Restricted financial fields render as redacted",
+    "Support details collapsed",
+    "No fake/demo invoice rows",
+];
+#[allow(dead_code)]
+const ACCOUNTING_LIFECYCLE_STATES: &[&str] = &[
+    "draft",
+    "issued",
+    "sent",
+    "partially paid",
+    "paid",
+    "overdue",
+    "disputed",
+    "adjusted",
+    "voided",
+    "written off",
+    "closed",
+];
+#[allow(dead_code)]
+const ACCOUNTING_LIFECYCLE_ACTION_POLICY: &[&str] = &[
+    "/accounting/invoices/:invoice_id",
+    "selected-invoice scoped",
+    "confirmation required",
+    "Submit confirmation",
+    "Void confirmation",
+    "stale version guard",
+    "lifecycle actions disabled until route-backed detail loads",
+];
+#[allow(dead_code)]
+const ACCOUNTING_CORRECTION_WORKFLOWS: &[&str] = &[
+    "Dispute status",
+    "Dispute reason",
+    "Dispute owner",
+    "Amount under dispute",
+    "Evidence links",
+    "Resolution path",
+    "Next safe action",
+    "Adjustment",
+    "Credit memo",
+    "Write-off",
+    "Rebill",
+    "selected-invoice scoped",
+    "permissioned",
+];
+#[allow(dead_code)]
+const ACCOUNTING_RECEIVABLES_READINESS: &[&str] = &[
+    "Unpaid",
+    "Partially paid",
+    "Paid",
+    "Overdue",
+    "Aging buckets",
+    "Disputed",
+    "Adjusted",
+    "Unreconciled",
+    "Payment summary",
+    "Reconciliation state",
+    "Blockers",
+    "Evidence links",
+    "payment notes redacted",
+    "bank references redacted",
+    "settlement identifiers redacted",
+    "tax identifiers redacted",
+];
+#[allow(dead_code)]
+const ACCOUNTING_EXPORT_READINESS: &[&str] = &[
+    "Invoices export",
+    "Aging export",
+    "Disputes export",
+    "Payments export",
+    "Adjustments export",
+    "Selected-invoice evidence export",
+    "Active filters",
+    "Row caps",
+    "Redaction state",
+    "Safe empty export",
+    "Header-only empty export",
+    "Export audit reference",
+];
+#[allow(dead_code)]
+const ACCOUNTING_GUARD_UI_STATES: &[&str] = &[
+    "Denied action disabled",
+    "Stable operator-safe error copy",
+    "Support details collapsed",
+    "Support details support-safe",
+    "Permission denied",
+    "CSRF required",
+    "Idempotency required",
+    "Stale version conflict",
+    "Validation failed",
+    "Database unavailable",
+    "Audit failed",
+    "Export failed",
 ];
 #[allow(dead_code)]
 const PHASE5_ROUTE_ALIGNMENT_CLASS: &str = "phase5-finance-admin-route";
@@ -119,6 +233,7 @@ pub fn InvoiceDetailPage() -> impl IntoView {
                     loading.get(),
                     error.get(),
                     detail.get().map(|record| vec![
+                        ("Lifecycle".to_string(), record.status.clone()),
                         ("Status".to_string(), record.status),
                         ("Amount".to_string(), format!("${}", record.total_amount)),
                         ("Load ID".to_string(), optional_value(record.load_id)),

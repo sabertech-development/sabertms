@@ -42,6 +42,7 @@ const OPERATIONS_AUDIT_ROUTE: &str = "/api/operations/audit";
 const OPERATIONS_LEGAL_HOLDS_ROUTE: &str = "/api/operations/legal-holds";
 const OPERATIONS_BULK_REVIEW_ROUTE: &str = "/api/operations/bulk-review";
 const DEFAULT_SORT: &str = "priority_desc";
+const COMMAND_CENTER_DEFAULT_QUEUE: &str = "my_work";
 const COMMAND_CENTER_ASSIGN_OWNER_CSRF: &str = "operations.command_center.assign_owner.v1";
 const COMMAND_CENTER_MARK_REVIEWED_CSRF: &str = "operations.command_center.mark_reviewed.v1";
 const COMMAND_CENTER_ESCALATE_CSRF: &str = "operations.command_center.escalate.v1";
@@ -1087,9 +1088,15 @@ struct OperationsStandardState {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct OperationsOwnershipFilters {
+    search_text: String,
+    owner: String,
     responsible_role: String,
+    severity: String,
+    due_window: String,
+    blocker_state: String,
     assignment_state: String,
     assignment_source: String,
+    customer_priority: String,
     blocked_state: String,
 }
 
@@ -1174,7 +1181,7 @@ pub fn OperationsPage() -> impl IntoView {
     let loading = create_rw_signal(true);
     let error = create_rw_signal(None::<String>);
     let sort = create_rw_signal(DEFAULT_SORT.to_string());
-    let active_queue = create_rw_signal("all".to_string());
+    let active_queue = create_rw_signal(COMMAND_CENTER_DEFAULT_QUEUE.to_string());
     let active_module = create_rw_signal(None::<String>);
     let selected_item = create_rw_signal(None::<CommandCenterItem>);
     let selected_hydration = create_rw_signal(None::<CommandCenterSelectedHydration>);
@@ -1227,7 +1234,6 @@ pub fn OperationsPage() -> impl IntoView {
             loading.set(true);
         }
         error.set(None);
-        let auth_navigate = command_center_navigate.clone();
         spawn_local(async move {
             match Request::get(&command_center_route(
                 &active_sort,
@@ -1297,21 +1303,18 @@ pub fn OperationsPage() -> impl IntoView {
                     }
                 }
                 Ok(response) => {
-                    if matches!(response.status(), 401 | 403) {
-                        auth_navigate("/login", Default::default());
-                    } else {
-                        if command_center_refresh_should_replace_error_state(has_existing_data) {
-                            let _ = error.try_set(Some("Command center unavailable".to_string()));
-                        }
-                        if refresh_started_by_operator {
-                            let _ = operator_feedback.try_set(Some(
-                                command_center_refresh_error_feedback("request_failed"),
-                            ));
-                        }
-                        if refresh_started_by_auto {
-                            let _ = auto_refresh_pause_reason
-                                .try_set(Some("Last auto-refresh failed."));
-                        }
+                    if command_center_refresh_should_replace_error_state(has_existing_data) {
+                        let _ = error.try_set(Some(
+                            operations_command_center_error_message(response.status()).to_string(),
+                        ));
+                    }
+                    if refresh_started_by_operator {
+                        let _ = operator_feedback
+                            .try_set(Some(command_center_refresh_error_feedback("request_failed")));
+                    }
+                    if refresh_started_by_auto {
+                        let _ = auto_refresh_pause_reason
+                            .try_set(Some("Last auto-refresh failed."));
                     }
                 }
                 Err(_) => {
@@ -2376,6 +2379,89 @@ pub fn OperationsPage() -> impl IntoView {
                                 <option value="revenue_desc">"Revenue"</option>
                                 <option value="module_asc">"Module"</option>
                             </select>
+                            <input
+                                type="search"
+                                aria-label="Search operations work"
+                                placeholder="Search work"
+                                prop:value=move || ownership_filters.get().search_text
+                                on:input=move |event| {
+                                    let selected = event_target_value(&event);
+                                    ownership_filters.update(|filters| filters.search_text = selected);
+                                }
+                            />
+                            <select
+                                aria-label="Owner"
+                                prop:value=move || ownership_filters.get().owner
+                                on:change=move |event| {
+                                    let selected = ownership_filter_token(&event_target_value(&event)).to_string();
+                                    ownership_filters.update(|filters| filters.owner = selected);
+                                }
+                            >
+                                <option value="">"Owner"</option>
+                                <option value="me">"Mine"</option>
+                                <option value="unassigned">"Unassigned"</option>
+                            </select>
+                            <select
+                                aria-label="Source module"
+                                prop:value=move || active_module.get().unwrap_or_default()
+                                on:change=move |event| {
+                                    let selected = command_center_module_filter_token(&event_target_value(&event));
+                                    active_module.set((!selected.is_empty()).then(|| selected.to_string()));
+                                }
+                            >
+                                <option value="">"Module"</option>
+                                <option value="loads">"Loads"</option>
+                                <option value="tasks">"Tasks"</option>
+                                <option value="tracking">"Tracking"</option>
+                                <option value="load_boards">"Load Boards"</option>
+                                <option value="documents">"Documents"</option>
+                                <option value="edi_tenders">"EDI / Tenders"</option>
+                                <option value="ltl_orders">"LTL Orders"</option>
+                                <option value="billing">"Billing"</option>
+                            </select>
+                            <select
+                                aria-label="Severity"
+                                prop:value=move || ownership_filters.get().severity
+                                on:change=move |event| {
+                                    let selected = ownership_filter_token(&event_target_value(&event)).to_string();
+                                    ownership_filters.update(|filters| filters.severity = selected);
+                                }
+                            >
+                                <option value="">"Severity"</option>
+                                <option value="normal">"Normal"</option>
+                                <option value="high">"High"</option>
+                                <option value="critical">"Critical"</option>
+                                <option value="failed_handoff">"Failed handoff"</option>
+                            </select>
+                            <select
+                                aria-label="Due window"
+                                prop:value=move || ownership_filters.get().due_window
+                                on:change=move |event| {
+                                    let selected = ownership_filter_token(&event_target_value(&event)).to_string();
+                                    ownership_filters.update(|filters| filters.due_window = selected);
+                                }
+                            >
+                                <option value="">"Due"</option>
+                                <option value="overdue">"Overdue"</option>
+                                <option value="due_soon">"Due soon"</option>
+                                <option value="today">"Today"</option>
+                                <option value="late_risk">"Late risk"</option>
+                                <option value="stale">"Stale"</option>
+                            </select>
+                            <select
+                                aria-label="Blocker state"
+                                prop:value=move || ownership_filters.get().blocker_state
+                                on:change=move |event| {
+                                    let selected = ownership_filter_token(&event_target_value(&event)).to_string();
+                                    ownership_filters.update(|filters| filters.blocker_state = selected);
+                                }
+                            >
+                                <option value="">"Blocker"</option>
+                                <option value="open">"Open"</option>
+                                <option value="blocked">"Blocked"</option>
+                                <option value="unresolved">"Unresolved"</option>
+                                <option value="clear">"Clear"</option>
+                            </select>
                             <select
                                 aria-label="Responsible role"
                                 prop:value=move || ownership_filters.get().responsible_role
@@ -2418,6 +2504,19 @@ pub fn OperationsPage() -> impl IntoView {
                                 <option value="fallback_queue">"Fallback queue"</option>
                             </select>
                             <select
+                                aria-label="Customer priority"
+                                prop:value=move || ownership_filters.get().customer_priority
+                                on:change=move |event| {
+                                    let selected = ownership_filter_token(&event_target_value(&event)).to_string();
+                                    ownership_filters.update(|filters| filters.customer_priority = selected);
+                                }
+                            >
+                                <option value="">"Customer"</option>
+                                <option value="standard">"Standard"</option>
+                                <option value="priority">"Priority"</option>
+                                <option value="critical">"Critical"</option>
+                            </select>
+                            <select
                                 aria-label="Ownership block state"
                                 prop:value=move || ownership_filters.get().blocked_state
                                 on:change=move |event| {
@@ -2429,6 +2528,16 @@ pub fn OperationsPage() -> impl IntoView {
                                 <option value="clear">"Clear"</option>
                                 <option value="ownership_blocked">"Blocked"</option>
                             </select>
+                            <button
+                                type="button"
+                                aria-label="Clear Command Center filters"
+                                on:click=move |_| {
+                                    active_module.set(None);
+                                    ownership_filters.set(OperationsOwnershipFilters::default());
+                                }
+                            >
+                                "Clear"
+                            </button>
                         </div>
                     </div>
                     {move || {
@@ -2500,12 +2609,6 @@ struct OperationsQueueTab {
 fn operations_queue_tabs() -> [OperationsQueueTab; 14] {
     [
         OperationsQueueTab {
-            token: "all",
-            label: "All",
-            sort_token: None,
-            manager_only: false,
-        },
-        OperationsQueueTab {
             token: "my_work",
             label: "My Work",
             sort_token: Some("owner_asc"),
@@ -2518,10 +2621,28 @@ fn operations_queue_tabs() -> [OperationsQueueTab; 14] {
             manager_only: false,
         },
         OperationsQueueTab {
+            token: "blocked",
+            label: "Blocked",
+            sort_token: None,
+            manager_only: false,
+        },
+        OperationsQueueTab {
+            token: "late_risk",
+            label: "Late Risk",
+            sort_token: Some("due_asc"),
+            manager_only: false,
+        },
+        OperationsQueueTab {
             token: "manager",
             label: "Manager Review",
             sort_token: Some("manager_priority"),
             manager_only: true,
+        },
+        OperationsQueueTab {
+            token: "all",
+            label: "All",
+            sort_token: None,
+            manager_only: false,
         },
         OperationsQueueTab {
             token: "exceptions",
@@ -2530,21 +2651,9 @@ fn operations_queue_tabs() -> [OperationsQueueTab; 14] {
             manager_only: false,
         },
         OperationsQueueTab {
-            token: "blocked",
-            label: "Blocked",
-            sort_token: None,
-            manager_only: false,
-        },
-        OperationsQueueTab {
             token: "blocker_aging",
             label: "Aging Blockers",
             sort_token: Some("blocker_age_desc"),
-            manager_only: false,
-        },
-        OperationsQueueTab {
-            token: "late_risk",
-            label: "Late Risk",
-            sort_token: Some("due_asc"),
             manager_only: false,
         },
         OperationsQueueTab {
@@ -2638,6 +2747,16 @@ fn command_center_route(
         route.push_str("&module=");
         route.push_str(module.trim());
     }
+    append_query_text_param(&mut route, "q", &ownership_filters.search_text);
+    append_query_param(&mut route, "owner", &ownership_filters.owner);
+    append_query_param(&mut route, "severity", &ownership_filters.severity);
+    append_query_param(&mut route, "due_window", &ownership_filters.due_window);
+    append_query_param(&mut route, "blocker_state", &ownership_filters.blocker_state);
+    append_query_param(
+        &mut route,
+        "customer_priority",
+        &ownership_filters.customer_priority,
+    );
     append_query_param(
         &mut route,
         "responsible_role",
@@ -2675,8 +2794,61 @@ fn append_query_param(route: &mut String, key: &str, value: &str) {
     }
 }
 
+fn append_query_text_param(route: &mut String, key: &str, value: &str) {
+    let value = command_center_query_text(value);
+    if !value.is_empty() {
+        route.push('&');
+        route.push_str(key);
+        route.push('=');
+        route.push_str(&value);
+    }
+}
+
+fn command_center_query_text(value: &str) -> String {
+    value
+        .trim()
+        .chars()
+        .take(80)
+        .filter_map(|ch| match ch {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' | '.' => Some(ch.to_string()),
+            ' ' => Some("%20".to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn command_center_module_filter_token(value: &str) -> &'static str {
+    match value.trim().to_lowercase().as_str() {
+        "loads" => "loads",
+        "tasks" => "tasks",
+        "tracking" => "tracking",
+        "load_boards" => "load_boards",
+        "documents" => "documents",
+        "edi_tenders" => "edi_tenders",
+        "ltl_orders" => "ltl_orders",
+        "billing" => "billing",
+        _ => "",
+    }
+}
+
 fn ownership_filter_token(value: &str) -> &'static str {
     match value.trim().to_lowercase().as_str() {
+        "me" => "me",
+        "unassigned" => "unassigned",
+        "normal" => "normal",
+        "high" => "high",
+        "critical" => "critical",
+        "failed_handoff" => "failed_handoff",
+        "overdue" => "overdue",
+        "due_soon" => "due_soon",
+        "today" => "today",
+        "late_risk" => "late_risk",
+        "stale" => "stale",
+        "open" => "open",
+        "blocked" => "blocked",
+        "unresolved" => "unresolved",
+        "standard" => "standard",
+        "priority" => "priority",
         "dispatcher" => "dispatcher",
         "csr" => "csr",
         "tracking" => "tracking",
@@ -4000,9 +4172,15 @@ fn operations_export_payload_for_state(
         "sort": operations_sort_token(sort),
         "queue": operations_queue_token(queue),
         "module": module.unwrap_or_default(),
+        "q": ownership_filters.search_text.trim(),
+        "owner": ownership_filter_token(&ownership_filters.owner),
         "responsible_role": ownership_filter_token(&ownership_filters.responsible_role),
+        "severity": ownership_filter_token(&ownership_filters.severity),
+        "due_window": ownership_filter_token(&ownership_filters.due_window),
+        "blocker_state": ownership_filter_token(&ownership_filters.blocker_state),
         "assignment_state": ownership_filter_token(&ownership_filters.assignment_state),
         "assignment_source": ownership_filter_token(&ownership_filters.assignment_source),
+        "customer_priority": ownership_filter_token(&ownership_filters.customer_priority),
         "blocked_state": ownership_filter_token(&ownership_filters.blocked_state),
     });
     payload.selected_record_ids = data
@@ -4161,11 +4339,19 @@ fn command_center_saved_view_current_filters(
     if let Some(module) = module.map(str::trim).filter(|module| !module.is_empty()) {
         filters.insert("module".to_string(), serde_json::json!(module));
     }
+    let search_text = ownership_filters.search_text.trim();
+    if !search_text.is_empty() {
+        filters.insert("q".to_string(), serde_json::json!(search_text));
+    }
     for (key, value) in [
+        ("owner", ownership_filters.owner.as_str()),
         (
             "responsible_role",
             ownership_filters.responsible_role.as_str(),
         ),
+        ("severity", ownership_filters.severity.as_str()),
+        ("due_window", ownership_filters.due_window.as_str()),
+        ("blocker_state", ownership_filters.blocker_state.as_str()),
         (
             "assignment_state",
             ownership_filters.assignment_state.as_str(),
@@ -4173,6 +4359,10 @@ fn command_center_saved_view_current_filters(
         (
             "assignment_source",
             ownership_filters.assignment_source.as_str(),
+        ),
+        (
+            "customer_priority",
+            ownership_filters.customer_priority.as_str(),
         ),
         ("blocked_state", ownership_filters.blocked_state.as_str()),
     ] {
@@ -4287,11 +4477,21 @@ fn command_center_saved_view_selection(
         queue,
         module,
         ownership_filters: OperationsOwnershipFilters {
+            search_text: command_center_saved_view_string_filter(&view.filters, "q")
+                .unwrap_or_default(),
+            owner: command_center_saved_view_string_filter(&view.filters, "owner")
+                .unwrap_or_default(),
             responsible_role: command_center_saved_view_string_filter(
                 &view.filters,
                 "responsible_role",
             )
             .unwrap_or_default(),
+            severity: command_center_saved_view_string_filter(&view.filters, "severity")
+                .unwrap_or_default(),
+            due_window: command_center_saved_view_string_filter(&view.filters, "due_window")
+                .unwrap_or_default(),
+            blocker_state: command_center_saved_view_string_filter(&view.filters, "blocker_state")
+                .unwrap_or_default(),
             assignment_state: command_center_saved_view_string_filter(
                 &view.filters,
                 "assignment_state",
@@ -4300,6 +4500,11 @@ fn command_center_saved_view_selection(
             assignment_source: command_center_saved_view_string_filter(
                 &view.filters,
                 "assignment_source",
+            )
+            .unwrap_or_default(),
+            customer_priority: command_center_saved_view_string_filter(
+                &view.filters,
+                "customer_priority",
             )
             .unwrap_or_default(),
             blocked_state: command_center_saved_view_string_filter(&view.filters, "blocked_state")
@@ -6047,7 +6252,8 @@ fn operations_export_action_state(state: &OperationsExportState) -> &'static str
 
 fn operations_standard_state_kind(message: Option<&str>, has_filters: bool) -> &'static str {
     let normalized = message.unwrap_or_default().to_ascii_lowercase();
-    if normalized.contains("permission")
+    if normalized.contains("authentication")
+        || normalized.contains("permission")
         || normalized.contains("denied")
         || normalized.contains("unauthorized")
         || normalized.contains("forbidden")
@@ -6064,6 +6270,15 @@ fn operations_standard_state_kind(message: Option<&str>, has_filters: bool) -> &
         "no-results"
     } else {
         "empty"
+    }
+}
+
+fn operations_command_center_error_message(status: u16) -> &'static str {
+    match status {
+        401 => "Authentication required",
+        403 => "Permission denied",
+        429 => "Rate limited",
+        _ => "Command center unavailable",
     }
 }
 
@@ -9193,65 +9408,74 @@ fn operations_inspector(
                         </form>
                     })}
                 </section>
-                <section class="operations-inspector-section">
-                    <h3>"Internal Comments"</h3>
-                    {command_center_internal_comments_view(
-                        hydrated_internal_comments,
-                        internal_comments_redaction_state,
-                    )}
-                    {can_internal_comments.then(|| view! {
-                        <form
-                            class="command-center-internal-comment-action"
-                            data-internal-comments-route=command_center_internal_comments_route(&internal_comment_item.id)
-                            on:submit=move |event| {
-                                event.prevent_default();
-                                if internal_comment_disabled() {
-                                    return;
-                                }
-                                internal_comment_pending.set(true);
-                                let item_snapshot = internal_comment_item.clone();
-                                let payload = command_center_internal_comment_payload(
-                                    &internal_comment_body_input.get(),
-                                );
-                                let selected_hydration = selected_hydration;
-                                let operator_feedback = operator_feedback;
-                                spawn_local(async move {
-                                    match post_command_center_internal_comment(&item_snapshot.id, payload).await {
-                                        Ok(response) => {
-                                            apply_command_center_internal_comment_to_hydration(
-                                                selected_hydration,
-                                                &response,
-                                            );
-                                            operator_feedback.set(Some(operator_action_feedback(
-                                                "saved",
-                                                "Internal comment added",
-                                                false,
-                                                false,
-                                            )));
+                <details class="operations-inspector-section enterprise-support-details command-center-support-details">
+                    <summary>"Support details"</summary>
+                    {if can_internal_comments {
+                        view! {
+                            <div>
+                                <h3>"Support details"</h3>
+                                {command_center_internal_comments_view(
+                                    hydrated_internal_comments,
+                                    internal_comments_redaction_state,
+                                )}
+                                <form
+                                    class="command-center-internal-comment-action"
+                                    data-internal-comments-route=command_center_internal_comments_route(&internal_comment_item.id)
+                                    on:submit=move |event| {
+                                        event.prevent_default();
+                                        if internal_comment_disabled() {
+                                            return;
                                         }
-                                        Err(code) => {
-                                            operator_feedback.set(Some(operator_action_feedback(
-                                                "failed",
-                                                command_center_internal_comment_error_message(&code),
-                                                true,
-                                                false,
-                                            )));
-                                        }
+                                        internal_comment_pending.set(true);
+                                        let item_snapshot = internal_comment_item.clone();
+                                        let payload = command_center_internal_comment_payload(
+                                            &internal_comment_body_input.get(),
+                                        );
+                                        let selected_hydration = selected_hydration;
+                                        let operator_feedback = operator_feedback;
+                                        spawn_local(async move {
+                                            match post_command_center_internal_comment(&item_snapshot.id, payload).await {
+                                                Ok(response) => {
+                                                    apply_command_center_internal_comment_to_hydration(
+                                                        selected_hydration,
+                                                        &response,
+                                                    );
+                                                    operator_feedback.set(Some(operator_action_feedback(
+                                                        "saved",
+                                                        "Support note added",
+                                                        false,
+                                                        false,
+                                                    )));
+                                                }
+                                                Err(code) => {
+                                                    operator_feedback.set(Some(operator_action_feedback(
+                                                        "failed",
+                                                        command_center_internal_comment_error_message(&code),
+                                                        true,
+                                                        false,
+                                                    )));
+                                                }
+                                            }
+                                            internal_comment_pending.set(false);
+                                        });
                                     }
-                                    internal_comment_pending.set(false);
-                                });
-                            }
-                        >
-                            <input
-                                type="text"
-                                aria-label="Internal comment"
-                                prop:value=move || internal_comment_body_input.get()
-                                on:input=move |event| internal_comment_body_input.set(event_target_value(&event))
-                            />
-                            <button type="submit" disabled=internal_comment_disabled>"Add comment"</button>
-                        </form>
-                    })}
-                </section>
+                                >
+                                    <input
+                                        type="text"
+                                        aria-label="Support note"
+                                        prop:value=move || internal_comment_body_input.get()
+                                        on:input=move |event| internal_comment_body_input.set(event_target_value(&event))
+                                    />
+                                    <button type="submit" disabled=internal_comment_disabled>"Add note"</button>
+                                </form>
+                            </div>
+                        }.into_view()
+                    } else {
+                        view! {
+                            <p>"Support details require additional permission. Restricted diagnostics are hidden."</p>
+                        }.into_view()
+                    }}
+                </details>
                 <section class="operations-inspector-section">
                     <h3>"Snooze"</h3>
                     <dl class="inspector-list">
@@ -9465,7 +9689,8 @@ fn operations_inspector(
         <div class="operations-inspector-empty">
             <div class="inspector-header">
                 <p class="eyebrow">"Inspector"</p>
-                <h2>"No selection"</h2>
+                <h2>"No work selected"</h2>
+                <p>"Select a work row to review details, blockers, allowed actions, related records, activity, audit evidence, and support details."</p>
             </div>
             <dl class="inspector-list">
                 <div><dt>"Scope"</dt><dd>"Company"</dd></div>
@@ -9543,6 +9768,18 @@ fn command_center_permitted_actions_view(
     fallback_source_route: String,
 ) -> View {
     if actions.is_empty() {
+        if !command_center_is_browser_route(&fallback_source_route) {
+            return view! {
+                <ul class="command-center-detail-preview">
+                    <li>
+                        <strong>"Open view"</strong>
+                        <span>"Unavailable"</span>
+                        <span>"Source route is not available for this selection."</span>
+                    </li>
+                </ul>
+            }
+            .into_view();
+        }
         return view! {
             <ul class="command-center-detail-preview">
                 <li>
@@ -9712,14 +9949,18 @@ fn command_center_activity_preview_view(
                             <strong>{event.title}</strong>
                             <span>{detail}</span>
                             <span>{source}</span>
-                            <a href=event.source_route>"Open source"</a>
+                            {if command_center_is_browser_route(&event.source_route) {
+                                view! { <a href=event.source_route>"Open source"</a> }.into_view()
+                            } else {
+                                view! { <span>"Source route restricted"</span> }.into_view()
+                            }}
                             <span>{linked_record}</span>
                         </li>
                     }
                 }).collect_view()}
             </ul>
             {next_page_path.map(|path| view! {
-                <a class="inspector-action" href=path>"More activity"</a>
+                <p class="inspector-support-note" data-next-page-path=path>"More activity is available through the selected-row activity route."</p>
             })}
         </div>
     }
@@ -9806,7 +10047,7 @@ fn command_center_audit_preview_view(
                 }.into_view()
             }}
             {next_page_path.map(|path| view! {
-                <a class="inspector-action" href=path>"More audit"</a>
+                <p class="inspector-support-note" data-next-page-path=path>"More audit evidence is available through the selected-row audit route."</p>
             })}
             {if export_permitted {
                 export_route.map(|path| view! {
@@ -11213,6 +11454,81 @@ mod tests {
     }
 
     #[test]
+    fn command_center_batch5_inspector_hydration_is_safe_and_route_backed() {
+        let source = include_str!("operations.rs");
+        let docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "fetch_command_center_selected_hydration",
+            "fetch_command_center_source_summary",
+            "fetch_command_center_related_records",
+            "fetch_command_center_permitted_actions",
+            "fetch_command_center_activity",
+            "fetch_command_center_audit",
+            "command_center_selected_source_summary_route",
+            "command_center_selected_related_records_route",
+            "command_center_selected_permitted_actions_route",
+            "command_center_selected_activity_route",
+            "command_center_selected_audit_route",
+            "command_center_selected_audit_export_route",
+            "No work selected",
+            "Support details",
+            "enterprise-support-details command-center-support-details",
+            "Support details require additional permission. Restricted diagnostics are hidden.",
+            "Source route restricted",
+            "More activity is available through the selected-row activity route.",
+            "More audit evidence is available through the selected-row audit route.",
+            "command_center_is_browser_route(&event.source_route)",
+            "command_center_is_browser_route(&fallback_source_route)",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Batch 5 inspector source guardrail {required}"
+            );
+        }
+
+        for forbidden in [
+            "<a class=\"inspector-action\" href=path>\"More activity\"</a>",
+            "<a class=\"inspector-action\" href=path>\"More audit\"</a>",
+            "<h2>\"No selection\"</h2>",
+            "<h3>\"Internal Comments\"</h3>",
+        ] {
+            assert!(
+                !source.contains(forbidden),
+                "Batch 5 inspector leaked unsafe source marker {forbidden}"
+            );
+        }
+
+        assert!(command_center_is_browser_route("/loads/42"));
+        assert!(command_center_is_browser_route("/tasks/task-1"));
+        assert!(command_center_is_browser_route("/documents/doc-1"));
+        assert!(command_center_is_browser_route("/load-boards/post-1"));
+        assert!(!command_center_is_browser_route("/api/operations/command-center/loads:42/activity"));
+        assert!(!command_center_is_browser_route("POST /api/operations/command-center/:item_id/resolve-exception"));
+
+        for required_doc in [
+            "Command Center Batch 5 selected-work inspector hydration contract",
+            "/operations",
+            "/loads/:load_id",
+            "/tasks/:task_id",
+            "/documents/:document_id",
+            "/load-boards/:post_id",
+            "GET /api/operations/command-center/:item_id/source-summary",
+            "GET /api/operations/command-center/:item_id/related-records",
+            "GET /api/operations/command-center/:item_id/permitted-actions",
+            "GET /api/operations/command-center/:item_id/activity",
+            "GET /api/operations/command-center/:item_id/audit",
+            "GET /api/operations/command-center/:item_id/audit/export",
+            "GET /api/operations/command-center/:item_id/internal-comments",
+        ] {
+            assert!(
+                docs.contains(required_doc),
+                "apiroutes.md missing Batch 5 route doc {required_doc}"
+            );
+        }
+    }
+
+    #[test]
     fn command_center_permitted_actions_track_allowed_blocked_and_hidden_states() {
         let actions = vec![
             CommandCenterPermittedAction {
@@ -12283,6 +12599,7 @@ mod tests {
             assignment_state: "assigned".to_string(),
             assignment_source: "record_owner".to_string(),
             blocked_state: "ownership_blocked".to_string(),
+            ..OperationsOwnershipFilters::default()
         };
         let save_request = command_center_saved_view_request(
             "dispatch-hot-list".to_string(),
@@ -13599,6 +13916,7 @@ mod tests {
             assignment_state: "manual_assignment_required".to_string(),
             assignment_source: "fallback_queue".to_string(),
             blocked_state: "ownership_blocked".to_string(),
+            ..OperationsOwnershipFilters::default()
         };
 
         assert_eq!(
@@ -13615,6 +13933,126 @@ mod tests {
             "manual_assignment_required"
         );
         assert_eq!(ownership_filter_token("bad value"), "");
+    }
+
+    #[test]
+    fn command_center_batch4_queue_filters_are_route_backed_and_saved() {
+        let source = include_str!("operations.rs");
+        let styles = include_str!("../../styles.css");
+        let docs = include_str!("../../../apiroutes.md");
+        let filters = OperationsOwnershipFilters {
+            search_text: "Blue Ridge".to_string(),
+            owner: "me".to_string(),
+            responsible_role: "dispatcher".to_string(),
+            severity: "critical".to_string(),
+            due_window: "overdue".to_string(),
+            blocker_state: "blocked".to_string(),
+            assignment_state: "manual_assignment_required".to_string(),
+            assignment_source: "fallback_queue".to_string(),
+            customer_priority: "priority".to_string(),
+            blocked_state: "ownership_blocked".to_string(),
+        };
+
+        assert_eq!(command_center_query_text(" Blue Ridge #42 "), "Blue%20Ridge%2042");
+        assert_eq!(command_center_module_filter_token("load_boards"), "load_boards");
+        assert_eq!(command_center_module_filter_token("bad module"), "");
+        assert_eq!(
+            command_center_route("due_asc", "all", Some("loads"), &filters, Some(75)),
+            "/api/operations/command-center?limit=75&sort=due_asc&module=loads&q=Blue%20Ridge&owner=me&severity=critical&due_window=overdue&blocker_state=blocked&customer_priority=priority&responsible_role=dispatcher&assignment_state=manual_assignment_required&assignment_source=fallback_queue&blocked_state=ownership_blocked&cursor=75"
+        );
+
+        let save_request = command_center_saved_view_request(
+            "dispatch-filtered".to_string(),
+            "Filtered Dispatch".to_string(),
+            "due_asc",
+            "all",
+            Some("loads"),
+            &filters,
+            None,
+        );
+        for key in [
+            "q",
+            "owner",
+            "module",
+            "severity",
+            "due_window",
+            "blocker_state",
+            "assignment_state",
+            "customer_priority",
+            "blocked_state",
+        ] {
+            assert!(
+                save_request.filters.get(key).is_some(),
+                "saved view missing filter key {key}"
+            );
+        }
+        let restored = command_center_saved_view_selection(&OperationsSavedView {
+            view_id: save_request.view_id,
+            role: "dispatcher".to_string(),
+            label: save_request.label,
+            scope: save_request.scope,
+            module: save_request.module,
+            filters: save_request.filters,
+            sort: save_request.sort,
+            columns: save_request.columns,
+            density: save_request.density,
+            inspector_state: serde_json::json!({}),
+        });
+        assert_eq!(restored.ownership_filters.search_text, "Blue Ridge");
+        assert_eq!(restored.ownership_filters.owner, "me");
+        assert_eq!(restored.ownership_filters.severity, "critical");
+        assert_eq!(restored.ownership_filters.due_window, "overdue");
+        assert_eq!(restored.ownership_filters.customer_priority, "priority");
+
+        for required in [
+            "aria-label=\"Search operations work\"",
+            "aria-label=\"Owner\"",
+            "aria-label=\"Source module\"",
+            "aria-label=\"Severity\"",
+            "aria-label=\"Due window\"",
+            "aria-label=\"Blocker state\"",
+            "aria-label=\"Assignment state\"",
+            "aria-label=\"Customer priority\"",
+            "aria-label=\"Clear Command Center filters\"",
+            "next_cursor",
+        ] {
+            assert!(source.contains(required), "missing Batch 4 source marker {required}");
+        }
+        for required_column in [
+            "<th>\"Priority\"</th>",
+            "<th>\"Module\"</th>",
+            "<th>\"Work\"</th>",
+            "<th>\"Customer / Carrier\"</th>",
+            "<th>\"Owner\"</th>",
+            "<th>\"Due\"</th>",
+            "<th>\"Next Action\"</th>",
+        ] {
+            assert!(source.contains(required_column), "missing Batch 4 table column {required_column}");
+        }
+        for required_css in [
+            ".operations-command-grid-header .grid-tools",
+            "flex-wrap: wrap",
+            ".operations-table-scroll .command-center-table",
+            "table-layout: fixed",
+            "text-overflow: ellipsis",
+            "white-space: nowrap",
+        ] {
+            assert!(styles.contains(required_css), "missing Batch 4 style marker {required_css}");
+        }
+        for required_doc in [
+            "Command Center Batch 4 queue table and filters contract",
+            "q",
+            "owner",
+            "module",
+            "severity",
+            "due_window",
+            "blocker_state",
+            "assignment_state",
+            "customer_priority",
+            "cursor",
+        ] {
+            assert!(docs.contains(required_doc), "apiroutes.md missing Batch 4 route doc {required_doc}");
+        }
     }
 
     #[test]
@@ -14125,6 +14563,111 @@ mod tests {
             assert!(
                 !page_source.contains(forbidden),
                 "Phase 4 Operations cockpit leaked {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn command_center_batch3_operations_entry_is_route_backed_cockpit() {
+        let source = include_str!("operations.rs");
+        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let page_source = production_source
+            .split("pub fn OperationsPage")
+            .nth(1)
+            .and_then(|section| section.split("fn operations_queue_tabs").next())
+            .expect("OperationsPage source");
+        let docs = include_str!("../../../apiroutes.md");
+
+        for required in [
+            "COMMAND_CENTER_BASE_ROUTE",
+            "/api/operations/command-center?limit=75",
+            "COMMAND_CENTER_DEFAULT_QUEUE",
+            "create_rw_signal(COMMAND_CENTER_DEFAULT_QUEUE.to_string())",
+            "operations-command-center-cockpit",
+            "enterprise-command-header",
+            "operations-cockpit-secondary-row",
+            "operations-kpi-strip",
+            "operations-cockpit-main",
+            "enterprise-work-table",
+            "enterprise-right-inspector",
+            "Command Center saved view",
+            "Operations exports",
+            "Auto-refresh",
+            "Refresh",
+            "operations_command_center_error_message(response.status())",
+        ] {
+            assert!(
+                production_source.contains(required),
+                "Batch 3 Operations cockpit entry missing {required}"
+            );
+        }
+
+        let queue_source = production_source
+            .split("fn operations_queue_tabs")
+            .nth(1)
+            .and_then(|section| section.split("fn operations_queue_tabs_for_permissions").next())
+            .expect("operations_queue_tabs source");
+        let ordered_lanes = [
+            ("My Work", queue_source.find("My Work").unwrap()),
+            ("Unassigned", queue_source.find("Unassigned").unwrap()),
+            ("Blocked", queue_source.find("Blocked").unwrap()),
+            ("Late Risk", queue_source.find("Late Risk").unwrap()),
+            (
+                "Manager Review",
+                queue_source.find("Manager Review").unwrap(),
+            ),
+        ];
+        for window in ordered_lanes.windows(2) {
+            assert!(
+                window[0].1 < window[1].1,
+                "Batch 3 lane {} must appear before {}",
+                window[0].0,
+                window[1].0
+            );
+        }
+
+        for required_state in [
+            "operations_standard_state(\"loading\")",
+            "operations_standard_state(\"empty\")",
+            "Authentication required",
+            "Permission denied",
+            "Rate limited",
+            "Command center unavailable",
+            "\"degraded\" => \"Degraded\"",
+        ] {
+            assert!(
+                production_source.contains(required_state),
+                "Batch 3 state coverage missing {required_state}"
+            );
+        }
+
+        for forbidden in [
+            "Feature Library",
+            "disabled readiness card",
+            "raw route/debug panel",
+            "provider payload",
+            "stack trace",
+            "git push",
+            "Docker",
+            "IBM",
+        ] {
+            assert!(
+                !page_source.contains(forbidden),
+                "Batch 3 Operations entry leaked {forbidden}"
+            );
+        }
+
+        for required_doc in [
+            "Command Center Batch 3 cockpit entry contract",
+            "/operations",
+            "GET /api/operations/command-center",
+            "POST /api/operations/exports",
+            "GET /api/operations/saved-views",
+            "GET /api/operations/preferences",
+        ] {
+            assert!(
+                docs.contains(required_doc),
+                "apiroutes.md missing Batch 3 route doc {required_doc}"
             );
         }
     }
@@ -14923,6 +15466,7 @@ mod tests {
                     assignment_state: "manual_assignment_required".to_string(),
                     assignment_source: "fallback_queue".to_string(),
                     blocked_state: "ownership_blocked".to_string(),
+                    ..OperationsOwnershipFilters::default()
                 },
                 Some(120),
             ),

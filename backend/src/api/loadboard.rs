@@ -5900,6 +5900,8 @@ pub struct CreateLoadRequest {
     pub source_id: Option<Uuid>,
     pub source_label: Option<String>,
     pub source_already_created: Option<bool>,
+    pub selected_rate_id: Option<Uuid>,
+    pub selected_rate_snapshot: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -34444,6 +34446,9 @@ async fn create_load(
     if let Some(error) = validate_create_load_financial_fields(&request).first() {
         return api_error(StatusCode::BAD_REQUEST, error);
     }
+    if let Some(error) = validate_create_load_selected_rate_snapshot(&request).first() {
+        return api_error(StatusCode::BAD_REQUEST, error);
+    }
     if let Some(error) = validate_create_load_carrier_assignment(&request).first() {
         return api_error(StatusCode::BAD_REQUEST, error);
     }
@@ -35366,6 +35371,65 @@ fn validate_create_load_financial_fields(request: &CreateLoadRequest) -> Vec<&'s
     errors
 }
 
+fn validate_create_load_selected_rate_snapshot(request: &CreateLoadRequest) -> Vec<&'static str> {
+    let mut errors = Vec::new();
+    let Some(selected_rate_id) = request.selected_rate_id else {
+        return errors;
+    };
+    let Some(snapshot) = request.selected_rate_snapshot.as_ref().and_then(|value| value.as_object())
+    else {
+        errors.push("selected_rate_snapshot_required");
+        return errors;
+    };
+
+    let snapshot_rate_id = snapshot
+        .get("rate_id")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok());
+    if snapshot_rate_id != Some(selected_rate_id) {
+        errors.push("selected_rate_snapshot_mismatch");
+    }
+
+    if snapshot
+        .get("effective_status")
+        .and_then(serde_json::Value::as_str)
+        != Some("active")
+    {
+        errors.push("selected_rate_not_active");
+    }
+    if snapshot
+        .get("approval_state")
+        .and_then(serde_json::Value::as_str)
+        != Some("approved")
+    {
+        errors.push("selected_rate_not_approved");
+    }
+
+    for required_key in [
+        "version",
+        "formula_version",
+        "pricing_snapshot",
+        "effective_date",
+        "expiration_date",
+        "accessorial_references",
+        "fuel_references",
+        "selected_actor",
+        "selected_timestamp",
+        "source",
+        "rate_type",
+        "carrier",
+        "origin",
+        "destination",
+    ] {
+        if !snapshot.contains_key(required_key) {
+            errors.push("selected_rate_snapshot_incomplete");
+            break;
+        }
+    }
+
+    errors
+}
+
 fn load_money_string(value: Option<&str>) -> Option<String> {
     let value = value?.trim();
     (!value.is_empty()).then_some(value.to_string())
@@ -35437,6 +35501,23 @@ fn create_load_financial_event_data(request: &CreateLoadRequest) -> serde_json::
     }
     if create_load_has_financial_fields(request) {
         data.insert("currency".to_string(), serde_json::Value::String(currency));
+    }
+    if let Some(selected_rate_id) = request.selected_rate_id {
+        data.insert(
+            "selected_rate_id".to_string(),
+            serde_json::Value::String(selected_rate_id.to_string()),
+        );
+    }
+    if let Some(snapshot) = request.selected_rate_snapshot.as_ref() {
+        data.insert("selected_rate_snapshot".to_string(), snapshot.clone());
+        data.insert(
+            "selected_rate_snapshot_immutable".to_string(),
+            serde_json::Value::Bool(true),
+        );
+        data.insert(
+            "later_rate_edits_do_not_rewrite_load_financial_basis".to_string(),
+            serde_json::Value::Bool(true),
+        );
     }
     serde_json::Value::Object(data)
 }

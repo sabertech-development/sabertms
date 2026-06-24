@@ -26,8 +26,10 @@ pub const FINANCE_ACCOUNTING_READ: &str = "finance.accounting.read";
 pub const FINANCE_ACCOUNTING_WRITE: &str = "finance.accounting.write";
 pub const FINANCE_ACCOUNTING_SUBMIT: &str = "finance.accounting.submit";
 pub const FINANCE_ACCOUNTING_VOID: &str = "finance.accounting.void";
+pub const FINANCE_ACCOUNTING_APPROVE: &str = "finance.accounting.approve";
 pub const FINANCE_ACCOUNTING_EXPORT: &str = "finance.accounting.export";
 pub const FINANCE_ACCOUNTING_RESTRICTED: &str = "finance.accounting.restricted";
+pub const FINANCE_ACCOUNTING_SUPPORT: &str = "finance.accounting.support";
 pub const FINANCE_FACTORING_READ: &str = "finance.factoring.read";
 pub const FINANCE_FACTORING_WRITE: &str = "finance.factoring.write";
 pub const FINANCE_FACTORING_FUNDING: &str = "finance.factoring.funding";
@@ -198,8 +200,10 @@ mod tests {
             FINANCE_ACCOUNTING_WRITE,
             FINANCE_ACCOUNTING_SUBMIT,
             FINANCE_ACCOUNTING_VOID,
+            FINANCE_ACCOUNTING_APPROVE,
             FINANCE_ACCOUNTING_EXPORT,
             FINANCE_ACCOUNTING_RESTRICTED,
+            FINANCE_ACCOUNTING_SUPPORT,
             FINANCE_FACTORING_READ,
             FINANCE_FACTORING_WRITE,
             FINANCE_FACTORING_FUNDING,

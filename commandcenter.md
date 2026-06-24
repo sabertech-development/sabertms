@@ -6,11 +6,14 @@ Do not add fake or demo business rows. Do not commit, push, deploy, or run broad
 
 ## Current Gap Summary
 
+- Current status: **not production-freeze ready**. Treat the Command Center as a scaffold until the batches below prove real backend-owned data, real route-backed controls, real permission enforcement, real redaction, real mutation safety, and targeted acceptance checks.
+- Prior source-marker or route-documentation-only work is not sufficient for freeze. A batch can be removed only when the visible behavior works end to end against real route-backed contracts or a deliberately unavailable state is implemented with a safe reason.
 - The `/tms` product shell shows a full module rail, but many module buttons only set local `active_module` state and fall through to a readiness panel.
 - The readiness panel renders disabled preview actions instead of opening real route-backed Command Center, Search, Dashboard, Loads, Tasks, Load Boards, Tracking, Documents, and Finance workspaces.
 - Enterprise routes such as `/operations`, `/dashboard`, `/search`, `/loads`, `/tasks`, `/load-boards`, `/tracking`, `/edi`, `/documents`, and `/document-templates` are registered, but the shell does not consistently navigate to them or embed their functional panels.
 - The product must decide and implement one consistent model: route navigation from the shell, embedded shell panels, or a deliberate hybrid with explicit rules.
 - Every visible module card, tab, button, filter, action, inspector link, export, saved view, and refresh control must either perform a real permitted action or render a clear permission-safe disabled state.
+- The Command Center must not be frozen while it is only a visual scaffold, local-state shell, source-marker test, or mocked/readiness-card surface.
 
 ## Completion Rules
 
@@ -21,55 +24,55 @@ Do not add fake or demo business rows. Do not commit, push, deploy, or run broad
 - If a route or contract is missing, implement only the minimum route needed for the active batch and document it in `apiroutes.md`.
 - Never expose admin internals, provider payloads, raw STLoads payloads, webhook internals, SQL, stack traces, secrets, Stripe internals, margin/cost internals, IBM, Docker, deploy, commit, or git push behavior to normal customer/operator sessions.
 
-## Batch 1 - Command Surface Navigation Decision And Contract
+## Batch 1 - Scaffold Audit And Freeze Reset
 
-- [ ] Decide the functional model for the `/tms` module rail and Operations Command Center: direct browser navigation, embedded route-backed panels, or a documented hybrid.
-- [ ] Replace ambiguous preview-card behavior with a contract where every module card has one explicit outcome: navigate to a browser route, open an in-shell panel, open a permission-safe blocked state, or hide when not applicable.
-- [ ] Define the allowed module-to-route map for `Dashboard`, `Command Center`, `Search`, `Search Quality`, `New Load`, `Loads`, `Tasks`, `Load Boards`, `Tracking`, `LTL Orders`, `EDI / Tenders`, `Documents`, and `Document Templates`.
-- [ ] Preserve direct route protection so users cannot bypass permissions by typing browser routes manually.
-- [ ] Add active-route, active-module, and reload/back-forward behavior so selected modules do not feel like dead local state.
-- [ ] Update `apiroutes.md` with every browser route confirmed for the selected navigation model.
-- [ ] Run targeted source checks for route registry, module registry, shell navigation, protected-route behavior, and route-doc drift only.
+- [ ] Audit the current `/tms`, `/operations`, `/dashboard`, `/search`, `/loads`, `/tasks`, `/load-boards`, `/tracking`, `/edi`, `/documents`, and `/document-templates` Command Center touchpoints and classify each visible control as real route-backed, local-only scaffold, dead control, permission-blocked, or intentionally unavailable.
+- [ ] Remove or clearly mark any source-marker-only, readiness-card-only, or local-state-only behavior that was previously treated as complete.
+- [ ] Document the chosen Command Center functional model: direct browser navigation, embedded route-backed panels, or a hybrid with explicit rules for each module.
+- [ ] Ensure normal operators do not see Feature Library language, builder/internal copy, raw API paths, preview-only controls, or disabled fake actions.
+- [ ] Update `apiroutes.md` with the audited browser route inventory, API route inventory, and scaffold/unavailable states for every touched or confirmed route.
+- [ ] Run targeted scaffold-audit checks, visible-control inventory checks, dead-control checks, route-doc checks, and no-internal-copy checks only.
 
-## Batch 2 - `/tms` Module Rail Functional Wiring
+## Batch 2 - Real Work Queue Backend Contract
 
-- [ ] Wire each visible `/tms` module rail item to the outcome defined in Batch 1.
-- [ ] Remove or replace disabled preview actions that currently say the connected module panel is unavailable.
-- [ ] Give every module card keyboard-operable behavior with visible focus, `Enter`/`Space` activation, accessible names, and accurate active state.
-- [ ] Add permission-safe disabled states only where the user lacks access, setup is incomplete, or the route is intentionally unavailable.
-- [ ] Ensure normal users do not see raw browser route names, API paths, internal readiness copy, feature-library copy, or debug language.
-- [ ] Update `apiroutes.md` for all browser routes and API routes touched or confirmed by the module rail.
-- [ ] Run targeted shell module tests, keyboard tests, permission-state tests, and no-raw-copy source checks only.
+- [ ] Implement or verify one backend-owned Command Center queue contract that returns real work from route-backed source systems only; no fake rows, placeholder rows, demo rows, or frontend-synthesized business records.
+- [ ] Source queue rows from Loads, Tasks, Tracking, Load Boards/STLoads, Documents, EDI/Tenders, LTL Orders, Billing/Accounting, customer follow-ups, carrier follow-ups, and support follow-ups where real source routes exist.
+- [ ] Every queue row must include stable `item_id`, source module, source record id, display title, customer/carrier context, owner, priority, severity, due/SLA state, blocker state, next action, permitted browser route, allowed-action metadata, redaction state, source freshness, and dedupe key.
+- [ ] Backend aggregation must preserve tenant/company scope, route permissions, strictest-source redaction, deterministic ordering, cursor pagination, and stable degraded-source errors.
+- [ ] Missing source systems must return explicit degraded/unavailable source metadata, not blank tables or fake work.
+- [ ] Update `apiroutes.md` for `GET /api/operations/command-center`, source route dependencies, response fields, redaction behavior, degraded-source behavior, and pagination metadata.
+- [ ] Run targeted queue-contract tests, tenant-boundary tests, source aggregation tests, no-fake-row checks, redaction checks, degraded-source checks, and route-doc checks only.
 
-## Batch 3 - Operations Command Center Cockpit Entry
+## Batch 3 - Backend Filters, Sorting, Pagination, And Saved Query State
 
-- [ ] Make `/operations` open as the Command Center cockpit, not a feature library, evidence page, or disabled readiness card.
-- [ ] Use the approved operations hierarchy: compact metrics, saved views or queue lanes, filter/search command row, dense work table, and right inspector.
-- [ ] Default queue lanes should be operator-facing: `My Work`, `Unassigned`, `Blocked`, `Late Risk`, and `Manager Review`.
-- [ ] Back the initial load with `GET /api/operations/command-center` and preserve loading, empty, degraded, unauthorized, forbidden, rate-limited, and unavailable states.
-- [ ] Ensure `Refresh`, auto-refresh, saved view, export, and queue lane controls are wired or permission-safely disabled.
-- [ ] Update `apiroutes.md` for `/operations`, `GET /api/operations/command-center`, and any refresh/export/saved-view routes touched.
-- [ ] Run targeted Operations cockpit tests, route-doc checks, failure-state checks, and no-overlap source/style checks only.
+- [ ] Make every visible Command Center filter backend-honored or remove/hide it behind an unavailable state with a specific reason.
+- [ ] Backend must support or explicitly reject with stable safe errors: search text, owner, module, severity, due window, blocker state, assignment state, customer priority, saved view, sort, limit, and cursor.
+- [ ] Filter state must update route-backed query state and survive refresh, back/forward, saved-view restore, and pagination where supported.
+- [ ] Cursor pagination must never silently truncate work; next/previous controls must preserve filters, sort, selected row where possible, and source-module context.
+- [ ] Saved view query state must store operator search text safely, persist only allowlisted filters, and avoid leaking restricted/internal fields.
+- [ ] Update `apiroutes.md` with every supported query parameter, default, allowlist, cursor rule, saved-view field, validation error, and route dependency touched or confirmed.
+- [ ] Run targeted query/filter tests, URL state tests, saved-view round-trip tests, cursor tests, invalid-filter tests, no-client-only-filter checks, and route-doc checks only.
 
-## Batch 4 - Command Center Queue Table And Filters
+## Batch 4 - Production Queue Table UI
 
-- [ ] Implement or verify a table-first Command Center queue with columns for priority, work, customer/carrier, owner, due, status/blocker, source module, and next action.
-- [ ] Wire filters for search text, owner, module, severity, due window, blocker state, assignment state, customer priority, and saved view.
-- [ ] Ensure filter state updates the route-backed query without fake rows or client-only claims.
-- [ ] Add pagination or cursor handling where the backend route supports it; never silently truncate work.
-- [ ] Keep table density compact, row height stable, text non-overlapping, and mobile/laptop behavior readable.
-- [ ] Update `apiroutes.md` for every query parameter, saved view route, filter lookup, and API route touched or confirmed.
-- [ ] Run targeted queue/filter tests, URL/query tests, permission-redaction checks, and table style/no-overlap checks only.
+- [ ] Replace scaffold/readiness table behavior with a production table backed by `GET /api/operations/command-center` and real queue rows.
+- [ ] Table columns must cover priority, work, customer/carrier, owner, due/SLA, status/blocker, source module, next action, redaction state, and row selection.
+- [ ] Row selection must use stable item identity and preserve selected context across refresh, filters, pagination, and stale/deleted-row reconciliation where possible.
+- [ ] Table empty, loading, denied, degraded, stale, and high-volume states must use operator-safe copy and no raw/debug text.
+- [ ] Keep table density compact, row height stable, text non-overlapping, horizontal overflow contained, and mobile/laptop behavior readable.
+- [ ] Update `apiroutes.md` for browser `/operations`, table route dependencies, selected-row route state, pagination behavior, degraded states, and every API route touched or confirmed.
+- [ ] Run targeted table rendering checks, row-selection checks, empty/denied/degraded checks, high-volume scroll checks, no-overlap source/style checks, and route-doc checks only.
 
 ## Batch 5 - Right Inspector And Selected Work Hydration
 
-- [ ] Selecting a queue row must hydrate the right inspector with safe record details, blockers, allowed actions, related records, activity, audit, and support details.
+- [ ] Selecting a real queue row must hydrate the right inspector from route-backed APIs, not only from embedded list-row data.
+- [ ] Inspector must include safe record summary, blockers, allowed actions, related records, activity, audit, support details, source freshness, redaction state, and stale/degraded indicators.
 - [ ] Add empty inspector state: `No work selected`, with concise guidance and no raw/internal copy.
-- [ ] Wire related-record links only to permitted browser routes such as `/loads/:load_id`, `/tasks/:task_id`, `/documents/:document_id`, `/load-boards/:post_id`, or permission-safe blocked states.
-- [ ] Load additional inspector data through route-backed APIs instead of embedding stale or fake details.
+- [ ] Wire related-record links only to permitted browser routes such as `/loads/:load_id`, `/tasks/:task_id`, `/documents/:document_id`, `/load-boards/:post_id`, `/ltl-orders/:order_id`, or permission-safe blocked states.
+- [ ] Load additional inspector data through `source-summary`, `related-records`, `permitted-actions`, `activity`, `audit`, `audit/export`, and permissioned support-detail routes where those routes exist.
 - [ ] Keep support details collapsed by default and hide provider/internal diagnostics from normal operators.
-- [ ] Update `apiroutes.md` for selected-row hydration, related records, activity, audit, export, and browser routes touched.
-- [ ] Run targeted inspector selection tests, redaction tests, related-link tests, and empty/denied/degraded state checks only.
+- [ ] Update `apiroutes.md` for selected-row hydration, related records, activity, audit, export, support details, and browser routes touched or confirmed.
+- [ ] Run targeted inspector selection tests, hydration-route tests, redaction tests, related-link tests, support-detail permission tests, and empty/denied/degraded state checks only.
 
 ## Batch 6 - Command Center Work Actions
 

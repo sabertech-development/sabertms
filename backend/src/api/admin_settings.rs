@@ -44,6 +44,7 @@ struct AdminSettingsPatchRequest {
     section: String,
     values: Value,
     reason: Option<String>,
+    expected_version: Option<i32>,
 }
 
 #[derive(Debug, FromRow)]
@@ -209,7 +210,8 @@ async fn update_admin_settings(
             "company": company,
             "section": patch.section,
             "values": patch.values,
-            "reason": patch.reason
+            "reason": patch.reason,
+            "expected_version": request.expected_version
         })
         .to_string(),
     );
@@ -236,6 +238,20 @@ async fn update_admin_settings(
             )
         }
     };
+    let Some(expected_version) = request.expected_version else {
+        return settings_error(
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "admin_settings_expected_version_required",
+        );
+    };
+    if expected_version != current.version {
+        return settings_error(
+            &headers,
+            StatusCode::CONFLICT,
+            "admin_settings_version_conflict",
+        );
+    }
     let next = merge_admin_settings_section(&current.settings, &patch.section, &patch.values);
     let changed_fields = changed_admin_settings_fields(&current.settings, &next, &patch.section);
     let version = current.version + 1;
@@ -634,6 +650,7 @@ mod tests {
             section: "timezones".to_string(),
             values: json!({"default_timezone": "Mars/Base", "raw_sql": "select 1"}),
             reason: None,
+            expected_version: Some(1),
         };
         let patch = AdminSettingsPatch {
             section: request.section,

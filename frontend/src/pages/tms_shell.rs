@@ -2982,6 +2982,50 @@ fn unified_tms_module_button_class(active: bool) -> &'static str {
     }
 }
 
+fn unified_tms_module_browser_destination(id: UnifiedTmsModuleId) -> Option<&'static str> {
+    match id {
+        UnifiedTmsModuleId::Dashboard => Some("/dashboard"),
+        UnifiedTmsModuleId::Operations => Some("/operations"),
+        UnifiedTmsModuleId::Search => Some("/search"),
+        UnifiedTmsModuleId::SearchQuality => Some("/search-quality"),
+        UnifiedTmsModuleId::NewLoad => Some("/loads/new"),
+        UnifiedTmsModuleId::Loads => Some("/loads"),
+        UnifiedTmsModuleId::Tasks => Some("/tasks"),
+        UnifiedTmsModuleId::LoadBoards => Some("/load-boards"),
+        UnifiedTmsModuleId::Tracking => Some("/tracking"),
+        UnifiedTmsModuleId::LtlOrders => Some("/ltl-orders"),
+        UnifiedTmsModuleId::Edi => Some("/edi"),
+        UnifiedTmsModuleId::Customers => Some("/customers"),
+        UnifiedTmsModuleId::Locations => Some("/locations"),
+        UnifiedTmsModuleId::Documents => Some("/documents"),
+        UnifiedTmsModuleId::DocumentTemplates => Some("/document-templates"),
+        UnifiedTmsModuleId::Reporting => Some("/reporting"),
+        UnifiedTmsModuleId::Accounting => Some("/accounting"),
+        UnifiedTmsModuleId::Factoring => Some("/factoring"),
+        UnifiedTmsModuleId::CarrierPayments => Some("/carrier-payments"),
+        UnifiedTmsModuleId::Ifta => Some("/ifta"),
+        UnifiedTmsModuleId::Fuel => Some("/fuel"),
+        UnifiedTmsModuleId::Integrations => Some("/integrations"),
+        UnifiedTmsModuleId::Compliance => Some("/compliance"),
+        UnifiedTmsModuleId::Audit => Some("/audit"),
+        UnifiedTmsModuleId::Messages => Some("/messages"),
+        UnifiedTmsModuleId::ContactLog => Some("/contact-log"),
+        _ => None,
+    }
+}
+
+fn unified_tms_module_has_in_shell_panel(id: UnifiedTmsModuleId) -> bool {
+    matches!(
+        id,
+        UnifiedTmsModuleId::Shippers
+            | UnifiedTmsModuleId::Carriers
+            | UnifiedTmsModuleId::Assets
+            | UnifiedTmsModuleId::Rates
+            | UnifiedTmsModuleId::Settings
+            | UnifiedTmsModuleId::Help
+    )
+}
+
 fn unified_tms_module_for_id(id: UnifiedTmsModuleId) -> UnifiedTmsShellModule {
     unified_tms_shell_modules()
         .into_iter()
@@ -16218,24 +16262,21 @@ fn unified_tms_readiness_panel_view(module: UnifiedTmsShellModule) -> View {
                     <p>"Visible during open review with no upgrade prompt in this shell."</p>
                 </article>
             </div>
-            <section class="unified-tms-action-list" aria-label=format!("{} actions", module.label)>
-                <h2>"Available actions"</h2>
+            <section class="unified-tms-action-list" aria-label=format!("{} workflow coverage", module.label)>
+                <h2>"Workflow coverage"</h2>
                 <div>
                     {module
                         .child_actions
                         .iter()
                         .copied()
                         .map(|action| view! {
-                            <button
-                                type="button"
-                                class="unified-tms-action-disabled"
-                                prop:disabled=true
-                                aria-disabled="true"
-                                aria-label=format!("{}: {} preview action unavailable", module.label, action)
+                            <article
+                                class="unified-tms-action-state"
+                                aria-label=format!("{}: {} workflow state", module.label, action)
                             >
                                 <span>{action}</span>
-                                <small>"Open the connected module panel to continue."</small>
-                            </button>
+                                <small>"Shown only when the module route, setup, and permissions allow it."</small>
+                            </article>
                         })
                         .collect_view()}
                 </div>
@@ -16648,8 +16689,9 @@ pub fn TmsShellPage() -> impl IntoView {
         }
     });
 
+    let sign_out_navigate = navigate.clone();
     let sign_out = move |_| {
-        let navigate = navigate.clone();
+        let navigate = sign_out_navigate.clone();
         spawn_local(async move {
             let _ = Request::post(TMS_SHELL_LOGOUT_ROUTE).send().await;
             navigate("/login", Default::default());
@@ -16690,6 +16732,9 @@ pub fn TmsShellPage() -> impl IntoView {
                         .into_iter()
                         .map(|module| {
                             let module_id = module.id;
+                            let module_destination =
+                                unified_tms_module_browser_destination(module_id);
+                            let module_navigate = navigate.clone();
                             view! {
                                 <button
                                     type="button"
@@ -16705,6 +16750,10 @@ pub fn TmsShellPage() -> impl IntoView {
                                     }
                                     data-module=module.id.key()
                                     on:click=move |_| {
+                                        if let Some(destination) = module_destination {
+                                            module_navigate(destination, Default::default());
+                                            return;
+                                        }
                                         active_module.set(module_id);
                                         if let Some(area) = module.area {
                                             active_area.set(area);
@@ -17260,6 +17309,208 @@ mod tests {
     }
 
     #[test]
+    fn unified_tms_batch1_command_modules_have_browser_navigation_contract() {
+        let docs = include_str!("../../../apiroutes.md");
+        assert!(docs.contains("Command Center Batch 1 navigation contract"));
+
+        for (module, browser_route, api_route) in [
+            (
+                UnifiedTmsModuleId::Dashboard,
+                "/dashboard",
+                "GET /api/dashboard",
+            ),
+            (
+                UnifiedTmsModuleId::Operations,
+                "/operations",
+                "GET /api/operations/command-center",
+            ),
+            (UnifiedTmsModuleId::Search, "/search", "GET /api/search"),
+            (
+                UnifiedTmsModuleId::SearchQuality,
+                "/search-quality",
+                "GET /api/admin/search-quality",
+            ),
+            (
+                UnifiedTmsModuleId::NewLoad,
+                "/loads/new",
+                "POST /api/loadboard/loads",
+            ),
+            (
+                UnifiedTmsModuleId::Loads,
+                "/loads",
+                "GET /api/loadboard/loads",
+            ),
+            (UnifiedTmsModuleId::Tasks, "/tasks", "GET /api/tasks"),
+            (
+                UnifiedTmsModuleId::LoadBoards,
+                "/load-boards",
+                "GET /api/loadboard/search",
+            ),
+            (
+                UnifiedTmsModuleId::Tracking,
+                "/tracking",
+                "GET /api/loadboard/loads/tracking",
+            ),
+            (
+                UnifiedTmsModuleId::LtlOrders,
+                "/ltl-orders",
+                "GET /api/ltl/orders",
+            ),
+            (
+                UnifiedTmsModuleId::Edi,
+                "/edi",
+                "GET /api/loadboard/loads/tenders",
+            ),
+            (
+                UnifiedTmsModuleId::Documents,
+                "/documents",
+                "GET /api/documents",
+            ),
+            (
+                UnifiedTmsModuleId::DocumentTemplates,
+                "/document-templates",
+                "GET /api/document-templates",
+            ),
+        ] {
+            assert_eq!(
+                unified_tms_module_browser_destination(module),
+                Some(browser_route)
+            );
+            assert!(
+                docs.contains(browser_route),
+                "apiroutes.md missing Batch 1 browser route {browser_route}"
+            );
+            assert!(
+                docs.contains(api_route),
+                "apiroutes.md missing Batch 1 API route {api_route}"
+            );
+        }
+
+        for in_shell_module in [
+            UnifiedTmsModuleId::Shippers,
+            UnifiedTmsModuleId::Assets,
+            UnifiedTmsModuleId::Carriers,
+            UnifiedTmsModuleId::Rates,
+            UnifiedTmsModuleId::Settings,
+            UnifiedTmsModuleId::Help,
+        ] {
+            assert_eq!(
+                unified_tms_module_browser_destination(in_shell_module),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn unified_tms_batch1_shell_uses_router_navigation_without_raw_links() {
+        let source = include_str!("tms_shell.rs");
+        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let page_source = production_source
+            .split("pub fn TmsShellPage")
+            .nth(1)
+            .expect("TmsShellPage source");
+
+        assert!(production_source.contains("fn unified_tms_module_browser_destination"));
+        assert!(page_source.contains("unified_tms_module_browser_destination(module_id)"));
+        assert!(page_source.contains("module_navigate(destination, Default::default())"));
+        assert!(page_source.contains("return;"));
+        assert!(!page_source.contains("href=\"/operations\""));
+        assert!(!page_source.contains("href=\"/search\""));
+        assert!(!page_source.contains("href=\"/document-templates\""));
+    }
+
+    #[test]
+    fn unified_tms_batch2_every_visible_module_has_explicit_rail_outcome() {
+        let docs = include_str!("../../../apiroutes.md");
+        assert!(docs.contains("Command Center Batch 2 module rail contract"));
+
+        for module in unified_tms_shell_modules() {
+            let has_browser_destination =
+                unified_tms_module_browser_destination(module.id).is_some();
+            let has_shell_panel = unified_tms_module_has_in_shell_panel(module.id);
+            assert!(
+                has_browser_destination || has_shell_panel,
+                "{} must have a browser route or in-shell panel outcome",
+                module.label
+            );
+            assert!(
+                !module.label.contains("/api/") && !module.readiness.contains("/api/"),
+                "{} leaked raw API copy",
+                module.label
+            );
+        }
+    }
+
+    #[test]
+    fn unified_tms_batch2_route_backed_rail_modules_cover_remaining_sections() {
+        let docs = include_str!("../../../apiroutes.md");
+        for (module, browser_route, api_route) in [
+            (
+                UnifiedTmsModuleId::Customers,
+                "/customers",
+                "GET /api/customers",
+            ),
+            (
+                UnifiedTmsModuleId::Locations,
+                "/locations",
+                "GET /api/locations",
+            ),
+            (
+                UnifiedTmsModuleId::Reporting,
+                "/reporting",
+                "GET /api/finance/reports",
+            ),
+            (
+                UnifiedTmsModuleId::Accounting,
+                "/accounting",
+                "GET /api/finance/accounting",
+            ),
+            (
+                UnifiedTmsModuleId::Factoring,
+                "/factoring",
+                "GET /api/finance/factoring",
+            ),
+            (
+                UnifiedTmsModuleId::CarrierPayments,
+                "/carrier-payments",
+                "GET /api/finance/carrier-payments",
+            ),
+            (UnifiedTmsModuleId::Ifta, "/ifta", "GET /api/finance/ifta"),
+            (UnifiedTmsModuleId::Fuel, "/fuel", "GET /api/finance/fuel"),
+            (
+                UnifiedTmsModuleId::Integrations,
+                "/integrations",
+                "GET /api/admin/integrations",
+            ),
+            (
+                UnifiedTmsModuleId::Compliance,
+                "/compliance",
+                "GET /api/admin/compliance",
+            ),
+            (UnifiedTmsModuleId::Audit, "/audit", "GET /api/admin/audit"),
+            (UnifiedTmsModuleId::Messages, "/messages", "GET /api/messages"),
+            (
+                UnifiedTmsModuleId::ContactLog,
+                "/contact-log",
+                "GET /api/contact-log",
+            ),
+        ] {
+            assert_eq!(
+                unified_tms_module_browser_destination(module),
+                Some(browser_route)
+            );
+            assert!(
+                docs.contains(browser_route),
+                "apiroutes.md missing Batch 2 browser route {browser_route}"
+            );
+            assert!(
+                docs.contains(api_route),
+                "apiroutes.md missing Batch 2 API route {api_route}"
+            );
+        }
+    }
+
+    #[test]
     fn unified_tms_shell_keeps_branding_and_safe_customer_navigation() {
         let source = include_str!("tms_shell.rs");
         let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
@@ -17333,7 +17584,7 @@ mod tests {
     }
 
     #[test]
-    fn unified_tms_batch25_readiness_actions_are_disabled_with_safe_copy() {
+    fn unified_tms_batch2_readiness_actions_are_passive_permission_safe_states() {
         let source = include_str!("tms_shell.rs");
         let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
         let readiness_panel = production_source
@@ -17344,10 +17595,9 @@ mod tests {
         let styles = include_str!("../../../frontend/styles.css");
 
         for required in [
-            "class=\"unified-tms-action-disabled\"",
-            "prop:disabled=true",
-            "aria-disabled=\"true\"",
-            "Open the connected module panel to continue",
+            "class=\"unified-tms-action-state\"",
+            "workflow state",
+            "Shown only when the module route, setup, and permissions allow it.",
         ] {
             assert!(
                 readiness_panel.contains(required),
@@ -17355,10 +17605,24 @@ mod tests {
             );
         }
 
+        for forbidden in [
+            "class=\"unified-tms-action-disabled\"",
+            "prop:disabled=true",
+            "Open the connected module panel to continue",
+            "preview action unavailable",
+            "/api/",
+            "Feature Library",
+            "debug",
+        ] {
+            assert!(
+                !readiness_panel.contains(forbidden),
+                "readiness panel leaked obsolete copy {forbidden}"
+            );
+        }
+
         for required in [
-            ".unified-tms-action-disabled",
-            ".unified-tms-action-disabled small",
-            "cursor: not-allowed",
+            ".unified-tms-action-state",
+            ".unified-tms-action-state small",
             "border-radius: 6px",
             "min-height: 48px",
         ] {

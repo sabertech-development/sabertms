@@ -5968,6 +5968,57 @@ fn new_load_create_payload(
     Ok(serde_json::Value::Object(payload))
 }
 
+const NEW_LOAD_SELECTED_RATE_SELECTOR_ROUTE: &str =
+    "/api/finance/rates?effective_status=active&approval_state=approved";
+
+fn new_load_selected_rate_selector_route(
+    customer: &str,
+    carrier: &str,
+    lane: &str,
+    mode: &str,
+    equipment: &str,
+    service_level: &str,
+    commodity: &str,
+    hazmat: bool,
+    effective_date: &str,
+) -> String {
+    let mut route = String::from(NEW_LOAD_SELECTED_RATE_SELECTOR_ROUTE);
+    for (key, value) in [
+        ("customer", customer),
+        ("carrier", carrier),
+        ("lane", lane),
+        ("mode", mode),
+        ("equipment", equipment),
+        ("service_level", service_level),
+        ("commodity", commodity),
+        ("effective_date", effective_date),
+    ] {
+        if let Some(value) = new_load_trimmed_value(value) {
+            route.push('&');
+            route.push_str(key);
+            route.push('=');
+            route.push_str(&urlencoding::encode(value));
+        }
+    }
+    if hazmat {
+        route.push_str("&hazmat=true");
+    }
+    route
+}
+
+fn new_load_selected_rate_snapshot_payload(
+    selected_rate_id: &str,
+    snapshot: serde_json::Value,
+) -> serde_json::Value {
+    serde_json::json!({
+        "selected_rate_id": selected_rate_id,
+        "selected_rate_snapshot": snapshot,
+        "selected_rate_snapshot_immutable": true,
+        "later_rate_edits_do_not_rewrite_load_financial_basis": true,
+        "selection_route": NEW_LOAD_SELECTED_RATE_SELECTOR_ROUTE
+    })
+}
+
 fn new_load_customer_lookup_plan(query: &str) -> NewLoadCustomerLookupPlan {
     let query = query.trim();
     if query.chars().count() < 2 {

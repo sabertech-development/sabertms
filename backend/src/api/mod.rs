@@ -20,8 +20,9 @@ use crate::{
         finance_factoring::finance_factoring_routes,
         finance_fuel::finance_fuel_routes,
         finance_ifta::finance_ifta_routes,
-        finance_rates::finance_rate_routes,
+        finance_rates::{finance_rate_book_routes, finance_rate_routes},
         finance_reports::finance_report_routes,
+        help::help_routes,
         invoices::invoice_routes,
         loadboard::{loadboard_routes, starter_stloads_routes},
         locations::location_routes,
@@ -74,6 +75,7 @@ pub mod finance_fuel;
 pub mod finance_ifta;
 pub mod finance_rates;
 pub mod finance_reports;
+pub mod help;
 pub mod invoices;
 pub mod loadboard;
 pub mod locations;
@@ -150,8 +152,10 @@ pub fn api_routes(state: AppState) -> Router<AppState> {
         .nest("/finance/factoring", finance_factoring_routes())
         .nest("/finance/fuel", finance_fuel_routes())
         .nest("/finance/ifta", finance_ifta_routes())
+        .nest("/finance/rate-books", finance_rate_book_routes())
         .nest("/finance/rates", finance_rate_routes())
         .nest("/finance/reports", finance_report_routes())
+        .nest("/help", help_routes())
         .nest("/loadboard", loadboard_routes())
         .nest("/dashboard", dashboard_routes())
         .nest("/search/recent", recent_search_routes())

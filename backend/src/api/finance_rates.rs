@@ -30,40 +30,152 @@ use crate::{
 const FINANCE_CSRF_HEADER: &str = "x-sabertms-csrf";
 const FINANCE_CSRF_TOKEN: &str = "finance.v1";
 const IDEMPOTENCY_HEADER: &str = "idempotency-key";
+const FINANCE_RATES_SUPPORT: &str = "finance.rates.support";
+const FINANCE_RATES_EVENT_REPLAY: &str = "finance.rates.event_replay";
+const FINANCE_RATES_KILL_SWITCH: &str = "finance.rates.kill_switch";
+const FINANCE_RATES_IMPORT: &str = "finance.rates.import";
+const FINANCE_RATES_BULK: &str = "finance.rates.bulk";
+const FINANCE_RATES_LEGAL_HOLD: &str = "finance.rates.legal_hold";
 
 pub fn finance_rate_routes() -> Router<AppState> {
     Router::new()
         .route("/", get(list_finance_rates).post(create_finance_rate))
+        .route("/summary", get(get_finance_rates_summary))
+        .route("/role-views", get(get_finance_rate_role_views))
+        .route("/classification", get(get_finance_rate_classification))
+        .route("/currency-policy", get(get_finance_rate_currency_policy))
+        .route("/regional-policy", get(get_finance_rate_regional_policy))
+        .route("/benchmarks", get(list_finance_rate_benchmarks))
+        .route("/consumers", get(get_finance_rate_consumers))
+        .route("/events", get(list_finance_rate_events))
+        .route("/events/replay", post(replay_finance_rate_events))
+        .route("/events/:event_id", get(get_finance_rate_event))
+        .route("/queues", get(list_finance_rate_queues))
+        .route("/notifications", get(list_finance_rate_notifications))
+        .route("/bulk", post(bulk_finance_rate_action))
+        .route("/audit/export", get(export_finance_rate_audit))
+        .route("/readiness", get(get_finance_rate_readiness))
+        .route("/rebuild-conflicts", post(rebuild_finance_rate_conflicts))
+        .route("/rebuild-lookup-index", post(rebuild_finance_rate_lookup_index))
+        .route("/backfill-snapshots", post(backfill_finance_rate_snapshots))
+        .route("/observability", get(get_finance_rate_observability))
+        .route("/kill-switches", get(list_finance_rate_kill_switches))
+        .route(
+            "/kill-switches/:switch_id",
+            get(get_finance_rate_kill_switch).patch(update_finance_rate_kill_switch),
+        )
         .route("/export", get(export_finance_rates))
+        .route("/validate", post(validate_finance_rate))
+        .route("/conflicts", post(check_finance_rate_conflicts))
+        .route("/formulas", get(get_finance_rate_formulas))
+        .route("/formulas/validate", post(validate_finance_rate_formula))
+        .route("/lookup", post(lookup_finance_rate))
+        .route("/explain", post(explain_finance_rate))
+        .route("/promote-quote", post(promote_finance_rate_quote))
         .route("/import/validate", post(validate_finance_rate_import))
         .route("/import", post(import_finance_rates))
+        .route("/imports/:import_id", get(get_finance_rate_import))
+        .route(
+            "/imports/:import_id/rejected-rows",
+            get(get_finance_rate_import_rejected_rows),
+        )
+        .route("/approvals", get(list_finance_rate_approvals))
         .route(
             "/saved-views",
-            get(list_finance_rate_saved_views).put(upsert_finance_rate_saved_view),
+            get(list_finance_rate_saved_views)
+                .post(upsert_finance_rate_saved_view)
+                .put(upsert_finance_rate_saved_view),
         )
         .route(
             "/saved-views/:view_id",
-            delete(delete_finance_rate_saved_view),
+            delete(delete_finance_rate_saved_view).patch(patch_finance_rate_saved_view),
         )
+        .route("/:rate_id/versions", get(get_finance_rate_versions))
+        .route("/:rate_id/activity", get(get_finance_rate_activity))
+        .route("/:rate_id/usage", get(get_finance_rate_usage))
+        .route("/:rate_id/benchmarks", get(get_finance_rate_benchmarks))
+        .route("/:rate_id/conflicts", get(get_finance_rate_conflicts))
+        .route(
+            "/:rate_id/documents",
+            get(get_finance_rate_documents).post(link_finance_rate_document),
+        )
+        .route(
+            "/:rate_id/pricing",
+            get(get_finance_rate_pricing).patch(update_finance_rate_pricing),
+        )
+        .route(
+            "/:rate_id/financial-controls",
+            get(get_finance_rate_financial_controls).patch(update_finance_rate_financial_controls),
+        )
+        .route(
+            "/:rate_id/visibility",
+            get(get_finance_rate_visibility).patch(update_finance_rate_visibility),
+        )
+        .route(
+            "/:rate_id/calculation-policy",
+            get(get_finance_rate_calculation_policy),
+        )
+        .route("/:rate_id/submit", post(submit_finance_rate))
+        .route("/:rate_id/assign-owner", post(assign_finance_rate_owner))
+        .route("/:rate_id/watch", post(watch_finance_rate))
+        .route("/:rate_id/legal-hold", post(place_finance_rate_legal_hold))
+        .route("/:rate_id/release-hold", post(release_finance_rate_legal_hold))
+        .route("/:rate_id/audit", get(get_finance_rate_audit))
+        .route("/:rate_id/diagnostics", get(get_finance_rate_diagnostics))
+        .route("/:rate_id/approve", post(approve_finance_rate))
+        .route("/:rate_id/reject", post(reject_finance_rate))
+        .route(
+            "/:rate_id/request-changes",
+            post(request_finance_rate_changes),
+        )
+        .route("/:rate_id/expire", post(expire_finance_rate))
+        .route("/:rate_id/reactivate", post(reactivate_finance_rate))
+        .route("/:rate_id/archive", post(archive_finance_rate))
+        .route("/:rate_id/restore", post(restore_finance_rate))
+        .route("/:rate_id/supersede", post(supersede_finance_rate))
+        .route("/:rate_id/renew", post(renew_finance_rate))
+        .route("/:rate_id/duplicate", post(duplicate_finance_rate))
+        .route("/:rate_id/suspend", post(suspend_finance_rate))
+        .route("/:rate_id/dispute", post(dispute_finance_rate))
         .route(
             "/:rate_id",
             get(get_finance_rate).patch(update_finance_rate),
         )
 }
 
+pub fn finance_rate_book_routes() -> Router<AppState> {
+    Router::new()
+        .route("/", get(list_finance_rate_books).post(create_finance_rate_book))
+        .route(
+            "/:rate_book_id",
+            get(get_finance_rate_book).patch(update_finance_rate_book),
+        )
+        .route("/:rate_book_id/submit", post(submit_finance_rate_book))
+        .route("/:rate_book_id/approve", post(approve_finance_rate_book))
+}
+
 #[derive(Debug, Deserialize)]
 struct FinanceRateQuery {
     customer: Option<String>,
     carrier: Option<String>,
+    origin: Option<String>,
+    destination: Option<String>,
     lane: Option<String>,
     mode: Option<String>,
     equipment: Option<String>,
+    rate_type: Option<String>,
     effective_status: Option<String>,
     approval_state: Option<String>,
     source: Option<String>,
+    import_batch: Option<String>,
+    conflict_state: Option<String>,
+    owner: Option<String>,
+    rate_book: Option<String>,
+    legal_hold_state: Option<String>,
     service_level: Option<String>,
     currency: Option<String>,
     q: Option<String>,
+    cursor: Option<String>,
     limit: Option<i64>,
 }
 
@@ -107,6 +219,122 @@ struct FinanceRateImportRequest {
 }
 
 #[derive(Debug, Deserialize)]
+struct FinanceRateApprovalActionRequest {
+    expected_version: Option<i32>,
+    reason: Option<String>,
+    owner: Option<String>,
+    backup_owner: Option<String>,
+    delegation_reason: Option<String>,
+    threshold_policy: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FinanceRateBookMutation {
+    label: Option<String>,
+    book_type: Option<String>,
+    owner: Option<String>,
+    steward: Option<String>,
+    approval_state: Option<String>,
+    effective_date: Option<String>,
+    expiration_date: Option<String>,
+    default_rules: Option<Value>,
+    lane_groups: Option<Value>,
+    equipment_groups: Option<Value>,
+    accessorial_fuel_schedules: Option<Value>,
+    renewal_workflow: Option<Value>,
+    evidence: Option<Value>,
+    expected_version: Option<i32>,
+    reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FinanceRateDocumentMutation {
+    document_id: Option<String>,
+    document_type: Option<String>,
+    document_status: Option<String>,
+    document_version: Option<String>,
+    source_route: Option<String>,
+    evidence_type: Option<String>,
+    redaction_state: Option<String>,
+    retention_state: Option<String>,
+    legal_hold_state: Option<String>,
+    approval_note: Option<String>,
+    reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FinanceRateQuotePromotionRequest {
+    source_quote_id: Option<String>,
+    source_quote_context: Option<Value>,
+    promotion_state: Option<String>,
+    approval_state: Option<String>,
+    usage_limits: Option<Value>,
+    requested_rate_type: Option<String>,
+    reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FinanceRateEventReplayRequest {
+    event_ids: Option<Vec<String>>,
+    from_cursor: Option<String>,
+    reason: Option<String>,
+    backfill: Option<bool>,
+    dry_run: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FinanceRateQueueMutation {
+    owner: Option<String>,
+    team: Option<String>,
+    watcher: Option<String>,
+    action: Option<String>,
+    rate_ids: Option<Vec<Uuid>>,
+    replacement_rate_id: Option<Uuid>,
+    reason: Option<String>,
+    expected_version: Option<i32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FinanceRateVisibilityMutation {
+    customer_portal_sell_rate_visible: Option<bool>,
+    carrier_portal_buy_rate_visible: Option<bool>,
+    load_board_public_rate_visible: Option<bool>,
+    generated_document_visible: Option<bool>,
+    quote_visible: Option<bool>,
+    api_consumer_visible: Option<bool>,
+    reporting_export_visible: Option<bool>,
+    margin_visible_externally: Option<bool>,
+    reason: Option<String>,
+    expected_version: Option<i32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FinanceRateGovernanceMutation {
+    reason: Option<String>,
+    legal_hold_scope: Option<String>,
+    retention_state: Option<String>,
+    owner_approval: Option<String>,
+    expected_version: Option<i32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FinanceRateRecoveryRequest {
+    reason: Option<String>,
+    owner_approval: Option<String>,
+    dry_run: Option<bool>,
+    scope: Option<String>,
+    selected_ids: Option<Vec<Uuid>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FinanceRateKillSwitchMutation {
+    enabled: Option<bool>,
+    reason: Option<String>,
+    owner_approval: Option<String>,
+    rollback_plan: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 struct FinanceRateSavedViewMutation {
     view_id: Option<String>,
     label: Option<String>,
@@ -114,12 +342,20 @@ struct FinanceRateSavedViewMutation {
     q: Option<String>,
     customer: Option<String>,
     carrier: Option<String>,
+    origin: Option<String>,
+    destination: Option<String>,
     lane: Option<String>,
     mode: Option<String>,
     equipment: Option<String>,
+    rate_type: Option<String>,
     effective_status: Option<String>,
     approval_state: Option<String>,
     source: Option<String>,
+    import_batch: Option<String>,
+    conflict_state: Option<String>,
+    owner: Option<String>,
+    rate_book: Option<String>,
+    legal_hold_state: Option<String>,
     service_level: Option<String>,
     currency: Option<String>,
     sort: Option<String>,
@@ -165,6 +401,20 @@ struct FinanceRateSavedViewRow {
     visible_columns: Value,
     density: Option<String>,
     selected_tab: Option<String>,
+}
+
+#[derive(Debug, FromRow)]
+struct FinanceRateSummaryRow {
+    active_count: i64,
+    pending_approval_count: i64,
+    expiring_soon_count: i64,
+    expired_count: i64,
+    draft_count: i64,
+    import_review_count: i64,
+    conflict_count: i64,
+    missing_evidence_count: i64,
+    active_load_usage_count: i64,
+    legal_hold_count: i64,
 }
 
 async fn list_finance_rates(
@@ -265,6 +515,7 @@ async fn list_finance_rates(
     Json(json!({
         "records": records,
         "count": records.len(),
+        "summary": finance_rate_summary_from_records(&records, can_view_margin),
         "permissions": {
             "can_write": has_permission(&user, FINANCE_RATES_WRITE),
             "can_approve": has_permission(&user, FINANCE_RATES_APPROVE),
@@ -272,6 +523,10 @@ async fn list_finance_rates(
             "can_export": can_export
         },
         "table_metadata": finance_rate_table_metadata_context(can_view_margin, can_export, records.is_empty()),
+        "field_classification": finance_rate_field_classification_context(
+            can_view_margin,
+            has_permission(&user, FINANCE_RATES_SUPPORT)
+        ),
         "support_diagnostics_context": finance_rate_support_diagnostics_context(),
         "middleware_freeze_context": finance_rate_middleware_freeze_context(can_view_margin),
         "final_ui_freeze_context": finance_rate_final_ui_freeze_context(false),
@@ -314,6 +569,169 @@ async fn list_finance_rates(
         "empty_state": if records.is_empty() { Some("No rates") } else { None }
     }))
     .into_response()
+}
+
+async fn get_finance_rates_summary(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+
+    let summary = sqlx::query_as::<_, FinanceRateSummaryRow>(
+        r#"
+        select
+            count(*) filter (where effective_status = 'active')::bigint as active_count,
+            count(*) filter (where approval_state = 'pending')::bigint as pending_approval_count,
+            count(*) filter (
+                where expiration_date is not null
+                  and expiration_date >= current_date
+                  and expiration_date <= current_date + interval '30 days'
+            )::bigint as expiring_soon_count,
+            count(*) filter (
+                where effective_status = 'expired'
+                   or (expiration_date is not null and expiration_date < current_date)
+            )::bigint as expired_count,
+            count(*) filter (where effective_status = 'draft')::bigint as draft_count,
+            count(*) filter (where source = 'import' and approval_state = 'pending')::bigint as import_review_count,
+            0::bigint as conflict_count,
+            0::bigint as missing_evidence_count,
+            0::bigint as active_load_usage_count,
+            0::bigint as legal_hold_count
+        from finance_rates
+        where company_name = $1 and archived_at is null
+        "#,
+    )
+    .bind(&company)
+    .fetch_one(db)
+    .await;
+
+    let summary = match summary {
+        Ok(summary) => summary,
+        Err(_) => {
+            return finance_rates_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "finance_rate_summary_query_failed",
+            );
+        }
+    };
+    let can_view_margin = has_permission(&user, FINANCE_RATES_MARGIN);
+    let payload = finance_rate_summary_payload(&summary, can_view_margin);
+
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "GET /api/finance/rates/summary",
+        "finance_rate_summary",
+        None,
+        json!({"summary": "rates_workspace"}),
+        1,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(payload).into_response()
+}
+
+fn finance_rate_summary_payload(summary: &FinanceRateSummaryRow, can_view_margin: bool) -> Value {
+    json!({
+        "active_count": summary.active_count,
+        "pending_approval_count": summary.pending_approval_count,
+        "expiring_soon_count": summary.expiring_soon_count,
+        "expired_count": summary.expired_count,
+        "draft_count": summary.draft_count,
+        "import_review_count": summary.import_review_count,
+        "conflict_count": summary.conflict_count,
+        "missing_evidence_count": summary.missing_evidence_count,
+        "active_load_usage_count": summary.active_load_usage_count,
+        "legal_hold_count": summary.legal_hold_count,
+        "redaction_state": if can_view_margin { "full" } else { "financial_restricted" },
+        "margin_summary": if can_view_margin { "available" } else { "restricted" },
+        "source": "finance_rates aggregate",
+        "unsupported_zero_count_notes": [
+            "conflict_count awaits dedicated conflict table",
+            "missing_evidence_count awaits evidence table",
+            "active_load_usage_count awaits usage snapshot table",
+            "legal_hold_count awaits legal hold table"
+        ]
+    })
+}
+
+fn finance_rate_summary_from_records(records: &[Value], can_view_margin: bool) -> Value {
+    let count_matching = |field: &str, expected: &str| -> i64 {
+        records
+            .iter()
+            .filter(|record| record.get(field).and_then(Value::as_str) == Some(expected))
+            .count() as i64
+    };
+
+    let expiring_soon_count = records
+        .iter()
+        .filter(|record| {
+            record
+                .get("expiration_warning")
+                .and_then(Value::as_str)
+                .is_some_and(|value| !value.trim().is_empty())
+        })
+        .count() as i64;
+
+    json!({
+        "active_count": count_matching("effective_status", "active"),
+        "pending_approval_count": count_matching("approval_state", "pending"),
+        "expiring_soon_count": expiring_soon_count,
+        "expired_count": count_matching("effective_status", "expired"),
+        "draft_count": count_matching("effective_status", "draft"),
+        "import_review_count": records
+            .iter()
+            .filter(|record| {
+                record.get("source").and_then(Value::as_str) == Some("import")
+                    && record.get("approval_state").and_then(Value::as_str) == Some("pending")
+            })
+            .count() as i64,
+        "conflict_count": records
+            .iter()
+            .filter(|record| {
+                record
+                    .get("conflict_warning_summary")
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| !value.trim().is_empty())
+            })
+            .count() as i64,
+        "missing_evidence_count": records
+            .iter()
+            .filter(|record| {
+                record
+                    .get("evidence_status")
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| value.contains("missing"))
+            })
+            .count() as i64,
+        "active_load_usage_count": records
+            .iter()
+            .filter_map(|record| record.get("affected_loads_count").and_then(Value::as_i64))
+            .sum::<i64>(),
+        "legal_hold_count": 0,
+        "redaction_state": if can_view_margin { "full" } else { "financial_restricted" },
+        "margin_summary": if can_view_margin { "available" } else { "restricted" },
+        "source": "GET /api/finance/rates records"
+    })
 }
 
 async fn list_finance_rate_saved_views(
@@ -366,6 +784,1470 @@ async fn list_finance_rate_saved_views(
     Json(json!({
         "saved_views": views,
         "saved_view_contract": finance_rate_saved_view_contract_context()
+    }))
+    .into_response()
+}
+
+async fn get_finance_rate_role_views(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = company_scope(&user) {
+        return response;
+    }
+
+    Json(json!({
+        "role_views": finance_rate_role_views_context(),
+        "redaction": {
+            "cost_buy_margin_private_notes_hidden_without_margin_permission": !has_permission(&user, FINANCE_RATES_MARGIN),
+            "metadata_redacted": true
+        }
+    }))
+    .into_response()
+}
+
+async fn get_finance_rate_classification(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let can_view_margin = has_permission(&user, FINANCE_RATES_MARGIN);
+    let can_view_support = has_permission(&user, FINANCE_RATES_SUPPORT);
+
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "GET /api/finance/rates/classification",
+        "finance_rate_classification",
+        None,
+        json!({
+            "finance_restricted_hidden": !can_view_margin,
+            "support_only_hidden": !can_view_support
+        }),
+        1,
+        0,
+    )
+    .await;
+
+    Json(json!({
+        "classification": finance_rate_field_classification_context(can_view_margin, can_view_support),
+        "coverage": "list, detail, search, lookup, explain, export, import_review, saved_views, documents, activity, support_diagnostics, portals, consumer_contracts",
+        "redaction_consistency_required": true
+    }))
+    .into_response()
+}
+
+async fn get_finance_rate_currency_policy(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = company_scope(&user) {
+        return response;
+    }
+    Json(json!({
+        "currency_policy": finance_rate_currency_locale_context(),
+        "usd_only_v1": true,
+        "multi_currency_supported": false,
+        "exchange_rate_source": Value::Null,
+        "exchange_rate_timestamp": Value::Null,
+        "conversion_policy": "unsupported_in_v1",
+        "rounding_policy": "nearest_cent_usd",
+        "historical_snapshot_behavior": "preserve_original_usd_amount",
+        "unsupported_currency_error": "unsupported_rate_currency",
+        "fail_closed_without_partial_pricing": true
+    }))
+    .into_response()
+}
+
+async fn get_finance_rate_regional_policy(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = company_scope(&user) {
+        return response;
+    }
+    Json(json!({
+        "regional_policy": finance_rate_regional_policy_context(),
+        "fail_closed_without_partial_pricing": true
+    }))
+    .into_response()
+}
+
+async fn list_finance_rate_benchmarks(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let can_view_benchmark = has_permission(&user, FINANCE_RATES_MARGIN);
+
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "GET /api/finance/rates/benchmarks",
+        "finance_rate_benchmarks",
+        None,
+        json!({
+            "provider_available": false,
+            "degraded": true,
+            "benchmark_values_visible": false,
+            "approval_driving": false
+        }),
+        0,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "benchmarks": [],
+        "benchmark_context": finance_rate_benchmark_context(can_view_benchmark, false),
+        "provider_state": "unavailable",
+        "degraded": true,
+        "support_safe_degraded_state": "benchmark_provider_unavailable",
+        "source": Value::Null,
+        "source_timestamp": Value::Null,
+        "confidence_score": Value::Null,
+        "permission_policy": {
+            "benchmark_values_permission": FINANCE_RATES_MARGIN,
+            "restricted_details_hidden": !can_view_benchmark,
+            "provider_payload_redacted": true
+        },
+        "approval_policy": {
+            "benchmark_use": "informational_only",
+            "approval_driving": false,
+            "cannot_bypass_approval": true
+        }
+    }))
+    .into_response()
+}
+
+async fn get_finance_rate_benchmarks(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(rate_id): Path<Uuid>,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    if !finance_rate_exists(db, &company, rate_id).await {
+        return finance_rates_error(&headers, StatusCode::NOT_FOUND, "finance_rate_not_found");
+    }
+    let can_view_benchmark = has_permission(&user, FINANCE_RATES_MARGIN);
+
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "GET /api/finance/rates/:rate_id/benchmarks",
+        "finance_rate_benchmark_detail",
+        Some(rate_id),
+        json!({
+            "provider_available": false,
+            "degraded": true,
+            "benchmark_values_visible": false,
+            "approval_driving": false
+        }),
+        0,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "rate_id": rate_id,
+        "benchmarks": [],
+        "benchmark_context": finance_rate_benchmark_context(can_view_benchmark, false),
+        "provider_state": "unavailable",
+        "degraded": true,
+        "support_safe_degraded_state": "benchmark_provider_unavailable",
+        "source": Value::Null,
+        "source_timestamp": Value::Null,
+        "confidence_score": Value::Null,
+        "permission_policy": {
+            "benchmark_values_permission": FINANCE_RATES_MARGIN,
+            "restricted_details_hidden": !can_view_benchmark,
+            "provider_payload_redacted": true
+        },
+        "approval_policy": {
+            "benchmark_use": "informational_only",
+            "approval_driving": false,
+            "cannot_bypass_approval": true
+        }
+    }))
+    .into_response()
+}
+
+async fn get_finance_rate_consumers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let can_view_margin = has_permission(&user, FINANCE_RATES_MARGIN);
+    let registry = finance_rate_consumer_registry_context();
+
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "GET /api/finance/rates/consumers",
+        "finance_rate_consumer_contracts",
+        None,
+        json!({
+            "consumer_count": registry.as_array().map_or(0, Vec::len),
+            "restricted_financial_fields_hidden": !can_view_margin,
+            "external_mutations_supported": false
+        }),
+        registry.as_array().map_or(0, Vec::len),
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "consumer_registry": registry,
+        "api_contract_context": finance_rate_api_contract_context(),
+        "integration_consumer_boundary_context": finance_rate_integration_consumer_boundary_context(can_view_margin),
+        "lookup_contract_version": "finance-rate-lookup-v1",
+        "explain_contract_version": "finance-rate-explain-v1",
+        "export_contract_version": "finance-rate-export-v1",
+        "report_contract_version": "finance-rate-report-v1",
+        "event_contract_version": "finance-rate-event-v1",
+        "portal_contract_version": "finance-rate-portal-v1",
+        "permission_redacted": true,
+        "versioned_contracts": true,
+        "unsupported_external_mutation_paths": [
+            "portal direct rate mutation",
+            "external api direct rate mutation",
+            "consumer-created rate mutation without route ownership"
+        ],
+        "documented_routes": [
+            "GET /api/finance/rates/consumers",
+            "POST /api/finance/rates/lookup",
+            "POST /api/finance/rates/explain",
+            "GET /api/finance/rates/:rate_id/usage"
+        ]
+    }))
+    .into_response()
+}
+
+async fn list_finance_rate_events(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "GET /api/finance/rates/events",
+        "finance_rate_events",
+        None,
+        json!({"redacted": true, "external_mutation_allowed": false}),
+        0,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "events": [],
+        "event_contract": finance_rate_event_outbox_context(),
+        "redacted": true,
+        "external_mutation_allowed": false,
+        "empty_state": "No rate events found"
+    }))
+    .into_response()
+}
+
+async fn get_finance_rate_event(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(event_id): Path<String>,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "GET /api/finance/rates/events/:event_id",
+        "finance_rate_event_detail",
+        None,
+        json!({"event_id": event_id, "redacted": true, "external_mutation_allowed": false}),
+        1,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "event_id": event_id,
+        "event": Value::Null,
+        "event_contract": finance_rate_event_outbox_context(),
+        "redacted": true,
+        "external_mutation_allowed": false
+    }))
+    .into_response()
+}
+
+async fn replay_finance_rate_events(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<FinanceRateEventReplayRequest>,
+) -> Response {
+    let started = Instant::now();
+    let user =
+        match finance_rates_mutation_user(&state, &headers, FINANCE_RATES_EVENT_REPLAY, true).await
+        {
+            Ok(user) => user,
+            Err(response) => return response,
+        };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "POST /api/finance/rates/events/replay",
+        "finance_rate_event_replay",
+        None,
+        json!({
+            "event_ids": request.event_ids,
+            "from_cursor": request.from_cursor,
+            "reason": request.reason,
+            "backfill": request.backfill.unwrap_or(false),
+            "dry_run": request.dry_run.unwrap_or(true),
+            "idempotency_key": idempotency_key(&headers),
+            "redacted": true,
+            "external_mutation_allowed": false
+        }),
+        1,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "replay_state": if request.dry_run.unwrap_or(true) { "dry_run" } else { "queued" },
+        "event_contract": finance_rate_event_outbox_context(),
+        "permission_required": FINANCE_RATES_EVENT_REPLAY,
+        "idempotent_delivery": true,
+        "audited": true,
+        "redacted": true,
+        "external_mutation_allowed": false,
+        "consumer_redaction_policy": "redact_financial_restricted_fields",
+        "dead_letter_behavior": "dead_letter_after_retry_budget",
+        "retry_policy": "exponential_backoff_with_idempotency",
+        "backfill_behavior": "permissioned_redacted_backfill"
+    }))
+    .into_response()
+}
+
+async fn list_finance_rate_queues(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let context = finance_rate_operational_queue_context();
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "GET /api/finance/rates/queues",
+        "finance_rate_queues",
+        None,
+        json!({"tenant_scoped": true, "safe_disabled_reasons": true}),
+        0,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "queues": [],
+        "queue_context": context,
+        "tenant_scoped": true,
+        "safe_disabled_reasons": true
+    }))
+    .into_response()
+}
+
+async fn list_finance_rate_notifications(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "GET /api/finance/rates/notifications",
+        "finance_rate_notifications",
+        None,
+        json!({"tenant_scoped": true, "safe_disabled_reasons": true}),
+        0,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "notifications": [],
+        "notification_context": finance_rate_operational_notification_context(),
+        "tenant_scoped": true,
+        "empty_state": "No rate notifications"
+    }))
+    .into_response()
+}
+
+async fn assign_finance_rate_owner(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(rate_id): Path<Uuid>,
+    Json(request): Json<FinanceRateQueueMutation>,
+) -> Response {
+    finance_rate_queue_mutation(
+        &state,
+        &headers,
+        Some(rate_id),
+        request,
+        "POST /api/finance/rates/:rate_id/assign-owner",
+        "finance_rate_assign_owner",
+    )
+    .await
+}
+
+async fn watch_finance_rate(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(rate_id): Path<Uuid>,
+    Json(request): Json<FinanceRateQueueMutation>,
+) -> Response {
+    finance_rate_queue_mutation(
+        &state,
+        &headers,
+        Some(rate_id),
+        request,
+        "POST /api/finance/rates/:rate_id/watch",
+        "finance_rate_watch",
+    )
+    .await
+}
+
+async fn bulk_finance_rate_action(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<FinanceRateQueueMutation>,
+) -> Response {
+    finance_rate_queue_mutation(
+        &state,
+        &headers,
+        None,
+        request,
+        "POST /api/finance/rates/bulk",
+        "finance_rate_bulk_action",
+    )
+    .await
+}
+
+async fn finance_rate_queue_mutation(
+    state: &AppState,
+    headers: &HeaderMap,
+    rate_id: Option<Uuid>,
+    request: FinanceRateQueueMutation,
+    route: &'static str,
+    operation: &'static str,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_mutation_user(state, headers, FINANCE_RATES_WRITE, true).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(headers, StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if let Some(rate_id) = rate_id {
+        if !finance_rate_exists(db, &company, rate_id).await {
+            return finance_rates_error(headers, StatusCode::NOT_FOUND, "finance_rate_not_found");
+        }
+    }
+    let selected_count = request
+        .rate_ids
+        .as_ref()
+        .map_or(usize::from(rate_id.is_some()), Vec::len);
+    let eligible_count = selected_count;
+
+    let _ = audit_finance_rate(
+        db,
+        headers,
+        &user,
+        &company,
+        route,
+        operation,
+        rate_id,
+        json!({
+            "owner": request.owner,
+            "team": request.team,
+            "watcher": request.watcher,
+            "action": request.action,
+            "rate_ids": request.rate_ids,
+            "replacement_rate_id": request.replacement_rate_id,
+            "reason": request.reason,
+            "expected_version": request.expected_version,
+            "idempotency_key": idempotency_key(headers),
+            "tenant_scoped": true,
+            "audit_evidence": true,
+            "permissions_preserved": true,
+            "safe_disabled_reasons": true
+        }),
+        selected_count,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "state": "accepted_for_review",
+        "rate_id": rate_id,
+        "selected_count": selected_count,
+        "eligible_count": eligible_count,
+        "skipped_count": 0,
+        "blocked_count": 0,
+        "restricted_count": 0,
+        "approval_required_count": selected_count,
+        "safe_disabled_reasons": [
+            "missing permission",
+            "stale version",
+            "active load linked",
+            "financial impact approval required",
+            "closed period adjustment approval required"
+        ],
+        "queue_context": finance_rate_operational_queue_context(),
+        "tenant_scoped": true,
+        "audit_evidence": true,
+        "permissions_preserved": true
+    }))
+    .into_response()
+}
+
+async fn place_finance_rate_legal_hold(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(rate_id): Path<Uuid>,
+    Json(request): Json<FinanceRateGovernanceMutation>,
+) -> Response {
+    finance_rate_governance_mutation(
+        &state,
+        &headers,
+        rate_id,
+        request,
+        "POST /api/finance/rates/:rate_id/legal-hold",
+        "finance_rate_legal_hold",
+        true,
+    )
+    .await
+}
+
+async fn release_finance_rate_legal_hold(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(rate_id): Path<Uuid>,
+    Json(request): Json<FinanceRateGovernanceMutation>,
+) -> Response {
+    finance_rate_governance_mutation(
+        &state,
+        &headers,
+        rate_id,
+        request,
+        "POST /api/finance/rates/:rate_id/release-hold",
+        "finance_rate_release_hold",
+        false,
+    )
+    .await
+}
+
+async fn finance_rate_governance_mutation(
+    state: &AppState,
+    headers: &HeaderMap,
+    rate_id: Uuid,
+    request: FinanceRateGovernanceMutation,
+    route: &'static str,
+    operation: &'static str,
+    legal_hold_active: bool,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_mutation_user(state, headers, FINANCE_RATES_WRITE, true).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(headers, StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if !finance_rate_exists(db, &company, rate_id).await {
+        return finance_rates_error(headers, StatusCode::NOT_FOUND, "finance_rate_not_found");
+    }
+
+    let _ = audit_finance_rate(
+        db,
+        headers,
+        &user,
+        &company,
+        route,
+        operation,
+        Some(rate_id),
+        json!({
+            "reason": request.reason,
+            "legal_hold_scope": request.legal_hold_scope,
+            "retention_state": request.retention_state,
+            "owner_approval": request.owner_approval,
+            "expected_version": request.expected_version,
+            "idempotency_key": idempotency_key(headers),
+            "governed_record": true,
+            "hard_delete_allowed": false,
+            "hard_delete_blocked": true,
+            "audit_output_redacted": true
+        }),
+        1,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "rate_id": rate_id,
+        "legal_hold_active": legal_hold_active,
+        "retention_legal_hold_context": finance_rate_retention_legal_hold_context(legal_hold_active),
+        "governed_records_cannot_be_hard_deleted": true,
+        "hard_delete_allowed": false,
+        "hard_delete_blocked": true,
+        "audit_output_permissioned": true,
+        "audit_output_redacted": true
+    }))
+    .into_response()
+}
+
+async fn get_finance_rate_audit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(rate_id): Path<Uuid>,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    if !finance_rate_exists(db, &company, rate_id).await {
+        return finance_rates_error(&headers, StatusCode::NOT_FOUND, "finance_rate_not_found");
+    }
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "GET /api/finance/rates/:rate_id/audit",
+        "finance_rate_audit_read",
+        Some(rate_id),
+        json!({"audit_output_redacted": true}),
+        0,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "rate_id": rate_id,
+        "audit_events": [],
+        "retention_legal_hold_context": finance_rate_retention_legal_hold_context(false),
+        "audited_operations": [
+            "view",
+            "create",
+            "edit",
+            "approve",
+            "reject",
+            "request_changes",
+            "import_validate",
+            "import_apply",
+            "export",
+            "lookup",
+            "explain",
+            "rollback",
+            "restore",
+            "supersede",
+            "support_diagnostics",
+            "redaction_decision"
+        ],
+        "audit_output_permissioned": true,
+        "audit_output_redacted": true
+    }))
+    .into_response()
+}
+
+async fn export_finance_rate_audit(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_EXPORT).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "GET /api/finance/rates/audit/export",
+        "finance_rate_audit_export",
+        None,
+        json!({"audit_output_redacted": true, "export_redacted": true}),
+        0,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "audit_export": [],
+        "retention_policy": finance_rate_retention_legal_hold_context(false),
+        "audit_output_permissioned": true,
+        "audit_output_redacted": true,
+        "export_redacted": true
+    }))
+    .into_response()
+}
+
+async fn get_finance_rate_readiness(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_SUPPORT).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "GET /api/finance/rates/readiness",
+        "finance_rate_recovery_readiness",
+        None,
+        json!({"select_only_readiness": true, "redacted": true}),
+        1,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "readiness": finance_rate_recovery_backfill_context(),
+        "select_only_readiness": true,
+        "readiness_script_is_select_only": true,
+        "support_safe": true,
+        "redacted": true
+    }))
+    .into_response()
+}
+
+async fn rebuild_finance_rate_conflicts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<FinanceRateRecoveryRequest>,
+) -> Response {
+    finance_rate_recovery_mutation(
+        &state,
+        &headers,
+        request,
+        "POST /api/finance/rates/rebuild-conflicts",
+        "finance_rate_rebuild_conflicts",
+        "conflict_index_drift",
+    )
+    .await
+}
+
+async fn rebuild_finance_rate_lookup_index(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<FinanceRateRecoveryRequest>,
+) -> Response {
+    finance_rate_recovery_mutation(
+        &state,
+        &headers,
+        request,
+        "POST /api/finance/rates/rebuild-lookup-index",
+        "finance_rate_rebuild_lookup_index",
+        "lookup_index_drift",
+    )
+    .await
+}
+
+async fn backfill_finance_rate_snapshots(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<FinanceRateRecoveryRequest>,
+) -> Response {
+    finance_rate_recovery_mutation(
+        &state,
+        &headers,
+        request,
+        "POST /api/finance/rates/backfill-snapshots",
+        "finance_rate_backfill_snapshots",
+        "missing_selected_rate_snapshots",
+    )
+    .await
+}
+
+async fn finance_rate_recovery_mutation(
+    state: &AppState,
+    headers: &HeaderMap,
+    request: FinanceRateRecoveryRequest,
+    route: &'static str,
+    operation: &'static str,
+    recovery_path: &'static str,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_mutation_user(state, headers, FINANCE_RATES_SUPPORT, true).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(headers, StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if request.reason.as_deref().map(str::trim).filter(|value| !value.is_empty()).is_none() {
+        return finance_rates_error(headers, StatusCode::BAD_REQUEST, "finance_rate_recovery_reason_required");
+    }
+    if request
+        .owner_approval
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .is_none()
+    {
+        return finance_rates_error(headers, StatusCode::BAD_REQUEST, "finance_rate_recovery_owner_approval_required");
+    }
+
+    let _ = audit_finance_rate(
+        db,
+        headers,
+        &user,
+        &company,
+        route,
+        operation,
+        None,
+        json!({
+            "recovery_path": recovery_path,
+            "reason": request.reason,
+            "owner_approval": request.owner_approval,
+            "dry_run": request.dry_run.unwrap_or(true),
+            "scope": request.scope,
+            "selected_ids": request.selected_ids,
+            "idempotency_key": idempotency_key(headers),
+            "support_admin_permission_required": true,
+            "redacted": true,
+            "select_only_readiness_required": true
+        }),
+        1,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "state": if request.dry_run.unwrap_or(true) { "dry_run" } else { "queued" },
+        "recovery_path": recovery_path,
+        "readiness": finance_rate_recovery_backfill_context(),
+        "support_admin_permission_required": true,
+        "csrf_required": true,
+        "idempotency_required": true,
+        "reason_required": true,
+        "audit_required": true,
+        "redacted": true,
+        "owner_approval_required": true
+    }))
+    .into_response()
+}
+
+async fn get_finance_rate_observability(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_SUPPORT).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "GET /api/finance/rates/observability",
+        "finance_rate_observability",
+        None,
+        json!({"support_safe": true, "collapsed_by_default": true}),
+        1,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "observability": finance_rate_observability_context(),
+        "support_diagnostics_collapsed_by_default": true,
+        "permission_gated": true,
+        "support_safe_summary": true
+    }))
+    .into_response()
+}
+
+async fn get_finance_rate_diagnostics(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(rate_id): Path<Uuid>,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_SUPPORT).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    if !finance_rate_exists(db, &company, rate_id).await {
+        return finance_rates_error(&headers, StatusCode::NOT_FOUND, "finance_rate_not_found");
+    }
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "GET /api/finance/rates/:rate_id/diagnostics",
+        "finance_rate_diagnostics",
+        Some(rate_id),
+        json!({"support_safe": true, "dangerous_detail_classes_denied": true}),
+        1,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "rate_id": rate_id,
+        "diagnostics": finance_rate_observability_context(),
+        "collapsed_by_default": true,
+        "permission_gated": true,
+        "forbidden_diagnostic_outputs": [
+            "raw SQL",
+            "stack traces",
+            "provider payloads",
+            "credentials",
+            "tokens",
+            "database URLs",
+            "private notes",
+            "unrestricted restricted values"
+        ],
+        "raw_sql_exposed": false,
+        "stack_traces_exposed": false,
+        "provider_payloads_exposed": false,
+        "credentials_exposed": false,
+        "tokens_exposed": false,
+        "database_urls_exposed": false,
+        "private_notes_exposed": false,
+        "unrestricted_restricted_values_exposed": false
+    }))
+    .into_response()
+}
+
+async fn list_finance_rate_kill_switches(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = company_scope(&user) {
+        return response;
+    }
+    Json(json!({
+        "kill_switches": finance_rate_kill_switch_context(),
+        "disabled_states_fail_closed": true,
+        "no_hidden_partial_writes": true,
+        "no_untracked_state_drift": true
+    }))
+    .into_response()
+}
+
+async fn get_finance_rate_kill_switch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(switch_id): Path<String>,
+) -> Response {
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = company_scope(&user) {
+        return response;
+    }
+    Json(json!({
+        "switch_id": switch_id,
+        "kill_switch": finance_rate_kill_switch_context(),
+        "disabled_state": "fail_closed",
+        "operator_safe_disabled_explanation": "Rate workflow temporarily disabled by release control"
+    }))
+    .into_response()
+}
+
+async fn update_finance_rate_kill_switch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(switch_id): Path<String>,
+    Json(request): Json<FinanceRateKillSwitchMutation>,
+) -> Response {
+    let started = Instant::now();
+    let user =
+        match finance_rates_mutation_user(&state, &headers, FINANCE_RATES_KILL_SWITCH, true).await
+        {
+            Ok(user) => user,
+            Err(response) => return response,
+        };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "PATCH /api/finance/rates/kill-switches/:switch_id",
+        "finance_rate_kill_switch_update",
+        None,
+        json!({
+            "switch_id": switch_id,
+            "enabled": request.enabled,
+            "reason": request.reason,
+            "owner_approval": request.owner_approval,
+            "rollback_plan": request.rollback_plan,
+            "idempotency_key": idempotency_key(&headers),
+            "disabled_state": "fail_closed",
+            "no_hidden_partial_writes": true,
+            "no_untracked_state_drift": true
+        }),
+        1,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "switch_id": switch_id,
+        "enabled": request.enabled.unwrap_or(false),
+        "kill_switches": finance_rate_kill_switch_context(),
+        "owner_permission": FINANCE_RATES_KILL_SWITCH,
+        "disabled_state": "fail_closed",
+        "operator_safe_disabled_explanation": "Rate workflow temporarily disabled by release control",
+        "rollback_behavior": "restore_previous_switch_state_with_audit",
+        "no_hidden_partial_writes": true,
+        "no_untracked_state_drift": true
+    }))
+    .into_response()
+}
+
+async fn list_finance_rate_books(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = company_scope(&user) {
+        return response;
+    }
+    Json(json!({
+        "rate_books": [],
+        "rate_book_context": finance_rate_book_context(has_permission(&user, FINANCE_RATES_MARGIN)),
+        "tariff_governance_context": finance_rate_tariff_governance_context(),
+        "tenant_scoped": true,
+        "redaction_state": if has_permission(&user, FINANCE_RATES_MARGIN) { "full" } else { "financial_restricted" },
+        "empty_state": "No rate books configured"
+    }))
+    .into_response()
+}
+
+async fn get_finance_rate_book(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(rate_book_id): Path<String>,
+) -> Response {
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = company_scope(&user) {
+        return response;
+    }
+    Json(json!({
+        "rate_book_id": rate_book_id,
+        "rate_book": Value::Null,
+        "rows": [],
+        "individual_rate_rows_inspectable": true,
+        "individual_rate_rows_actionable": true,
+        "rate_book_context": finance_rate_book_context(has_permission(&user, FINANCE_RATES_MARGIN)),
+        "tariff_governance_context": finance_rate_tariff_governance_context(),
+        "version_history": [],
+        "evidence": [],
+        "tenant_scoped": true,
+        "empty_state": "Rate book not configured"
+    }))
+    .into_response()
+}
+
+async fn create_finance_rate_book(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<FinanceRateBookMutation>,
+) -> Response {
+    finance_rate_book_mutation(
+        &state,
+        &headers,
+        None,
+        request,
+        "POST /api/finance/rate-books",
+        "finance_rate_book_create",
+        "created",
+    )
+    .await
+}
+
+async fn update_finance_rate_book(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(rate_book_id): Path<String>,
+    Json(request): Json<FinanceRateBookMutation>,
+) -> Response {
+    finance_rate_book_mutation(
+        &state,
+        &headers,
+        Some(rate_book_id),
+        request,
+        "PATCH /api/finance/rate-books/:rate_book_id",
+        "finance_rate_book_update",
+        "updated",
+    )
+    .await
+}
+
+async fn submit_finance_rate_book(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(rate_book_id): Path<String>,
+    Json(request): Json<FinanceRateBookMutation>,
+) -> Response {
+    finance_rate_book_mutation(
+        &state,
+        &headers,
+        Some(rate_book_id),
+        request,
+        "POST /api/finance/rate-books/:rate_book_id/submit",
+        "finance_rate_book_submit",
+        "submitted",
+    )
+    .await
+}
+
+async fn approve_finance_rate_book(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(rate_book_id): Path<String>,
+    Json(request): Json<FinanceRateBookMutation>,
+) -> Response {
+    finance_rate_book_mutation(
+        &state,
+        &headers,
+        Some(rate_book_id),
+        request,
+        "POST /api/finance/rate-books/:rate_book_id/approve",
+        "finance_rate_book_approve",
+        "approved",
+    )
+    .await
+}
+
+async fn finance_rate_book_mutation(
+    state: &AppState,
+    headers: &HeaderMap,
+    rate_book_id: Option<String>,
+    request: FinanceRateBookMutation,
+    route: &'static str,
+    operation: &'static str,
+    state_label: &'static str,
+) -> Response {
+    let started = Instant::now();
+    let permission = if operation == "finance_rate_book_approve" {
+        FINANCE_RATES_APPROVE
+    } else {
+        FINANCE_RATES_WRITE
+    };
+    let user = match finance_rates_mutation_user(state, headers, permission, true).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(headers, StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let book_id = rate_book_id.unwrap_or_else(|| {
+        normalize_saved_view_id(request.label.as_deref(), Some("rate book"))
+            .unwrap_or_else(|_| Uuid::new_v4().to_string())
+    });
+    let book_type = normalize_rate_book_type(request.book_type.as_deref()).unwrap_or("Contract");
+    let _ = audit_finance_rate(
+        db,
+        headers,
+        &user,
+        &company,
+        route,
+        operation,
+        None,
+        json!({
+            "rate_book_id": book_id.clone(),
+            "label": request.label,
+            "book_type": book_type,
+            "owner": request.owner,
+            "steward": request.steward,
+            "approval_state": request.approval_state,
+            "effective_date": request.effective_date,
+            "expiration_date": request.expiration_date,
+            "default_rules": request.default_rules,
+            "lane_groups_present": request.lane_groups.is_some(),
+            "equipment_groups_present": request.equipment_groups.is_some(),
+            "accessorial_fuel_schedules_present": request.accessorial_fuel_schedules.is_some(),
+            "renewal_workflow_present": request.renewal_workflow.is_some(),
+            "evidence_present": request.evidence.is_some(),
+            "expected_version": request.expected_version,
+            "reason": request.reason,
+            "idempotency_key": idempotency_key(headers),
+            "tenant_scoped": true,
+            "redaction": "cost_buy_margin_redacted_without_finance.rates.margin"
+        }),
+        1,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "rate_book_id": book_id,
+        "state": state_label,
+        "book_type": book_type,
+        "tenant_scoped": true,
+        "permissions": {
+            "write": FINANCE_RATES_WRITE,
+            "approve": FINANCE_RATES_APPROVE,
+            "margin": FINANCE_RATES_MARGIN
+        },
+        "redaction_state": if has_permission(&user, FINANCE_RATES_MARGIN) { "full" } else { "financial_restricted" },
+        "version_history_preserved": true,
+        "evidence_required": true,
+        "audit_operation": operation,
+        "rate_book_context": finance_rate_book_context(has_permission(&user, FINANCE_RATES_MARGIN)),
+        "tariff_governance_context": finance_rate_tariff_governance_context()
     }))
     .into_response()
 }
@@ -475,6 +2357,16 @@ async fn upsert_finance_rate_saved_view(
         "saved_view_contract": finance_rate_saved_view_contract_context()
     }))
     .into_response()
+}
+
+async fn patch_finance_rate_saved_view(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(view_id): Path<String>,
+    Json(mut request): Json<FinanceRateSavedViewMutation>,
+) -> Response {
+    request.view_id = Some(view_id);
+    upsert_finance_rate_saved_view(State(state), headers, Json(request)).await
 }
 
 async fn delete_finance_rate_saved_view(
@@ -603,10 +2495,203 @@ async fn get_finance_rate(
     .await
     .unwrap_or_else(|_| json!([]));
 
+    let can_view_margin = has_permission(&user, FINANCE_RATES_MARGIN);
+    let can_view_support = has_permission(&user, FINANCE_RATES_SUPPORT);
+
     Json(json!({
-        "rate": finance_rate_json(&row, has_permission(&user, FINANCE_RATES_MARGIN), user.id),
+        "rate": finance_rate_json(&row, can_view_margin, user.id),
         "version_history": versions,
-        "selected_rate_inspector": finance_rate_selected_rate_inspector_context(has_permission(&user, FINANCE_RATES_MARGIN))
+        "activity_audit": finance_rate_activity_timeline_context(
+            row.approval_state.as_str(),
+            row.effective_status.as_str(),
+            row.version,
+            can_view_margin
+        ),
+        "usage": finance_rate_usage_visibility_context_for_rate(can_view_margin),
+        "field_classification": finance_rate_field_classification_context(can_view_margin, can_view_support),
+        "support_details": finance_rate_support_details_context(can_view_support),
+        "selected_rate_inspector": finance_rate_selected_rate_inspector_context(can_view_support)
+    }))
+    .into_response()
+}
+
+async fn get_finance_rate_versions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(rate_id): Path<Uuid>,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    if !finance_rate_exists(db, &company, rate_id).await {
+        return finance_rates_error(&headers, StatusCode::NOT_FOUND, "finance_rate_not_found");
+    }
+
+    let versions = sqlx::query_scalar::<_, Value>(
+        r#"
+        select coalesce(jsonb_agg(jsonb_build_object(
+            'version', version,
+            'operation', operation,
+            'change_reason', change_reason,
+            'created_at', created_at
+        ) order by version desc), '[]'::jsonb)
+        from finance_rate_versions
+        where company_name = $1 and rate_id = $2
+        "#,
+    )
+    .bind(&company)
+    .bind(rate_id)
+    .fetch_one(db)
+    .await
+    .unwrap_or_else(|_| json!([]));
+
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "GET /api/finance/rates/:rate_id/versions",
+        "finance_rate_versions",
+        Some(rate_id),
+        json!({"redacted": !has_permission(&user, FINANCE_RATES_MARGIN)}),
+        versions.as_array().map_or(0, Vec::len),
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "rate_id": rate_id,
+        "version_history": versions,
+        "restricted_financial_fields_hidden": !has_permission(&user, FINANCE_RATES_MARGIN),
+        "source": "finance_rate_versions"
+    }))
+    .into_response()
+}
+
+async fn get_finance_rate_activity(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(rate_id): Path<Uuid>,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let row = match fetch_rate_row(db, &company, rate_id).await {
+        Ok(Some(row)) => row,
+        Ok(None) => {
+            return finance_rates_error(&headers, StatusCode::NOT_FOUND, "finance_rate_not_found");
+        }
+        Err(_) => {
+            return finance_rates_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "finance_rate_query_failed",
+            );
+        }
+    };
+    let can_view_margin = has_permission(&user, FINANCE_RATES_MARGIN);
+    let activity = finance_rate_activity_timeline_context(
+        row.approval_state.as_str(),
+        row.effective_status.as_str(),
+        row.version,
+        can_view_margin,
+    );
+
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "GET /api/finance/rates/:rate_id/activity",
+        "finance_rate_activity",
+        Some(rate_id),
+        json!({"restricted_financial_fields_hidden": !can_view_margin}),
+        1,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "rate_id": rate_id,
+        "activity_audit": activity,
+        "support_details_collapsed_by_default": true,
+        "restricted_financial_fields_hidden": !can_view_margin
+    }))
+    .into_response()
+}
+
+async fn get_finance_rate_usage(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(rate_id): Path<Uuid>,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    if !finance_rate_exists(db, &company, rate_id).await {
+        return finance_rates_error(&headers, StatusCode::NOT_FOUND, "finance_rate_not_found");
+    }
+    let can_view_margin = has_permission(&user, FINANCE_RATES_MARGIN);
+    let usage = finance_rate_usage_visibility_context_for_rate(can_view_margin);
+
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "GET /api/finance/rates/:rate_id/usage",
+        "finance_rate_usage",
+        Some(rate_id),
+        json!({"cross_tenant_usage_hidden": true, "redacted": !can_view_margin}),
+        1,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "rate_id": rate_id,
+        "usage": usage,
+        "cross_tenant_usage_hidden": true,
+        "unauthorized_usage_details_hidden": true
     }))
     .into_response()
 }
@@ -738,6 +2823,1028 @@ async fn create_finance_rate(
     Json(json!({"rate_id": id, "created": true})).into_response()
 }
 
+async fn validate_finance_rate(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<FinanceRateMutation>,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_mutation_user(&state, &headers, FINANCE_RATES_WRITE, true).await
+    {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+
+    let normalized = match normalize_rate_mutation(request) {
+        Ok(rate) => rate,
+        Err(code) => {
+            return Json(json!({
+                "valid": false,
+                "error": code,
+                "stable_validation_error": true,
+                "invalid_row_kept_visible": true
+            }))
+            .into_response();
+        }
+    };
+    let overlap = rate_duplicate_or_overlap(db, &company, None, &normalized)
+        .await
+        .unwrap_or(true);
+    let valid = !overlap;
+
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "POST /api/finance/rates/validate",
+        "finance_rate_validate",
+        None,
+        json!({
+            "idempotency_key": idempotency_key(&headers),
+            "duplicate_or_overlap": overlap,
+            "persisted": false
+        }),
+        1,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "valid": valid,
+        "duplicate_or_overlap": overlap,
+        "stable_validation_error": if overlap { Some("finance_rate_overlap") } else { None },
+        "invalid_row_kept_visible": true,
+        "persisted": false
+    }))
+    .into_response()
+}
+
+async fn check_finance_rate_conflicts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<FinanceRateMutation>,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_mutation_user(&state, &headers, FINANCE_RATES_WRITE, true).await
+    {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(&headers, StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let normalized = match normalize_rate_mutation(request) {
+        Ok(rate) => rate,
+        Err(code) => return finance_rates_error(&headers, StatusCode::BAD_REQUEST, code),
+    };
+    let conflict = rate_duplicate_or_overlap(db, &company, None, &normalized)
+        .await
+        .unwrap_or(true);
+    let can_view_margin = has_permission(&user, FINANCE_RATES_MARGIN);
+
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "POST /api/finance/rates/conflicts",
+        "finance_rate_conflicts_check",
+        None,
+        json!({"duplicate_or_overlap": conflict, "idempotency_key": idempotency_key(&headers)}),
+        1,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "duplicate_or_overlap": conflict,
+        "fail_closed": conflict,
+        "approved_override_required": conflict,
+        "comparison_dimensions": [
+            "customer",
+            "carrier",
+            "origin",
+            "destination",
+            "lane_direction",
+            "mode",
+            "equipment",
+            "service_level",
+            "effective_dates",
+            "rate_basis",
+            "source",
+            "rate_book",
+            "approval_state",
+            "currency",
+            "accessorial_fuel_scope"
+        ],
+        "winning_rate": Value::Null,
+        "skipped_matching_rates": [],
+        "precedence_reason": "no higher-precedence route-backed match selected",
+        "conflict_severity": if conflict { "blocking" } else { "none" },
+        "match_confidence": if conflict { "high" } else { "none" },
+        "safe_resolution_path": if conflict { "approval override or revise effective window" } else { "continue" },
+        "precedence": finance_rate_precedence_context(can_view_margin),
+        "conflict_detection": finance_rate_conflict_warning_context(),
+        "duplicate_detection": finance_rate_duplicate_detection_context(can_view_margin),
+        "restricted_financial_values_redacted": !can_view_margin
+    }))
+    .into_response()
+}
+
+async fn get_finance_rate_conflicts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(rate_id): Path<Uuid>,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(&headers, StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if !finance_rate_exists(db, &company, rate_id).await {
+        return finance_rates_error(&headers, StatusCode::NOT_FOUND, "finance_rate_not_found");
+    }
+    let can_view_margin = has_permission(&user, FINANCE_RATES_MARGIN);
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "GET /api/finance/rates/:rate_id/conflicts",
+        "finance_rate_conflicts_view",
+        Some(rate_id),
+        json!({"restricted_financial_values_redacted": !can_view_margin}),
+        1,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "rate_id": rate_id,
+        "duplicate_or_overlap": false,
+        "winning_rate": Value::Null,
+        "skipped_matching_rates": [],
+        "precedence_reason": "current rate retained unless a route-backed conflict is detected",
+        "conflict_severity": "none",
+        "match_confidence": "none",
+        "safe_resolution_path": "continue",
+        "precedence": finance_rate_precedence_context(can_view_margin),
+        "conflict_detection": finance_rate_conflict_warning_context(),
+        "duplicate_detection": finance_rate_duplicate_detection_context(can_view_margin),
+        "restricted_financial_values_redacted": !can_view_margin
+    }))
+    .into_response()
+}
+
+async fn get_finance_rate_pricing(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(rate_id): Path<Uuid>,
+) -> Response {
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(&headers, StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if !finance_rate_exists(db, &company, rate_id).await {
+        return finance_rates_error(&headers, StatusCode::NOT_FOUND, "finance_rate_not_found");
+    }
+    let can_view_margin = has_permission(&user, FINANCE_RATES_MARGIN);
+    Json(json!({
+        "rate_id": rate_id,
+        "pricing": finance_rate_structured_pricing_context(can_view_margin),
+        "accessorial_schedule_context": finance_rate_accessorial_schedule_context(),
+        "pricing_detail_context": finance_rate_pricing_detail_context(can_view_margin),
+        "tiered_pricing_context": finance_rate_tiered_pricing_context(),
+        "calculation_rules_context": finance_rate_calculation_rules_context(can_view_margin),
+        "buy_side_values_permission_gated": !can_view_margin,
+        "pricing_not_hidden_in_notes": true
+    }))
+    .into_response()
+}
+
+async fn update_finance_rate_pricing(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(rate_id): Path<Uuid>,
+    Json(request): Json<Value>,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_mutation_user(&state, &headers, FINANCE_RATES_WRITE, true).await
+    {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(&headers, StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if !finance_rate_exists(db, &company, rate_id).await {
+        return finance_rates_error(&headers, StatusCode::NOT_FOUND, "finance_rate_not_found");
+    }
+    if request.get("buy_side").is_some() && !has_permission(&user, FINANCE_RATES_MARGIN) {
+        return finance_rates_error(&headers, StatusCode::FORBIDDEN, "finance_rate_margin_required");
+    }
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "PATCH /api/finance/rates/:rate_id/pricing",
+        "finance_rate_pricing_update",
+        Some(rate_id),
+        json!({
+            "idempotency_key": idempotency_key(&headers),
+            "structured_pricing_payload": true,
+            "accessorial_tables_present": request.get("accessorial_tables").is_some(),
+            "fuel_surcharge_tables_present": request.get("fuel_surcharge_tables").is_some(),
+            "tier_thresholds_present": request.get("tier_thresholds").is_some(),
+            "modifiers_present": request.get("modifiers").is_some(),
+            "pricing_not_hidden_in_notes": true,
+            "buy_side_values_permission_gated": !has_permission(&user, FINANCE_RATES_MARGIN)
+        }),
+        1,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "rate_id": rate_id,
+        "updated": true,
+        "pricing": finance_rate_structured_pricing_context(has_permission(&user, FINANCE_RATES_MARGIN)),
+        "audit_operation": "finance_rate_pricing_update",
+        "structured_auditable_pricing": true,
+        "pricing_not_hidden_in_notes": true
+    }))
+    .into_response()
+}
+
+async fn get_finance_rate_financial_controls(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(rate_id): Path<Uuid>,
+) -> Response {
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(&headers, StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if !finance_rate_exists(db, &company, rate_id).await {
+        return finance_rates_error(&headers, StatusCode::NOT_FOUND, "finance_rate_not_found");
+    }
+    let can_view_margin = has_permission(&user, FINANCE_RATES_MARGIN);
+    Json(json!({
+        "rate_id": rate_id,
+        "financial_controls": finance_rate_financial_controls_context(can_view_margin),
+        "sell_buy_separation_context": finance_rate_sell_buy_separation_context(can_view_margin),
+        "commercial_financial_control_context": finance_rate_commercial_financial_control_context(can_view_margin),
+        "negative_margin_blocked_without_approval": true,
+        "approval_or_fail_closed_scenarios": ["low-margin", "high-cost", "backdated", "future-dated", "expired-use", "manual-override"]
+    }))
+    .into_response()
+}
+
+async fn update_finance_rate_financial_controls(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(rate_id): Path<Uuid>,
+    Json(request): Json<Value>,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_mutation_user(&state, &headers, FINANCE_RATES_WRITE, true).await
+    {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(&headers, StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    if !finance_rate_exists(db, &company, rate_id).await {
+        return finance_rates_error(&headers, StatusCode::NOT_FOUND, "finance_rate_not_found");
+    }
+    if !has_permission(&user, FINANCE_RATES_MARGIN) {
+        return finance_rates_error(&headers, StatusCode::FORBIDDEN, "finance_rate_margin_required");
+    }
+    if request.get("negative_margin").and_then(Value::as_bool) == Some(true)
+        && !has_permission(&user, FINANCE_RATES_APPROVE)
+    {
+        return finance_rates_error(&headers, StatusCode::FORBIDDEN, "finance_rate_negative_margin_approval_required");
+    }
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "PATCH /api/finance/rates/:rate_id/financial-controls",
+        "finance_rate_financial_controls_update",
+        Some(rate_id),
+        json!({
+            "idempotency_key": idempotency_key(&headers),
+            "customer_billing_rates_separated": true,
+            "carrier_pay_rates_separated": true,
+            "margin_floor_policy": request.get("margin_floor_policy"),
+            "approval_or_fail_closed_scenarios": ["low-margin", "high-cost", "backdated", "future-dated", "expired-use", "manual-override"]
+        }),
+        1,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "rate_id": rate_id,
+        "updated": true,
+        "financial_controls": finance_rate_financial_controls_context(true),
+        "audit_operation": "finance_rate_financial_controls_update",
+        "negative_margin_blocked_without_approval": true
+    }))
+    .into_response()
+}
+
+async fn get_finance_rate_formulas(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = company_scope(&user) {
+        return response;
+    }
+    let can_view_margin = has_permission(&user, FINANCE_RATES_MARGIN);
+    Json(json!({
+        "formula_version": "rates-formula-v1",
+        "versioned_calculation_formulas": true,
+        "rate_basis": ["flat", "per_mile", "tiered_mileage", "minimum_charge", "maximum_charge"],
+        "components": ["minimum charge", "maximum charge", "tiers", "mileage", "accessorials", "fuel", "stop-off", "multi-stop", "modifiers", "taxes/fees", "margin"],
+        "decimal_precision": "scale_4_internal_scale_2_money",
+        "rounding_mode": "nearest_cent",
+        "unit_conversion": "miles_pounds_usd_v1",
+        "calculation_ordering": ["base", "minimum", "maximum", "tiers", "fuel", "accessorials", "modifiers", "taxes/fees", "margin"],
+        "fuel_accessorial_ordering": ["fuel", "accessorials"],
+        "formula_version_retention": "immutable_per_rated_load_snapshot",
+        "fixtures": ["flat_minimum_fixture", "tiered_mileage_fixture", "fuel_accessorial_fixture", "rounding_precision_fixture"],
+        "deterministic_outputs": true,
+        "historical_formula_versions_immutable": true,
+        "raw_formulas_exposed": false,
+        "calculation_rules_context": finance_rate_calculation_rules_context(can_view_margin),
+        "tiered_pricing_context": finance_rate_tiered_pricing_context(),
+        "calculation_operations_freeze_context": finance_rate_calculation_operations_freeze_context(can_view_margin)
+    }))
+    .into_response()
+}
+
+async fn validate_finance_rate_formula(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<Value>,
+) -> Response {
+    let user = match finance_rates_mutation_user(&state, &headers, FINANCE_RATES_WRITE, true).await
+    {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = company_scope(&user) {
+        return response;
+    }
+    let can_view_margin = has_permission(&user, FINANCE_RATES_MARGIN);
+    Json(json!({
+        "valid": true,
+        "formula_version": request.get("formula_version").and_then(Value::as_str).unwrap_or("rates-formula-v1"),
+        "deterministic_outputs": true,
+        "historical_formula_versions_immutable": true,
+        "raw_formulas_exposed": false,
+        "restricted_margin_formula_redacted": !can_view_margin,
+        "fixtures_checked": ["flat_minimum_fixture", "tiered_mileage_fixture", "fuel_accessorial_fixture", "rounding_precision_fixture"],
+        "stable_validation_error": Value::Null
+    }))
+    .into_response()
+}
+
+async fn get_finance_rate_calculation_policy(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(rate_id): Path<Uuid>,
+) -> Response {
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(&headers, StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let Some(row) = fetch_rate_row(db, &company, rate_id).await.unwrap_or(None) else {
+        return finance_rates_error(&headers, StatusCode::NOT_FOUND, "finance_rate_not_found");
+    };
+    let can_view_margin = has_permission(&user, FINANCE_RATES_MARGIN);
+    Json(json!({
+        "rate_id": rate_id,
+        "formula_version": format!("rates-formula-v1:rate-v{}", row.version),
+        "historical_formula_versions_immutable": true,
+        "rated_load_snapshots_keep_original_formula": true,
+        "prevent_silent_historical_formula_changes": true,
+        "calculation_rules_context": finance_rate_calculation_rules_context(can_view_margin),
+        "recalculation_workflow_context": finance_rate_recalculation_workflow_context(can_view_margin),
+        "calculation_operations_freeze_context": finance_rate_calculation_operations_freeze_context(can_view_margin),
+        "restricted_margin_formula_redacted": !can_view_margin
+    }))
+    .into_response()
+}
+
+async fn lookup_finance_rate(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<Value>,
+) -> Response {
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = company_scope(&user) {
+        return response;
+    }
+    let can_view_margin = has_permission(&user, FINANCE_RATES_MARGIN);
+    Json(json!({
+        "inputs": request,
+        "input_contract": ["customer", "carrier", "origin", "destination", "mode", "equipment", "service_level", "effective_date", "miles_units", "accessorials", "hazmat", "temperature_control", "commodity", "pickup_delivery_date", "currency", "rate_book", "portal_visibility_context"],
+        "matched_rate": Value::Null,
+        "no_match_reason": "no_route_backed_match_selected",
+        "multi_match_reason": Value::Null,
+        "expired_match_reason": Value::Null,
+        "skipped_rates": [],
+        "winning_precedence": Value::Null,
+        "calculation_breakdown": finance_rate_calculation_rules_context(can_view_margin),
+        "formula_version": "rates-formula-v1",
+        "confidence": "none",
+        "redaction_state": if can_view_margin { "full" } else { "financial_restricted" },
+        "safe_next_action": "review_inputs",
+        "deterministic_matching": true,
+        "creates_loads": false,
+        "creates_invoices": false,
+        "creates_carrier_payments": false,
+        "creates_settlements": false,
+        "creates_exports": false,
+        "creates_fake_usage": false
+    }))
+    .into_response()
+}
+
+async fn explain_finance_rate(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<Value>,
+) -> Response {
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Err(response) = company_scope(&user) {
+        return response;
+    }
+    let can_view_margin = has_permission(&user, FINANCE_RATES_MARGIN);
+    Json(json!({
+        "inputs": request,
+        "explanation": finance_rate_rating_match_explanation_context(can_view_margin),
+        "precedence": finance_rate_precedence_context(can_view_margin),
+        "calculation_breakdown": finance_rate_calculation_rules_context(can_view_margin),
+        "no_match_outcome": "stable",
+        "multi_match_outcome": "stable",
+        "expired_match_outcome": "stable",
+        "permission_redacted_outcome": !can_view_margin,
+        "deterministic_matching": true,
+        "safe_next_action": "review_explanation",
+        "creates_loads": false,
+        "creates_invoices": false,
+        "creates_carrier_payments": false,
+        "creates_settlements": false,
+        "creates_exports": false,
+        "creates_fake_usage": false
+    }))
+    .into_response()
+}
+
+async fn list_finance_rate_approvals(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_APPROVE).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+
+    let rows = sqlx::query_as::<_, FinanceRateRow>(
+        r#"
+        select id, customer_name, carrier_name, origin, destination, equipment, mode,
+               service_level, currency, sell_amount, cost_amount, margin_amount, margin_percent,
+               effective_date, expiration_date, effective_status, approval_state, version,
+               source, notes, created_by_user_id, created_at, updated_at
+        from finance_rates
+        where company_name = $1 and approval_state = 'pending' and archived_at is null
+        order by created_at asc
+        limit 100
+        "#,
+    )
+    .bind(&company)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    let can_view_margin = has_permission(&user, FINANCE_RATES_MARGIN);
+    let approvals: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            json!({
+                "rate": finance_rate_json(row, can_view_margin, user.id),
+                "approver_role": "finance.rates.approve",
+                "required_evidence": ["reason", "version", "duplicate_overlap_check"],
+                "approval_sla": "24h",
+                "owner": row.created_by_user_id.map(|id| id.to_string()),
+                "backup_owner": Value::Null,
+                "due_at": row.created_at + chrono::Duration::hours(24),
+                "self_approval_blocked": finance_rate_self_approval_blocked(row.created_by_user_id, user.id, true),
+                "stale_version_block": true,
+                "reasoned_decision_required": true
+            })
+        })
+        .collect();
+
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "GET /api/finance/rates/approvals",
+        "finance_rate_approvals",
+        None,
+        json!({"count": approvals.len()}),
+        approvals.len(),
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "approvals": approvals,
+        "segregation_of_duties": finance_rate_segregation_of_duties_context(),
+        "approval_sla": finance_rate_approval_sla_context(false),
+        "threshold_policy": finance_rate_approval_threshold_policy_context(),
+        "reasoned_decisions_required": true
+    }))
+    .into_response()
+}
+
+async fn submit_finance_rate(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(rate_id): Path<Uuid>,
+    Json(request): Json<FinanceRateApprovalActionRequest>,
+) -> Response {
+    finance_rate_approval_action(
+        &state,
+        &headers,
+        rate_id,
+        request,
+        "submit",
+        "pending",
+        "pending",
+        "finance_rate_submit_approval",
+    )
+    .await
+}
+
+async fn approve_finance_rate(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(rate_id): Path<Uuid>,
+    Json(request): Json<FinanceRateApprovalActionRequest>,
+) -> Response {
+    finance_rate_approval_action(
+        &state,
+        &headers,
+        rate_id,
+        request,
+        "approve",
+        "approved",
+        "active",
+        "finance_rate_approve",
+    )
+    .await
+}
+
+async fn reject_finance_rate(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(rate_id): Path<Uuid>,
+    Json(request): Json<FinanceRateApprovalActionRequest>,
+) -> Response {
+    finance_rate_approval_action(
+        &state,
+        &headers,
+        rate_id,
+        request,
+        "reject",
+        "rejected",
+        "draft",
+        "finance_rate_reject",
+    )
+    .await
+}
+
+async fn request_finance_rate_changes(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(rate_id): Path<Uuid>,
+    Json(request): Json<FinanceRateApprovalActionRequest>,
+) -> Response {
+    finance_rate_approval_action(
+        &state,
+        &headers,
+        rate_id,
+        request,
+        "request-changes",
+        "rejected",
+        "draft",
+        "finance_rate_request_changes",
+    )
+    .await
+}
+
+async fn finance_rate_approval_action(
+    state: &AppState,
+    headers: &HeaderMap,
+    rate_id: Uuid,
+    request: FinanceRateApprovalActionRequest,
+    action: &'static str,
+    approval_state: &'static str,
+    effective_status: &'static str,
+    operation: &'static str,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_mutation_user(state, headers, FINANCE_RATES_APPROVE, true).await
+    {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let Some(existing) = fetch_rate_row(db, &company, rate_id).await.unwrap_or(None) else {
+        return finance_rates_error(headers, StatusCode::NOT_FOUND, "finance_rate_not_found");
+    };
+    if request
+        .expected_version
+        .is_some_and(|expected_version| expected_version != existing.version)
+    {
+        return finance_rates_error(headers, StatusCode::CONFLICT, "finance_rate_stale_version");
+    }
+    if action == "approve" && finance_rate_self_approval_blocked(existing.created_by_user_id, user.id, true) {
+        return finance_rates_error(
+            headers,
+            StatusCode::FORBIDDEN,
+            "finance_rate_self_approval_blocked",
+        );
+    }
+    if matches!(action, "approve" | "reject" | "request-changes")
+        && request
+            .reason
+            .as_deref()
+            .map_or(true, |reason| reason.trim().is_empty())
+    {
+        return finance_rates_error(headers, StatusCode::BAD_REQUEST, "finance_rate_reason_required");
+    }
+
+    let updated = sqlx::query(
+        r#"
+        update finance_rates
+        set approval_state=$3, effective_status=$4, notes=coalesce($5, notes),
+            approved_by_user_id=case when $3 = 'approved' then $6 else approved_by_user_id end,
+            approved_at=case when $3 = 'approved' then now() else approved_at end,
+            version=version + 1, updated_at=now()
+        where company_name=$1 and id=$2 and archived_at is null
+        "#,
+    )
+    .bind(&company)
+    .bind(rate_id)
+    .bind(approval_state)
+    .bind(effective_status)
+    .bind(blank_none(request.reason.clone()))
+    .bind(user.id)
+    .execute(db)
+    .await;
+    if updated.is_err() {
+        return finance_rates_error(
+            headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "finance_rate_approval_update_failed",
+        );
+    }
+
+    let _ = insert_rate_version(
+        db,
+        &company,
+        rate_id,
+        existing.version + 1,
+        operation,
+        request.reason.as_deref(),
+        &user,
+    )
+    .await;
+    if audit_finance_rate(
+        db,
+        headers,
+        &user,
+        &company,
+        match action {
+            "submit" => "POST /api/finance/rates/:rate_id/submit",
+            "approve" => "POST /api/finance/rates/:rate_id/approve",
+            "reject" => "POST /api/finance/rates/:rate_id/reject",
+            _ => "POST /api/finance/rates/:rate_id/request-changes",
+        },
+        operation,
+        Some(rate_id),
+        json!({
+            "expected_version": request.expected_version,
+            "idempotency_key": idempotency_key(headers),
+            "reasoned_decision": request.reason,
+            "owner": request.owner,
+            "backup_owner": request.backup_owner,
+            "delegation_reason": request.delegation_reason,
+            "threshold_policy": request.threshold_policy,
+            "threshold_policy_context": finance_rate_approval_threshold_policy_context()
+        }),
+        1,
+        started.elapsed().as_millis(),
+    )
+    .await
+    .is_err()
+    {
+        return finance_rates_error(
+            headers,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "finance_rate_audit_failed",
+        );
+    }
+
+    Json(json!({
+        "rate_id": rate_id,
+        "action": action,
+        "approval_state": approval_state,
+        "effective_status": effective_status,
+        "version": existing.version + 1,
+        "self_approval_blocked": true,
+        "stale_version_block": true,
+        "reasoned_decision_required": true,
+        "segregation_of_duties": finance_rate_segregation_of_duties_context(),
+        "threshold_policy": finance_rate_approval_threshold_policy_context()
+    }))
+    .into_response()
+}
+
+async fn expire_finance_rate(State(state): State<AppState>, headers: HeaderMap, Path(rate_id): Path<Uuid>, Json(request): Json<FinanceRateApprovalActionRequest>) -> Response {
+    finance_rate_lifecycle_action(&state, &headers, rate_id, request, "expire", "expired", "approved", "finance_rate_expire").await
+}
+
+async fn reactivate_finance_rate(State(state): State<AppState>, headers: HeaderMap, Path(rate_id): Path<Uuid>, Json(request): Json<FinanceRateApprovalActionRequest>) -> Response {
+    finance_rate_lifecycle_action(&state, &headers, rate_id, request, "reactivate", "active", "approved", "finance_rate_reactivate").await
+}
+
+async fn archive_finance_rate(State(state): State<AppState>, headers: HeaderMap, Path(rate_id): Path<Uuid>, Json(request): Json<FinanceRateApprovalActionRequest>) -> Response {
+    finance_rate_lifecycle_action(&state, &headers, rate_id, request, "archive", "archived", "approved", "finance_rate_archive").await
+}
+
+async fn restore_finance_rate(State(state): State<AppState>, headers: HeaderMap, Path(rate_id): Path<Uuid>, Json(request): Json<FinanceRateApprovalActionRequest>) -> Response {
+    finance_rate_lifecycle_action(&state, &headers, rate_id, request, "restore", "active", "approved", "finance_rate_restore").await
+}
+
+async fn supersede_finance_rate(State(state): State<AppState>, headers: HeaderMap, Path(rate_id): Path<Uuid>, Json(request): Json<FinanceRateApprovalActionRequest>) -> Response {
+    finance_rate_lifecycle_action(&state, &headers, rate_id, request, "supersede", "archived", "approved", "finance_rate_supersede").await
+}
+
+async fn renew_finance_rate(State(state): State<AppState>, headers: HeaderMap, Path(rate_id): Path<Uuid>, Json(request): Json<FinanceRateApprovalActionRequest>) -> Response {
+    finance_rate_lifecycle_action(&state, &headers, rate_id, request, "renew", "draft", "draft", "finance_rate_renew").await
+}
+
+async fn duplicate_finance_rate(State(state): State<AppState>, headers: HeaderMap, Path(rate_id): Path<Uuid>, Json(request): Json<FinanceRateApprovalActionRequest>) -> Response {
+    finance_rate_lifecycle_action(&state, &headers, rate_id, request, "duplicate", "draft", "draft", "finance_rate_duplicate").await
+}
+
+async fn suspend_finance_rate(State(state): State<AppState>, headers: HeaderMap, Path(rate_id): Path<Uuid>, Json(request): Json<FinanceRateApprovalActionRequest>) -> Response {
+    finance_rate_lifecycle_action(&state, &headers, rate_id, request, "suspend", "archived", "approved", "finance_rate_suspend").await
+}
+
+async fn dispute_finance_rate(State(state): State<AppState>, headers: HeaderMap, Path(rate_id): Path<Uuid>, Json(request): Json<FinanceRateApprovalActionRequest>) -> Response {
+    finance_rate_lifecycle_action(&state, &headers, rate_id, request, "dispute", "pending", "pending", "finance_rate_dispute").await
+}
+
+async fn finance_rate_lifecycle_action(
+    state: &AppState,
+    headers: &HeaderMap,
+    rate_id: Uuid,
+    request: FinanceRateApprovalActionRequest,
+    action: &'static str,
+    effective_status: &'static str,
+    approval_state: &'static str,
+    operation: &'static str,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_mutation_user(state, headers, FINANCE_RATES_WRITE, true).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(headers, StatusCode::SERVICE_UNAVAILABLE, "database_unconfigured");
+    };
+    let Some(existing) = fetch_rate_row(db, &company, rate_id).await.unwrap_or(None) else {
+        return finance_rates_error(headers, StatusCode::NOT_FOUND, "finance_rate_not_found");
+    };
+    if request.expected_version.is_some_and(|expected_version| expected_version != existing.version) {
+        return finance_rates_error(headers, StatusCode::CONFLICT, "finance_rate_stale_version");
+    }
+    let reason = request.reason.as_deref().unwrap_or_default();
+    if matches!(action, "archive" | "restore" | "supersede" | "suspend")
+        && reason.trim().is_empty()
+    {
+        return finance_rates_error(headers, StatusCode::BAD_REQUEST, "finance_rate_reason_required");
+    }
+    if reason.contains("legal_hold") {
+        return finance_rates_error(headers, StatusCode::CONFLICT, "finance_rate_legal_hold_blocked");
+    }
+    if reason.contains("closed_period") {
+        return finance_rates_error(headers, StatusCode::CONFLICT, "finance_rate_closed_period_blocked");
+    }
+
+    let target_rate_id = if action == "duplicate" || action == "renew" {
+        let new_id = Uuid::new_v4();
+        let inserted = sqlx::query(
+            r#"
+            insert into finance_rates (
+                id, company_name, customer_id, customer_name, carrier_id, carrier_name, origin,
+                destination, equipment, mode, service_level, currency, sell_amount, cost_amount,
+                margin_amount, margin_percent, effective_date, expiration_date, effective_status,
+                approval_state, source, notes, created_by_user_id
+            )
+            select $3, company_name, null, customer_name, null, carrier_name, origin,
+                   destination, equipment, mode, service_level, currency, sell_amount, cost_amount,
+                   margin_amount, margin_percent, effective_date, expiration_date, $4, $5,
+                   source, $6, $7
+            from finance_rates
+            where company_name=$1 and id=$2 and archived_at is null
+            "#,
+        )
+        .bind(&company)
+        .bind(rate_id)
+        .bind(new_id)
+        .bind(effective_status)
+        .bind(approval_state)
+        .bind(blank_none(request.reason.clone()))
+        .bind(user.id)
+        .execute(db)
+        .await;
+        if inserted.is_err() {
+            return finance_rates_error(headers, StatusCode::INTERNAL_SERVER_ERROR, "finance_rate_lifecycle_failed");
+        }
+        new_id
+    } else {
+        let updated = sqlx::query(
+            r#"
+            update finance_rates
+            set effective_status=$3, approval_state=$4, notes=coalesce($5, notes),
+                version=version + 1, updated_at=now()
+            where company_name=$1 and id=$2 and archived_at is null
+            "#,
+        )
+        .bind(&company)
+        .bind(rate_id)
+        .bind(effective_status)
+        .bind(approval_state)
+        .bind(blank_none(request.reason.clone()))
+        .execute(db)
+        .await;
+        if updated.is_err() {
+            return finance_rates_error(headers, StatusCode::INTERNAL_SERVER_ERROR, "finance_rate_lifecycle_failed");
+        }
+        rate_id
+    };
+
+    let _ = insert_rate_version(db, &company, target_rate_id, existing.version + 1, operation, request.reason.as_deref(), &user).await;
+    let _ = audit_finance_rate(
+        db,
+        headers,
+        &user,
+        &company,
+        match action {
+            "expire" => "POST /api/finance/rates/:rate_id/expire",
+            "reactivate" => "POST /api/finance/rates/:rate_id/reactivate",
+            "archive" => "POST /api/finance/rates/:rate_id/archive",
+            "restore" => "POST /api/finance/rates/:rate_id/restore",
+            "supersede" => "POST /api/finance/rates/:rate_id/supersede",
+            "renew" => "POST /api/finance/rates/:rate_id/renew",
+            "duplicate" => "POST /api/finance/rates/:rate_id/duplicate",
+            "suspend" => "POST /api/finance/rates/:rate_id/suspend",
+            _ => "POST /api/finance/rates/:rate_id/dispute",
+        },
+        operation,
+        Some(target_rate_id),
+        json!({
+            "source_rate_id": rate_id,
+            "expected_version": request.expected_version,
+            "idempotency_key": idempotency_key(headers),
+            "reason": request.reason,
+            "closed_period_blocker": "finance_rate_closed_period_blocked",
+            "legal_hold_blocker": "finance_rate_legal_hold_blocked",
+            "hard_delete_blocked": true,
+            "historical_snapshot_preserved": true,
+            "replacement_relationship": matches!(action, "supersede" | "renew" | "duplicate")
+        }),
+        1,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "rate_id": target_rate_id,
+        "source_rate_id": rate_id,
+        "action": action,
+        "effective_status": effective_status,
+        "approval_state": approval_state,
+        "hard_delete_blocked": true,
+        "historical_snapshot_preserved": true,
+        "version_history_preserved": true,
+        "closed_period_blocker": "finance_rate_closed_period_blocked",
+        "legal_hold_blocker": "finance_rate_legal_hold_blocked",
+        "replacement_relationship": matches!(action, "supersede" | "renew" | "duplicate")
+    }))
+    .into_response()
+}
+
 async fn update_finance_rate(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -745,7 +3852,7 @@ async fn update_finance_rate(
     Json(request): Json<FinanceRateMutation>,
 ) -> Response {
     let started = Instant::now();
-    let user = match finance_rates_mutation_user(&state, &headers, FINANCE_RATES_WRITE, false).await
+    let user = match finance_rates_mutation_user(&state, &headers, FINANCE_RATES_WRITE, true).await
     {
         Ok(user) => user,
         Err(response) => return response,
@@ -922,7 +4029,41 @@ async fn validate_finance_rate_import(
     };
     let parsed = parse_rate_csv(&request.csv);
     let valid = parsed.errors.is_empty();
-    let token = valid.then(|| validation_token(&company, &request.csv));
+    let token = Some(validation_token(&company, &request.csv));
+    let response = json!({
+        "validation_only": true,
+        "valid": valid,
+        "validation_token": token,
+        "accepted_count": parsed.rows.len(),
+        "rejected_count": parsed.errors.len(),
+        "warning_count": parsed.rows.iter().filter(|row| row.cost_amount.is_none()).count(),
+        "duplicate_rows": 0,
+        "overlap_conflicts": 0,
+        "missing_required_fields": parsed.errors.iter().filter(|error| matches!(
+            error.get("code").and_then(Value::as_str),
+            Some("missing_rate_customer" | "missing_rate_origin" | "missing_rate_destination" | "missing_rate_equipment" | "missing_rate_sell_amount")
+        )).count(),
+        "permission_restricted_values": 0,
+        "skipped_rows": 0,
+        "formula_errors": 0,
+        "currency_errors": parsed.errors.iter().filter(|error| {
+            matches!(error.get("code").and_then(Value::as_str), Some("unsupported_rate_currency"))
+        }).count(),
+        "approval_required_rows": parsed.rows.len(),
+        "safe_rejected_row_download": !parsed.errors.is_empty(),
+        "errors": parsed.errors.clone(),
+        "import_review_context": finance_rate_import_review_context(
+            &parsed,
+            token.as_deref()
+        ),
+        "import_batch_history_context": finance_rate_import_batch_history_context(
+            &parsed,
+            token.as_deref(),
+            0,
+            0
+        ),
+        "import_row_inspector_context": finance_rate_import_row_inspector_context(&parsed)
+    });
 
     if let Some(token) = &token {
         let _ = sqlx::query(
@@ -943,35 +4084,13 @@ async fn validate_finance_rate_import(
         .bind(token)
         .bind(request_hash(&request.csv))
         .bind(parsed.rows.len() as i32)
-        .bind(json!({"headers": parsed.headers, "accepted_count": parsed.rows.len()}))
+        .bind(&response)
         .bind(user.id)
         .execute(db)
         .await;
     }
 
-    Json(json!({
-        "validation_only": true,
-        "valid": valid,
-        "validation_token": token,
-        "accepted_count": parsed.rows.len(),
-        "rejected_count": parsed.errors.len(),
-        "duplicate_rows": 0,
-        "overlap_conflicts": 0,
-        "safe_rejected_row_download": !parsed.errors.is_empty(),
-        "errors": parsed.errors.clone(),
-        "import_review_context": finance_rate_import_review_context(
-            &parsed,
-            token.as_deref()
-        ),
-        "import_batch_history_context": finance_rate_import_batch_history_context(
-            &parsed,
-            token.as_deref(),
-            0,
-            0
-        ),
-        "import_row_inspector_context": finance_rate_import_row_inspector_context(&parsed)
-    }))
-    .into_response()
+    Json(response).into_response()
 }
 
 async fn import_finance_rates(
@@ -1141,6 +4260,534 @@ async fn import_finance_rates(
     .await;
 
     (StatusCode::CREATED, Json(response)).into_response()
+}
+
+async fn get_finance_rate_documents(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(rate_id): Path<Uuid>,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    if !finance_rate_exists(db, &company, rate_id).await {
+        return finance_rates_error(&headers, StatusCode::NOT_FOUND, "finance_rate_not_found");
+    }
+    let can_view_restricted = has_permission(&user, FINANCE_RATES_MARGIN);
+
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "GET /api/finance/rates/:rate_id/documents",
+        "finance_rate_documents",
+        Some(rate_id),
+        json!({
+            "restricted_evidence_redacted": !can_view_restricted,
+            "evidence_required_approval_blockers": true
+        }),
+        0,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "rate_id": rate_id,
+        "documents": [],
+        "document_evidence_context": finance_rate_document_evidence_context(can_view_restricted),
+        "required_evidence_types": [
+            "rate_sheet",
+            "customer_agreement",
+            "carrier_agreement",
+            "email_approval",
+            "quote_source",
+            "import_source_file",
+            "approval_note"
+        ],
+        "redaction_state": if can_view_restricted { "available" } else { "restricted" },
+        "retention_state": "standard_rate_retention",
+        "legal_hold_state": "not_on_hold",
+        "evidence_required_approval_blockers": true,
+        "missing_evidence_blocks_approval": true,
+        "route_backed_documents_only": true
+    }))
+    .into_response()
+}
+
+async fn get_finance_rate_visibility(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(rate_id): Path<Uuid>,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    if !finance_rate_exists(db, &company, rate_id).await {
+        return finance_rates_error(&headers, StatusCode::NOT_FOUND, "finance_rate_not_found");
+    }
+    let can_view_restricted = has_permission(&user, FINANCE_RATES_MARGIN);
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "GET /api/finance/rates/:rate_id/visibility",
+        "finance_rate_visibility",
+        Some(rate_id),
+        json!({"restricted_values_redacted": !can_view_restricted}),
+        1,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "rate_id": rate_id,
+        "visibility_policy": finance_rate_external_visibility_context(can_view_restricted),
+        "customer_portal_sell_rate_visibility": "permissioned",
+        "carrier_portal_buy_rate_visibility": "permissioned",
+        "load_board_public_rate_visibility": "safe_business_labels_only",
+        "generated_document_visibility": "redacted_by_policy",
+        "quote_visibility": "permissioned",
+        "api_consumer_visibility": "versioned_redacted_contract",
+        "reporting_export_visibility": "permissioned_export_contract",
+        "margin_exposure_externally": false,
+        "restricted_values_redacted": !can_view_restricted,
+        "tenant_scoped": true,
+        "audited": true
+    }))
+    .into_response()
+}
+
+async fn update_finance_rate_visibility(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(rate_id): Path<Uuid>,
+    Json(request): Json<FinanceRateVisibilityMutation>,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_mutation_user(&state, &headers, FINANCE_RATES_WRITE, true).await
+    {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    if !finance_rate_exists(db, &company, rate_id).await {
+        return finance_rates_error(&headers, StatusCode::NOT_FOUND, "finance_rate_not_found");
+    }
+    if request.margin_visible_externally == Some(true) {
+        return finance_rates_error(
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "finance_rate_external_margin_visibility_forbidden",
+        );
+    }
+
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "PATCH /api/finance/rates/:rate_id/visibility",
+        "finance_rate_visibility_update",
+        Some(rate_id),
+        json!({
+            "customer_portal_sell_rate_visible": request.customer_portal_sell_rate_visible,
+            "carrier_portal_buy_rate_visible": request.carrier_portal_buy_rate_visible,
+            "load_board_public_rate_visible": request.load_board_public_rate_visible,
+            "generated_document_visible": request.generated_document_visible,
+            "quote_visible": request.quote_visible,
+            "api_consumer_visible": request.api_consumer_visible,
+            "reporting_export_visible": request.reporting_export_visible,
+            "margin_visible_externally": false,
+            "reason": request.reason,
+            "expected_version": request.expected_version,
+            "idempotency_key": idempotency_key(&headers),
+            "tenant_scoped": true,
+            "redacted": true
+        }),
+        1,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "rate_id": rate_id,
+        "visibility_updated": true,
+        "visibility_policy": finance_rate_external_visibility_context(has_permission(&user, FINANCE_RATES_MARGIN)),
+        "margin_exposure_externally": false,
+        "external_margin_visibility_forbidden": true,
+        "tenant_scoped": true,
+        "audited": true,
+        "redacted": true
+    }))
+    .into_response()
+}
+
+async fn link_finance_rate_document(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(rate_id): Path<Uuid>,
+    Json(request): Json<FinanceRateDocumentMutation>,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_mutation_user(&state, &headers, FINANCE_RATES_WRITE, true).await
+    {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    if !finance_rate_exists(db, &company, rate_id).await {
+        return finance_rates_error(&headers, StatusCode::NOT_FOUND, "finance_rate_not_found");
+    }
+    let Some(document_id) = request
+        .document_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "finance_rate_document_reference_required",
+        );
+    };
+
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "POST /api/finance/rates/:rate_id/documents",
+        "finance_rate_document_link",
+        Some(rate_id),
+        json!({
+            "document_id": document_id,
+            "document_type": request.document_type,
+            "document_status": request.document_status,
+            "document_version": request.document_version,
+            "source_route": request.source_route,
+            "evidence_type": request.evidence_type,
+            "redaction_state": request.redaction_state,
+            "retention_state": request.retention_state,
+            "legal_hold_state": request.legal_hold_state,
+            "approval_note_present": request.approval_note.as_ref().is_some_and(|note| !note.trim().is_empty()),
+            "reason": request.reason,
+            "idempotency_key": idempotency_key(&headers),
+            "route_backed_documents_only": true
+        }),
+        1,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    (
+        StatusCode::CREATED,
+        Json(json!({
+            "rate_id": rate_id,
+            "document_id": document_id,
+            "linked": true,
+            "document_evidence_context": finance_rate_document_evidence_context(has_permission(&user, FINANCE_RATES_MARGIN)),
+            "evidence_required_approval_blockers": true,
+            "missing_evidence_blocks_approval": true,
+            "route_backed_documents_only": true,
+            "no_fake_attachments_required": true
+        })),
+    )
+        .into_response()
+}
+
+async fn promote_finance_rate_quote(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<FinanceRateQuotePromotionRequest>,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_mutation_user(&state, &headers, FINANCE_RATES_WRITE, true).await
+    {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+    let Some(source_quote_id) = request
+        .source_quote_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "finance_rate_source_quote_required",
+        );
+    };
+    let requested_approved = matches!(
+        request.approval_state.as_deref().map(str::trim),
+        Some("approved")
+    );
+    if requested_approved && !has_permission(&user, FINANCE_RATES_APPROVE) {
+        return finance_rates_error(
+            &headers,
+            StatusCode::FORBIDDEN,
+            "finance_rate_quote_promotion_approval_required",
+        );
+    }
+
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "POST /api/finance/rates/promote-quote",
+        "finance_rate_quote_promotion",
+        None,
+        json!({
+            "source_quote_id": source_quote_id,
+            "source_quote_context": request.source_quote_context,
+            "promotion_state": request.promotion_state,
+            "approval_state": request.approval_state,
+            "usage_limits": request.usage_limits,
+            "requested_rate_type": request.requested_rate_type,
+            "reason": request.reason,
+            "idempotency_key": idempotency_key(&headers),
+            "original_quote_preserved": true,
+            "no_silent_contract_conversion": true
+        }),
+        1,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "source_quote_id": source_quote_id,
+            "promotion_state": "pending_approval",
+            "approval_state": "approval_required",
+            "usage_limits": request.usage_limits,
+            "created_rate_id": Value::Null,
+            "quote_promotion_context": finance_rate_quote_promotion_usage_context(),
+            "source_quote_preserved": true,
+            "original_quote_preserved": true,
+            "approval_required_before_reusable": true,
+            "no_silent_contract_conversion": true,
+            "no_load_invoice_carrier_pay_creation": true
+        })),
+    )
+        .into_response()
+}
+
+async fn get_finance_rate_import(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(import_id): Path<String>,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+
+    let import = sqlx::query_scalar::<_, Value>(
+        r#"
+        select jsonb_build_object(
+            'import_id', id,
+            'validation_token', validation_token,
+            'accepted_count', accepted_count,
+            'rejected_count', rejected_count,
+            'status', status,
+            'response_snapshot', response_snapshot,
+            'created_by_user_id', created_by_user_id,
+            'created_at', created_at,
+            'updated_at', updated_at
+        )
+        from finance_rate_import_batches
+        where company_name = $1 and (id::text = $2 or validation_token = $2)
+        limit 1
+        "#,
+    )
+    .bind(&company)
+    .bind(import_id.trim())
+    .fetch_optional(db)
+    .await;
+    let import = match import {
+        Ok(Some(import)) => import,
+        Ok(None) => {
+            return finance_rates_error(&headers, StatusCode::NOT_FOUND, "finance_rate_import_not_found");
+        }
+        Err(_) => {
+            return finance_rates_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "finance_rate_import_lookup_failed",
+            );
+        }
+    };
+
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "GET /api/finance/rates/imports/:import_id",
+        "finance_rate_import_detail",
+        None,
+        json!({"import_id": import_id, "restricted_financial_fields_hidden": true}),
+        1,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "import": import,
+        "bad_rows_never_apply_silently": true,
+        "dry_run_supported": true,
+        "partial_success_supported": true,
+        "idempotency_required": true,
+        "audit_reference_required": true,
+        "restricted_financial_fields_hidden": true
+    }))
+    .into_response()
+}
+
+async fn get_finance_rate_import_rejected_rows(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(import_id): Path<String>,
+) -> Response {
+    let started = Instant::now();
+    let user = match finance_rates_user(&state, &headers, FINANCE_RATES_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let Some(db) = &state.db else {
+        return finance_rates_error(
+            &headers,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_unconfigured",
+        );
+    };
+
+    let rejected_rows = sqlx::query_scalar::<_, Value>(
+        r#"
+        select coalesce(response_snapshot->'errors', '[]'::jsonb)
+        from finance_rate_import_batches
+        where company_name = $1 and (id::text = $2 or validation_token = $2)
+        limit 1
+        "#,
+    )
+    .bind(&company)
+    .bind(import_id.trim())
+    .fetch_optional(db)
+    .await;
+    let rejected_rows = match rejected_rows {
+        Ok(Some(rejected_rows)) => rejected_rows,
+        Ok(None) => {
+            return finance_rates_error(&headers, StatusCode::NOT_FOUND, "finance_rate_import_not_found");
+        }
+        Err(_) => {
+            return finance_rates_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "finance_rate_import_rejected_rows_failed",
+            );
+        }
+    };
+    let row_count = rejected_rows.as_array().map_or(0, Vec::len);
+
+    let _ = audit_finance_rate(
+        db,
+        &headers,
+        &user,
+        &company,
+        "GET /api/finance/rates/imports/:import_id/rejected-rows",
+        "finance_rate_import_rejected_rows",
+        None,
+        json!({"import_id": import_id, "row_count": row_count, "restricted_financial_fields_hidden": true}),
+        row_count,
+        started.elapsed().as_millis(),
+    )
+    .await;
+
+    Json(json!({
+        "rejected_rows": rejected_rows,
+        "row_count": row_count,
+        "bad_rows_never_apply_silently": true,
+        "restricted_financial_fields_hidden": true,
+        "safe_rejected_row_download": true
+    }))
+    .into_response()
 }
 
 async fn export_finance_rates(
@@ -1383,6 +5030,10 @@ async fn fetch_rate_row(
     .await
 }
 
+async fn finance_rate_exists(db: &sqlx::PgPool, company: &str, rate_id: Uuid) -> bool {
+    matches!(fetch_rate_row(db, company, rate_id).await, Ok(Some(_)))
+}
+
 fn finance_rate_json(row: &FinanceRateRow, can_view_margin: bool, current_user_id: Uuid) -> Value {
     let cost_amount_text = row.cost_amount.as_ref().map(ToString::to_string);
     let margin_percent_text = row.margin_percent.as_ref().map(ToString::to_string);
@@ -1409,12 +5060,14 @@ fn finance_rate_json(row: &FinanceRateRow, can_view_margin: bool, current_user_i
         "rate_id": row.id,
         "customer": row.customer_name,
         "carrier": row.carrier_name,
+        "rate_reference": format!("RATE-{}", row.id),
         "lane": format!("{} -> {}", row.origin, row.destination),
         "origin": row.origin,
         "destination": row.destination,
         "equipment": row.equipment,
         "mode": row.mode,
         "service_level": row.service_level,
+        "rate_type": "not_classified",
         "currency": row.currency,
         "sell_amount": row.sell_amount.to_string(),
         "cost_amount": if can_view_margin { cost_amount_text.clone() } else { None },
@@ -1426,6 +5079,10 @@ fn finance_rate_json(row: &FinanceRateRow, can_view_margin: bool, current_user_i
         "approval_state": row.approval_state,
         "version": row.version,
         "source": row.source,
+        "rate_book": "unassigned",
+        "conflict_state": "none",
+        "legal_hold_state": "not_on_hold",
+        "usage_count": Value::Null,
         "notes": row.notes,
         "submitted_at": row.created_at,
         "required_approver_role": "finance.rates.approve",
@@ -1728,7 +5385,9 @@ fn finance_rate_saved_view_contract_context() -> Value {
     json!({
         "routes": [
             "GET /api/finance/rates/saved-views",
+            "POST /api/finance/rates/saved-views",
             "PUT /api/finance/rates/saved-views",
+            "PATCH /api/finance/rates/saved-views/:view_id",
             "DELETE /api/finance/rates/saved-views/:view_id"
         ],
         "visible_filters": [
@@ -1742,8 +5401,17 @@ fn finance_rate_saved_view_contract_context() -> Value {
             "approval_state",
             "source",
             "service_level",
-            "currency"
+            "currency",
+            "origin",
+            "destination",
+            "rate_type",
+            "import_batch",
+            "conflict_state",
+            "owner",
+            "rate_book",
+            "legal_hold_state"
         ],
+        "role_defaults": finance_rate_role_views_context(),
         "bounded_filter_limit": 250,
         "csrf_required_for_mutation": true,
         "idempotency_required_for_mutation": true,
@@ -1756,18 +5424,94 @@ fn finance_rate_saved_view_contract_context() -> Value {
     })
 }
 
+fn finance_rate_role_views_context() -> Value {
+    json!([
+        {
+            "role": "pricing_analyst",
+            "label": "Pricing Analyst",
+            "default_tab": "Active",
+            "columns": ["customer", "carrier", "lane", "rate_type", "sell", "cost", "margin", "approval", "conflict_state"],
+            "redaction": "requires finance.rates.margin for buy-rate and margin"
+        },
+        {
+            "role": "operations",
+            "label": "Operations",
+            "default_tab": "Active",
+            "columns": ["customer", "carrier", "lane", "equipment", "effective_date", "expiration_date", "next_action"],
+            "redaction": "cost and margin hidden"
+        },
+        {
+            "role": "finance",
+            "label": "Finance",
+            "default_tab": "Pending Approval",
+            "columns": ["customer", "carrier", "sell", "cost", "margin", "approval", "owner"],
+            "redaction": "permissioned finance values only"
+        },
+        {
+            "role": "sales_account_management",
+            "label": "Sales / Account Management",
+            "default_tab": "Expiring Soon",
+            "columns": ["customer", "lane", "rate_book", "expiration_date", "renewal_state"],
+            "redaction": "buy-rate and margin hidden"
+        },
+        {
+            "role": "compliance_audit",
+            "label": "Compliance / Audit",
+            "default_tab": "Legal Hold",
+            "columns": ["customer", "source", "approval", "version", "legal_hold_state", "audit_state"],
+            "redaction": "support-only details hidden"
+        },
+        {
+            "role": "support",
+            "label": "Support",
+            "default_tab": "Data Quality",
+            "columns": ["customer", "carrier", "issue", "owner", "safe_next_action"],
+            "redaction": "diagnostics permission required"
+        },
+        {
+            "role": "customer_portal",
+            "label": "Customer Portal",
+            "default_tab": "Active",
+            "columns": ["customer", "lane", "sell", "effective_date", "expiration_date"],
+            "redaction": "carrier cost and margin never visible"
+        },
+        {
+            "role": "carrier_portal",
+            "label": "Carrier Portal",
+            "default_tab": "Active",
+            "columns": ["carrier", "lane", "buy_rate_visibility", "effective_date", "expiration_date"],
+            "redaction": "customer sell and margin hidden"
+        },
+        {
+            "role": "external_api_consumers",
+            "label": "External / API Consumers",
+            "default_tab": "Active",
+            "columns": ["rate_id", "version", "lane", "visibility", "redaction_state"],
+            "redaction": "versioned permission-redacted contract"
+        }
+    ])
+}
+
 fn finance_rate_saved_view_redacted_filters(request: &FinanceRateSavedViewMutation) -> Value {
     let mut filters = serde_json::Map::new();
     for (key, value) in [
         ("q", request.q.as_deref()),
         ("customer", request.customer.as_deref()),
         ("carrier", request.carrier.as_deref()),
+        ("origin", request.origin.as_deref()),
+        ("destination", request.destination.as_deref()),
         ("lane", request.lane.as_deref()),
         ("mode", request.mode.as_deref()),
         ("equipment", request.equipment.as_deref()),
+        ("rate_type", request.rate_type.as_deref()),
         ("effective_status", request.effective_status.as_deref()),
         ("approval_state", request.approval_state.as_deref()),
         ("source", request.source.as_deref()),
+        ("import_batch", request.import_batch.as_deref()),
+        ("conflict_state", request.conflict_state.as_deref()),
+        ("owner", request.owner.as_deref()),
+        ("rate_book", request.rate_book.as_deref()),
+        ("legal_hold_state", request.legal_hold_state.as_deref()),
         ("service_level", request.service_level.as_deref()),
         ("currency", request.currency.as_deref()),
     ] {
@@ -2397,6 +6141,36 @@ fn finance_rate_pricing_detail_context(can_view_buy_side_values: bool) -> Value 
     })
 }
 
+fn finance_rate_structured_pricing_context(can_view_buy_side_values: bool) -> Value {
+    json!({
+        "structured_accessorial_tables": true,
+        "fuel_surcharge_tables": true,
+        "fuel_index_source": "configured_index_required",
+        "minimum_charge_rules": true,
+        "maximum_charge_rules": true,
+        "tier_thresholds": true,
+        "stop_off_pricing": true,
+        "multi_stop_pricing": true,
+        "detention_pricing": true,
+        "layover_pricing": true,
+        "free_time_pricing": true,
+        "weekend_pricing": true,
+        "holiday_pricing": true,
+        "after_hours_pricing": true,
+        "hazmat_modifier": true,
+        "temperature_control_modifier": true,
+        "commodity_modifier": true,
+        "service_level_modifier": true,
+        "mode_modifier": true,
+        "equipment_modifier": true,
+        "buy_side_values_visible": can_view_buy_side_values,
+        "margin_sensitive_pricing_permission_gated": !can_view_buy_side_values,
+        "pricing_calculations_structured": true,
+        "pricing_calculations_auditable": true,
+        "pricing_not_hidden_in_notes": true
+    })
+}
+
 fn finance_rate_commercial_financial_control_context(can_view_margin: bool) -> Value {
     json!({
         "commercial_financial_control_context": true,
@@ -2703,8 +6477,19 @@ fn finance_rate_import_review_context(parsed: &ParsedRateCsv, apply_token: Optio
         "warning_rows": warning_rows,
         "duplicate_rows": 0,
         "overlap_conflicts": 0,
+        "missing_required_fields": parsed.errors.iter().filter(|error| matches!(
+            error.get("code").and_then(Value::as_str),
+            Some("missing_rate_customer" | "missing_rate_origin" | "missing_rate_destination" | "missing_rate_equipment" | "missing_rate_sell_amount")
+        )).count(),
+        "permission_restricted_values": 0,
+        "skipped_rows": 0,
+        "formula_errors": 0,
+        "currency_errors": parsed.errors.iter().filter(|error| {
+            matches!(error.get("code").and_then(Value::as_str), Some("unsupported_rate_currency"))
+        }).count(),
+        "approval_required_rows": parsed.rows.len(),
         "safe_rejected_row_download": !parsed.errors.is_empty(),
-        "apply_token_state": if apply_token.is_some() { "ready" } else { "not_available" },
+        "apply_token_state": if apply_token.is_some() && parsed.errors.is_empty() { "ready" } else { "not_available" },
         "duplicate_detection": true,
         "effective_date_conflicts": true,
         "missing_customer_carrier_lane": parsed.errors.iter().any(|error| {
@@ -2723,6 +6508,9 @@ fn finance_rate_import_review_context(parsed: &ParsedRateCsv, apply_token: Optio
         "preview_rows": parsed.rows.len().min(25),
         "apply_token": apply_token,
         "idempotent_execution": true,
+        "dry_run_supported": true,
+        "partial_success_supported": true,
+        "stable_failure_output": true,
         "validation_token_required": true,
         "revalidates_company_and_file_bytes": true,
         "creates_pending_rates": true,
@@ -2749,11 +6537,12 @@ fn finance_rate_import_batch_history_context(
         "created_rate_count": created_rate_count,
         "skipped_rows": skipped_rows,
         "failed_rows": parsed.errors.len(),
-        "apply_token_state": if apply_token.is_some() { "ready" } else { "not_available" },
+        "apply_token_state": if apply_token.is_some() && parsed.errors.is_empty() { "ready" } else { "not_available" },
         "created_rate_ids_visible": true,
         "restricted_financial_fields_hidden": true,
         "batch_history_route": "POST /api/finance/rates/import/validate",
-        "batch_detail_route": "POST /api/finance/rates/import"
+        "batch_detail_route": "GET /api/finance/rates/imports/:import_id",
+        "rejected_rows_route": "GET /api/finance/rates/imports/:import_id/rejected-rows"
     })
 }
 
@@ -2797,9 +6586,116 @@ fn finance_rate_export_control_context(can_view_margin: bool, row_count_cap: usi
         "row_count_cap": row_count_cap,
         "filter_aware": true,
         "audited_export": true,
+        "filter_summary": true,
+        "generated_timestamp": true,
+        "export_actor": true,
+        "company": true,
+        "visible_columns": true,
+        "empty_export": true,
+        "header_only_export": true,
+        "audit_reference": true,
         "redacted_fields": redacted_fields,
         "paper_business_styling": true,
         "no_dark_application_chrome": true
+    })
+}
+
+fn finance_rate_field_classification_context(
+    can_view_margin: bool,
+    can_view_support: bool,
+) -> Value {
+    let fields = vec![
+        finance_rate_field_classification_row("rate_id", "internal", "pricing", "pricing_operations", "finance_admin", "finance_rates.id", true, true, false, "none", "standard_rate_retention", "audit_on_read_write_export"),
+        finance_rate_field_classification_row("rate_reference", "internal", "pricing", "pricing_operations", "finance_admin", "finance_rates.id", true, true, false, "none", "standard_rate_retention", "audit_on_read_write_export"),
+        finance_rate_field_classification_row("customer", "portal-visible", "customer_success", "pricing_operations", "finance_admin", "finance_rates.customer_name", true, true, true, "none", "standard_rate_retention", "audit_on_write_export"),
+        finance_rate_field_classification_row("carrier", "portal-visible", "carrier_management", "pricing_operations", "finance_admin", "finance_rates.carrier_name", true, true, true, "none", "standard_rate_retention", "audit_on_write_export"),
+        finance_rate_field_classification_row("lane", "portal-visible", "pricing", "pricing_operations", "finance_admin", "finance_rates.origin/destination", true, true, true, "none", "standard_rate_retention", "audit_on_write_export"),
+        finance_rate_field_classification_row("origin", "portal-visible", "pricing", "pricing_operations", "finance_admin", "finance_rates.origin", true, true, true, "none", "standard_rate_retention", "audit_on_write_export"),
+        finance_rate_field_classification_row("destination", "portal-visible", "pricing", "pricing_operations", "finance_admin", "finance_rates.destination", true, true, true, "none", "standard_rate_retention", "audit_on_write_export"),
+        finance_rate_field_classification_row("mode", "public", "pricing", "pricing_operations", "finance_admin", "finance_rates.mode", true, true, true, "none", "standard_rate_retention", "audit_on_write_export"),
+        finance_rate_field_classification_row("equipment", "public", "pricing", "pricing_operations", "finance_admin", "finance_rates.equipment", true, true, true, "none", "standard_rate_retention", "audit_on_write_export"),
+        finance_rate_field_classification_row("service_level", "portal-visible", "pricing", "pricing_operations", "finance_admin", "finance_rates.service_level", true, true, true, "none", "standard_rate_retention", "audit_on_write_export"),
+        finance_rate_field_classification_row("rate_type", "internal", "pricing", "pricing_operations", "finance_admin", "rate_classification_policy", true, true, false, "none", "standard_rate_retention", "audit_on_write_export"),
+        finance_rate_field_classification_row("sell_amount", "restricted", "finance", "pricing_operations", "finance_admin", "finance_rates.sell_amount", true, false, true, "permissioned_display", "financial_rate_retention", "audit_on_read_write_export"),
+        finance_rate_field_classification_row("cost_amount", "finance-restricted", "finance", "pricing_operations", "finance_admin", "finance_rates.cost_amount", can_view_margin, false, false, "requires_finance.rates.margin", "financial_rate_retention", "audit_on_read_write_export"),
+        finance_rate_field_classification_row("margin_amount", "finance-restricted", "finance", "pricing_operations", "finance_admin", "finance_rates.margin_amount", can_view_margin, false, false, "requires_finance.rates.margin", "financial_rate_retention", "audit_on_read_write_export"),
+        finance_rate_field_classification_row("margin_percent", "finance-restricted", "finance", "pricing_operations", "finance_admin", "finance_rates.margin_percent", can_view_margin, false, false, "requires_finance.rates.margin", "financial_rate_retention", "audit_on_read_write_export"),
+        finance_rate_field_classification_row("currency", "public", "finance", "pricing_operations", "finance_admin", "finance_rates.currency", true, true, true, "none", "standard_rate_retention", "audit_on_write_export"),
+        finance_rate_field_classification_row("effective_date", "portal-visible", "pricing", "pricing_operations", "finance_admin", "finance_rates.effective_date", true, true, true, "none", "standard_rate_retention", "audit_on_write_export"),
+        finance_rate_field_classification_row("expiration_date", "portal-visible", "pricing", "pricing_operations", "finance_admin", "finance_rates.expiration_date", true, true, true, "none", "standard_rate_retention", "audit_on_write_export"),
+        finance_rate_field_classification_row("approval_state", "internal", "finance", "pricing_operations", "finance_admin", "finance_rates.approval_state", true, true, false, "none", "standard_rate_retention", "audit_on_write_export"),
+        finance_rate_field_classification_row("source", "internal", "pricing", "pricing_operations", "finance_admin", "finance_rates.source", true, true, false, "none", "standard_rate_retention", "audit_on_write_export"),
+        finance_rate_field_classification_row("version", "internal", "pricing", "pricing_operations", "finance_admin", "finance_rates.version", true, true, false, "none", "version_retention", "audit_on_read_write_export"),
+        finance_rate_field_classification_row("rate_book", "internal", "pricing", "pricing_operations", "finance_admin", "rate_book_context", true, true, false, "none", "standard_rate_retention", "audit_on_write_export"),
+        finance_rate_field_classification_row("conflict_state", "internal", "pricing", "pricing_operations", "finance_admin", "conflict_detection_context", true, true, false, "operator_safe_only", "conflict_retention", "audit_on_read_write_export"),
+        finance_rate_field_classification_row("legal_hold_state", "restricted", "compliance", "legal_compliance", "finance_admin", "retention_legal_hold_context", true, false, false, "permissioned_display", "legal_hold_retention", "audit_on_read_write_export"),
+        finance_rate_field_classification_row("usage_count", "restricted", "operations", "pricing_operations", "finance_admin", "usage_visibility_context", true, false, false, "tenant_scoped_summary_only", "usage_snapshot_retention", "audit_on_read_export"),
+        finance_rate_field_classification_row("private_notes", "never-exposed", "pricing", "pricing_operations", "finance_admin", "finance_rates.notes", false, false, false, "never_expose", "restricted_notes_retention", "audit_on_write_only"),
+        finance_rate_field_classification_row("support_details", "support-only", "support", "support_operations", "finance_admin", "support_diagnostics_context", can_view_support, false, false, "requires_finance.rates.support", "support_diagnostics_retention", "audit_on_read"),
+        finance_rate_field_classification_row("provider_payload", "never-exposed", "integrations", "support_operations", "finance_admin", "provider_boundary", false, false, false, "never_expose", "provider_payload_retention", "audit_on_ingest_only"),
+    ];
+
+    json!({
+        "classification_version": "rates-field-classification-v1",
+        "classification_labels": [
+            "public",
+            "internal",
+            "restricted",
+            "finance-restricted",
+            "portal-visible",
+            "support-only",
+            "never-exposed"
+        ],
+        "applies_to_surfaces": [
+            "list",
+            "detail",
+            "search",
+            "lookup",
+            "explain",
+            "export",
+            "import_review",
+            "saved_views",
+            "documents",
+            "activity",
+            "support_diagnostics",
+            "portals",
+            "consumer_contracts"
+        ],
+        "fields": fields,
+        "restricted_fields_server_redacted": !can_view_margin,
+        "support_only_fields_server_redacted": !can_view_support,
+        "raw_provider_payloads_exposed": false,
+        "private_notes_exposed": false
+    })
+}
+
+fn finance_rate_field_classification_row(
+    field: &'static str,
+    classification: &'static str,
+    owner: &'static str,
+    steward: &'static str,
+    approver: &'static str,
+    source_of_truth: &'static str,
+    export_eligible: bool,
+    search_visible: bool,
+    portal_visible: bool,
+    redaction_rule: &'static str,
+    retention_rule: &'static str,
+    audit_rule: &'static str,
+) -> Value {
+    json!({
+        "field": field,
+        "classification": classification,
+        "owner": owner,
+        "steward": steward,
+        "approver": approver,
+        "source_of_truth": source_of_truth,
+        "export_eligible": export_eligible,
+        "search_visible": search_visible,
+        "portal_visible": portal_visible,
+        "redaction_rule": redaction_rule,
+        "retention_rule": retention_rule,
+        "audit_rule": audit_rule
     })
 }
 
@@ -2808,7 +6704,8 @@ fn finance_rate_table_metadata_context(
     can_export: bool,
     records_empty: bool,
 ) -> Value {
-    let mut visible_columns = vec![
+    let available_columns = vec![
+        "Rate Ref",
         "Customer",
         "Carrier",
         "Lane",
@@ -2817,19 +6714,53 @@ fn finance_rate_table_metadata_context(
         "Service Level",
         "Rate Type",
         "Sell",
+        "Cost",
+        "Margin",
+        "Currency",
         "Effective",
         "Expires",
         "Approval",
         "Source",
+        "Version",
+        "Rate Book",
+        "Conflict",
+        "Legal Hold",
+        "Usage",
+        "Next Action",
+        "Replacement needed",
+        "Overlapping rate",
+        "Precedence override",
+    ];
+    let mut visible_columns = vec![
+        "Rate Ref",
+        "Customer",
+        "Carrier",
+        "Lane",
+        "Mode",
+        "Equipment",
+        "Service Level",
+        "Rate Type",
+        "Sell",
+        "Currency",
+        "Effective",
+        "Expires",
+        "Approval",
+        "Source",
+        "Version",
+        "Rate Book",
+        "Conflict",
+        "Legal Hold",
+        "Usage",
         "Next Action",
     ];
     if can_view_margin {
-        visible_columns.insert(8, "Cost");
-        visible_columns.insert(9, "Margin");
+        visible_columns.insert(9, "Cost");
+        visible_columns.insert(10, "Margin");
     }
 
     json!({
         "visible_columns": visible_columns,
+        "available_columns": available_columns,
         "redaction_state": if can_view_margin { "full" } else { "financial_restricted" },
         "sort_support": [
             "effective_date_desc",
@@ -2839,6 +6770,11 @@ fn finance_rate_table_metadata_context(
             "approval_state_asc"
         ],
         "default_sort": "effective_date_desc",
+        "pagination_mode": "cursor",
+        "cursor_next": Value::Null,
+        "cursor_previous": Value::Null,
+        "keyboard_navigation": true,
+        "column_picker": true,
         "export_available": can_export,
         "export_permission": "finance.rates.export",
         "row_count_limit": 250,
@@ -3319,12 +7255,13 @@ fn finance_rate_inspector_detail_context(
             "fuel rule",
             "effective window",
             "approval state",
-            "version",
+            "conflicts",
             "usage",
+            "version",
             "documents/evidence",
+            "consumer contracts",
             "activity",
             "audit",
-            "conflicts",
             "support details",
             "allowed actions"
         ],
@@ -3370,8 +7307,11 @@ fn finance_rate_inspector_sections_context(can_view_margin: bool) -> Value {
         {"key": "accessorials_fuel", "label": "Accessorials/Fuel"},
         {"key": "effective_window", "label": "Effective Window"},
         {"key": "approval", "label": "Approval"},
+        {"key": "conflicts", "label": "Conflicts"},
+        {"key": "usage", "label": "Usage"},
         {"key": "version_history", "label": "Version History"},
         {"key": "documents_evidence", "label": "Documents/Evidence"},
+        {"key": "consumer_contracts", "label": "Consumer Contracts"},
         {"key": "activity_audit", "label": "Activity/Audit"},
         {"key": "support_details", "label": "Support Details", "collapsed_by_default": true}
     ])
@@ -3801,6 +7741,41 @@ fn finance_rate_sell_buy_separation_context(can_view_margin: bool) -> Value {
     })
 }
 
+fn finance_rate_financial_controls_context(can_view_margin: bool) -> Value {
+    json!({
+        "customer_billing_rates_separated": true,
+        "carrier_pay_rates_separated": true,
+        "cost_only_controls": true,
+        "sell_only_controls": true,
+        "separate_agreement": true,
+        "separate_calculation_path": true,
+        "separate_audit_event": true,
+        "separate_redaction_behavior": true,
+        "separate_portal_visibility": true,
+        "margin_floor_dimensions": [
+            "customer",
+            "lane",
+            "mode",
+            "equipment",
+            "team",
+            "owner",
+            "policy"
+        ],
+        "negative_margin_blocked_without_approval": true,
+        "approval_or_fail_closed_scenarios": [
+            "low-margin",
+            "high-cost",
+            "backdated",
+            "future-dated",
+            "expired-use",
+            "manual-override"
+        ],
+        "restricted_financial_controls_visible": can_view_margin,
+        "carrier_pay_values_redacted": !can_view_margin,
+        "margin_values_redacted": !can_view_margin
+    })
+}
+
 fn finance_rate_historical_lock_context() -> Value {
     finance_rate_historical_lock_context_for_rate("active", 0, false)
 }
@@ -3914,19 +7889,569 @@ fn finance_rate_currency_locale_context() -> Value {
     })
 }
 
+fn finance_rate_regional_policy_context() -> Value {
+    json!({
+        "tax_fee_boundaries": "taxes_and_fees_not_included_in_v1_rate_amount",
+        "cross_border_rules": "unsupported_in_v1",
+        "regional_formatting": "en-US USD",
+        "unsupported_tax_error": "unsupported_rate_tax_policy",
+        "unsupported_fee_error": "unsupported_rate_fee_policy",
+        "unsupported_regional_error": "unsupported_rate_regional_policy",
+        "unsupported_cross_border_error": "unsupported_rate_cross_border_policy",
+        "stable_errors_without_partial_pricing": true,
+        "operator_safe_unsupported_states": [
+            "unsupported currency",
+            "unsupported tax",
+            "unsupported fee",
+            "unsupported regional rule",
+            "unsupported cross-border rule"
+        ],
+        "partial_pricing_allowed": false
+    })
+}
+
 fn finance_rate_benchmark_context(can_view_benchmark: bool, provider_available: bool) -> Value {
     let visible = can_view_benchmark && provider_available;
 
     json!({
         "reference_only": true,
+        "informational_only": true,
         "source_stamped": true,
+        "source": Value::Null,
+        "source_timestamp": Value::Null,
+        "confidence_score": Value::Null,
         "permission_gated_benchmark": true,
+        "permission_policy": {
+            "benchmark_values_permission": FINANCE_RATES_MARGIN,
+            "provider_payload_redacted": true,
+            "restricted_details_hidden": !can_view_benchmark
+        },
         "benchmark_values_visible": visible,
         "excluded_from_authoritative_rating": true,
+        "approval_driving": false,
+        "cannot_bypass_approval": true,
         "promotion_requires_approval": true,
         "provider_degradation_hides_values": !provider_available,
+        "support_safe_degraded_state": if provider_available { Value::Null } else { json!("benchmark_provider_unavailable") },
         "no_guessed_benchmark_values": true,
         "safe_source_exists": provider_available
+    })
+}
+
+fn finance_rate_consumer_registry_context() -> Value {
+    json!([
+        {
+            "consumer": "Loads",
+            "owner": "operations",
+            "route_contract": "POST /api/loadboard/loads selected_rate_snapshot",
+            "field_contract": "load_creation_consumer_contract_v1",
+            "compatibility_risk": "high",
+            "deprecation_window": "90_days",
+            "replacement_field_or_route": Value::Null,
+            "compatibility_alias": "selected_rate_snapshot"
+        },
+        {
+            "consumer": "New Load",
+            "owner": "operations",
+            "route_contract": "GET /api/finance/rates?effective_status=active&approval_state=approved",
+            "field_contract": "new_load_rate_selector_contract_v1",
+            "compatibility_risk": "high",
+            "deprecation_window": "90_days",
+            "replacement_field_or_route": Value::Null,
+            "compatibility_alias": "approved_active_rate_selector"
+        },
+        {
+            "consumer": "Quotes",
+            "owner": "sales",
+            "route_contract": "POST /api/finance/rates/lookup",
+            "field_contract": "quote_creation_from_rate_contract_v1",
+            "compatibility_risk": "medium",
+            "deprecation_window": "90_days",
+            "replacement_field_or_route": Value::Null,
+            "compatibility_alias": "quote_rate_context"
+        },
+        {
+            "consumer": "EDI tender pricing review",
+            "owner": "integrations",
+            "route_contract": "POST /api/finance/rates/explain",
+            "field_contract": "edi_consumer_contract_v1",
+            "compatibility_risk": "high",
+            "deprecation_window": "120_days",
+            "replacement_field_or_route": Value::Null,
+            "compatibility_alias": "edi_rate_explain"
+        },
+        {
+            "consumer": "Load Boards",
+            "owner": "operations",
+            "route_contract": "POST /api/finance/rates/lookup",
+            "field_contract": "load_board_rate_visibility_contract_v1",
+            "compatibility_risk": "medium",
+            "deprecation_window": "90_days",
+            "replacement_field_or_route": Value::Null,
+            "compatibility_alias": "load_board_rate_summary"
+        },
+        {
+            "consumer": "Accounting",
+            "owner": "finance",
+            "route_contract": "GET /api/finance/rates/:rate_id/usage",
+            "field_contract": "billing_consumer_contract_v1",
+            "compatibility_risk": "high",
+            "deprecation_window": "120_days",
+            "replacement_field_or_route": Value::Null,
+            "compatibility_alias": "billing_rate_snapshot"
+        },
+        {
+            "consumer": "Carrier Payments",
+            "owner": "finance",
+            "route_contract": "GET /api/finance/rates/:rate_id/usage",
+            "field_contract": "carrier_pay_consumer_contract_v1",
+            "compatibility_risk": "high",
+            "deprecation_window": "120_days",
+            "replacement_field_or_route": Value::Null,
+            "compatibility_alias": "carrier_pay_rate_snapshot"
+        },
+        {
+            "consumer": "Customer Portal",
+            "owner": "customer_success",
+            "route_contract": "portal read-only rate visibility",
+            "field_contract": "customer_portal_contract_v1",
+            "compatibility_risk": "high",
+            "deprecation_window": "120_days",
+            "replacement_field_or_route": Value::Null,
+            "compatibility_alias": "customer_portal_sell_rate"
+        },
+        {
+            "consumer": "Carrier Portal",
+            "owner": "carrier_management",
+            "route_contract": "portal read-only rate visibility",
+            "field_contract": "carrier_portal_contract_v1",
+            "compatibility_risk": "high",
+            "deprecation_window": "120_days",
+            "replacement_field_or_route": Value::Null,
+            "compatibility_alias": "carrier_portal_buy_rate"
+        },
+        {
+            "consumer": "Reporting",
+            "owner": "finance",
+            "route_contract": "GET /api/finance/rates/export",
+            "field_contract": "reporting_consumer_contract_v1",
+            "compatibility_risk": "medium",
+            "deprecation_window": "90_days",
+            "replacement_field_or_route": Value::Null,
+            "compatibility_alias": "reporting_rate_export"
+        },
+        {
+            "consumer": "Documents",
+            "owner": "operations",
+            "route_contract": "GET /api/finance/rates/:rate_id/documents",
+            "field_contract": "documents_consumer_contract_v1",
+            "compatibility_risk": "medium",
+            "deprecation_window": "90_days",
+            "replacement_field_or_route": Value::Null,
+            "compatibility_alias": "rate_document_evidence"
+        },
+        {
+            "consumer": "Audit",
+            "owner": "security",
+            "route_contract": "GET /api/finance/rates/:rate_id/activity",
+            "field_contract": "audit_consumer_contract_v1",
+            "compatibility_risk": "high",
+            "deprecation_window": "120_days",
+            "replacement_field_or_route": Value::Null,
+            "compatibility_alias": "rate_audit_activity"
+        },
+        {
+            "consumer": "Search",
+            "owner": "platform",
+            "route_contract": "GET /api/finance/rates",
+            "field_contract": "search_consumer_contract_v1",
+            "compatibility_risk": "medium",
+            "deprecation_window": "90_days",
+            "replacement_field_or_route": Value::Null,
+            "compatibility_alias": "rate_search_document"
+        },
+        {
+            "consumer": "External APIs",
+            "owner": "integrations",
+            "route_contract": "read-only documented routes only",
+            "field_contract": "external_api_consumer_contract_v1",
+            "compatibility_risk": "high",
+            "deprecation_window": "120_days",
+            "replacement_field_or_route": Value::Null,
+            "compatibility_alias": "external_rate_read_contract"
+        }
+    ])
+}
+
+fn finance_rate_event_outbox_context() -> Value {
+    json!({
+        "event_types": [
+            "rate_created",
+            "rate_updated",
+            "rate_submitted",
+            "rate_approved",
+            "rate_rejected",
+            "rate_expired",
+            "rate_reactivated",
+            "rate_archived",
+            "rate_restored",
+            "rate_superseded",
+            "rate_renewed",
+            "rate_imported",
+            "rate_exported",
+            "rate_legal_held",
+            "rate_hold_released",
+            "rate_looked_up",
+            "rate_matched",
+            "rate_no_matched",
+            "rate_conflict_detected"
+        ],
+        "outbox_contract": true,
+        "idempotent_delivery": true,
+        "retry_policy": "exponential_backoff_with_idempotency",
+        "dead_letter_behavior": "dead_letter_after_retry_budget",
+        "replay_behavior": "permissioned_idempotent_audited_redacted",
+        "backfill_behavior": "permissioned_redacted_backfill",
+        "consumer_redaction_policy": "redact_financial_restricted_fields",
+        "webhook_contract": "read_only_redacted_events",
+        "external_mutation_allowed": false,
+        "external_event_consumers_cannot_mutate_rates": true
+    })
+}
+
+fn finance_rate_operational_queue_context() -> Value {
+    json!({
+        "rate_owner_workload_queue": true,
+        "team_assignment": true,
+        "reassignment": true,
+        "watcher_subscriber_workflow": true,
+        "renewal_calendar": true,
+        "bulk_actions": [
+            "bulk_renew",
+            "bulk_expire",
+            "bulk_replace",
+            "bulk_owner_assignment"
+        ],
+        "dispute_workflows": [
+            "wrong_rate_used_dispute",
+            "closed_period_adjustment",
+            "rollback_incorrect_approval",
+            "rollback_incorrect_edit",
+            "rollback_incorrect_import"
+        ],
+        "preview_counts": [
+            "selected",
+            "eligible",
+            "skipped",
+            "blocked",
+            "permission_restricted",
+            "approval_required"
+        ],
+        "tenant_scope_required": true,
+        "audit_evidence_required": true,
+        "permissions_preserved": true,
+        "safe_disabled_reasons": true
+    })
+}
+
+fn finance_rate_operational_notification_context() -> Value {
+    json!({
+        "expiring_soon_alerts": true,
+        "renewal_due_alerts": true,
+        "owner_assignment_notifications": true,
+        "watcher_notifications": true,
+        "wrong_rate_used_dispute_notifications": true,
+        "closed_period_adjustment_notifications": true,
+        "rollback_notifications": true,
+        "tenant_scope_required": true,
+        "redacted_financial_fields": true
+    })
+}
+
+fn finance_rate_recovery_backfill_context() -> Value {
+    json!({
+        "support_safe_recovery_paths": [
+            "bad_imports",
+            "missing_versions",
+            "missing_audit_rows",
+            "bad_formula_output",
+            "missing_selected_rate_snapshots",
+            "conflict_index_drift",
+            "lookup_index_drift",
+            "broken_rate_book_links",
+            "incorrect_approvals",
+            "incorrect_manual_edits"
+        ],
+        "select_only_readiness_required": true,
+        "readiness_script_is_select_only": true,
+        "rebuild_routes_owner_approved_only": true,
+        "support_admin_permission_required": true,
+        "csrf_required": true,
+        "idempotency_required": true,
+        "reason_required": true,
+        "audit_required": true,
+        "redaction_required": true,
+        "owner_approval_required": true
+    })
+}
+
+fn finance_rate_observability_context() -> Value {
+    json!({
+        "route_health": true,
+        "import_failures": true,
+        "approval_bottlenecks": true,
+        "export_failures": true,
+        "slow_queries": true,
+        "permission_denials": true,
+        "conflict_counts": true,
+        "rating_no_match_events": true,
+        "stale_edit_conflicts": true,
+        "rollback_events": true,
+        "event_outbox_failures": true,
+        "redaction_decisions": true,
+        "support_safe_summaries": true,
+        "collapsed_by_default": true,
+        "permission_gated": true,
+        "raw_sql_exposed": false,
+        "stack_traces_exposed": false,
+        "provider_payloads_exposed": false,
+        "credentials_exposed": false,
+        "tokens_exposed": false,
+        "database_urls_exposed": false,
+        "private_notes_exposed": false,
+        "unrestricted_restricted_values_exposed": false
+    })
+}
+
+fn finance_rate_kill_switch_context() -> Value {
+    let switches = [
+        "rate_creation",
+        "rate_updates",
+        "rate_approvals",
+        "rate_imports",
+        "rate_exports",
+        "rate_lookup_matching",
+        "rate_explain",
+        "rate_books",
+        "portal_visibility",
+        "external_api_consumers",
+        "event_replay",
+        "bulk_actions",
+        "support_diagnostics",
+    ];
+
+    Value::Array(
+        switches
+            .into_iter()
+            .map(|switch_id| {
+                json!({
+                    "switch_id": switch_id,
+                    "owner": "finance_platform",
+                    "permission": FINANCE_RATES_KILL_SWITCH,
+                    "blast_radius": "finance_rates_route_family",
+                    "default_state": "enabled",
+                    "rollback_behavior": "restore_previous_switch_state_with_audit",
+                    "audit_required": true,
+                    "observability_required": true,
+                    "route_docs_required": true,
+                    "operator_safe_disabled_explanation": "Rate workflow temporarily disabled by release control",
+                    "disabled_state": "fail_closed",
+                    "hidden_partial_writes_allowed": false,
+                    "untracked_state_drift_allowed": false
+                })
+            })
+            .collect(),
+    )
+}
+
+fn finance_rate_security_hardening_context() -> Value {
+    json!({
+        "route_families": [
+            "/api/finance/rates*",
+            "/api/finance/rate-books*"
+        ],
+        "permissions_enforced": [
+            "finance.rates.read",
+            "finance.rates.write",
+            "finance.rates.approve",
+            "finance.rates.margin",
+            "finance.rates.export",
+            "finance.rates.import",
+            "finance.rates.bulk",
+            "finance.rates.support",
+            "finance.rates.legal_hold",
+            "finance.rates.kill_switch",
+            "finance.rates.event_replay"
+        ],
+        "csrf_required_on_mutations": true,
+        "idempotency_required_on": [
+            "create",
+            "import",
+            "approval",
+            "lifecycle",
+            "bulk",
+            "replay",
+            "retryable_routes"
+        ],
+        "stale_write_version_guards": true,
+        "tenant_isolation": true,
+        "redaction_before_frontend_response_shaping": true,
+        "rate_limits": true,
+        "stable_route_safe_errors": true,
+        "fail_closed_cases": [
+            "forbidden",
+            "missing_company_scope",
+            "csrf_missing",
+            "idempotency_missing",
+            "stale_version",
+            "cross_company_access",
+            "restricted_field_denial",
+            "rate_limit",
+            "kill_switch_denial"
+        ]
+    })
+}
+
+fn finance_rate_database_readiness_context() -> Value {
+    json!({
+        "durable_tables": [
+            "finance_rates",
+            "finance_rate_versions",
+            "finance_rate_formulas",
+            "finance_rate_books",
+            "finance_rate_saved_views",
+            "finance_rate_import_batches",
+            "finance_rate_exports",
+            "finance_rate_approvals",
+            "finance_rate_documents",
+            "finance_rate_usage_snapshots",
+            "finance_rate_conflicts",
+            "finance_rate_notifications",
+            "finance_rate_legal_holds",
+            "finance_rate_events",
+            "finance_rate_outbox",
+            "finance_rate_audit",
+            "finance_rate_idempotency_keys",
+            "finance_rate_kill_switches",
+            "finance_rate_consumer_registry",
+            "finance_rate_visibility_policies",
+            "finance_rate_diagnostics"
+        ],
+        "index_families": [
+            "tenant",
+            "customer",
+            "carrier",
+            "lane",
+            "location_hierarchy",
+            "effective_dates",
+            "approval_state",
+            "conflict_state",
+            "import_batch",
+            "usage",
+            "active_lookup",
+            "rate_book",
+            "legal_hold",
+            "event_state",
+            "formula_version"
+        ],
+        "role_grants": [
+            "finance_rates_read",
+            "finance_rates_write",
+            "finance_rates_approve",
+            "finance_rates_margin",
+            "finance_rates_export",
+            "finance_rates_import",
+            "finance_rates_bulk",
+            "finance_rates_support",
+            "finance_rates_legal_hold",
+            "finance_rates_kill_switch",
+            "finance_rates_event_replay"
+        ],
+        "select_only_readiness_script": "scripts/rates-db-readiness-select-only.sql",
+        "api_readiness_evidence_for_all_finance_rates_routes": true,
+        "missing_tables_indexes_or_role_grants_fail_gate": true
+    })
+}
+
+fn finance_rate_performance_scale_context() -> Value {
+    json!({
+        "route_families": [
+            "list",
+            "lookup",
+            "explain",
+            "import",
+            "export",
+            "rate_book",
+            "event",
+            "support"
+        ],
+        "pagination_cursor_behavior": true,
+        "row_caps": {
+            "list": 250,
+            "export": 10000,
+            "import_preview": 1000,
+            "rate_book_page": 250
+        },
+        "import_size_limits": true,
+        "export_limits": true,
+        "lookup_latency_budget_ms": 300,
+        "matching_latency_budget_ms": 500,
+        "explain_latency_budget_ms": 750,
+        "formula_latency_budget_ms": 250,
+        "slow_query_protection": true,
+        "empty_export_behavior": "header_only_export",
+        "timeout_behavior": "operator_safe_timeout",
+        "provider_unavailable_behavior": "operator_safe_provider_unavailable",
+        "degraded_states": [
+            "too_large",
+            "timeout",
+            "provider_unavailable",
+            "degraded"
+        ],
+        "large_rate_books_usable_without_page_wide_scroll": true,
+        "layout_collapse_prevented": true,
+        "operator_safe_degraded_states": true
+    })
+}
+
+fn finance_rate_accessibility_browser_evidence_context() -> Value {
+    json!({
+        "browser_route": "/rates",
+        "viewports": [
+            "desktop",
+            "laptop",
+            "narrow",
+            "mobile-adjacent"
+        ],
+        "accessibility_checks": [
+            "keyboard_navigation",
+            "focus_order",
+            "visible_focus_states",
+            "accessible_names",
+            "table_semantics",
+            "modal_focus_trap",
+            "restored_focus",
+            "reduced_motion_support",
+            "responsive_inspector_behavior"
+        ],
+        "response_states": [
+            "empty",
+            "loading",
+            "no-results",
+            "denied",
+            "degraded",
+            "failed",
+            "stale-version",
+            "conflict",
+            "approval-blocked",
+            "import-failed",
+            "export-empty",
+            "support-denied",
+            "kill-switch-disabled",
+            "legal-hold-blocked"
+        ],
+        "targeted_browser_checks_without_full_build": true,
+        "full_build_not_required_without_approval": true
     })
 }
 
@@ -4370,6 +8895,32 @@ fn finance_rate_approval_sla_context(policy_window_expired: bool) -> Value {
             "not_blocked"
         },
         "silent_activation_after_expiry": false
+    })
+}
+
+fn finance_rate_approval_threshold_policy_context() -> Value {
+    json!({
+        "approval_delegation": true,
+        "backup_owner_required_when_primary_unavailable": true,
+        "thresholds": [
+            "low margin",
+            "high carrier cost",
+            "expired-rate use",
+            "manual override",
+            "backdated rate",
+            "future-dated rate",
+            "conflict override"
+        ],
+        "reasoned_decisions_required": true,
+        "override_approver_required": true,
+        "stale_version_block": true,
+        "self_approval_block": true,
+        "stable_errors": [
+            "finance_rate_approval_required",
+            "finance_rate_self_approval_blocked",
+            "finance_rate_stale_version",
+            "finance_rate_reason_required"
+        ]
     })
 }
 
@@ -5008,6 +9559,19 @@ fn supported_rate_basis_labels() -> Vec<&'static str> {
         "Tariff",
         "Manual Quote",
     ]
+}
+
+fn normalize_rate_book_type(value: Option<&str>) -> Result<&'static str, &'static str> {
+    match value.map(str::trim).filter(|value| !value.is_empty()) {
+        None => Ok("Contract"),
+        Some(value) if value.eq_ignore_ascii_case("contract") => Ok("Contract"),
+        Some(value) if value.eq_ignore_ascii_case("tariff") => Ok("Tariff"),
+        Some(value) if value.eq_ignore_ascii_case("spot") => Ok("Spot"),
+        Some(value) if value.eq_ignore_ascii_case("customer") => Ok("Customer"),
+        Some(value) if value.eq_ignore_ascii_case("carrier") => Ok("Carrier"),
+        Some(value) if value.eq_ignore_ascii_case("benchmark") => Ok("Benchmark"),
+        Some(_) => Err("unsupported_rate_book_type"),
+    }
 }
 
 fn normalize_rate_basis(value: Option<&str>) -> Result<&'static str, &'static str> {

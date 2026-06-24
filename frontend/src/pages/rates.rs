@@ -1,15 +1,36 @@
 use crate::page_frame::{FeaturePage, PageSpec};
 use leptos::*;
 
+const RATES_BROWSER_ROUTE: &str = "/rates";
+const RATES_READ_API_ROUTE: &str = "/api/finance/rates";
+const RATES_WORKSPACE_KIND: &str = "dedicated-rates-workspace";
+const RATES_ROUTE_BACKED_SAFE_STATES: &[&str] = &[
+    "loading",
+    "empty",
+    "no-result",
+    "denied",
+    "degraded",
+    "stale-version",
+    "conflict",
+    "import-failed",
+    "export-empty",
+    "support-denied",
+];
+
 const TABS: &[&str] = &[
     "Active",
     "Pending Approval",
     "Expired",
     "Drafts",
     "Import Review",
-    "Saved Views",
+    "Conflicts",
+    "Expiring Soon",
+    "Usage",
+    "Legal Hold",
+    "Data Quality",
 ];
 const COLUMNS: &[&str] = &[
+    "Rate Ref",
     "Customer",
     "Carrier",
     "Lane",
@@ -20,10 +41,16 @@ const COLUMNS: &[&str] = &[
     "Sell",
     "Cost",
     "Margin",
+    "Currency",
     "Effective",
     "Expires",
     "Approval",
     "Source",
+    "Version",
+    "Rate Book",
+    "Conflict",
+    "Legal Hold",
+    "Usage",
     "Next Action",
     "Overlapping rate",
     "Replacement needed",
@@ -57,11 +84,77 @@ const PHASE5_ROUTE_ALIGNMENT_CLASS: &str = "phase5-finance-admin-route";
 
 #[component]
 pub fn RatesPage() -> impl IntoView {
-    view! { <FeaturePage spec=PageSpec { title: "Rates", eyebrow: "Finance", primary_action: "New Rate", tabs: TABS, columns: COLUMNS, inspector: INSPECTOR, read_api_route: Some("/api/finance/rates") }/> }
+    view! { <RatesWorkspace/> }
+}
+
+#[component]
+fn RatesWorkspace() -> impl IntoView {
+    view! {
+        <section
+            class=RATES_WORKSPACE_KIND
+            data-browser-route=RATES_BROWSER_ROUTE
+            data-read-api-route=RATES_READ_API_ROUTE
+            data-safe-states=RATES_ROUTE_BACKED_SAFE_STATES.join(" ")
+        >
+            <FeaturePage spec=rates_page_spec()/>
+        </section>
+    }
+}
+
+fn rates_page_spec() -> PageSpec {
+    PageSpec {
+        title: "Rates",
+        eyebrow: "Finance",
+        primary_action: "New Rate",
+        tabs: TABS,
+        columns: COLUMNS,
+        inspector: INSPECTOR,
+        read_api_route: Some(RATES_READ_API_ROUTE),
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rates_task_1_uses_dedicated_workspace_entrypoint() {
+        let source = include_str!("rates.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("Rates page source should contain production module body");
+
+        for required in [
+            "RATES_BROWSER_ROUTE",
+            "RATES_READ_API_ROUTE",
+            "RATES_WORKSPACE_KIND",
+            "RATES_ROUTE_BACKED_SAFE_STATES",
+            "RatesWorkspace",
+            "rates_page_spec",
+            "dedicated-rates-workspace",
+            "/rates",
+            "/api/finance/rates",
+            "loading",
+            "empty",
+            "no-result",
+            "denied",
+            "degraded",
+            "stale-version",
+            "conflict",
+            "import-failed",
+            "export-empty",
+            "support-denied",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing Rates Task 1 dedicated workspace marker {required}"
+            );
+        }
+
+        assert!(
+            !source.contains("pub fn RatesPage() -> impl IntoView {\n    view! { <FeaturePage"),
+            "RatesPage must enter through RatesWorkspace rather than a one-line generic FeaturePage"
+        );
+    }
+
     #[test]
     fn rates_page_is_a_permission_safe_pricing_workspace() {
         let source = include_str!("rates.rs");

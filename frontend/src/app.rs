@@ -1244,7 +1244,9 @@ fn TmsProductShell() -> impl IntoView {
                     <Route path="/home" view=tms_shell::TmsShellPage/>
                     <Route path="/dashboard" view=dashboard::DashboardPage/>
                     <Route path="/operations" view=operations::OperationsPage/>
+                    <Route path="/network" view=operations::OperationsPage/>
                     <Route path="/search" view=search::SearchPage/>
+                    <Route path="/network/search" view=search::SearchPage/>
                     <Route path="/search-quality" view=search_quality::SearchQualityPage/>
                     <Route path="/loads" view=loads::LoadsPage/>
                     <Route path="/loads/new" view=loads::NewLoadPage/>
@@ -1286,6 +1288,10 @@ fn TmsProductShell() -> impl IntoView {
                     <Route path="/compliance" view=compliance::CompliancePage/>
                     <Route path="/audit" view=audit::AuditPage/>
                     <Route path="/help" view=help::HelpPage/>
+                    <Route path="/help/problems" view=help::HelpPage/>
+                    <Route path="/help/problems/:problem_id" view=help::HelpPage/>
+                    <Route path="/help/requests/:request_id" view=help::HelpPage/>
+                    <Route path="/help/status" view=help::HelpPage/>
                     <Route path="/messages" view=messages::MessagesPage/>
                     <Route path="/messages/:message_id" view=messages::MessageDetailPage/>
                     <Route path="/contact-log" view=contact_log::ContactLogPage/>

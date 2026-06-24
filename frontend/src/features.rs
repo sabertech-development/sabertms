@@ -781,6 +781,19 @@ impl Feature {
 
 pub fn feature_for_browser_path(path: &str) -> Option<&'static Feature> {
     let normalized = normalize_browser_path(path);
+    let alias = match normalized.as_str() {
+        "/network" => Some("/operations"),
+        "/network/search" => Some("/search"),
+        _ => None,
+    };
+
+    if let Some(alias) = alias {
+        return FEATURES
+            .iter()
+            .filter(|feature| !matches!(feature.group, FeatureGroup::CustomerShell))
+            .find(|feature| feature.matches_browser_path(alias));
+    }
+
     FEATURES
         .iter()
         .filter(|feature| !matches!(feature.group, FeatureGroup::CustomerShell))

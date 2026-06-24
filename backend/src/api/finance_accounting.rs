@@ -19,9 +19,9 @@ use crate::{
     api::{
         auth::{api_error, api_error_with_correlation, require_user, AuthUser},
         permissions::{
-            has_permission, FINANCE_ACCOUNTING_EXPORT, FINANCE_ACCOUNTING_READ,
-            FINANCE_ACCOUNTING_RESTRICTED, FINANCE_ACCOUNTING_SUBMIT, FINANCE_ACCOUNTING_VOID,
-            FINANCE_ACCOUNTING_WRITE,
+            has_permission, FINANCE_ACCOUNTING_APPROVE, FINANCE_ACCOUNTING_EXPORT,
+            FINANCE_ACCOUNTING_READ, FINANCE_ACCOUNTING_RESTRICTED, FINANCE_ACCOUNTING_SUBMIT,
+            FINANCE_ACCOUNTING_SUPPORT, FINANCE_ACCOUNTING_VOID, FINANCE_ACCOUNTING_WRITE,
         },
     },
     domain::accounting::{
@@ -35,6 +35,99 @@ use crate::{
 const FINANCE_CSRF_HEADER: &str = "x-sabertms-csrf";
 const FINANCE_CSRF_TOKEN: &str = "finance.v1";
 const IDEMPOTENCY_HEADER: &str = "idempotency-key";
+const EXPECTED_VERSION_HEADER: &str = "if-match";
+const ACCOUNTING_LIFECYCLE_STATES: &[&str] = &[
+    "draft",
+    "issued",
+    "sent",
+    "partially paid",
+    "paid",
+    "overdue",
+    "disputed",
+    "adjusted",
+    "voided",
+    "written off",
+    "closed",
+];
+const ACCOUNTING_IMMUTABLE_STATES: &[&str] = &["paid", "voided", "written off", "closed"];
+const ACCOUNTING_CORRECTION_WORKFLOWS: &[&str] = &[
+    "customer dispute",
+    "adjustment",
+    "credit memo",
+    "write-off",
+    "rebill",
+];
+const ACCOUNTING_CORRECTION_REQUIRED_EVIDENCE: &[&str] = &[
+    "reason",
+    "audit reference",
+    "amount validation",
+    "currency validation",
+    "customer scope",
+    "immutable prior evidence",
+];
+const ACCOUNTING_RECEIVABLES_STATES: &[&str] = &[
+    "unpaid",
+    "partially paid",
+    "paid",
+    "overdue",
+    "disputed",
+    "adjusted",
+    "unreconciled",
+];
+const ACCOUNTING_AGING_BUCKETS: &[&str] = &["current", "1-30", "31-60", "61-90", "90+"];
+const ACCOUNTING_RECONCILIATION_GUARDS: &[&str] = &[
+    "company-scoped data",
+    "amount sign validation",
+    "currency validation",
+    "due date logic",
+    "partial payment logic",
+    "duplicate payment prevention",
+    "overpayment handling",
+    "invoice payment state drift prevention",
+];
+const ACCOUNTING_EXPORT_SURFACES: &[&str] = &[
+    "invoices",
+    "aging",
+    "disputes",
+    "payments",
+    "adjustments",
+    "selected-invoice evidence",
+];
+const ACCOUNTING_EXPORT_REDACTED_FIELDS: &[&str] = &[
+    "margin",
+    "carrier cost",
+    "bank references",
+    "payment notes",
+    "tax identifiers",
+    "settlement values",
+    "sensitive customer terms",
+];
+const ACCOUNTING_GUARD_PERMISSIONS: &[&str] = &[
+    FINANCE_ACCOUNTING_READ,
+    FINANCE_ACCOUNTING_WRITE,
+    FINANCE_ACCOUNTING_APPROVE,
+    FINANCE_ACCOUNTING_EXPORT,
+    FINANCE_ACCOUNTING_RESTRICTED,
+    FINANCE_ACCOUNTING_SUPPORT,
+];
+const ACCOUNTING_RATE_LIMIT_TIERS: &[&str] = &[
+    "accounting_export",
+    "accounting_support_diagnostics",
+    "accounting_financial_mutation",
+];
+const ACCOUNTING_STABLE_ERRORS: &[&str] = &[
+    "authentication_required",
+    "missing_company_scope",
+    "forbidden",
+    "finance_csrf_required",
+    "finance_idempotency_required",
+    "finance_invoice_stale_version",
+    "finance_invoice_invalid_transition",
+    "finance_invoice_validation_failed",
+    "database_unconfigured",
+    "finance_accounting_audit_failed",
+    "finance_accounting_export_failed",
+];
 
 pub fn finance_accounting_routes() -> Router<AppState> {
     Router::new()
@@ -223,9 +316,14 @@ async fn list_accounting(
             "can_submit": has_permission(&user, FINANCE_ACCOUNTING_SUBMIT),
             "can_void": has_permission(&user, FINANCE_ACCOUNTING_VOID),
             "can_export": has_permission(&user, FINANCE_ACCOUNTING_EXPORT),
+            "can_approve": has_permission(&user, FINANCE_ACCOUNTING_APPROVE),
+            "can_support": has_permission(&user, FINANCE_ACCOUNTING_SUPPORT),
             "can_view_restricted": can_view_restricted
         },
         "views": ["invoice_queue", "billing_ready", "billing_hold", "needs_documents", "aging"],
+        "receivables_contract": finance_invoice_receivables_contract_context(),
+        "export_contract": finance_invoice_export_contract_context(),
+        "guard_contract": finance_invoice_guard_contract_context(),
         "empty_state": if records.is_empty() { Some("No invoices") } else { None }
     }))
     .into_response()
@@ -282,7 +380,10 @@ async fn get_accounting_invoice(
 
     Json(json!({
         "invoice": invoice_json(&row, has_permission(&user, FINANCE_ACCOUNTING_RESTRICTED)),
-        "version_history": versions
+        "version_history": versions,
+        "lifecycle_contract": finance_invoice_lifecycle_contract_context(),
+        "correction_contract": finance_invoice_correction_contract_context(),
+        "receivables_contract": finance_invoice_receivables_contract_context()
     }))
     .into_response()
 }
@@ -438,7 +539,14 @@ async fn update_invoice(
             "finance_invoice_not_found",
         );
     };
-    if existing.status == "submitted" || existing.status == "voided" {
+    if expected_version(&headers).is_some_and(|expected| expected != existing.version) {
+        return finance_accounting_error(
+            &headers,
+            StatusCode::CONFLICT,
+            "finance_invoice_stale_version",
+        );
+    }
+    if invoice_is_immutable(&existing.status) || existing.status == "submitted" {
         return finance_accounting_error(
             &headers,
             StatusCode::CONFLICT,
@@ -468,7 +576,7 @@ async fn update_invoice(
             aging_bucket=$11, currency=$12, invoice_amount=$13, accessorial_amount=$14,
             document_checklist=$15::jsonb, packet_snapshot=$16::jsonb, blockers=$17,
             version=version + 1, updated_at=now()
-        where company_name=$1 and id=$2
+        where company_name=$1 and id=$2 and version=$18
         "#,
     )
     .bind(&company)
@@ -488,14 +596,25 @@ async fn update_invoice(
     .bind(normalized.document_checklist.to_string())
     .bind(normalized.packet_snapshot.to_string())
     .bind(&normalized.blockers)
+    .bind(existing.version)
     .execute(db)
     .await;
 
-    if updated.is_err() {
+    let updated = match updated {
+        Ok(result) => result,
+        Err(_) => {
+            return finance_accounting_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "finance_invoice_update_failed",
+            )
+        }
+    };
+    if updated.rows_affected() == 0 {
         return finance_accounting_error(
             &headers,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "finance_invoice_update_failed",
+            StatusCode::CONFLICT,
+            "finance_invoice_stale_version",
         );
     }
     let _ = insert_invoice_version(
@@ -556,7 +675,14 @@ async fn submit_invoice(
             "finance_invoice_not_found",
         );
     };
-    if existing.status == "submitted" || existing.status == "voided" {
+    if expected_version(&headers).is_some_and(|expected| expected != existing.version) {
+        return finance_accounting_error(
+            &headers,
+            StatusCode::CONFLICT,
+            "finance_invoice_stale_version",
+        );
+    }
+    if invoice_is_immutable(&existing.status) || existing.status == "submitted" {
         return finance_accounting_error(
             &headers,
             StatusCode::CONFLICT,
@@ -575,19 +701,30 @@ async fn submit_invoice(
         update finance_accounting_invoices
         set status='submitted', submitted_at=now(), submitted_by_user_id=$3,
             billing_state='billing_ready', version=version + 1, updated_at=now()
-        where company_name=$1 and id=$2
+        where company_name=$1 and id=$2 and version=$4
         "#,
     )
     .bind(&company)
     .bind(invoice_id)
     .bind(user.id)
+    .bind(existing.version)
     .execute(db)
     .await;
-    if submitted.is_err() {
+    let submitted = match submitted {
+        Ok(result) => result,
+        Err(_) => {
+            return finance_accounting_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "finance_invoice_submit_failed",
+            )
+        }
+    };
+    if submitted.rows_affected() == 0 {
         return finance_accounting_error(
             &headers,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "finance_invoice_submit_failed",
+            StatusCode::CONFLICT,
+            "finance_invoice_stale_version",
         );
     }
     let _ = insert_invoice_version(
@@ -659,25 +796,50 @@ async fn void_invoice(
             "finance_invoice_not_found",
         );
     };
+    if expected_version(&headers).is_some_and(|expected| expected != existing.version) {
+        return finance_accounting_error(
+            &headers,
+            StatusCode::CONFLICT,
+            "finance_invoice_stale_version",
+        );
+    }
+    if invoice_is_immutable(&existing.status) && existing.status != "voided" {
+        return finance_accounting_error(
+            &headers,
+            StatusCode::CONFLICT,
+            "finance_invoice_submitted_immutable",
+        );
+    }
     let voided = sqlx::query(
         r#"
         update finance_accounting_invoices
         set status='voided', voided_at=now(), voided_by_user_id=$3, void_reason=$4,
             payment_state='voided', version=version + 1, updated_at=now()
-        where company_name=$1 and id=$2
+        where company_name=$1 and id=$2 and version=$5
         "#,
     )
     .bind(&company)
     .bind(invoice_id)
     .bind(user.id)
     .bind(&reason)
+    .bind(existing.version)
     .execute(db)
     .await;
-    if voided.is_err() {
+    let voided = match voided {
+        Ok(result) => result,
+        Err(_) => {
+            return finance_accounting_error(
+                &headers,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "finance_invoice_void_failed",
+            )
+        }
+    };
+    if voided.rows_affected() == 0 {
         return finance_accounting_error(
             &headers,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "finance_invoice_void_failed",
+            StatusCode::CONFLICT,
+            "finance_invoice_stale_version",
         );
     }
     let _ = insert_invoice_version(
@@ -731,6 +893,13 @@ async fn export_accounting(
         .await
         .unwrap_or_default();
     let can_view_restricted = has_permission(&user, FINANCE_ACCOUNTING_RESTRICTED);
+    let generated_at = Utc::now();
+    let export_id = Uuid::new_v4();
+    let redaction_state = if can_view_restricted {
+        "unredacted"
+    } else {
+        "restricted_redacted"
+    };
     let mut csv =
         String::from("Invoice,Customer,Load,Status,Billing State,Payment State,Aging,Amount,Accessorial,Blockers\n");
     for row in &rows {
@@ -764,7 +933,15 @@ async fn export_accounting(
         "GET /api/finance/accounting/export",
         "finance_accounting_export",
         None,
-        json!({"filters": query.q}),
+        json!({
+            "generated_at": generated_at,
+            "actor_user_id": user.id,
+            "company": company,
+            "filters": query.q,
+            "row_count": rows.len(),
+            "export_id": export_id,
+            "redaction_state": redaction_state
+        }),
         rows.len(),
         0,
     )
@@ -1154,6 +1331,158 @@ fn invoice_json(row: &InvoiceRow, can_view_restricted: bool) -> Value {
         object.insert("updated_at".to_string(), json!(row.updated_at));
     }
     value
+}
+
+fn finance_invoice_lifecycle_contract_context() -> Value {
+    json!({
+        "supported_states": ACCOUNTING_LIFECYCLE_STATES,
+        "immutable_states": ACCOUNTING_IMMUTABLE_STATES,
+        "selected_invoice_scope_required": true,
+        "confirmation_required_for_financial_mutations": true,
+        "stale_version_guard": EXPECTED_VERSION_HEADER,
+        "stable_errors": [
+            "finance_invoice_stale_version",
+            "finance_invoice_submitted_immutable",
+            "finance_invoice_packet_not_ready",
+            "finance_invoice_void_reason_required"
+        ],
+        "audit_events": [
+            "finance_invoice_update",
+            "finance_invoice_submit",
+            "finance_invoice_void"
+        ]
+    })
+}
+
+fn finance_invoice_correction_contract_context() -> Value {
+    json!({
+        "supported_workflows": ACCOUNTING_CORRECTION_WORKFLOWS,
+        "required_evidence": ACCOUNTING_CORRECTION_REQUIRED_EVIDENCE,
+        "selected_invoice_scope_required": true,
+        "destructive_correction_paths_blocked": true,
+        "permission_required": FINANCE_ACCOUNTING_WRITE,
+        "approval_required_for": ["credit memo", "write-off", "material adjustment", "rebill"],
+        "redacted_without_restricted_permission": [
+            "sensitive notes",
+            "customer financial terms",
+            "margin",
+            "carrier costs",
+            "bank references",
+            "tax identifiers"
+        ],
+        "audit_evidence": [
+            "actor",
+            "company",
+            "invoice",
+            "action",
+            "reason",
+            "before/after state",
+            "amount",
+            "currency",
+            "correlation id"
+        ],
+        "stable_errors": [
+            "finance_invoice_correction_route_unsupported",
+            "finance_invoice_correction_reason_required",
+            "finance_invoice_correction_amount_invalid",
+            "finance_invoice_correction_currency_invalid",
+            "finance_invoice_correction_prior_evidence_required"
+        ]
+    })
+}
+
+fn finance_invoice_receivables_contract_context() -> Value {
+    json!({
+        "states": ACCOUNTING_RECEIVABLES_STATES,
+        "aging_buckets": ACCOUNTING_AGING_BUCKETS,
+        "reconciliation_guards": ACCOUNTING_RECONCILIATION_GUARDS,
+        "payment_mutation_route_supported": false,
+        "payment_summary": [
+            "invoice total",
+            "paid total",
+            "open balance",
+            "payment state",
+            "reconciliation state",
+            "blockers",
+            "evidence links"
+        ],
+        "restricted_without_permission": [
+            "payment notes",
+            "bank references",
+            "settlement identifiers",
+            "tax identifiers",
+            "restricted financial values"
+        ],
+        "stable_errors": [
+            "finance_payment_route_unsupported",
+            "finance_payment_duplicate",
+            "finance_payment_overpayment",
+            "finance_payment_currency_mismatch",
+            "finance_reconciliation_failed"
+        ],
+        "audit_events": [
+            "finance_payment_state_change",
+            "finance_payment_duplicate_attempt",
+            "finance_reconciliation_failed"
+        ]
+    })
+}
+
+fn finance_invoice_export_contract_context() -> Value {
+    json!({
+        "surfaces": ACCOUNTING_EXPORT_SURFACES,
+        "permission_required": FINANCE_ACCOUNTING_EXPORT,
+        "generated_timestamp_required": true,
+        "actor_required": true,
+        "company_required": true,
+        "filters_required": true,
+        "row_count_required": true,
+        "export_id_or_audit_reference_required": true,
+        "redaction_state_required": true,
+        "safe_empty_export": "header-only",
+        "restricted_fields": ACCOUNTING_EXPORT_REDACTED_FIELDS,
+        "stable_errors": [
+            "finance_accounting_export_failed",
+            "finance_accounting_export_not_permitted",
+            "finance_accounting_export_empty",
+            "finance_accounting_export_redacted"
+        ],
+        "audit_event": "finance_accounting_export"
+    })
+}
+
+fn finance_invoice_guard_contract_context() -> Value {
+    json!({
+        "permissions": ACCOUNTING_GUARD_PERMISSIONS,
+        "mutation_controls": ["CSRF", "idempotency", "company scope", "audit evidence"],
+        "rate_limit_tiers": ACCOUNTING_RATE_LIMIT_TIERS,
+        "stable_errors": ACCOUNTING_STABLE_ERRORS,
+        "tenant_isolation": true,
+        "restricted_financial_redaction": true,
+        "support_details_collapsed": true,
+        "support_details_support_safe": true,
+        "protected_surfaces": [
+            "list",
+            "detail",
+            "mutations",
+            "exports",
+            "support diagnostics",
+            "audit evidence"
+        ]
+    })
+}
+
+fn invoice_is_immutable(status: &str) -> bool {
+    ACCOUNTING_IMMUTABLE_STATES.contains(&status)
+}
+
+fn expected_version(headers: &HeaderMap) -> Option<i32> {
+    headers
+        .get(EXPECTED_VERSION_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .map(|value| value.trim_matches('"'))
+        .and_then(|value| value.parse::<i32>().ok())
 }
 
 fn required_text(value: Option<String>, code: &'static str) -> Result<String, &'static str> {
