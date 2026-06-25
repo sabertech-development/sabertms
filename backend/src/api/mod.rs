@@ -685,7 +685,93 @@ mod route_integration_tests {
             (Method::GET, "/api/finance/reports".to_string(), None),
             (
                 Method::GET,
+                "/api/finance/reports/presets".to_string(),
+                None,
+            ),
+            (
+                Method::POST,
+                "/api/finance/reports/presets".to_string(),
+                Some(r#"{"name":"Month End","report_key":"margin_summary","filters":{},"format":"csv","shared":false}"#),
+            ),
+            (
+                Method::PATCH,
+                format!("/api/finance/reports/presets/{id}"),
+                Some(r#"{"name":"Month End Shared","shared":true}"#),
+            ),
+            (
+                Method::DELETE,
+                format!("/api/finance/reports/presets/{id}"),
+                None,
+            ),
+            (
+                Method::GET,
+                "/api/finance/reports/schedules".to_string(),
+                None,
+            ),
+            (
+                Method::POST,
+                "/api/finance/reports/schedules".to_string(),
+                Some(r#"{"name":"Monthly margin","report_key":"margin_summary","recurrence":"monthly","timezone":"UTC","recipients":[],"filters":{},"format":"csv","paused":false}"#),
+            ),
+            (
+                Method::PATCH,
+                format!("/api/finance/reports/schedules/{id}"),
+                Some(r#"{"paused":true}"#),
+            ),
+            (
+                Method::DELETE,
+                format!("/api/finance/reports/schedules/{id}"),
+                None,
+            ),
+            (
+                Method::GET,
+                "/api/finance/reports/subscriptions".to_string(),
+                None,
+            ),
+            (
+                Method::POST,
+                "/api/finance/reports/subscriptions".to_string(),
+                Some(r#"{"name":"Margin failed","report_key":"margin_summary","event_type":"failed","target_scope":"user","threshold":{},"enabled":true}"#),
+            ),
+            (
+                Method::PATCH,
+                format!("/api/finance/reports/subscriptions/{id}"),
+                Some(r#"{"enabled":false}"#),
+            ),
+            (
+                Method::DELETE,
+                format!("/api/finance/reports/subscriptions/{id}"),
+                None,
+            ),
+            (Method::GET, "/api/finance/reports/shares".to_string(), None),
+            (
+                Method::POST,
+                "/api/finance/reports/shares".to_string(),
+                Some(r#"{"resource_kind":"run","resource_id":"00000000-0000-0000-0000-000000000001","target_scope":"team","target_ref":"finance","permission_level":"view","access_review_state":"pending"}"#),
+            ),
+            (
+                Method::PATCH,
+                format!("/api/finance/reports/shares/{id}"),
+                Some(r#"{"access_review_state":"approved","permission_level":"export"}"#),
+            ),
+            (
+                Method::DELETE,
+                format!("/api/finance/reports/shares/{id}"),
+                None,
+            ),
+            (
+                Method::GET,
+                "/api/finance/reports/reconciliation".to_string(),
+                None,
+            ),
+            (
+                Method::GET,
                 "/api/finance/reports/margin_summary".to_string(),
+                None,
+            ),
+            (
+                Method::GET,
+                "/api/finance/reports/margin_summary/metrics".to_string(),
                 None,
             ),
             (
@@ -694,9 +780,51 @@ mod route_integration_tests {
                 Some(r#"{"date_from":"2026-06-01","date_to":"2026-06-30","filters":{}}"#),
             ),
             (Method::GET, format!("/api/finance/reports/runs/{id}"), None),
+            (Method::GET, format!("/api/finance/reports/runs/{id}/audit"), None),
+            (
+                Method::POST,
+                format!("/api/finance/reports/runs/{id}/cancel"),
+                None,
+            ),
+            (
+                Method::POST,
+                format!("/api/finance/reports/runs/{id}/rerun"),
+                None,
+            ),
             (
                 Method::GET,
                 format!("/api/finance/reports/runs/{id}/export"),
+                None,
+            ),
+            (
+                Method::POST,
+                format!("/api/finance/reports/runs/{id}/export-review"),
+                Some(r#"{"reason":"Restricted bulk export for finance review","external_recipients":[]}"#),
+            ),
+            (
+                Method::POST,
+                format!("/api/finance/reports/runs/{id}/export-review/{id}/approve"),
+                Some(r#"{"reason":"Approved for controlled finance export"}"#),
+            ),
+            (
+                Method::POST,
+                format!("/api/finance/reports/runs/{id}/export-review/{id}/reject"),
+                Some(r#"{"reason":"Export risk requires narrower filters"}"#),
+            ),
+            (Method::GET, "/api/finance/reports/exports".to_string(), None),
+            (
+                Method::GET,
+                format!("/api/finance/reports/exports/{id}/download"),
+                None,
+            ),
+            (
+                Method::POST,
+                format!("/api/finance/reports/exports/{id}/revoke"),
+                None,
+            ),
+            (
+                Method::POST,
+                format!("/api/finance/reports/exports/{id}/regenerate"),
                 None,
             ),
             (

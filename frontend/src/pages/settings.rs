@@ -1922,6 +1922,154 @@ pub fn SettingsPage() -> impl IntoView {
                         </article>
                     </section>
 
+                    <section class="settings-change-management-console" aria-label="Settings change management console">
+                        <div class="settings-form-header">
+                            <div>
+                                <span class="eyebrow">"Change management"</span>
+                                <h2>"Review, approve, apply, and recover"</h2>
+                                <p>"Every write stays permissioned, version-checked, audited, redacted, and reversible where policy allows."</p>
+                            </div>
+                            <div class="settings-form-actions" aria-label="Draft and apply actions">
+                                <button type="button">"Save draft"</button>
+                                <button type="button">"Discard draft"</button>
+                                <button type="button">"Compare changes"</button>
+                                <button type="button">"Submit for approval"</button>
+                                <button type="button">"Approve"</button>
+                                <button type="button">"Reject"</button>
+                                <button type="button">"Apply now"</button>
+                                <button type="button">"Schedule apply"</button>
+                            </div>
+                        </div>
+                        <div class="settings-management-grid">
+                            <article class="settings-management-card" aria-label="Draft state">
+                                <strong>"Draft state"</strong>
+                                <span>"Unsaved changes"</span>
+                                <span>"Draft owner"</span>
+                                <span>"Draft age"</span>
+                                <span>"Safe next action"</span>
+                            </article>
+                            <article class="settings-management-card" aria-label="Field validation">
+                                <strong>"Field validation"</strong>
+                                <span>"Required"</span>
+                                <span>"Enum"</span>
+                                <span>"Numeric range"</span>
+                                <span>"Date and timezone"</span>
+                                <span>"Dependency"</span>
+                                <span>"Duplicate prevention"</span>
+                            </article>
+                            <article class="settings-management-card" aria-label="Impact preview">
+                                <strong>"Impact preview"</strong>
+                                <span>"Affected loads"</span>
+                                <span>"Affected customers"</span>
+                                <span>"Affected carriers"</span>
+                                <span>"Affected invoices"</span>
+                                <span>"Affected rates"</span>
+                                <span>"Affected documents"</span>
+                                <span>"Affected integrations"</span>
+                                <span>"Affected permissions"</span>
+                            </article>
+                            <article class="settings-management-card" aria-label="Approval policy">
+                                <strong>"Approval policy"</strong>
+                                <span>"No approval"</span>
+                                <span>"Reason required"</span>
+                                <span>"Manager approval"</span>
+                                <span>"Finance approval"</span>
+                                <span>"Security approval"</span>
+                                <span>"Dual approval"</span>
+                                <span>"Emergency override"</span>
+                            </article>
+                            <article class="settings-management-card" aria-label="Structured reason">
+                                <strong>"Structured reason"</strong>
+                                <span>"Business reason"</span>
+                                <span>"Incident or change ticket"</span>
+                                <span>"Effective date"</span>
+                                <span>"Affected team"</span>
+                                <span>"Rollback note"</span>
+                                <span>"Risk acceptance"</span>
+                            </article>
+                            <article class="settings-management-card" aria-label="Conflict resolution workflow">
+                                <strong>"Conflict resolution"</strong>
+                                <span>"Expected version"</span>
+                                <span>"Stale write"</span>
+                                <span>"Policy conflict"</span>
+                                <span>"Dependency conflict"</span>
+                                <span>"Integration unavailable"</span>
+                                <span>"Scheduled overlap"</span>
+                                <span>"Environment mismatch"</span>
+                            </article>
+                            <article class="settings-management-card" aria-label="Rollback workflow">
+                                <strong>"Rollback workflow"</strong>
+                                <span>"Revert one field"</span>
+                                <span>"Revert category"</span>
+                                <span>"Revert change set"</span>
+                                <span>"Restore prior version"</span>
+                                <span>"Rollback scheduled change"</span>
+                            </article>
+                            <article class="settings-management-card" aria-label="Scheduled changes">
+                                <strong>"Scheduled changes"</strong>
+                                <span>"Effective date and time"</span>
+                                <span>"Timezone aware"</span>
+                                <span>"Pending scheduled changes"</span>
+                                <span>"Cancel scheduled change"</span>
+                                <span>"Collision detection"</span>
+                            </article>
+                            <article class="settings-management-card" aria-label="Bulk edit workflow">
+                                <strong>"Bulk edit"</strong>
+                                <span>"Bulk field edit"</span>
+                                <span>"Bulk category update"</span>
+                                <span>"Preview before apply"</span>
+                                <span>"Partial failure summary"</span>
+                                <span>"Per-field validation"</span>
+                            </article>
+                            <article class="settings-management-card" aria-label="Permissioned editing">
+                                <strong>"Permissioned editing"</strong>
+                                <span>"settings.read"</span>
+                                <span>"settings.write"</span>
+                                <span>"settings.approve"</span>
+                                <span>"settings.security.write"</span>
+                                <span>"settings.finance.write"</span>
+                                <span>"settings.integration.write"</span>
+                                <span>"settings.override"</span>
+                            </article>
+                            <article class="settings-management-card" aria-label="Sensitive value handling">
+                                <strong>"Sensitive values"</strong>
+                                <span>"Masked existing values"</span>
+                                <span>"Replace secret"</span>
+                                <span>"Rotate secret"</span>
+                                <span>"Revoke secret"</span>
+                                <span>"Configured or not configured"</span>
+                                <span>"No secret values in audit"</span>
+                            </article>
+                            <article class="settings-management-card" aria-label="Environment guards">
+                                <strong>"Environment guards"</strong>
+                                <span>"Current environment"</span>
+                                <span>"Tenant"</span>
+                                <span>"Workspace"</span>
+                                <span>"Production confirmation"</span>
+                                <span>"Sandbox copy blocked"</span>
+                            </article>
+                        </div>
+                    </section>
+
+                    <section class="settings-specialized-write-surfaces" aria-label="Specialized Settings write surfaces">
+                        {[
+                            ("Integrations", "Endpoint URL, auth method, credential replacement, retry policy, timeout policy, webhook configuration, connection test, pause, resume, disable"),
+                            ("Features", "Tenant enable or disable, role-based exposure, staged rollout, dependency checks, kill switch, rollback"),
+                            ("Numbering", "Prefix, suffix, next number, padding, uniqueness scope, reserved numbers, collision detection"),
+                            ("Documents", "Default templates, required document rules, retention rules, naming conventions, upload constraints, signature requirements"),
+                            ("Notifications", "Channel selection, role and team routing, event subscriptions, escalation timing, quiet hours, digest mode"),
+                            ("Compliance", "Required checks, hold policies, document retention, audit export policy, jurisdiction rules, exception approval"),
+                            ("Finance", "Currency, tax and fee behavior, invoice defaults, payment terms, aging buckets, approval thresholds, write-off tolerance rules"),
+                            ("Security", "Session policy, MFA requirements, role defaults, SSO/SAML/OIDC, API token policy, IP allowlist, session revocation"),
+                            ("Middleware", "Tenant scoping, RBAC, expected-version enforcement, audit logging, redaction, schema validation, approval policy enforcement, idempotency keys"),
+                        ].into_iter().map(|(title, detail)| view! {
+                            <article class="settings-management-card">
+                                <strong>{title}</strong>
+                                <p>{detail}</p>
+                            </article>
+                        }).collect_view()}
+                    </section>
+
                     <section class="settings-visible-state-grid" aria-label="Settings visible states">
                         {SETTINGS_VISIBLE_STATES.iter().map(|state| view! {
                             <article class="settings-visible-state-card" data-state=state.state>

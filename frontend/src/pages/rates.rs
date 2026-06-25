@@ -19,15 +19,11 @@ const RATES_ROUTE_BACKED_SAFE_STATES: &[&str] = &[
 
 const TABS: &[&str] = &[
     "Active",
-    "Pending Approval",
-    "Expired",
+    "Pending",
+    "Expiring",
     "Drafts",
     "Import Review",
-    "Conflicts",
-    "Expiring Soon",
-    "Usage",
-    "Legal Hold",
-    "Data Quality",
+    "Issues",
 ];
 const COLUMNS: &[&str] = &[
     "Rate Ref",

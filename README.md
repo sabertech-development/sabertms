@@ -2,6 +2,10 @@
 
 Rust, Axum, Leptos, and PostgreSQL scaffold for a transportation management system.
 
+## Documentation
+
+Start with `docs/saber-tms-comprehensive-guide.md` for the product overview, module map, architecture, setup, production configuration, release checks, and troubleshooting. Module-specific release gates and operational runbooks live in `docs/`.
+
 ## Environment
 
 Copy `.env.example` into the local shell, container runtime, or Code Engine application secrets.

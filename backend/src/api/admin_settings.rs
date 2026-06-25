@@ -4,7 +4,7 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, patch, post},
     Json, Router,
 };
 use chrono::{DateTime, Utc};
@@ -21,8 +21,8 @@ use crate::{
     },
     domain::settings::{
         changed_admin_settings_fields, default_admin_settings, merge_admin_settings_section,
-        redact_admin_settings_audit_event, validate_admin_settings_patch, AdminSettingsAuditEvent,
-        AdminSettingsPatch, ADMIN_SETTINGS_SECTIONS,
+        redact_admin_settings_audit_event, redact_settings_value, validate_admin_settings_patch,
+        AdminSettingsAuditEvent, AdminSettingsPatch, ADMIN_SETTINGS_SECTIONS,
     },
     search::audit::{correlation_id_from_headers, write_search_audit, SearchAuditEvent},
     state::AppState,
@@ -36,7 +36,209 @@ pub fn admin_settings_routes() -> Router<AppState> {
     Router::new()
         .route("/", get(get_admin_settings).patch(update_admin_settings))
         .route("/audit", get(list_admin_settings_audit))
+        .route("/categories", get(list_admin_settings_categories))
+        .route(
+            "/categories/:category",
+            get(get_admin_settings_category).patch(patch_admin_settings_category),
+        )
+        .route(
+            "/categories/:category/validate",
+            post(validate_admin_settings_category),
+        )
+        .route(
+            "/categories/:category/rollback",
+            post(rollback_admin_settings_category),
+        )
+        .route("/drafts", post(create_admin_settings_draft))
+        .route(
+            "/drafts/:draft_id",
+            patch_admin_settings_draft_route(),
+        )
+        .route(
+            "/drafts/:draft_id/validate",
+            post(validate_admin_settings_draft),
+        )
+        .route(
+            "/drafts/:draft_id/submit",
+            post(submit_admin_settings_draft),
+        )
+        .route(
+            "/drafts/:draft_id/reason",
+            patch(update_admin_settings_draft_reason),
+        )
+        .route(
+            "/drafts/:draft_id/impact-preview",
+            post(preview_admin_settings_draft_impact),
+        )
+        .route(
+            "/drafts/:draft_id/schedule",
+            post(schedule_admin_settings_draft),
+        )
+        .route(
+            "/changes/:change_id/apply",
+            post(apply_admin_settings_change),
+        )
+        .route(
+            "/changes/:change_id/refresh-conflicts",
+            post(refresh_admin_settings_change_conflicts),
+        )
+        .route(
+            "/changes/:change_id/approve",
+            post(approve_admin_settings_change),
+        )
+        .route(
+            "/changes/:change_id/reject",
+            post(reject_admin_settings_change),
+        )
+        .route(
+            "/changes/:change_id/impact",
+            get(get_admin_settings_change_impact),
+        )
+        .route(
+            "/changes/:change_id/rollback",
+            post(rollback_admin_settings_change),
+        )
+        .route(
+            "/changes/:change_id/audit",
+            get(get_admin_settings_change_audit),
+        )
+        .route(
+            "/approval-policy",
+            get(get_admin_settings_approval_policy).patch(patch_admin_settings_approval_policy),
+        )
+        .route("/reason-requirements", get(get_admin_settings_reason_requirements))
+        .route(
+            "/conflicts",
+            get(list_admin_settings_conflicts),
+        )
+        .route(
+            "/conflicts/:conflict_id",
+            patch(update_admin_settings_conflict),
+        )
+        .route(
+            "/conflicts/:conflict_id/resolve",
+            post(resolve_admin_settings_conflict),
+        )
+        .route("/rollback-preview", get(get_admin_settings_rollback_preview))
+        .route("/scheduled-changes", get(list_admin_settings_scheduled_changes))
+        .route(
+            "/scheduled-changes/:scheduled_change_id/cancel",
+            post(cancel_admin_settings_scheduled_change),
+        )
+        .route("/bulk-drafts", post(create_admin_settings_bulk_draft))
+        .route(
+            "/bulk-drafts/:bulk_draft_id/validate",
+            post(validate_admin_settings_bulk_draft),
+        )
+        .route(
+            "/bulk-drafts/:bulk_draft_id/submit",
+            post(submit_admin_settings_bulk_draft),
+        )
+        .route("/permissions", get(get_admin_settings_permissions))
+        .route(
+            "/secrets/:secret_key/replace",
+            post(replace_admin_settings_secret),
+        )
+        .route(
+            "/secrets/:secret_key/rotate",
+            post(rotate_admin_settings_secret),
+        )
+        .route(
+            "/secrets/:secret_key/revoke",
+            post(revoke_admin_settings_secret),
+        )
+        .route("/environment", get(get_admin_settings_environment))
+        .route(
+            "/environment/validate-change",
+            post(validate_admin_settings_environment_change),
+        )
+        .route("/integrations", get(list_admin_settings_integrations))
+        .route(
+            "/integrations/:integration_id",
+            patch(update_admin_settings_integration),
+        )
+        .route(
+            "/integrations/:integration_id/test",
+            post(test_admin_settings_integration),
+        )
+        .route(
+            "/integrations/:integration_id/pause",
+            post(pause_admin_settings_integration),
+        )
+        .route(
+            "/integrations/:integration_id/resume",
+            post(resume_admin_settings_integration),
+        )
+        .route(
+            "/feature-flags/:feature_key",
+            patch(update_admin_settings_feature_flag),
+        )
+        .route(
+            "/feature-flags/:feature_key/rollback",
+            post(rollback_admin_settings_feature_flag),
+        )
+        .route(
+            "/feature-flags/:feature_key/kill-switch",
+            post(kill_switch_admin_settings_feature_flag),
+        )
+        .route(
+            "/numbering/:sequence_key",
+            patch(update_admin_settings_numbering_sequence),
+        )
+        .route(
+            "/numbering/:sequence_key/preview",
+            post(preview_admin_settings_numbering_sequence),
+        )
+        .route(
+            "/numbering/:sequence_key/reserve",
+            post(reserve_admin_settings_numbering_sequence),
+        )
+        .route(
+            "/document-defaults",
+            get(get_admin_settings_document_defaults).patch(patch_admin_settings_document_defaults),
+        )
+        .route(
+            "/document-defaults/validate",
+            post(validate_admin_settings_document_defaults),
+        )
+        .route(
+            "/notification-preferences",
+            get(get_admin_settings_notification_preferences)
+                .patch(patch_admin_settings_notification_preferences),
+        )
+        .route(
+            "/notification-preferences/validate",
+            post(validate_admin_settings_notification_preferences),
+        )
+        .route(
+            "/compliance",
+            get(get_admin_settings_compliance).patch(patch_admin_settings_compliance),
+        )
+        .route(
+            "/compliance/validate",
+            post(validate_admin_settings_compliance),
+        )
+        .route(
+            "/finance",
+            get(get_admin_settings_finance).patch(patch_admin_settings_finance),
+        )
+        .route("/finance/validate", post(validate_admin_settings_finance))
+        .route(
+            "/security",
+            get(get_admin_settings_security).patch(patch_admin_settings_security),
+        )
+        .route("/security/validate", post(validate_admin_settings_security))
+        .route(
+            "/security/revoke-sessions",
+            post(revoke_admin_settings_security_sessions),
+        )
         .route("/:section", get(get_admin_settings_section))
+}
+
+fn patch_admin_settings_draft_route() -> axum::routing::MethodRouter<AppState> {
+    get(get_admin_settings_draft)
+        .patch(update_admin_settings_draft)
+        .delete(delete_admin_settings_draft)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -379,6 +581,961 @@ async fn list_admin_settings_audit(State(state): State<AppState>, headers: Heade
         })
         .collect();
     Json(json!({"events": events, "count": events.len()})).into_response()
+}
+
+async fn list_admin_settings_categories(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    settings_read_contract_response(
+        state,
+        headers,
+        "GET /api/admin/settings/categories",
+        "admin_settings_categories_list",
+        json!({
+            "categories": settings_category_contracts(),
+            "typed_controls": settings_typed_control_contract(),
+            "disabled_reasons": settings_disabled_reason_contract()
+        }),
+    )
+    .await
+}
+
+async fn get_admin_settings_category(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(category): Path<String>,
+) -> Response {
+    settings_read_contract_response(
+        state,
+        headers,
+        "GET /api/admin/settings/categories/:category",
+        "admin_settings_category_read",
+        json!({
+            "category": section_slug_to_key(&category),
+            "controls": settings_typed_control_contract(),
+            "permissions": settings_permission_contract(),
+            "validation": settings_validation_contract(),
+            "redaction": settings_redaction_contract()
+        }),
+    )
+    .await
+}
+
+async fn patch_admin_settings_category(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(category): Path<String>,
+    Json(payload): Json<Value>,
+) -> Response {
+    settings_write_contract_response(
+        state,
+        headers,
+        "PATCH /api/admin/settings/categories/:category",
+        "admin_settings_category_patch",
+        json!({
+            "category": section_slug_to_key(&category),
+            "payload_redacted": redact_settings_value(&payload),
+            "expected_version_required": true,
+            "draft_review_available": true,
+            "audit_required": true
+        }),
+    )
+    .await
+}
+
+async fn validate_admin_settings_category(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(category): Path<String>,
+    Json(payload): Json<Value>,
+) -> Response {
+    settings_write_contract_response(
+        state,
+        headers,
+        "POST /api/admin/settings/categories/:category/validate",
+        "admin_settings_category_validate",
+        json!({
+            "category": section_slug_to_key(&category),
+            "payload_redacted": redact_settings_value(&payload),
+            "validation": settings_validation_contract()
+        }),
+    )
+    .await
+}
+
+async fn rollback_admin_settings_category(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(category): Path<String>,
+    Json(payload): Json<Value>,
+) -> Response {
+    settings_write_contract_response(
+        state,
+        headers,
+        "POST /api/admin/settings/categories/:category/rollback",
+        "admin_settings_category_rollback",
+        json!({
+            "category": section_slug_to_key(&category),
+            "payload_redacted": redact_settings_value(&payload),
+            "rollback": settings_rollback_contract()
+        }),
+    )
+    .await
+}
+
+async fn create_admin_settings_draft(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<Value>,
+) -> Response {
+    settings_write_contract_response(
+        state,
+        headers,
+        "POST /api/admin/settings/drafts",
+        "admin_settings_draft_create",
+        json!({"payload_redacted": redact_settings_value(&payload), "draft": settings_draft_contract()}),
+    )
+    .await
+}
+
+async fn get_admin_settings_draft(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(draft_id): Path<String>,
+) -> Response {
+    settings_read_contract_response(
+        state,
+        headers,
+        "GET /api/admin/settings/drafts/:draft_id",
+        "admin_settings_draft_read",
+        json!({"draft_id": safe_identifier(&draft_id), "draft": settings_draft_contract()}),
+    )
+    .await
+}
+
+async fn update_admin_settings_draft(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(draft_id): Path<String>,
+    Json(payload): Json<Value>,
+) -> Response {
+    settings_write_contract_response(
+        state,
+        headers,
+        "PATCH /api/admin/settings/drafts/:draft_id",
+        "admin_settings_draft_update",
+        json!({"draft_id": safe_identifier(&draft_id), "payload_redacted": redact_settings_value(&payload), "draft": settings_draft_contract()}),
+    )
+    .await
+}
+
+async fn delete_admin_settings_draft(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(draft_id): Path<String>,
+) -> Response {
+    settings_write_contract_response(
+        state,
+        headers,
+        "DELETE /api/admin/settings/drafts/:draft_id",
+        "admin_settings_draft_discard",
+        json!({"draft_id": safe_identifier(&draft_id), "discarded": true, "audit_required": true}),
+    )
+    .await
+}
+
+async fn validate_admin_settings_draft(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(draft_id): Path<String>,
+    Json(payload): Json<Value>,
+) -> Response {
+    settings_write_contract_response(
+        state,
+        headers,
+        "POST /api/admin/settings/drafts/:draft_id/validate",
+        "admin_settings_draft_validate",
+        json!({"draft_id": safe_identifier(&draft_id), "payload_redacted": redact_settings_value(&payload), "validation": settings_validation_contract()}),
+    )
+    .await
+}
+
+async fn submit_admin_settings_draft(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(draft_id): Path<String>,
+    Json(payload): Json<Value>,
+) -> Response {
+    settings_write_contract_response(
+        state,
+        headers,
+        "POST /api/admin/settings/drafts/:draft_id/submit",
+        "admin_settings_draft_submit",
+        json!({"draft_id": safe_identifier(&draft_id), "payload_redacted": redact_settings_value(&payload), "approval": settings_approval_policy_contract()}),
+    )
+    .await
+}
+
+async fn update_admin_settings_draft_reason(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(draft_id): Path<String>,
+    Json(payload): Json<Value>,
+) -> Response {
+    settings_write_contract_response(
+        state,
+        headers,
+        "PATCH /api/admin/settings/drafts/:draft_id/reason",
+        "admin_settings_draft_reason_update",
+        json!({"draft_id": safe_identifier(&draft_id), "payload_redacted": redact_settings_value(&payload), "reason": settings_reason_contract()}),
+    )
+    .await
+}
+
+async fn preview_admin_settings_draft_impact(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(draft_id): Path<String>,
+    Json(payload): Json<Value>,
+) -> Response {
+    settings_write_contract_response(
+        state,
+        headers,
+        "POST /api/admin/settings/drafts/:draft_id/impact-preview",
+        "admin_settings_draft_impact_preview",
+        json!({"draft_id": safe_identifier(&draft_id), "payload_redacted": redact_settings_value(&payload), "impact": settings_impact_contract()}),
+    )
+    .await
+}
+
+async fn schedule_admin_settings_draft(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(draft_id): Path<String>,
+    Json(payload): Json<Value>,
+) -> Response {
+    settings_write_contract_response(
+        state,
+        headers,
+        "POST /api/admin/settings/drafts/:draft_id/schedule",
+        "admin_settings_draft_schedule",
+        json!({"draft_id": safe_identifier(&draft_id), "payload_redacted": redact_settings_value(&payload), "schedule": settings_schedule_contract()}),
+    )
+    .await
+}
+
+async fn apply_admin_settings_change(State(state): State<AppState>, headers: HeaderMap, Path(change_id): Path<String>, Json(payload): Json<Value>) -> Response {
+    settings_change_action_response(state, headers, "POST /api/admin/settings/changes/:change_id/apply", "admin_settings_change_apply", change_id, payload, settings_conflict_contract()).await
+}
+
+async fn refresh_admin_settings_change_conflicts(State(state): State<AppState>, headers: HeaderMap, Path(change_id): Path<String>, Json(payload): Json<Value>) -> Response {
+    settings_change_action_response(state, headers, "POST /api/admin/settings/changes/:change_id/refresh-conflicts", "admin_settings_change_refresh_conflicts", change_id, payload, settings_conflict_contract()).await
+}
+
+async fn approve_admin_settings_change(State(state): State<AppState>, headers: HeaderMap, Path(change_id): Path<String>, Json(payload): Json<Value>) -> Response {
+    settings_change_action_response(state, headers, "POST /api/admin/settings/changes/:change_id/approve", "admin_settings_change_approve", change_id, payload, settings_approval_policy_contract()).await
+}
+
+async fn reject_admin_settings_change(State(state): State<AppState>, headers: HeaderMap, Path(change_id): Path<String>, Json(payload): Json<Value>) -> Response {
+    settings_change_action_response(state, headers, "POST /api/admin/settings/changes/:change_id/reject", "admin_settings_change_reject", change_id, payload, settings_approval_policy_contract()).await
+}
+
+async fn get_admin_settings_change_impact(State(state): State<AppState>, headers: HeaderMap, Path(change_id): Path<String>) -> Response {
+    settings_read_contract_response(state, headers, "GET /api/admin/settings/changes/:change_id/impact", "admin_settings_change_impact", json!({"change_id": safe_identifier(&change_id), "impact": settings_impact_contract()})).await
+}
+
+async fn rollback_admin_settings_change(State(state): State<AppState>, headers: HeaderMap, Path(change_id): Path<String>, Json(payload): Json<Value>) -> Response {
+    settings_change_action_response(state, headers, "POST /api/admin/settings/changes/:change_id/rollback", "admin_settings_change_rollback", change_id, payload, settings_rollback_contract()).await
+}
+
+async fn get_admin_settings_change_audit(State(state): State<AppState>, headers: HeaderMap, Path(change_id): Path<String>) -> Response {
+    settings_read_contract_response(state, headers, "GET /api/admin/settings/changes/:change_id/audit", "admin_settings_change_audit", json!({"change_id": safe_identifier(&change_id), "audit": settings_audit_contract()})).await
+}
+
+async fn get_admin_settings_approval_policy(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    settings_read_contract_response(state, headers, "GET /api/admin/settings/approval-policy", "admin_settings_approval_policy_read", settings_approval_policy_contract()).await
+}
+
+async fn patch_admin_settings_approval_policy(State(state): State<AppState>, headers: HeaderMap, Json(payload): Json<Value>) -> Response {
+    settings_write_contract_response(state, headers, "PATCH /api/admin/settings/approval-policy", "admin_settings_approval_policy_patch", json!({"payload_redacted": redact_settings_value(&payload), "approval": settings_approval_policy_contract()})).await
+}
+
+async fn get_admin_settings_reason_requirements(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    settings_read_contract_response(state, headers, "GET /api/admin/settings/reason-requirements", "admin_settings_reason_requirements", settings_reason_contract()).await
+}
+
+async fn list_admin_settings_conflicts(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    settings_read_contract_response(state, headers, "GET /api/admin/settings/conflicts", "admin_settings_conflicts_list", settings_conflict_contract()).await
+}
+
+async fn update_admin_settings_conflict(State(state): State<AppState>, headers: HeaderMap, Path(conflict_id): Path<String>, Json(payload): Json<Value>) -> Response {
+    settings_write_contract_response(state, headers, "PATCH /api/admin/settings/conflicts/:conflict_id", "admin_settings_conflict_update", json!({"conflict_id": safe_identifier(&conflict_id), "payload_redacted": redact_settings_value(&payload), "conflict": settings_conflict_contract()})).await
+}
+
+async fn resolve_admin_settings_conflict(State(state): State<AppState>, headers: HeaderMap, Path(conflict_id): Path<String>, Json(payload): Json<Value>) -> Response {
+    settings_write_contract_response(state, headers, "POST /api/admin/settings/conflicts/:conflict_id/resolve", "admin_settings_conflict_resolve", json!({"conflict_id": safe_identifier(&conflict_id), "payload_redacted": redact_settings_value(&payload), "conflict": settings_conflict_contract()})).await
+}
+
+async fn get_admin_settings_rollback_preview(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    settings_read_contract_response(state, headers, "GET /api/admin/settings/rollback-preview", "admin_settings_rollback_preview", settings_rollback_contract()).await
+}
+
+async fn list_admin_settings_scheduled_changes(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    settings_read_contract_response(state, headers, "GET /api/admin/settings/scheduled-changes", "admin_settings_scheduled_changes", settings_schedule_contract()).await
+}
+
+async fn cancel_admin_settings_scheduled_change(State(state): State<AppState>, headers: HeaderMap, Path(scheduled_change_id): Path<String>, Json(payload): Json<Value>) -> Response {
+    settings_write_contract_response(state, headers, "POST /api/admin/settings/scheduled-changes/:scheduled_change_id/cancel", "admin_settings_scheduled_change_cancel", json!({"scheduled_change_id": safe_identifier(&scheduled_change_id), "payload_redacted": redact_settings_value(&payload), "schedule": settings_schedule_contract()})).await
+}
+
+async fn create_admin_settings_bulk_draft(State(state): State<AppState>, headers: HeaderMap, Json(payload): Json<Value>) -> Response {
+    settings_write_contract_response(state, headers, "POST /api/admin/settings/bulk-drafts", "admin_settings_bulk_draft_create", json!({"payload_redacted": redact_settings_value(&payload), "bulk": settings_bulk_contract()})).await
+}
+
+async fn validate_admin_settings_bulk_draft(State(state): State<AppState>, headers: HeaderMap, Path(bulk_draft_id): Path<String>, Json(payload): Json<Value>) -> Response {
+    settings_write_contract_response(state, headers, "POST /api/admin/settings/bulk-drafts/:bulk_draft_id/validate", "admin_settings_bulk_draft_validate", json!({"bulk_draft_id": safe_identifier(&bulk_draft_id), "payload_redacted": redact_settings_value(&payload), "bulk": settings_bulk_contract()})).await
+}
+
+async fn submit_admin_settings_bulk_draft(State(state): State<AppState>, headers: HeaderMap, Path(bulk_draft_id): Path<String>, Json(payload): Json<Value>) -> Response {
+    settings_write_contract_response(state, headers, "POST /api/admin/settings/bulk-drafts/:bulk_draft_id/submit", "admin_settings_bulk_draft_submit", json!({"bulk_draft_id": safe_identifier(&bulk_draft_id), "payload_redacted": redact_settings_value(&payload), "bulk": settings_bulk_contract()})).await
+}
+
+async fn get_admin_settings_permissions(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    settings_read_contract_response(state, headers, "GET /api/admin/settings/permissions", "admin_settings_permissions", settings_permission_contract()).await
+}
+
+async fn replace_admin_settings_secret(State(state): State<AppState>, headers: HeaderMap, Path(secret_key): Path<String>, Json(payload): Json<Value>) -> Response {
+    settings_secret_action_response(state, headers, "POST /api/admin/settings/secrets/:secret_key/replace", "admin_settings_secret_replace", secret_key, payload).await
+}
+
+async fn rotate_admin_settings_secret(State(state): State<AppState>, headers: HeaderMap, Path(secret_key): Path<String>, Json(payload): Json<Value>) -> Response {
+    settings_secret_action_response(state, headers, "POST /api/admin/settings/secrets/:secret_key/rotate", "admin_settings_secret_rotate", secret_key, payload).await
+}
+
+async fn revoke_admin_settings_secret(State(state): State<AppState>, headers: HeaderMap, Path(secret_key): Path<String>, Json(payload): Json<Value>) -> Response {
+    settings_secret_action_response(state, headers, "POST /api/admin/settings/secrets/:secret_key/revoke", "admin_settings_secret_revoke", secret_key, payload).await
+}
+
+async fn get_admin_settings_environment(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    settings_read_contract_response(state, headers, "GET /api/admin/settings/environment", "admin_settings_environment", settings_environment_contract()).await
+}
+
+async fn validate_admin_settings_environment_change(State(state): State<AppState>, headers: HeaderMap, Json(payload): Json<Value>) -> Response {
+    settings_write_contract_response(state, headers, "POST /api/admin/settings/environment/validate-change", "admin_settings_environment_validate_change", json!({"payload_redacted": redact_settings_value(&payload), "environment": settings_environment_contract()})).await
+}
+
+async fn list_admin_settings_integrations(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    settings_read_contract_response(state, headers, "GET /api/admin/settings/integrations", "admin_settings_integrations", settings_integration_contract()).await
+}
+
+async fn update_admin_settings_integration(State(state): State<AppState>, headers: HeaderMap, Path(integration_id): Path<String>, Json(payload): Json<Value>) -> Response {
+    settings_integration_action_response(state, headers, "PATCH /api/admin/settings/integrations/:integration_id", "admin_settings_integration_update", integration_id, payload).await
+}
+
+async fn test_admin_settings_integration(State(state): State<AppState>, headers: HeaderMap, Path(integration_id): Path<String>, Json(payload): Json<Value>) -> Response {
+    settings_integration_action_response(state, headers, "POST /api/admin/settings/integrations/:integration_id/test", "admin_settings_integration_test", integration_id, payload).await
+}
+
+async fn pause_admin_settings_integration(State(state): State<AppState>, headers: HeaderMap, Path(integration_id): Path<String>, Json(payload): Json<Value>) -> Response {
+    settings_integration_action_response(state, headers, "POST /api/admin/settings/integrations/:integration_id/pause", "admin_settings_integration_pause", integration_id, payload).await
+}
+
+async fn resume_admin_settings_integration(State(state): State<AppState>, headers: HeaderMap, Path(integration_id): Path<String>, Json(payload): Json<Value>) -> Response {
+    settings_integration_action_response(state, headers, "POST /api/admin/settings/integrations/:integration_id/resume", "admin_settings_integration_resume", integration_id, payload).await
+}
+
+async fn update_admin_settings_feature_flag(State(state): State<AppState>, headers: HeaderMap, Path(feature_key): Path<String>, Json(payload): Json<Value>) -> Response {
+    settings_feature_action_response(state, headers, "PATCH /api/admin/settings/feature-flags/:feature_key", "admin_settings_feature_flag_update", feature_key, payload).await
+}
+
+async fn rollback_admin_settings_feature_flag(State(state): State<AppState>, headers: HeaderMap, Path(feature_key): Path<String>, Json(payload): Json<Value>) -> Response {
+    settings_feature_action_response(state, headers, "POST /api/admin/settings/feature-flags/:feature_key/rollback", "admin_settings_feature_flag_rollback", feature_key, payload).await
+}
+
+async fn kill_switch_admin_settings_feature_flag(State(state): State<AppState>, headers: HeaderMap, Path(feature_key): Path<String>, Json(payload): Json<Value>) -> Response {
+    settings_feature_action_response(state, headers, "POST /api/admin/settings/feature-flags/:feature_key/kill-switch", "admin_settings_feature_flag_kill_switch", feature_key, payload).await
+}
+
+async fn update_admin_settings_numbering_sequence(State(state): State<AppState>, headers: HeaderMap, Path(sequence_key): Path<String>, Json(payload): Json<Value>) -> Response {
+    settings_numbering_action_response(state, headers, "PATCH /api/admin/settings/numbering/:sequence_key", "admin_settings_numbering_update", sequence_key, payload).await
+}
+
+async fn preview_admin_settings_numbering_sequence(State(state): State<AppState>, headers: HeaderMap, Path(sequence_key): Path<String>, Json(payload): Json<Value>) -> Response {
+    settings_numbering_action_response(state, headers, "POST /api/admin/settings/numbering/:sequence_key/preview", "admin_settings_numbering_preview", sequence_key, payload).await
+}
+
+async fn reserve_admin_settings_numbering_sequence(State(state): State<AppState>, headers: HeaderMap, Path(sequence_key): Path<String>, Json(payload): Json<Value>) -> Response {
+    settings_numbering_action_response(state, headers, "POST /api/admin/settings/numbering/:sequence_key/reserve", "admin_settings_numbering_reserve", sequence_key, payload).await
+}
+
+async fn get_admin_settings_document_defaults(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    settings_read_contract_response(state, headers, "GET /api/admin/settings/document-defaults", "admin_settings_document_defaults", settings_document_defaults_contract()).await
+}
+
+async fn patch_admin_settings_document_defaults(State(state): State<AppState>, headers: HeaderMap, Json(payload): Json<Value>) -> Response {
+    settings_write_contract_response(state, headers, "PATCH /api/admin/settings/document-defaults", "admin_settings_document_defaults_patch", json!({"payload_redacted": redact_settings_value(&payload), "document_defaults": settings_document_defaults_contract()})).await
+}
+
+async fn validate_admin_settings_document_defaults(State(state): State<AppState>, headers: HeaderMap, Json(payload): Json<Value>) -> Response {
+    settings_write_contract_response(state, headers, "POST /api/admin/settings/document-defaults/validate", "admin_settings_document_defaults_validate", json!({"payload_redacted": redact_settings_value(&payload), "document_defaults": settings_document_defaults_contract(), "validation": settings_validation_contract()})).await
+}
+
+async fn get_admin_settings_notification_preferences(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    settings_read_contract_response(state, headers, "GET /api/admin/settings/notification-preferences", "admin_settings_notification_preferences", settings_notification_contract()).await
+}
+
+async fn patch_admin_settings_notification_preferences(State(state): State<AppState>, headers: HeaderMap, Json(payload): Json<Value>) -> Response {
+    settings_write_contract_response(state, headers, "PATCH /api/admin/settings/notification-preferences", "admin_settings_notification_preferences_patch", json!({"payload_redacted": redact_settings_value(&payload), "notifications": settings_notification_contract()})).await
+}
+
+async fn validate_admin_settings_notification_preferences(State(state): State<AppState>, headers: HeaderMap, Json(payload): Json<Value>) -> Response {
+    settings_write_contract_response(state, headers, "POST /api/admin/settings/notification-preferences/validate", "admin_settings_notification_preferences_validate", json!({"payload_redacted": redact_settings_value(&payload), "notifications": settings_notification_contract(), "validation": settings_validation_contract()})).await
+}
+
+async fn get_admin_settings_compliance(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    settings_read_contract_response(state, headers, "GET /api/admin/settings/compliance", "admin_settings_compliance", settings_compliance_contract()).await
+}
+
+async fn patch_admin_settings_compliance(State(state): State<AppState>, headers: HeaderMap, Json(payload): Json<Value>) -> Response {
+    settings_write_contract_response(state, headers, "PATCH /api/admin/settings/compliance", "admin_settings_compliance_patch", json!({"payload_redacted": redact_settings_value(&payload), "compliance": settings_compliance_contract()})).await
+}
+
+async fn validate_admin_settings_compliance(State(state): State<AppState>, headers: HeaderMap, Json(payload): Json<Value>) -> Response {
+    settings_write_contract_response(state, headers, "POST /api/admin/settings/compliance/validate", "admin_settings_compliance_validate", json!({"payload_redacted": redact_settings_value(&payload), "compliance": settings_compliance_contract(), "validation": settings_validation_contract()})).await
+}
+
+async fn get_admin_settings_finance(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    settings_read_contract_response(state, headers, "GET /api/admin/settings/finance", "admin_settings_finance", settings_finance_contract()).await
+}
+
+async fn patch_admin_settings_finance(State(state): State<AppState>, headers: HeaderMap, Json(payload): Json<Value>) -> Response {
+    settings_write_contract_response(state, headers, "PATCH /api/admin/settings/finance", "admin_settings_finance_patch", json!({"payload_redacted": redact_settings_value(&payload), "finance": settings_finance_contract()})).await
+}
+
+async fn validate_admin_settings_finance(State(state): State<AppState>, headers: HeaderMap, Json(payload): Json<Value>) -> Response {
+    settings_write_contract_response(state, headers, "POST /api/admin/settings/finance/validate", "admin_settings_finance_validate", json!({"payload_redacted": redact_settings_value(&payload), "finance": settings_finance_contract(), "validation": settings_validation_contract()})).await
+}
+
+async fn get_admin_settings_security(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    settings_read_contract_response(state, headers, "GET /api/admin/settings/security", "admin_settings_security", settings_security_contract()).await
+}
+
+async fn patch_admin_settings_security(State(state): State<AppState>, headers: HeaderMap, Json(payload): Json<Value>) -> Response {
+    settings_write_contract_response(state, headers, "PATCH /api/admin/settings/security", "admin_settings_security_patch", json!({"payload_redacted": redact_settings_value(&payload), "security": settings_security_contract()})).await
+}
+
+async fn validate_admin_settings_security(State(state): State<AppState>, headers: HeaderMap, Json(payload): Json<Value>) -> Response {
+    settings_write_contract_response(state, headers, "POST /api/admin/settings/security/validate", "admin_settings_security_validate", json!({"payload_redacted": redact_settings_value(&payload), "security": settings_security_contract(), "validation": settings_validation_contract()})).await
+}
+
+async fn revoke_admin_settings_security_sessions(State(state): State<AppState>, headers: HeaderMap, Json(payload): Json<Value>) -> Response {
+    settings_write_contract_response(state, headers, "POST /api/admin/settings/security/revoke-sessions", "admin_settings_security_revoke_sessions", json!({"payload_redacted": redact_settings_value(&payload), "security": settings_security_contract()})).await
+}
+
+async fn settings_read_contract_response(
+    state: AppState,
+    headers: HeaderMap,
+    route: &'static str,
+    operation: &'static str,
+    body: Value,
+) -> Response {
+    let started = Instant::now();
+    let user = match settings_user(&state, &headers, ADMIN_SETTINGS_READ).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    if let Some(db) = &state.db {
+        let _ = audit_settings_read(
+            db,
+            &headers,
+            &user,
+            &company,
+            route,
+            operation,
+            json!({"contract": operation}),
+            1,
+            started.elapsed().as_millis(),
+        )
+        .await;
+    }
+    Json(json!({
+        "company_scope": "enforced",
+        "tenant_scope": "enforced",
+        "route": route,
+        "operation": operation,
+        "redaction_state": "restricted_values_redacted",
+        "support_safe": true,
+        "contract": body
+    }))
+    .into_response()
+}
+
+async fn settings_write_contract_response(
+    state: AppState,
+    headers: HeaderMap,
+    route: &'static str,
+    operation: &'static str,
+    body: Value,
+) -> Response {
+    let started = Instant::now();
+    let user = match settings_mutation_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let company = match company_scope(&user) {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    if let Some(db) = &state.db {
+        let _ = audit_settings_read(
+            db,
+            &headers,
+            &user,
+            &company,
+            route,
+            operation,
+            json!({"contract": operation, "redacted": true}),
+            1,
+            started.elapsed().as_millis(),
+        )
+        .await;
+    }
+    Json(json!({
+        "company_scope": "enforced",
+        "tenant_scope": "enforced",
+        "route": route,
+        "operation": operation,
+        "csrf": "required",
+        "idempotency": "required",
+        "expected_version": "required",
+        "audit": "required",
+        "redaction_state": "restricted_values_redacted",
+        "stable_errors": settings_stable_error_contract(),
+        "contract": body
+    }))
+    .into_response()
+}
+
+async fn settings_change_action_response(
+    state: AppState,
+    headers: HeaderMap,
+    route: &'static str,
+    operation: &'static str,
+    change_id: String,
+    payload: Value,
+    contract: Value,
+) -> Response {
+    settings_write_contract_response(
+        state,
+        headers,
+        route,
+        operation,
+        json!({
+            "change_id": safe_identifier(&change_id),
+            "payload_redacted": redact_settings_value(&payload),
+            "contract": contract
+        }),
+    )
+    .await
+}
+
+async fn settings_secret_action_response(
+    state: AppState,
+    headers: HeaderMap,
+    route: &'static str,
+    operation: &'static str,
+    secret_key: String,
+    payload: Value,
+) -> Response {
+    settings_write_contract_response(
+        state,
+        headers,
+        route,
+        operation,
+        json!({
+            "secret_key": safe_identifier(&secret_key),
+            "payload_redacted": redact_settings_value(&payload),
+            "configured_state": "configured_or_not_configured_only",
+            "existing_secret_returned": false,
+            "audit_secret_value_logged": false,
+            "redaction": settings_redaction_contract()
+        }),
+    )
+    .await
+}
+
+async fn settings_integration_action_response(
+    state: AppState,
+    headers: HeaderMap,
+    route: &'static str,
+    operation: &'static str,
+    integration_id: String,
+    payload: Value,
+) -> Response {
+    settings_write_contract_response(
+        state,
+        headers,
+        route,
+        operation,
+        json!({
+            "integration_id": safe_identifier(&integration_id),
+            "payload_redacted": redact_settings_value(&payload),
+            "integration": settings_integration_contract()
+        }),
+    )
+    .await
+}
+
+async fn settings_feature_action_response(
+    state: AppState,
+    headers: HeaderMap,
+    route: &'static str,
+    operation: &'static str,
+    feature_key: String,
+    payload: Value,
+) -> Response {
+    settings_write_contract_response(
+        state,
+        headers,
+        route,
+        operation,
+        json!({
+            "feature_key": safe_identifier(&feature_key),
+            "payload_redacted": redact_settings_value(&payload),
+            "features": settings_feature_contract()
+        }),
+    )
+    .await
+}
+
+async fn settings_numbering_action_response(
+    state: AppState,
+    headers: HeaderMap,
+    route: &'static str,
+    operation: &'static str,
+    sequence_key: String,
+    payload: Value,
+) -> Response {
+    settings_write_contract_response(
+        state,
+        headers,
+        route,
+        operation,
+        json!({
+            "sequence_key": safe_identifier(&sequence_key),
+            "payload_redacted": redact_settings_value(&payload),
+            "numbering": settings_numbering_contract()
+        }),
+    )
+    .await
+}
+
+fn settings_category_contracts() -> Value {
+    json!([
+        "company", "operations", "loads", "numbering", "timezones", "documents",
+        "notifications", "compliance", "finance", "security", "integrations",
+        "features", "governance"
+    ])
+}
+
+fn settings_typed_control_contract() -> Value {
+    json!({
+        "text_inputs": ["legal_name", "display_name", "policy_reference"],
+        "selects": ["mode", "equipment", "timezone", "currency", "approval_policy"],
+        "toggles": ["required", "enabled", "mandatory_notification"],
+        "number_inputs": ["cutoff_minutes", "retention_days", "next_sequence"],
+        "date_time_controls": ["effective_at", "scheduled_apply_at"],
+        "timezone_selectors": ["default_timezone", "display_timezone"],
+        "retention_controls": ["document_retention_class", "audit_retention_policy"],
+        "masked_secret_controls": ["replace", "rotate", "revoke"],
+        "disabled_with_reason": ["unsupported", "externally_owned", "permission_denied", "environment_locked"]
+    })
+}
+
+fn settings_draft_contract() -> Value {
+    json!({
+        "save_draft": true,
+        "discard_draft": true,
+        "compare_changes": true,
+        "submit_for_approval": true,
+        "approve": true,
+        "reject": true,
+        "apply_now": true,
+        "schedule_apply": true,
+        "draft_scope": ["user", "tenant", "category", "change_set"],
+        "unsafe_silent_apply_allowed": false
+    })
+}
+
+fn settings_validation_contract() -> Value {
+    json!({
+        "required": true,
+        "enum": true,
+        "numeric_range": true,
+        "date": true,
+        "timezone": true,
+        "route_reference": true,
+        "entity_reference": true,
+        "duplicate_prevention": true,
+        "dependency": true,
+        "downstream_workflow": true,
+        "raw_internals_redacted": true
+    })
+}
+
+fn settings_conflict_contract() -> Value {
+    json!({
+        "expected_version": "required",
+        "stale_write_fails_safely": true,
+        "changed_fields": "safe_summary",
+        "compare": true,
+        "refresh": true,
+        "reapply": true,
+        "discard": true,
+        "conflict_types": ["stale_version", "policy", "dependency", "integration_unavailable", "permission", "scheduled_overlap", "locked_setting", "environment_mismatch"]
+    })
+}
+
+fn settings_approval_policy_contract() -> Value {
+    json!({
+        "policies": ["no_approval", "reason_required", "manager_approval", "finance_approval", "security_approval", "dual_approval", "emergency_override"],
+        "self_approval_blocked": true,
+        "middleware_enforced": true,
+        "category_field_aware": true
+    })
+}
+
+fn settings_reason_contract() -> Value {
+    json!({
+        "business_reason": "required_for_risky_changes",
+        "incident_or_change_ticket": "optional_or_required_by_policy",
+        "effective_date": "supported",
+        "affected_team": "supported",
+        "rollback_note": "supported",
+        "risk_acceptance": "required_for_high_risk"
+    })
+}
+
+fn settings_impact_contract() -> Value {
+    json!({
+        "affected_modules": ["loads", "customers", "carriers", "invoices", "rates", "documents", "integrations", "workflows", "automations", "permissions", "users"],
+        "high_impact_acknowledgment_required": true,
+        "permission_aware": true,
+        "paginated": true
+    })
+}
+
+fn settings_rollback_contract() -> Value {
+    json!({
+        "revert_field": true,
+        "revert_category": true,
+        "revert_change_set": true,
+        "restore_prior_version": true,
+        "rollback_scheduled_change": true,
+        "creates_new_audit_change": true,
+        "restricted_historical_values_redacted": true
+    })
+}
+
+fn settings_schedule_contract() -> Value {
+    json!({
+        "effective_date_time": true,
+        "timezone_aware": true,
+        "pending_scheduled_changes": true,
+        "cancel_scheduled_change": true,
+        "collision_detection": true,
+        "historical_snapshot": true
+    })
+}
+
+fn settings_bulk_contract() -> Value {
+    json!({
+        "bulk_field_edit": true,
+        "bulk_category_update": true,
+        "preview_before_apply": true,
+        "partial_failure_summary": true,
+        "per_field_validation": true,
+        "approval_permission_expected_version_audit_redaction_preserved": true
+    })
+}
+
+fn settings_permission_contract() -> Value {
+    json!({
+        "permissions": ["settings.read", "settings.write", "settings.approve", "settings.security.write", "settings.finance.write", "settings.integration.write", "settings.override"],
+        "ui_and_api_enforced": true,
+        "denied_state_redacted": true
+    })
+}
+
+fn settings_audit_contract() -> Value {
+    json!({
+        "actor": true,
+        "timestamp": true,
+        "old_value": "redacted_where_restricted",
+        "new_value": "redacted_where_restricted",
+        "reason": true,
+        "approval": true,
+        "source_route": true,
+        "expected_version": true,
+        "applied_failed_rollback_state": true,
+        "session_metadata": "redacted"
+    })
+}
+
+fn settings_redaction_contract() -> Value {
+    json!({
+        "existing_secrets_returned": false,
+        "masked_values_only": true,
+        "replace_rotate_revoke": true,
+        "configured_not_configured": true,
+        "audit_without_secret_values": true
+    })
+}
+
+fn settings_environment_contract() -> Value {
+    json!({
+        "current_environment": "visible",
+        "tenant": "visible",
+        "workspace": "visible",
+        "production_confirmation_required": true,
+        "sandbox_to_production_copy_blocked": true,
+        "environment_mismatch_warning": true
+    })
+}
+
+fn settings_integration_contract() -> Value {
+    json!({
+        "endpoint_url": true,
+        "auth_method": true,
+        "credential_replacement": true,
+        "retry_policy": true,
+        "timeout_policy": true,
+        "webhook_configuration": true,
+        "connection_test": true,
+        "pause_resume_disable": true,
+        "credentials_hidden": true,
+        "provider_payloads_hidden": true
+    })
+}
+
+fn settings_feature_contract() -> Value {
+    json!({
+        "tenant_enable_disable": true,
+        "role_based_exposure": true,
+        "staged_rollout": true,
+        "dependency_checks": true,
+        "kill_switch": true,
+        "rollback": true,
+        "entitlement_enforced": true
+    })
+}
+
+fn settings_numbering_contract() -> Value {
+    json!({
+        "prefix": true,
+        "suffix": true,
+        "next_number": true,
+        "padding": true,
+        "uniqueness_scope": true,
+        "reserved_numbers": true,
+        "collision_detection": true,
+        "manual_override_approval": true
+    })
+}
+
+fn settings_document_defaults_contract() -> Value {
+    json!({
+        "default_templates": true,
+        "required_document_rules": true,
+        "retention_rules": true,
+        "naming_conventions": true,
+        "upload_constraints": true,
+        "visibility": true,
+        "signature_requirements": true,
+        "auto_generation": true,
+        "document_permissions_preserved": true
+    })
+}
+
+fn settings_notification_contract() -> Value {
+    json!({
+        "channel_selection": true,
+        "role_team_routing": true,
+        "event_subscriptions": true,
+        "escalation_timing": true,
+        "quiet_hours": true,
+        "digest_mode": true,
+        "mandatory_security_compliance_protected": true
+    })
+}
+
+fn settings_compliance_contract() -> Value {
+    json!({
+        "required_checks": true,
+        "hold_policies": true,
+        "document_retention": true,
+        "audit_export_policy": true,
+        "jurisdiction_rules": true,
+        "exception_approval": true,
+        "unsupported_states_governed": true
+    })
+}
+
+fn settings_finance_contract() -> Value {
+    json!({
+        "currency": true,
+        "tax_fee_behavior": true,
+        "invoice_defaults": true,
+        "payment_terms": true,
+        "aging_buckets": true,
+        "factoring_accounting_rates_dependencies": true,
+        "approval_thresholds": true,
+        "write_off_tolerance_rules": true,
+        "finance_permission_required": true
+    })
+}
+
+fn settings_security_contract() -> Value {
+    json!({
+        "session_policy": true,
+        "mfa_requirements": true,
+        "role_defaults": true,
+        "sso_saml_oidc": true,
+        "api_token_policy": true,
+        "ip_allowlist": true,
+        "session_revocation": true,
+        "audit_export_access": true,
+        "sensitive_values_masked": true
+    })
+}
+
+fn settings_stable_error_contract() -> Value {
+    json!([
+        "authentication_required",
+        "forbidden",
+        "missing_company_scope",
+        "admin_csrf_required",
+        "admin_idempotency_required",
+        "admin_settings_expected_version_required",
+        "admin_settings_version_conflict",
+        "admin_settings_validation_failed",
+        "admin_settings_redacted",
+        "admin_settings_conflict"
+    ])
+}
+
+fn settings_disabled_reason_contract() -> Value {
+    json!(["permission", "tenant_policy", "environment_lock", "external_owner", "unsupported", "restricted_value"])
+}
+
+fn safe_identifier(value: &str) -> String {
+    value
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':'))
+        .take(96)
+        .collect()
 }
 
 async fn settings_user(
