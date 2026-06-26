@@ -1,7 +1,7 @@
 use crate::features::{Feature, FEATURES};
 use gloo_net::http::Request;
 use leptos::*;
-use leptos_router::use_navigate;
+use leptos_router::{use_navigate, use_query_map, NavigateOptions};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Map, Value};
 use wasm_bindgen_futures::spawn_local;
@@ -192,6 +192,18 @@ impl StarterTmsSection {
             Self::Review => "review-create",
         }
     }
+
+    fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "customer" => Some(Self::BuildLoad),
+            "route" => Some(Self::Route),
+            "freight" => Some(Self::Freight),
+            "documents" => Some(Self::Docs),
+            "rate" => Some(Self::Rate),
+            "review-create" => Some(Self::Review),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -268,6 +280,25 @@ impl StarterTmsWorkspaceArea {
             Self::Plan => "plan",
             Self::Retention => "documents",
             Self::HowTo => "how-to",
+        }
+    }
+
+    fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "build" => Some(Self::Build),
+            "home" => Some(Self::Home),
+            "loads" => Some(Self::Loads),
+            "tracking" => Some(Self::Tracking),
+            "push" => Some(Self::Push),
+            "follow-ups" => Some(Self::FollowUps),
+            "rates" => Some(Self::Rates),
+            "settings" => Some(Self::Settings),
+            "team" => Some(Self::Team),
+            "support" => Some(Self::Support),
+            "plan" => Some(Self::Plan),
+            "documents" => Some(Self::Retention),
+            "how-to" => Some(Self::HowTo),
+            _ => None,
         }
     }
 }
@@ -3690,13 +3721,62 @@ fn starter_build_load_cta_target() -> (StarterTmsWorkspaceArea, StarterTmsSectio
     (StarterTmsWorkspaceArea::Build, StarterTmsSection::BuildLoad)
 }
 
+fn starter_tms_shell_area_url(
+    area: StarterTmsWorkspaceArea,
+    section: Option<StarterTmsSection>,
+) -> String {
+    let mut url = format!("{TMS_CUSTOMER_ROUTE}?area={}", area.id());
+    if area == StarterTmsWorkspaceArea::Build {
+        if let Some(section) = section {
+            url.push_str("&section=");
+            url.push_str(section.id());
+        }
+    }
+    url
+}
+
+fn starter_tms_shell_query_value<'a>(query: &'a str, key: &str) -> Option<&'a str> {
+    query.trim_start_matches('?').split('&').find_map(|pair| {
+        let (name, value) = pair.split_once('=')?;
+        if name == key && !value.is_empty() {
+            Some(value)
+        } else {
+            None
+        }
+    })
+}
+
+fn starter_tms_shell_area_from_query(query: &str) -> Option<StarterTmsWorkspaceArea> {
+    starter_tms_shell_query_value(query, "area").and_then(StarterTmsWorkspaceArea::from_id)
+}
+
+fn starter_tms_shell_section_from_query(query: &str) -> Option<StarterTmsSection> {
+    starter_tms_shell_query_value(query, "section").and_then(StarterTmsSection::from_id)
+}
+
 fn starter_go_to_build_load(
     active_area: RwSignal<StarterTmsWorkspaceArea>,
     active_section: RwSignal<StarterTmsSection>,
+    navigate: impl Fn(&str, NavigateOptions),
 ) {
     let (area, section) = starter_build_load_cta_target();
     active_area.set(area);
     active_section.set(section);
+    navigate(
+        &starter_tms_shell_area_url(area, Some(section)),
+        Default::default(),
+    );
+}
+
+fn starter_go_to_plan(
+    active_area: RwSignal<StarterTmsWorkspaceArea>,
+    navigate: impl Fn(&str, NavigateOptions),
+) {
+    active_area.set(StarterTmsWorkspaceArea::Plan);
+    navigate(
+        &starter_tms_shell_area_url(StarterTmsWorkspaceArea::Plan, None),
+        Default::default(),
+    );
 }
 
 fn starter_action_destination_allowed(destination: &str) -> bool {
@@ -11378,6 +11458,10 @@ fn starter_home_summary_panel_view(
     active_area: RwSignal<StarterTmsWorkspaceArea>,
     active_section: RwSignal<StarterTmsSection>,
 ) -> View {
+    let navigate = use_navigate();
+    let build_load_navigate = navigate.clone();
+    let plan_navigate = navigate.clone();
+
     view! {
         <section
             class="starter-home-summary"
@@ -11527,7 +11611,11 @@ fn starter_home_summary_panel_view(
                     <button
                         type="button"
                         class="starter-empty-state-action starter-home-primary-action"
-                        on:click=move |_| starter_go_to_build_load(active_area, active_section)
+                        on:click=move |_| starter_go_to_build_load(
+                            active_area,
+                            active_section,
+                            build_load_navigate.clone(),
+                        )
                     >
                         "Build load"
                     </button>
@@ -11552,7 +11640,7 @@ fn starter_home_summary_panel_view(
                     <button
                         type="button"
                         class="starter-home-secondary-action"
-                        on:click=move |_| active_area.set(StarterTmsWorkspaceArea::Plan)
+                        on:click=move |_| starter_go_to_plan(active_area, plan_navigate.clone())
                     >
                         "Manage plan"
                     </button>
@@ -16449,12 +16537,18 @@ fn unified_tms_shell_module_view(
 #[component]
 pub fn TmsShellPage() -> impl IntoView {
     let navigate = use_navigate();
+    let query_map = use_query_map();
+    let initial_query = query_map.get_untracked().to_query_string();
     let company = create_rw_signal("Workspace".to_string());
     let account = create_rw_signal("Signed in".to_string());
     let loading = create_rw_signal(true);
-    let active_area = create_rw_signal(StarterTmsWorkspaceArea::Home);
+    let active_area = create_rw_signal(
+        starter_tms_shell_area_from_query(&initial_query).unwrap_or(StarterTmsWorkspaceArea::Home),
+    );
     let active_module = create_rw_signal(UnifiedTmsModuleId::Dashboard);
-    let active_section = create_rw_signal(StarterTmsSection::BuildLoad);
+    let active_section = create_rw_signal(
+        starter_tms_shell_section_from_query(&initial_query).unwrap_or(StarterTmsSection::BuildLoad),
+    );
     let starter_draft = create_rw_signal(StarterTmsDraft::default());
     let starter_draft_storage_key = create_rw_signal(None::<String>);
     let starter_draft_notice = create_rw_signal(None::<StarterDraftNotice>);
@@ -16519,6 +16613,17 @@ pub fn TmsShellPage() -> impl IntoView {
     };
     let pickup_suggestions = create_rw_signal(Vec::<StarterPlaceSuggestion>::new());
     let dropoff_suggestions = create_rw_signal(Vec::<StarterPlaceSuggestion>::new());
+
+    create_effect(move |_| {
+        let query = query_map.get().to_query_string();
+        if let Some(area) = starter_tms_shell_area_from_query(&query) {
+            active_area.set(area);
+        }
+        if let Some(section) = starter_tms_shell_section_from_query(&query) {
+            active_section.set(section);
+        }
+    });
+
     let session_navigate = navigate.clone();
 
     create_effect(move |_| {
@@ -17695,7 +17800,34 @@ mod tests {
 
         assert_eq!(area, StarterTmsWorkspaceArea::Build);
         assert_eq!(section, StarterTmsSection::BuildLoad);
-        assert!(source.contains("starter_go_to_build_load(active_area, active_section)"));
+        assert_eq!(
+            starter_tms_shell_area_url(StarterTmsWorkspaceArea::Build, Some(StarterTmsSection::BuildLoad)),
+            "/tms?area=build&section=customer"
+        );
+        assert_eq!(
+            starter_tms_shell_area_url(StarterTmsWorkspaceArea::Plan, None),
+            "/tms?area=plan"
+        );
+        assert!(source.contains("fn starter_go_to_build_load"));
+        assert!(source.contains("fn starter_go_to_plan"));
+        assert!(source.contains("starter_tms_shell_area_url(area, Some(section))"));
+        assert!(source.contains("starter_tms_shell_area_url(StarterTmsWorkspaceArea::Plan, None)"));
+        assert_eq!(
+            starter_tms_shell_area_from_query("area=plan"),
+            Some(StarterTmsWorkspaceArea::Plan)
+        );
+        assert_eq!(
+            starter_tms_shell_area_from_query("?area=build&section=customer"),
+            Some(StarterTmsWorkspaceArea::Build)
+        );
+        assert_eq!(
+            starter_tms_shell_section_from_query("area=build&section=customer"),
+            Some(StarterTmsSection::BuildLoad)
+        );
+        assert_eq!(starter_tms_shell_area_from_query("area=unknown"), None);
+        assert_eq!(starter_tms_shell_section_from_query("section=unknown"), None);
+        assert!(source.contains("let query_map = use_query_map();"));
+        assert!(source.contains("starter_tms_shell_area_from_query(&query)"));
         assert!(source.contains("class=\"starter-empty-state-action\""));
 
         for fake_cta in [
