@@ -6371,6 +6371,181 @@ h2 {
   min-height: 36px;
 }
 
+.starter-home-cockpit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(260px, 320px);
+  gap: 12px;
+  align-items: stretch;
+  min-width: 0;
+}
+
+.starter-home-cockpit-main {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+}
+
+.starter-home-cockpit-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.starter-home-cockpit-kpi,
+.starter-home-cockpit-panel,
+.starter-home-cockpit-inspector,
+.starter-home-cockpit-empty,
+.starter-home-priority-row {
+  min-width: 0;
+  border: 1px solid #2d4556;
+  border-radius: 8px;
+  background: #111d27;
+  box-shadow: inset 0 1px 0 rgba(226, 242, 255, 0.04);
+}
+
+.starter-home-cockpit-kpi {
+  display: grid;
+  gap: 4px;
+  min-height: 84px;
+  padding: 12px;
+}
+
+.starter-home-cockpit-kpi span,
+.starter-home-cockpit-inspector span,
+.starter-home-readiness-list dt,
+.starter-home-priority-row span {
+  color: #9ed4e7;
+  font-size: 0.7rem;
+  font-weight: 840;
+  text-transform: uppercase;
+}
+
+.starter-home-cockpit-kpi strong {
+  color: #f5fbff;
+  font-size: 1.55rem;
+  line-height: 1;
+  overflow-wrap: anywhere;
+}
+
+.starter-home-cockpit-kpi em {
+  color: #9fb5c2;
+  font-size: 0.74rem;
+  font-style: normal;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.starter-home-cockpit-panels {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+  gap: 12px;
+}
+
+.starter-home-cockpit-panel {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  min-height: 210px;
+  padding: 12px;
+}
+
+.starter-home-priority-list,
+.starter-home-readiness-list {
+  display: grid;
+  gap: 8px;
+}
+
+.starter-home-priority-row {
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+}
+
+.starter-home-priority-row div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.starter-home-priority-row strong,
+.starter-home-cockpit-empty strong,
+.starter-home-cockpit-inspector strong {
+  color: #f5fbff;
+  overflow-wrap: anywhere;
+}
+
+.starter-home-priority-row p,
+.starter-home-cockpit-empty p,
+.starter-home-cockpit-inspector p {
+  margin: 0;
+  color: #b8c8d2;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.starter-home-cockpit-empty {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+}
+
+.starter-home-cockpit-inspector {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  padding: 12px;
+  background: linear-gradient(180deg, #122531 0%, #101923 100%);
+}
+
+.starter-home-cockpit-inspector > div:first-child {
+  display: grid;
+  gap: 6px;
+}
+
+.starter-home-primary-action,
+.starter-home-secondary-action {
+  width: 100%;
+  min-height: 40px;
+}
+
+.starter-home-secondary-action {
+  border: 1px solid #365368;
+  border-radius: 999px;
+  background: #0f1d27;
+  color: #d8edf8;
+  font-weight: 820;
+}
+
+.starter-home-readiness-list {
+  margin: 0;
+}
+
+.starter-home-readiness-list div {
+  display: grid;
+  grid-template-columns: minmax(90px, 0.8fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  border-top: 1px solid rgba(158, 212, 231, 0.14);
+  padding-top: 8px;
+}
+
+.starter-home-readiness-list dd {
+  margin: 0;
+  color: #f1f8fc;
+  font-size: 0.82rem;
+  font-weight: 760;
+  overflow-wrap: anywhere;
+}
+
+.starter-home-cockpit-source {
+  border: 1px solid #2d4556;
+  border-radius: 8px;
+  background: #101923;
+  padding: 10px 12px;
+}
+
 .starter-home-summary-kpis {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -8484,6 +8659,18 @@ h2 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
+  .starter-home-cockpit {
+    grid-template-columns: 1fr;
+  }
+
+  .starter-home-cockpit-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .starter-home-cockpit-panels {
+    grid-template-columns: 1fr;
+  }
+
   .starter-load-workspace-grid {
     grid-template-columns: 1fr;
   }
@@ -8633,6 +8820,20 @@ h2 {
 
   .starter-home-focus-grid {
     grid-template-columns: 1fr;
+  }
+
+  .starter-home-cockpit-kpis {
+    grid-template-columns: 1fr;
+  }
+
+  .starter-home-priority-row div,
+  .starter-home-readiness-list div {
+    grid-template-columns: 1fr;
+  }
+
+  .starter-home-priority-row div {
+    align-items: flex-start;
+    flex-direction: column;
   }
 
   .starter-home-load-row {

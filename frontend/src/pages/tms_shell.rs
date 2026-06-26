@@ -11387,178 +11387,96 @@ fn starter_home_summary_panel_view(
         >
             <div class="starter-home-summary-header">
                 <div>
-                    <span>"Start here"</span>
+                    <span>"Operations cockpit"</span>
                     <strong>{move || starter_home_summary_count_label(&home_summary.get())}</strong>
                 </div>
                 <em>{move || starter_home_summary_state_label(home_summary_state.get())}</em>
             </div>
-            <div class="starter-home-focus-grid" aria-label="Current work">
-                <article class="starter-home-focus-card">
-                    <span>"Readiness blockers"</span>
-                    <strong>{move || if home_summary.get().open_actions.is_empty() {
-                        "None open".to_string()
-                    } else {
-                        format!("{} open", home_summary.get().open_actions.len())
-                    }}</strong>
-                    <p>{move || home_summary
-                        .get()
-                        .open_actions
-                        .first()
-                        .map(|action| starter_home_text(&action.detail, "Review the next required action before sending a load."))
-                        .unwrap_or_else(|| "You can start with Build load when your account is ready.".to_string())}</p>
-                </article>
-                <article class="starter-home-focus-card">
-                    <span>"Open follow-ups"</span>
-                    <strong>{move || home_summary.get().open_actions.len().to_string()}</strong>
-                    <p>"Follow-ups that need attention appear here and in the Follow-ups panel."</p>
-                </article>
-                <article class="starter-home-focus-card">
-                    <span>"Recent loads"</span>
-                    <strong>{move || home_summary.get().recent_loads.len().to_string()}</strong>
-                    <p>"Created loads appear here after the first Saber Launch load is submitted."</p>
-                </article>
-                <article class="starter-home-focus-card starter-home-focus-action">
-                    <span>"Next best action"</span>
-                    <strong>{move || home_summary
-                        .get()
-                        .open_actions
-                        .first()
-                        .map(|action| starter_home_text(&action.label, "Build load"))
-                        .unwrap_or_else(|| "Build load".to_string())}</strong>
-                    <button
-                        type="button"
-                        class="starter-empty-state-action"
-                        on:click=move |_| starter_go_to_build_load(active_area, active_section)
-                    >
-                        "Build load"
-                    </button>
-                </article>
-                <article class="starter-home-focus-card starter-home-focus-action">
-                    <span>"Plan and billing"</span>
-                    <strong>{move || if home_summary.get().billing.available {
-                        "Ready"
-                    } else {
-                        "Needs attention"
-                    }}</strong>
-                    <button
-                        type="button"
-                        class="starter-empty-state-action"
-                        on:click=move |_| active_area.set(StarterTmsWorkspaceArea::Plan)
-                    >
-                        "Manage plan"
-                    </button>
-                </article>
-            </div>
-            {move || match home_summary_state.get() {
-                StarterHomeSummaryState::Loading => view! {
-                    <p class="starter-home-summary-message">"Checking Saber Launch workspace summary."</p>
-                }.into_view(),
-                StarterHomeSummaryState::Failed => view! {
-                    <div class="starter-home-summary-message starter-home-summary-error" role="status">
-                        <p>"Start here is temporarily unavailable."</p>
-                        <button
-                            type="button"
-                            on:click=move |_| fetch_starter_home_summary(home_summary, home_summary_state)
-                        >
-                            "Retry"
-                        </button>
-                    </div>
-                }.into_view(),
-                StarterHomeSummaryState::Empty => view! {
-                    <div class="starter-home-summary-empty starter-empty-state">
-                        <strong>"Ready for your first load"</strong>
-                        <p>"Create a clean Saber Launch load draft with route, freight, documents, and mileage in one guided flow."</p>
-                        <button
-                            type="button"
-                            class="starter-empty-state-action"
-                            on:click=move |_| starter_go_to_build_load(active_area, active_section)
-                        >
-                            {move || {
-                            home_summary
-                                .get()
-                                .open_actions
-                                .first()
-                                .map(|action| starter_home_text(&action.label, "Build load"))
-                                .unwrap_or_else(|| "Build load".to_string())
-                        }}
-                        </button>
-                    </div>
-                }.into_view(),
-                StarterHomeSummaryState::Ready | StarterHomeSummaryState::Degraded => view! {
-                    {move || if home_summary.get().partial_failure {
-                        view! {
-                            <p class="starter-home-summary-message starter-home-summary-warning">
-                                "Some details are temporarily unavailable; recent load data is still shown."
-                            </p>
-                        }.into_view()
-                    } else {
-                        view! {}.into_view()
-                    }}
-                    <div class="starter-home-summary-kpis">
-                        <div>
+            <div class="starter-home-cockpit" aria-label="Saber TMS operations cockpit">
+                <div class="starter-home-cockpit-main">
+                    <div class="starter-home-cockpit-kpis" aria-label="Operational summary">
+                        <article class="starter-home-cockpit-kpi">
+                            <span>"Created loads"</span>
+                            <strong>{move || home_summary.get().created_load_count.to_string()}</strong>
+                            <em>{move || starter_home_state_text(&home_summary.get().draft_state, "Ready")}</em>
+                        </article>
+                        <article class="starter-home-cockpit-kpi">
+                            <span>"Priority work"</span>
+                            <strong>{move || home_summary.get().open_actions.len().to_string()}</strong>
+                            <em>{move || if home_summary.get().open_actions.is_empty() { "Clear".to_string() } else { "Needs review".to_string() }}</em>
+                        </article>
+                        <article class="starter-home-cockpit-kpi">
                             <span>"Drafts"</span>
                             <strong>{move || home_summary.get().draft_count.to_string()}</strong>
                             <em>{move || starter_home_state_text(&home_summary.get().draft_state, "Browser local")}</em>
-                        </div>
-                        <div>
-                            <span>"Account"</span>
-                            <strong>{move || starter_home_text(&home_summary.get().account.label, "Signed in")}</strong>
-                            <em>{move || starter_home_state_text(&home_summary.get().account.model, "Single user")}</em>
-                        </div>
-                        <div>
-                            <span>{move || starter_home_text(&home_summary.get().billing.label, "Billing")}</span>
-                            <strong>{move || if home_summary.get().billing.available { "Ready" } else { "Contact support" }}</strong>
-                            <em>{move || starter_home_state_text(&home_summary.get().billing.state, "Managed")}</em>
-                        </div>
-                        <div>
-                            <span>{move || starter_home_text(&home_summary.get().mileage.label, "Mileage")}</span>
-                            <strong>{move || if home_summary.get().mileage.available { "Ready" } else { "Plan required" }}</strong>
-                            <em>{move || starter_home_state_text(&home_summary.get().mileage.state, "Managed")}</em>
-                        </div>
-                        <div>
-                            <span>{move || starter_home_text(&home_summary.get().documents.label, "Docs")}</span>
-                            <strong>{move || if home_summary.get().documents.available { "Documents ready" } else { "Documents unavailable" }}</strong>
-                            <em>{move || starter_home_state_text(&home_summary.get().documents.state, "Managed")}</em>
-                        </div>
+                        </article>
+                        <article class="starter-home-cockpit-kpi">
+                            <span>"Ready sources"</span>
+                            <strong>{move || {
+                                let summary = home_summary.get();
+                                let ready = [
+                                    summary.billing.available,
+                                    summary.mileage.available,
+                                    summary.documents.available,
+                                ].into_iter().filter(|available| *available).count();
+                                format!("{ready}/3")
+                            }}</strong>
+                            <em>"Billing, mileage, docs"</em>
+                        </article>
                     </div>
-                    <div class="starter-home-summary-grid">
-                        <div class="starter-home-summary-block">
+                    <div class="starter-home-cockpit-panels">
+                        <section class="starter-home-cockpit-panel starter-home-priority-panel" aria-label="Priority work">
                             <div class="starter-home-summary-subhead">
-                                <span>"Open actions"</span>
-                                <strong>{move || home_summary.get().open_actions.len().to_string()}</strong>
+                                <span>"Priority work"</span>
+                                <strong>{move || if home_summary.get().open_actions.is_empty() {
+                                    "Ready".to_string()
+                                } else {
+                                    format!("{} open", home_summary.get().open_actions.len())
+                                }}</strong>
                             </div>
-                            <div class="starter-home-action-list" role="list">
-                                {move || home_summary
-                                    .get()
-                                    .open_actions
-                                    .into_iter()
-                                    .map(|action| {
-                                        let label = starter_home_text(&action.label, "Starter action");
-                                        let detail = starter_home_text(&action.detail, "Continue from this Saber Launch shell.");
-                                        let state = starter_home_state_text(&action.state, "Open");
-                                        view! {
-                                            <article class="starter-home-action-row" role="listitem" data-state=action.state>
-                                                <div>
-                                                    <strong>{label}</strong>
-                                                    <em>{state}</em>
-                                                </div>
-                                                <p>{detail}</p>
-                                            </article>
-                                        }
-                                    })
-                                    .collect_view()}
+                            <div class="starter-home-priority-list" role="list">
+                                {move || {
+                                    let actions = home_summary.get().open_actions;
+                                    if actions.is_empty() {
+                                        return view! {
+                                            <div class="starter-home-cockpit-empty" role="listitem">
+                                                <strong>"No priority work is open"</strong>
+                                                <p>"Build a load or use the product rail when operations work appears."</p>
+                                            </div>
+                                        }.into_view();
+                                    }
+                                    actions
+                                        .into_iter()
+                                        .take(4)
+                                        .map(|action| {
+                                            let label = starter_home_text(&action.label, "Operational action");
+                                            let detail = starter_home_text(&action.detail, "Review the next required action.");
+                                            let state = starter_home_state_text(&action.state, "Open");
+                                            view! {
+                                                <article class="starter-home-priority-row" role="listitem" data-state=action.state>
+                                                    <div>
+                                                        <strong>{label}</strong>
+                                                        <span>{state}</span>
+                                                    </div>
+                                                    <p>{detail}</p>
+                                                </article>
+                                            }
+                                        })
+                                        .collect_view()
+                                        .into_view()
+                                }}
                             </div>
-                        </div>
-                        <div class="starter-home-summary-block">
+                        </section>
+                        <section class="starter-home-cockpit-panel" aria-label="Recent loads">
                             <div class="starter-home-summary-subhead">
                                 <span>"Recent loads"</span>
                                 <strong>{move || home_summary.get().recent_loads.len().to_string()}</strong>
                             </div>
                             {move || if home_summary.get().recent_loads.is_empty() {
                                 view! {
-                                    <div class="starter-empty-state starter-home-summary-message">
+                                    <div class="starter-home-cockpit-empty">
                                         <strong>"No recent loads yet"</strong>
-                                        <p>"Created loads will appear here after your first Saber Launch load is submitted."</p>
+                                        <p>"Created loads appear here after your first load is submitted."</p>
                                     </div>
                                 }.into_view()
                             } else {
@@ -11568,7 +11486,7 @@ fn starter_home_summary_panel_view(
                                             .get()
                                             .recent_loads
                                             .into_iter()
-                                            .take(3)
+                                            .take(4)
                                             .map(|load| {
                                                 let reference = starter_home_text(&load.customer_reference, "Created load");
                                                 let number = starter_home_text(&load.load_number, "Created load");
@@ -11587,7 +11505,92 @@ fn starter_home_summary_panel_view(
                                     </div>
                                 }.into_view()
                             }}
+                        </section>
+                    </div>
+                </div>
+                <aside class="starter-home-cockpit-inspector" aria-label="Dashboard inspector">
+                    <div>
+                        <span>"Next best action"</span>
+                        <strong>{move || home_summary
+                            .get()
+                            .open_actions
+                            .first()
+                            .map(|action| starter_home_text(&action.label, "Build load"))
+                            .unwrap_or_else(|| "Build load".to_string())}</strong>
+                        <p>{move || home_summary
+                            .get()
+                            .open_actions
+                            .first()
+                            .map(|action| starter_home_text(&action.detail, "Create the first customer-safe load draft."))
+                            .unwrap_or_else(|| "Create a load draft with route, freight, documents, and mileage in one guided flow.".to_string())}</p>
+                    </div>
+                    <button
+                        type="button"
+                        class="starter-empty-state-action starter-home-primary-action"
+                        on:click=move |_| starter_go_to_build_load(active_area, active_section)
+                    >
+                        "Build load"
+                    </button>
+                    <dl class="starter-home-readiness-list">
+                        <div>
+                            <dt>"Account"</dt>
+                            <dd>{move || starter_home_text(&home_summary.get().account.label, "Signed in")}</dd>
                         </div>
+                        <div>
+                            <dt>{move || starter_home_text(&home_summary.get().billing.label, "Billing")}</dt>
+                            <dd>{move || if home_summary.get().billing.available { "Ready" } else { "Needs plan review" }}</dd>
+                        </div>
+                        <div>
+                            <dt>{move || starter_home_text(&home_summary.get().mileage.label, "Mileage")}</dt>
+                            <dd>{move || if home_summary.get().mileage.available { "Ready" } else { "Plan required" }}</dd>
+                        </div>
+                        <div>
+                            <dt>{move || starter_home_text(&home_summary.get().documents.label, "Documents")}</dt>
+                            <dd>{move || if home_summary.get().documents.available { "Ready" } else { "Unavailable" }}</dd>
+                        </div>
+                    </dl>
+                    <button
+                        type="button"
+                        class="starter-home-secondary-action"
+                        on:click=move |_| active_area.set(StarterTmsWorkspaceArea::Plan)
+                    >
+                        "Manage plan"
+                    </button>
+                </aside>
+            </div>
+            {move || match home_summary_state.get() {
+                StarterHomeSummaryState::Loading => view! {
+                    <p class="starter-home-summary-message">"Checking Saber Launch workspace summary."</p>
+                }.into_view(),
+                StarterHomeSummaryState::Failed => view! {
+                    <div class="starter-home-summary-message starter-home-summary-error" role="status">
+                        <p>"Start here is temporarily unavailable."</p>
+                        <button
+                            type="button"
+                            on:click=move |_| fetch_starter_home_summary(home_summary, home_summary_state)
+                        >
+                            "Retry"
+                        </button>
+                    </div>
+                }.into_view(),
+                StarterHomeSummaryState::Empty => view! {
+                    <div class="starter-home-summary-empty starter-home-cockpit-empty">
+                        <strong>"Ready for first operations work"</strong>
+                        <p>"The cockpit is clear because no loads have been created yet. Start with Build load when you are ready."</p>
+                    </div>
+                }.into_view(),
+                StarterHomeSummaryState::Ready | StarterHomeSummaryState::Degraded => view! {
+                    {move || if home_summary.get().partial_failure {
+                        view! {
+                            <p class="starter-home-summary-message starter-home-summary-warning">
+                                "Some details are temporarily unavailable; recent load data is still shown."
+                            </p>
+                        }.into_view()
+                    } else {
+                        view! {}.into_view()
+                    }}
+                    <div class="starter-home-summary-message starter-home-cockpit-source">
+                        "Showing route-backed home summary, priority work, recent loads, and readiness state."
                     </div>
                 }.into_view(),
             }}
@@ -17840,17 +17843,35 @@ mod tests {
             .next()
             .expect("home summary boundary");
         for required in [
-            "Readiness blockers",
-            "Open follow-ups",
+            "Operations cockpit",
+            "Operational summary",
+            "Priority work",
+            "Created loads",
+            "Ready sources",
             "Recent loads",
             "Next best action",
-            "Plan and billing",
             "Build load",
             "Manage plan",
+            "starter-home-cockpit",
+            "starter-home-cockpit-inspector",
+            "starter-home-priority-row",
         ] {
             assert!(
                 home_source.contains(required),
                 "clean home surface missing {required}"
+            );
+        }
+
+        for old_card_wall_copy in [
+            "Readiness blockers",
+            "Open follow-ups",
+            "Plan and billing",
+            "Ready for your first load",
+            "starter-home-focus-grid",
+        ] {
+            assert!(
+                !home_source.contains(old_card_wall_copy),
+                "clean home surface still uses old card-wall copy {old_card_wall_copy}"
             );
         }
 
@@ -17922,7 +17943,8 @@ mod tests {
             "aria-pressed",
             "aria-current",
             "role=\"status\"",
-            "starter-home-focus-grid",
+            "starter-home-cockpit",
+            "starter-home-cockpit-inspector",
             "starter-empty-state-action",
         ] {
             assert!(
@@ -17934,7 +17956,10 @@ mod tests {
         for required in [
             ".starter-shell-tabs",
             ".starter-shell-area-panel",
-            ".starter-home-focus-grid",
+            ".starter-home-cockpit",
+            ".starter-home-cockpit-kpis",
+            ".starter-home-cockpit-inspector",
+            ".starter-home-priority-row",
             "--starter-shell-nav-bg: #10161c",
             "--starter-shell-center-bg: #17232d",
             "background: var(--starter-shell-nav-bg)",
