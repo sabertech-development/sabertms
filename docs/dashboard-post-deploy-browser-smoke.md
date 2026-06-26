@@ -1,6 +1,6 @@
 # Dashboard Post-Deploy Browser Smoke
 
-This evidence defines the deployed Dashboard browser smoke for `/dashboard`. It is a post-release acceptance gate for the deployed browser bundle and must run without starting a local web server.
+This evidence defines the deployed Dashboard browser smoke for `/operations/dashboard`. It is a post-release acceptance gate for the deployed browser bundle and must run without starting a local web server.
 
 ## Required Environment
 
@@ -23,7 +23,7 @@ npm run test:e2e:post-deploy:dashboard
 ## Covered Browser Workflow
 
 - login session verification through `GET /api/auth/session`
-- Dashboard load on `/dashboard`
+- Dashboard load on `/operations/dashboard`
 - refresh through `POST /api/dashboard/refresh`
 - filters and route-backed Dashboard query state
 - selected-record inspector hydration through `GET /api/dashboard/records/:record_kind/:record_id`

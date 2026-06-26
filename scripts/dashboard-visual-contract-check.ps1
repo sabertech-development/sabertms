@@ -47,7 +47,7 @@ $RequiredSpecTerms = @(
     'laptop',
     'tablet',
     'narrow',
-    '/dashboard',
+    '/operations/dashboard',
     'visual regression',
     'no overlap',
     'no layout shift',
@@ -87,7 +87,7 @@ $RequiredRouteTerms = @(
     'test:e2e:dashboard:visual-contract',
     'GET /api/dashboard',
     'GET /api/auth/session',
-    '/dashboard'
+    '/operations/dashboard'
 )
 
 $RequiredPackageTerms = @(

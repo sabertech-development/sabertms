@@ -110,8 +110,8 @@ pub const FEATURES: [Feature; 33] = [
     Feature {
         id: "dashboard",
         label: "Dashboard",
-        description: "Production dashboard and operating summary surfaces.",
-        browser_route: "/dashboard",
+        description: "Command Center dashboard and operating summary surfaces.",
+        browser_route: "/operations/dashboard",
         group: FeatureGroup::Operations,
         library_group: FeatureLibraryGroup::CoreOperations,
         customer_shell_visible: false,
@@ -781,6 +781,15 @@ impl Feature {
 
 pub fn feature_for_browser_path(path: &str) -> Option<&'static Feature> {
     let normalized = normalize_browser_path(path);
+    if normalized == "/dashboard"
+        || normalized == "/operations/dashboard"
+        || normalized
+            .strip_prefix("/operations/dashboard")
+            .is_some_and(|suffix| suffix.starts_with('/'))
+    {
+        return FEATURES.iter().find(|feature| feature.id == "dashboard");
+    }
+
     let alias = match normalized.as_str() {
         "/network" => Some("/operations"),
         "/network/search" => Some("/search"),
@@ -930,7 +939,7 @@ mod tests {
             .map(|feature| feature.browser_route)
             .collect();
         assert!(paths.contains(&"/loads"));
-        assert!(paths.contains(&"/dashboard"));
+        assert!(paths.contains(&"/operations/dashboard"));
         assert!(paths.contains(&"/operations"));
         assert!(paths.contains(&"/edi"));
         assert!(paths.contains(&"/accounting"));
@@ -1002,6 +1011,14 @@ mod tests {
 
     #[test]
     fn feature_for_browser_path_matches_detail_routes_without_customer_shell_alias() {
+        assert_eq!(
+            feature_for_browser_path("/operations/dashboard").map(|feature| feature.id),
+            Some("dashboard")
+        );
+        assert_eq!(
+            feature_for_browser_path("/dashboard").map(|feature| feature.id),
+            Some("dashboard")
+        );
         assert_eq!(
             feature_for_browser_path("/loads/LD-1").map(|feature| feature.id),
             Some("loads")

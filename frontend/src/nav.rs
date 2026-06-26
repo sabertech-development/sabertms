@@ -487,7 +487,7 @@ mod tests {
         for required in [
             "/operations",
             "/search",
-            "/dashboard",
+            "/operations/dashboard",
             "/loads",
             "/tasks",
             "/load-boards",

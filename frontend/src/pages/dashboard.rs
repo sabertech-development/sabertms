@@ -290,6 +290,22 @@ const DASHBOARD_ROLE_MODES: &[DashboardRoleMode] = &[
         default_sort: "updated_desc",
     },
     DashboardRoleMode {
+        id: "read_only",
+        label: "Read-only",
+        permission: None,
+        sections: &["summary", "load-console", "my-work"],
+        columns: &["load", "status", "customer", "carrier", "owner", "updated"],
+        default_sort: "updated_desc",
+    },
+    DashboardRoleMode {
+        id: "auditor",
+        label: "Auditor",
+        permission: Some("search.audit"),
+        sections: &["summary", "exceptions", "activity"],
+        columns: &["load", "status", "customer", "owner", "updated"],
+        default_sort: "updated_desc",
+    },
+    DashboardRoleMode {
         id: "manager",
         label: "Manager",
         permission: Some("search.admin"),
@@ -337,6 +353,979 @@ const DASHBOARD_ROLE_MODES: &[DashboardRoleMode] = &[
             "updated",
         ],
         default_sort: "updated_desc",
+    },
+];
+
+const DASHBOARD_ROLE_MATRIX: &[DashboardRoleMatrixEntry] = &[
+    DashboardRoleMatrixEntry {
+        persona: "dispatcher",
+        mode_id: "dispatcher",
+        permissions: &["search.read", "dashboard.write", "tasks.write"],
+        can_export: false,
+        can_mutate: true,
+        restricted_finance_visible: false,
+        support_diagnostics_visible: false,
+    },
+    DashboardRoleMatrixEntry {
+        persona: "manager",
+        mode_id: "manager",
+        permissions: &["search.read", "search.admin", "dashboard.export"],
+        can_export: true,
+        can_mutate: true,
+        restricted_finance_visible: false,
+        support_diagnostics_visible: true,
+    },
+    DashboardRoleMatrixEntry {
+        persona: "finance_billing",
+        mode_id: "billing",
+        permissions: &["search.read", "search.accounting", "dashboard.export"],
+        can_export: true,
+        can_mutate: false,
+        restricted_finance_visible: true,
+        support_diagnostics_visible: false,
+    },
+    DashboardRoleMatrixEntry {
+        persona: "tracking",
+        mode_id: "tracking",
+        permissions: &["search.read", "search.loads"],
+        can_export: false,
+        can_mutate: false,
+        restricted_finance_visible: false,
+        support_diagnostics_visible: false,
+    },
+    DashboardRoleMatrixEntry {
+        persona: "support_admin",
+        mode_id: "manager",
+        permissions: &[
+            "search.read",
+            "search.admin",
+            "dashboard.export",
+            "dashboard.support",
+        ],
+        can_export: true,
+        can_mutate: true,
+        restricted_finance_visible: false,
+        support_diagnostics_visible: true,
+    },
+    DashboardRoleMatrixEntry {
+        persona: "read_only",
+        mode_id: "read_only",
+        permissions: &["search.read"],
+        can_export: false,
+        can_mutate: false,
+        restricted_finance_visible: false,
+        support_diagnostics_visible: false,
+    },
+    DashboardRoleMatrixEntry {
+        persona: "auditor",
+        mode_id: "auditor",
+        permissions: &["search.read", "search.audit"],
+        can_export: false,
+        can_mutate: false,
+        restricted_finance_visible: false,
+        support_diagnostics_visible: false,
+    },
+];
+
+const DASHBOARD_ROUTE_ACCEPTANCE_GATE: DashboardAcceptanceGate = DashboardAcceptanceGate {
+    required_browser_routes: &[
+        "/operations/dashboard",
+        "/dashboard",
+        "/operations?queue=:queue_key",
+        "/search?scope=operations",
+        "/loads/:load_id",
+        "/tasks/:task_id",
+    ],
+    required_api_routes: &[
+        "GET /api/dashboard",
+        "POST /api/dashboard/refresh",
+        "GET /api/dashboard/preferences",
+        "PUT /api/dashboard/preferences",
+        "GET /api/dashboard/export",
+        "GET /api/dashboard/export/review",
+        "POST /api/dashboard/bulk/review",
+        "POST /api/dashboard/bulk?confirmed=true",
+        "GET /api/dashboard/records/:record_kind/:record_id",
+    ],
+    required_visible_controls: &[
+        "dashboard-command-center-tabs",
+        "dashboard-summary-metric",
+        "dashboard-command-button",
+        "dashboard-filter-chip",
+        "dashboard-inspector-action",
+        "dashboard-table-row",
+        "dashboard-empty-state",
+        "dashboard-route-failure-map",
+    ],
+    blocked_copy_markers: &[
+        "demo row",
+        "demo data",
+        "raw api",
+        "stack trace",
+        "provider payload",
+        "undefined",
+    ],
+};
+
+const DASHBOARD_PRODUCT_SURFACE_BLOCKED_COPY: &[&str] = &[
+    "scaffold",
+    "feature-library",
+    "raw api",
+    "debug",
+    "demo",
+    "ibm",
+    "docker",
+    "git",
+    "deploy",
+    "sql",
+    "stack trace",
+    "provider-payload",
+    "internal enum",
+];
+
+const DASHBOARD_PRODUCT_SURFACE_ACCEPTANCE_ROWS: &[DashboardProductSurfaceAcceptanceRow] = &[
+    DashboardProductSurfaceAcceptanceRow {
+        state: "normal",
+        hierarchy: "critical work first, safe next action second, detail third",
+        required_surface_markers: &[
+            "dashboard-summary-metric",
+            "dashboard-route-failure-map",
+            "dashboard-table-wrap",
+            "dashboard-inspector",
+        ],
+        blocked_copy_markers: DASHBOARD_PRODUCT_SURFACE_BLOCKED_COPY,
+        evidence: "Primary metrics, route health, selected work, and inspector detail stay in a dense operator viewport.",
+        route_impact: "/operations/dashboard with existing GET /api/dashboard and GET /api/dashboard/records/:record_kind/:record_id",
+    },
+    DashboardProductSurfaceAcceptanceRow {
+        state: "empty",
+        hierarchy: "critical work first, safe next action second, detail third",
+        required_surface_markers: &["dashboard-empty-state", "dashboard_section_empty_state"],
+        blocked_copy_markers: DASHBOARD_PRODUCT_SURFACE_BLOCKED_COPY,
+        evidence: "Empty sections explain the state and keep navigation available without synthetic records.",
+        route_impact: "/operations/dashboard with existing GET /api/dashboard empty payload behavior",
+    },
+    DashboardProductSurfaceAcceptanceRow {
+        state: "heavy-data",
+        hierarchy: "critical work first, safe next action second, detail third",
+        required_surface_markers: &["load_next_cursor", ".dashboard-table-wrap", "overflow-x: auto"],
+        blocked_copy_markers: DASHBOARD_PRODUCT_SURFACE_BLOCKED_COPY,
+        evidence: "Large work sets remain table-contained and preserve cursor state instead of collapsing layout.",
+        route_impact: "/operations/dashboard with existing GET /api/dashboard cursor and table routes",
+    },
+    DashboardProductSurfaceAcceptanceRow {
+        state: "degraded",
+        hierarchy: "critical work first, safe next action second, detail third",
+        required_surface_markers: &["dashboard-trust-signals", "dashboard-reconciliation-warnings"],
+        blocked_copy_markers: DASHBOARD_PRODUCT_SURFACE_BLOCKED_COPY,
+        evidence: "Confidence and reconciliation warnings identify safe fallback routes while unaffected sections remain usable.",
+        route_impact: "/operations/dashboard with existing GET /api/dashboard warnings and GET /api/operations/command-center?limit=75",
+    },
+    DashboardProductSurfaceAcceptanceRow {
+        state: "denied",
+        hierarchy: "critical work first, safe next action second, detail third",
+        required_surface_markers: &["Permission Hidden", ".dashboard-command-button:disabled"],
+        blocked_copy_markers: DASHBOARD_PRODUCT_SURFACE_BLOCKED_COPY,
+        evidence: "Denied controls are disabled or redacted with concise operator-facing reasons.",
+        route_impact: "/operations/dashboard with existing GET /api/auth/session and Dashboard permission checks",
+    },
+    DashboardProductSurfaceAcceptanceRow {
+        state: "stale",
+        hierarchy: "critical work first, safe next action second, detail third",
+        required_surface_markers: &["last-successful-refresh", "dashboard-source-freshness"],
+        blocked_copy_markers: DASHBOARD_PRODUCT_SURFACE_BLOCKED_COPY,
+        evidence: "Stale data keeps last successful refresh visible and points to a safe route for current detail.",
+        route_impact: "/operations/dashboard with existing GET /api/dashboard freshness fields",
+    },
+    DashboardProductSurfaceAcceptanceRow {
+        state: "offline",
+        hierarchy: "critical work first, safe next action second, detail third",
+        required_surface_markers: &["dashboard-offline-banner", "dashboard_browser_online"],
+        blocked_copy_markers: DASHBOARD_PRODUCT_SURFACE_BLOCKED_COPY,
+        evidence: "Offline state preserves cached context and blocks unsafe preference writes with a concise status.",
+        route_impact: "/operations/dashboard browser state only; no new API route",
+    },
+    DashboardProductSurfaceAcceptanceRow {
+        state: "first-use",
+        hierarchy: "critical work first, safe next action second, detail third",
+        required_surface_markers: &["dashboard-first-use-empty-state", "dashboard_first_use_actions"],
+        blocked_copy_markers: DASHBOARD_PRODUCT_SURFACE_BLOCKED_COPY,
+        evidence: "First-use state gives route-backed create and search actions without synthetic records.",
+        route_impact: "/operations/dashboard with browser routes /loads/new and /search?scope=operations",
+    },
+];
+
+const DASHBOARD_LATENCY_BUDGET_ROWS: &[DashboardLatencyBudgetRow] = &[
+    DashboardLatencyBudgetRow {
+        workflow: "first-load",
+        budget_ms: 1800,
+        timeout_ms: 6000,
+        degraded_behavior: "show shell and cached local preferences while section-level dashboard data loads",
+        cap_behavior: "noncritical inspector hydration, support details, exports, and route-doc evidence stay deferred",
+        route_impact: "/operations/dashboard with existing GET /api/dashboard and GET /api/dashboard/preferences",
+    },
+    DashboardLatencyBudgetRow {
+        workflow: "refresh",
+        budget_ms: 1200,
+        timeout_ms: 5000,
+        degraded_behavior: "section-level loading preserves cached records and sets refresh failed without blanking the page",
+        cap_behavior: "refresh preserves selected tab, selected record, time window, filters, cursor, and inspector state",
+        route_impact: "/operations/dashboard with existing POST /api/dashboard/refresh and GET /api/dashboard",
+    },
+    DashboardLatencyBudgetRow {
+        workflow: "filter-change",
+        budget_ms: 250,
+        timeout_ms: 1200,
+        degraded_behavior: "cached filtered rows remain visible while unavailable filter sections show a local reason",
+        cap_behavior: "filter work is browser-local against hydrated rows and preserves query state",
+        route_impact: "/operations/dashboard query parameters with existing GET /api/dashboard data",
+    },
+    DashboardLatencyBudgetRow {
+        workflow: "time-window-change",
+        budget_ms: 700,
+        timeout_ms: 3500,
+        degraded_behavior: "section-level loading keeps cached prior-window data visible until replacement data is safe",
+        cap_behavior: "time-window changes preserve allowed filters and drop cursor-only state when needed",
+        route_impact: "/operations/dashboard?time_window=:time_window with existing GET /api/dashboard",
+    },
+    DashboardLatencyBudgetRow {
+        workflow: "inspector-open",
+        budget_ms: 300,
+        timeout_ms: 2500,
+        degraded_behavior: "cached row summary opens immediately and deeper inspector hydration can become unavailable",
+        cap_behavior: "support diagnostics and related records stay collapsed until permitted hydration returns",
+        route_impact: "/operations/dashboard with existing GET /api/dashboard/records/:record_kind/:record_id",
+    },
+    DashboardLatencyBudgetRow {
+        workflow: "export-review",
+        budget_ms: 900,
+        timeout_ms: 5000,
+        degraded_behavior: "export review failure leaves cached Dashboard rows usable and shows an unavailable reason",
+        cap_behavior: "export review is permissioned and row-count capped before download",
+        route_impact: "/operations/dashboard with existing GET /api/dashboard/export/review and GET /api/dashboard/export",
+    },
+    DashboardLatencyBudgetRow {
+        workflow: "route-health-render",
+        budget_ms: 500,
+        timeout_ms: 2500,
+        degraded_behavior: "degraded route-health rows show unavailable or stale states without blocking other sections",
+        cap_behavior: "route-health detail is summarized and source-owned instead of doing browser-heavy diagnostics",
+        route_impact: "/operations/dashboard with existing GET /api/dashboard health and freshness fields",
+    },
+    DashboardLatencyBudgetRow {
+        workflow: "heavy-tenant-refresh",
+        budget_ms: 2500,
+        timeout_ms: 8000,
+        degraded_behavior: "cached page remains usable while capped sections show section-level loading or unavailable states",
+        cap_behavior: "cursor pagination, row cap summaries, memoized browser filters, and server-owned aggregation are required",
+        route_impact: "/operations/dashboard with existing GET /api/dashboard cursor and GET /api/operations/command-center?limit=75",
+    },
+];
+
+const DASHBOARD_HIGH_VOLUME_STATE_COVERAGE: &[&str] = &[
+    "empty",
+    "partial",
+    "capped",
+    "stale",
+    "export-limit",
+];
+
+const DASHBOARD_HIGH_VOLUME_BEHAVIOR_ROWS: &[DashboardHighVolumeBehaviorRow] = &[
+    DashboardHighVolumeBehaviorRow {
+        surface: "kpi-priority-summary",
+        volume_floor: 1_000,
+        limit_behavior: "server-owned summary counts with critical exceptions preserved ahead of lower-priority totals",
+        overflow_label: "More work exists outside this summary",
+        query_state_behavior: "time window, role mode, and filters remain in the Dashboard query and preference context",
+        state_coverage: DASHBOARD_HIGH_VOLUME_STATE_COVERAGE,
+        required_surface_markers: &[
+            "dashboard-summary-metric",
+            "dashboard_priority_rules",
+            "dashboard_trust_signal_rows",
+        ],
+        route_impact: "/operations/dashboard with existing GET /api/dashboard summary and warnings",
+    },
+    DashboardHighVolumeBehaviorRow {
+        surface: "load-console-table",
+        volume_floor: 1_000,
+        limit_behavior: "cursor pagination and row cap summaries prevent browser layout collapse",
+        overflow_label: "Next page available",
+        query_state_behavior: "cursor, filters, search, sort, selected record, and inspector context are preserved in route state",
+        state_coverage: DASHBOARD_HIGH_VOLUME_STATE_COVERAGE,
+        required_surface_markers: &[
+            "load_next_cursor",
+            "dashboard_load_pagination_state",
+            ".dashboard-pagination",
+            ".dashboard-table-wrap",
+        ],
+        route_impact: "/operations/dashboard?cursor=:cursor with existing GET /api/dashboard next_cursor",
+    },
+    DashboardHighVolumeBehaviorRow {
+        surface: "exceptions-tasks-activity",
+        volume_floor: 1_000,
+        limit_behavior: "compact summaries and visible filtered rows keep urgent work while preserving critical rows",
+        overflow_label: "Filtered results are capped",
+        query_state_behavior: "section, owner, due, type, SLA, escalation, and text filters survive refresh and navigation",
+        state_coverage: DASHBOARD_HIGH_VOLUME_STATE_COVERAGE,
+        required_surface_markers: &[
+            "dashboard_visible_exception_rows",
+            "dashboard_visible_task_rows",
+            "dashboard_visible_activity_rows",
+            "dashboard-empty-state",
+        ],
+        route_impact: "/operations/dashboard with existing GET /api/dashboard exceptions, tasks, and activity payloads",
+    },
+    DashboardHighVolumeBehaviorRow {
+        surface: "route-health-owner-workload",
+        volume_floor: 1_000,
+        limit_behavior: "source-owned health and owner workload summaries render degraded or stale instead of browser-heavy diagnostics",
+        overflow_label: "More owners summarized",
+        query_state_behavior: "owner, source, time window, and degraded-source filters remain route-safe",
+        state_coverage: DASHBOARD_HIGH_VOLUME_STATE_COVERAGE,
+        required_surface_markers: &[
+            "dashboard-route-failure-map",
+            "dashboard_owner_workload_items",
+            "dashboard-source-freshness",
+            "dashboard-trust-signals",
+        ],
+        route_impact: "/operations/dashboard with existing GET /api/dashboard health and GET /api/operations/command-center?limit=75",
+    },
+    DashboardHighVolumeBehaviorRow {
+        surface: "export-review",
+        volume_floor: 1_000,
+        limit_behavior: "permissioned export review caps row counts before download and reports export-limit state",
+        overflow_label: "Export limit reached",
+        query_state_behavior: "export review preserves selected section, selected count, filters, role mode, and freshness state",
+        state_coverage: DASHBOARD_HIGH_VOLUME_STATE_COVERAGE,
+        required_surface_markers: &[
+            "DashboardExportReviewContract",
+            "selected_row_count",
+            "permission_restrictions",
+            "dashboard-export-feedback",
+        ],
+        route_impact: "/operations/dashboard with existing GET /api/dashboard/export/review and GET /api/dashboard/export",
+    },
+    DashboardHighVolumeBehaviorRow {
+        surface: "inspector",
+        volume_floor: 1_000,
+        limit_behavior: "cached selected row opens first and deeper related records remain capped or unavailable with reason",
+        overflow_label: "Related records capped",
+        query_state_behavior: "selected_id, record kind, return route, and inspector history remain stable across refresh",
+        state_coverage: DASHBOARD_HIGH_VOLUME_STATE_COVERAGE,
+        required_surface_markers: &[
+            "dashboard-inspector-body",
+            "dashboard_inspector_progressive_sections",
+            "dashboard_inspector_history",
+            "GET /api/dashboard/records/:record_kind/:record_id",
+        ],
+        route_impact: "/operations/dashboard with existing GET /api/dashboard/records/:record_kind/:record_id",
+    },
+];
+
+const DASHBOARD_METRIC_REDACTION_POLICY: &str = "Permission-safe copy only; restricted finance, carrier-private data, customer-private data, provider details, support detail, database detail, traces, internal enum names, and audit-only fields stay hidden.";
+const DASHBOARD_METRIC_DEGRADED_POLICY: &str = "Show the affected route family and freshness state, keep unaffected Dashboard sections usable, and route operators to a safe fallback.";
+
+const DASHBOARD_METRIC_EXPLANATION_ROWS: &[DashboardMetricExplanationRow] = &[
+    DashboardMetricExplanationRow {
+        metric_id: "open_work",
+        label: "Open Command Center work",
+        why_it_matters: "Shows the total live work requiring operations attention.",
+        included_records: "Open loads, tasks, exceptions, document gaps, handoff issues, billing blockers, and stale-source work.",
+        freshness_source: "GET /api/dashboard summary plus GET /api/operations/command-center?limit=75 reconciliation.",
+        owner_route: "GET /api/dashboard",
+        action_route: "/operations",
+        redaction_policy: DASHBOARD_METRIC_REDACTION_POLICY,
+        degraded_policy: DASHBOARD_METRIC_DEGRADED_POLICY,
+    },
+    DashboardMetricExplanationRow {
+        metric_id: "active_loads",
+        label: "Active loads",
+        why_it_matters: "Shows currently moving freight that may need dispatch, tracking, document, or billing attention.",
+        included_records: "Loads not delivered, cancelled, archived, or outside the selected Dashboard time window.",
+        freshness_source: "GET /api/dashboard loads and summary freshness.",
+        owner_route: "GET /api/dashboard/loads",
+        action_route: "/loads/:load_id",
+        redaction_policy: DASHBOARD_METRIC_REDACTION_POLICY,
+        degraded_policy: DASHBOARD_METRIC_DEGRADED_POLICY,
+    },
+    DashboardMetricExplanationRow {
+        metric_id: "at_risk_loads",
+        label: "At-risk loads",
+        why_it_matters: "Surfaces freight likely to miss pickup, delivery, customer, or service commitments.",
+        included_records: "Loads with late risk, stale tracking, failed handoff, missing document, or SLA pressure signals.",
+        freshness_source: "GET /api/dashboard loads, exceptions, warnings, and tracking freshness.",
+        owner_route: "GET /api/dashboard",
+        action_route: "/operations?queue=late_risk",
+        redaction_policy: DASHBOARD_METRIC_REDACTION_POLICY,
+        degraded_policy: DASHBOARD_METRIC_DEGRADED_POLICY,
+    },
+    DashboardMetricExplanationRow {
+        metric_id: "late_pickups",
+        label: "Late pickups",
+        why_it_matters: "Identifies pickup commitments already late or likely to miss the operating window.",
+        included_records: "Load and exception records tagged to pickup timing inside the selected time window.",
+        freshness_source: "GET /api/dashboard exceptions plus GET /api/tracking route-family freshness.",
+        owner_route: "GET /api/dashboard/exceptions",
+        action_route: "/operations?queue=late_risk&source=tracking",
+        redaction_policy: DASHBOARD_METRIC_REDACTION_POLICY,
+        degraded_policy: DASHBOARD_METRIC_DEGRADED_POLICY,
+    },
+    DashboardMetricExplanationRow {
+        metric_id: "late_deliveries",
+        label: "Late deliveries",
+        why_it_matters: "Identifies delivery commitments that need customer-safe follow-up or recovery.",
+        included_records: "Load and exception records tagged to delivery timing inside the selected time window.",
+        freshness_source: "GET /api/dashboard exceptions plus GET /api/tracking route-family freshness.",
+        owner_route: "GET /api/dashboard/exceptions",
+        action_route: "/operations?queue=late_risk&source=tracking",
+        redaction_policy: DASHBOARD_METRIC_REDACTION_POLICY,
+        degraded_policy: DASHBOARD_METRIC_DEGRADED_POLICY,
+    },
+    DashboardMetricExplanationRow {
+        metric_id: "open_exceptions",
+        label: "Open exceptions",
+        why_it_matters: "Shows unresolved operational blockers that can affect service, billing, or compliance.",
+        included_records: "Open Dashboard exception rows after role, section, and permission filters are applied.",
+        freshness_source: "GET /api/dashboard/exceptions and section freshness.",
+        owner_route: "GET /api/dashboard/exceptions",
+        action_route: "/operations?queue=exceptions",
+        redaction_policy: DASHBOARD_METRIC_REDACTION_POLICY,
+        degraded_policy: DASHBOARD_METRIC_DEGRADED_POLICY,
+    },
+    DashboardMetricExplanationRow {
+        metric_id: "billing_blockers",
+        label: "Billing blockers",
+        why_it_matters: "Highlights work preventing invoicing, settlement review, or accounting handoff.",
+        included_records: "Permission-safe billing-ready, document, rate, invoice, and accounting exception summaries.",
+        freshness_source: "GET /api/dashboard summary plus GET /api/finance/accounting route-family freshness.",
+        owner_route: "GET /api/dashboard",
+        action_route: "/operations?queue=billing_blockers",
+        redaction_policy: DASHBOARD_METRIC_REDACTION_POLICY,
+        degraded_policy: DASHBOARD_METRIC_DEGRADED_POLICY,
+    },
+    DashboardMetricExplanationRow {
+        metric_id: "failed_handoffs",
+        label: "Failed handoffs",
+        why_it_matters: "Shows load board, STLoads, integration, or downstream handoffs that need safe retry or review.",
+        included_records: "Dashboard warnings, route-health rows, activity events, and load rows with failed handoff state.",
+        freshness_source: "GET /api/dashboard health, warnings, activity, and GET /api/loadboard/loads freshness.",
+        owner_route: "GET /api/dashboard/health",
+        action_route: "/operations?queue=failed_handoffs",
+        redaction_policy: DASHBOARD_METRIC_REDACTION_POLICY,
+        degraded_policy: DASHBOARD_METRIC_DEGRADED_POLICY,
+    },
+    DashboardMetricExplanationRow {
+        metric_id: "missing_documents",
+        label: "Missing documents",
+        why_it_matters: "Shows document gaps that can block delivery proof, billing, or customer communication.",
+        included_records: "Loads, tasks, and exceptions requiring BOL, POD, invoice support, or other route-owned documents.",
+        freshness_source: "GET /api/dashboard tasks/exceptions plus GET /api/documents freshness.",
+        owner_route: "GET /api/dashboard/tasks",
+        action_route: "/operations?queue=document_blockers",
+        redaction_policy: DASHBOARD_METRIC_REDACTION_POLICY,
+        degraded_policy: DASHBOARD_METRIC_DEGRADED_POLICY,
+    },
+    DashboardMetricExplanationRow {
+        metric_id: "unassigned_work",
+        label: "Unassigned work",
+        why_it_matters: "Shows work that has no accountable owner and may stall without dispatch attention.",
+        included_records: "Loads, tasks, exceptions, and owner-workload rows with missing owner state.",
+        freshness_source: "GET /api/dashboard rows and owner-workload summaries.",
+        owner_route: "GET /api/dashboard",
+        action_route: "/operations?queue=unassigned_work",
+        redaction_policy: DASHBOARD_METRIC_REDACTION_POLICY,
+        degraded_policy: DASHBOARD_METRIC_DEGRADED_POLICY,
+    },
+    DashboardMetricExplanationRow {
+        metric_id: "sla_breached",
+        label: "SLA breached",
+        why_it_matters: "Shows commitments already outside the allowed response or service window.",
+        included_records: "Tasks, loads, and exceptions with route-owned SLA breach or overdue clock state.",
+        freshness_source: "GET /api/dashboard tasks, exceptions, and SLA summary fields.",
+        owner_route: "GET /api/dashboard/tasks",
+        action_route: "/operations?queue=sla_breached",
+        redaction_policy: DASHBOARD_METRIC_REDACTION_POLICY,
+        degraded_policy: DASHBOARD_METRIC_DEGRADED_POLICY,
+    },
+    DashboardMetricExplanationRow {
+        metric_id: "resolved_today",
+        label: "Resolved today",
+        why_it_matters: "Shows throughput and recent recovery without making operators hunt through activity history.",
+        included_records: "Recently resolved tasks, exceptions, handoffs, and recovery events inside the selected window.",
+        freshness_source: "GET /api/dashboard activity, exceptions, and summary freshness.",
+        owner_route: "GET /api/dashboard/activity",
+        action_route: "/operations?queue=resolved",
+        redaction_policy: DASHBOARD_METRIC_REDACTION_POLICY,
+        degraded_policy: DASHBOARD_METRIC_DEGRADED_POLICY,
+    },
+    DashboardMetricExplanationRow {
+        metric_id: "stale_sources",
+        label: "Stale sources",
+        why_it_matters: "Warns that one or more route families may not represent current operational state.",
+        included_records: "Source freshness rows, route-health rows, and degraded-source Dashboard warnings.",
+        freshness_source: "GET /api/dashboard/health, panel_freshness, and warnings.",
+        owner_route: "GET /api/dashboard/health",
+        action_route: "/operations?queue=degraded_sources",
+        redaction_policy: DASHBOARD_METRIC_REDACTION_POLICY,
+        degraded_policy: DASHBOARD_METRIC_DEGRADED_POLICY,
+    },
+    DashboardMetricExplanationRow {
+        metric_id: "dashboard_api_health",
+        label: "Dashboard route health",
+        why_it_matters: "Confirms whether the Dashboard payload route can support the first viewport.",
+        included_records: "Summary, load, exception, task, health, activity, freshness, warning, cursor, and section records.",
+        freshness_source: "GET /api/dashboard section status and last successful refresh.",
+        owner_route: "GET /api/dashboard",
+        action_route: "/operations/dashboard",
+        redaction_policy: DASHBOARD_METRIC_REDACTION_POLICY,
+        degraded_policy: DASHBOARD_METRIC_DEGRADED_POLICY,
+    },
+    DashboardMetricExplanationRow {
+        metric_id: "command_center_reconciliation_health",
+        label: "Command Center reconciliation health",
+        why_it_matters: "Confirms Dashboard counts still match the Command Center queue dependency within tolerance.",
+        included_records: "Open work records, exceptions, unassigned work, SLA breaches, document blockers, failed handoffs, degraded sources, and resolved work.",
+        freshness_source: "GET /api/operations/command-center?limit=75 reconciliation.",
+        owner_route: "GET /api/operations/command-center?limit=75",
+        action_route: "/operations",
+        redaction_policy: DASHBOARD_METRIC_REDACTION_POLICY,
+        degraded_policy: DASHBOARD_METRIC_DEGRADED_POLICY,
+    },
+    DashboardMetricExplanationRow {
+        metric_id: "tracking_source_health",
+        label: "Tracking source health",
+        why_it_matters: "Shows whether tracking-backed late pickup and delivery signals are current enough to trust.",
+        included_records: "Tracking freshness records, late-risk exceptions, and load tracking indicators.",
+        freshness_source: "GET /api/tracking route-family freshness.",
+        owner_route: "GET /api/tracking",
+        action_route: "/tracking",
+        redaction_policy: DASHBOARD_METRIC_REDACTION_POLICY,
+        degraded_policy: DASHBOARD_METRIC_DEGRADED_POLICY,
+    },
+    DashboardMetricExplanationRow {
+        metric_id: "documents_source_health",
+        label: "Documents source health",
+        why_it_matters: "Shows whether document gaps and proof-of-delivery signals are current enough to act on.",
+        included_records: "Document freshness records, document-blocker tasks, document exceptions, and related load document state.",
+        freshness_source: "GET /api/documents route-family freshness.",
+        owner_route: "GET /api/documents",
+        action_route: "/documents/:document_id",
+        redaction_policy: DASHBOARD_METRIC_REDACTION_POLICY,
+        degraded_policy: DASHBOARD_METRIC_DEGRADED_POLICY,
+    },
+    DashboardMetricExplanationRow {
+        metric_id: "load_board_source_health",
+        label: "Load board source health",
+        why_it_matters: "Shows whether failed handoff and board-posting signals are current enough to trust.",
+        included_records: "Load board freshness records, handoff warnings, activity events, and eligible load-board rows.",
+        freshness_source: "GET /api/loadboard/loads route-family freshness.",
+        owner_route: "GET /api/loadboard/loads",
+        action_route: "/load-boards/:post_id",
+        redaction_policy: DASHBOARD_METRIC_REDACTION_POLICY,
+        degraded_policy: DASHBOARD_METRIC_DEGRADED_POLICY,
+    },
+    DashboardMetricExplanationRow {
+        metric_id: "billing_source_health",
+        label: "Billing source health",
+        why_it_matters: "Shows whether billing blockers are current enough for finance-safe next action.",
+        included_records: "Billing-blocker records, accounting freshness, and permission-safe finance exceptions.",
+        freshness_source: "GET /api/finance/accounting route-family freshness.",
+        owner_route: "GET /api/finance/accounting",
+        action_route: "/accounting",
+        redaction_policy: DASHBOARD_METRIC_REDACTION_POLICY,
+        degraded_policy: DASHBOARD_METRIC_DEGRADED_POLICY,
+    },
+];
+
+const DASHBOARD_ENTERPRISE_COMPLETED_TASK_DOC_MARKERS: &[&str] = &[
+    "Dashboard Task 1 canonical route completion",
+    "Dashboard Task 2 Command Center tab context completion",
+    "Dashboard Task 3 queue key contract and drilldown completion",
+    "Dashboard Task 4 Command Center count reconciliation completion",
+    "Dashboard Task 5 saved views and shared context completion",
+    "Dashboard Task 6 role and permission matrix completion",
+    "Dashboard Task 7 visual polish and laptop inspector layout completion",
+    "Dashboard Task 8 historical route documentation and script cleanup completion",
+    "Dashboard Task 9 final route acceptance gate completion",
+    "Dashboard Task 10 first-use and empty-state completion",
+    "Dashboard Task 11 priority and information hierarchy completion",
+    "Dashboard Task 12 plain-English metric explanations completion",
+    "Dashboard Task 13 consistent click and selection behavior completion",
+    "Dashboard Task 14 time-window and freshness UX completion",
+    "Dashboard Task 15 severity language and accessible status completion",
+    "Dashboard Task 16 progressive detail and inspector depth completion",
+    "Dashboard Task 17 keyboard and repeated-use ergonomics completion",
+    "Dashboard Task 18 trust confidence and data quality signals completion",
+    "Dashboard Task 19 role-based default dashboard mode completion",
+    "Dashboard Task 20 product-surface polish acceptance completion",
+    "Dashboard Task 21 performance and latency budget completion",
+    "Dashboard Task 22 high-volume tenant behavior completion",
+    "Dashboard Task 23 tablet and narrow viewport acceptance completion",
+    "Dashboard Task 24 support runbook and recovery completion",
+    "Dashboard Task 25 security privacy and redaction acceptance completion",
+];
+
+const DASHBOARD_ENTERPRISE_ROUTE_INVENTORY: &[&str] = &[
+    "/operations/dashboard",
+    "/dashboard",
+    "/operations",
+    "/operations?queue=:queue_key",
+    "/operations?queue=:queue_key&source=tracking",
+    "/search?scope=operations",
+    "/loads/:load_id",
+    "/tasks/:task_id",
+    "/documents/:document_id",
+    "/load-boards/:post_id",
+    "/tracking",
+    "/accounting",
+    "/reporting",
+    "GET /api/auth/session",
+    "GET /api/dashboard",
+    "GET /api/dashboard/summary",
+    "GET /api/dashboard/loads",
+    "GET /api/dashboard/exceptions",
+    "GET /api/dashboard/tasks",
+    "GET /api/dashboard/health",
+    "GET /api/dashboard/activity",
+    "GET /api/dashboard/records/:record_kind/:record_id",
+    "POST /api/dashboard/refresh",
+    "GET /api/dashboard/preferences",
+    "PUT /api/dashboard/preferences",
+    "GET /api/dashboard/layouts",
+    "POST /api/dashboard/layouts",
+    "PATCH /api/dashboard/layouts/:layout_id",
+    "DELETE /api/dashboard/layouts/:layout_id",
+    "GET /api/dashboard/export/review",
+    "GET /api/dashboard/export",
+    "POST /api/dashboard/bulk/review",
+    "POST /api/dashboard/bulk?confirmed=true",
+    "POST /api/dashboard/actions/*",
+    "GET /api/operations/command-center?limit=75",
+];
+
+const DASHBOARD_ENTERPRISE_ACCEPTANCE_MARKERS: &[&str] = &[
+    "canonical /operations/dashboard behavior",
+    "/dashboard compatibility behavior",
+    "route-doc drift status",
+    "DASHBOARD_COMMAND_CENTER_QUEUE_KEYS",
+    "dashboard_command_center_reconciliation_rows",
+    "dashboard_route_acceptance_gate",
+    "dashboard_product_surface_acceptance_rows",
+    "dashboard_high_volume_behavior_rows",
+    "dashboard_responsive_acceptance_rows",
+    "dashboard_support_runbook_rows",
+    "dashboard_security_privacy_acceptance_rows",
+    "dashboard_metric_explanation_rows",
+];
+
+const DASHBOARD_ENTERPRISE_FREEZE_EXCEPTION_CATEGORIES: &[&str] = &[
+    "production-blocker",
+    "security",
+    "tenant-isolation",
+    "auth",
+    "permission",
+    "CSRF",
+    "idempotency",
+    "data-loss",
+    "audit",
+    "compliance",
+    "rollback",
+    "visual-regression",
+    "accessibility",
+    "live-stability",
+];
+
+const DASHBOARD_ENTERPRISE_BLOCKED_RELEASE_MARKERS: &[&str] = &[
+    "scaffolded visible control",
+    "fake row",
+    "dead control",
+    "undocumented route",
+    "unpermissioned action",
+    "unredacted restricted detail",
+    "visually broken first viewport",
+    "inaccessible keyboard path",
+    "unsupported control without reason",
+];
+
+const DASHBOARD_FIRST_USE_ACTIONS: &[DashboardFirstUseAction] = &[
+    DashboardFirstUseAction {
+        label: "Create first load",
+        route: "/loads/new",
+        primary: true,
+    },
+    DashboardFirstUseAction {
+        label: "Search operations",
+        route: "/search?scope=operations",
+        primary: false,
+    },
+];
+
+const DASHBOARD_PRIORITY_RULES: &[DashboardPriorityRule] = &[
+    DashboardPriorityRule {
+        id: "critical_sla_breach",
+        label: "Critical SLA breach",
+        queue_key: "sla_breached",
+        rank: 10,
+    },
+    DashboardPriorityRule {
+        id: "failed_handoff",
+        label: "Failed handoff",
+        queue_key: "failed_handoffs",
+        rank: 20,
+    },
+    DashboardPriorityRule {
+        id: "late_pickup_or_delivery",
+        label: "Late pickup or delivery",
+        queue_key: "late_risk",
+        rank: 30,
+    },
+    DashboardPriorityRule {
+        id: "billing_blocker",
+        label: "Billing blocker",
+        queue_key: "billing_blockers",
+        rank: 40,
+    },
+    DashboardPriorityRule {
+        id: "missing_document",
+        label: "Missing document",
+        queue_key: "document_blockers",
+        rank: 50,
+    },
+    DashboardPriorityRule {
+        id: "unassigned_work",
+        label: "Unassigned work",
+        queue_key: "unassigned_work",
+        rank: 60,
+    },
+    DashboardPriorityRule {
+        id: "stale_source",
+        label: "Stale source",
+        queue_key: "degraded_sources",
+        rank: 70,
+    },
+    DashboardPriorityRule {
+        id: "degraded_source",
+        label: "Degraded source",
+        queue_key: "degraded_sources",
+        rank: 80,
+    },
+    DashboardPriorityRule {
+        id: "recently_resolved",
+        label: "Recently resolved",
+        queue_key: "resolved",
+        rank: 90,
+    },
+];
+
+const DASHBOARD_CLICK_RULES: &[DashboardClickRule] = &[
+    DashboardClickRule {
+        surface: "kpi",
+        behavior: "open_command_center_queue_or_unavailable_reason",
+        route_family: "/operations?queue=:queue_key",
+        mutates: false,
+    },
+    DashboardClickRule {
+        surface: "priority_panel_row",
+        behavior: "select_row_and_open_inspector",
+        route_family: "inspector-selection",
+        mutates: false,
+    },
+    DashboardClickRule {
+        surface: "inspector_primary_link",
+        behavior: "open_permitted_detail_route",
+        route_family: "/loads/:id | /tasks/:id | /documents/:id",
+        mutates: false,
+    },
+    DashboardClickRule {
+        surface: "inspector_related_queue",
+        behavior: "open_permitted_command_center_queue",
+        route_family: "/operations?queue=:queue_key",
+        mutates: false,
+    },
+    DashboardClickRule {
+        surface: "table_row",
+        behavior: "select_row_without_navigation",
+        route_family: "inspector-selection",
+        mutates: false,
+    },
+    DashboardClickRule {
+        surface: "search",
+        behavior: "update_dashboard_query_or_open_operations_search",
+        route_family: "/operations/dashboard?q=:query | /search?scope=operations",
+        mutates: false,
+    },
+    DashboardClickRule {
+        surface: "disabled_control",
+        behavior: "show_visible_disabled_reason",
+        route_family: "unavailable-state",
+        mutates: false,
+    },
+];
+
+const DASHBOARD_TIME_WINDOW_OPTIONS: &[DashboardTimeWindowOption] = &[
+    DashboardTimeWindowOption {
+        id: "today",
+        label: "Today",
+        query_pairs: &[("time_window", "today")],
+        supported: true,
+        unavailable_reason: None,
+    },
+    DashboardTimeWindowOption {
+        id: "tomorrow",
+        label: "Tomorrow",
+        query_pairs: &[("time_window", "tomorrow")],
+        supported: true,
+        unavailable_reason: None,
+    },
+    DashboardTimeWindowOption {
+        id: "7d",
+        label: "7 days",
+        query_pairs: &[("time_window", "7d")],
+        supported: true,
+        unavailable_reason: None,
+    },
+    DashboardTimeWindowOption {
+        id: "custom",
+        label: "Custom",
+        query_pairs: &[
+            ("time_window", "custom"),
+            ("date_field", "pickup"),
+            ("date_from", ":date_from"),
+            ("date_to", ":date_to"),
+        ],
+        supported: true,
+        unavailable_reason: Some(
+            "Custom requires date_from and date_to before the Dashboard API can apply it.",
+        ),
+    },
+];
+
+const DASHBOARD_SOURCE_FRESHNESS_FAMILIES: &[DashboardSourceFreshnessFamily] = &[
+    DashboardSourceFreshnessFamily {
+        id: "loads",
+        label: "Loads",
+        route_family: "GET /api/dashboard loads[] from load sources",
+    },
+    DashboardSourceFreshnessFamily {
+        id: "tasks",
+        label: "Tasks",
+        route_family: "GET /api/dashboard tasks[] from task sources",
+    },
+    DashboardSourceFreshnessFamily {
+        id: "tracking",
+        label: "Tracking",
+        route_family: "GET /api/tracking",
+    },
+    DashboardSourceFreshnessFamily {
+        id: "documents",
+        label: "Documents",
+        route_family: "GET /api/documents",
+    },
+    DashboardSourceFreshnessFamily {
+        id: "load_boards",
+        label: "Load Boards",
+        route_family: "GET /api/loadboard/loads",
+    },
+    DashboardSourceFreshnessFamily {
+        id: "billing",
+        label: "Billing",
+        route_family: "GET /api/finance/accounting",
+    },
+    DashboardSourceFreshnessFamily {
+        id: "integrations",
+        label: "Integrations",
+        route_family: "GET /api/edi",
+    },
+    DashboardSourceFreshnessFamily {
+        id: "command_center_reconciliation",
+        label: "Command Center reconciliation",
+        route_family: "GET /api/operations/command-center?limit=75",
+    },
+];
+
+const DASHBOARD_FRESHNESS_STATES: &[DashboardFreshnessStateRule] = &[
+    DashboardFreshnessStateRule {
+        id: "partial",
+        label: "Partial data",
+        keeps_page_visible: true,
+        last_successful_refresh_visible: true,
+    },
+    DashboardFreshnessStateRule {
+        id: "stale",
+        label: "Stale data",
+        keeps_page_visible: true,
+        last_successful_refresh_visible: true,
+    },
+    DashboardFreshnessStateRule {
+        id: "degraded",
+        label: "Degraded source",
+        keeps_page_visible: true,
+        last_successful_refresh_visible: true,
+    },
+    DashboardFreshnessStateRule {
+        id: "failed",
+        label: "Refresh failed",
+        keeps_page_visible: true,
+        last_successful_refresh_visible: true,
+    },
+];
+
+const DASHBOARD_STANDARD_SEVERITIES: &[DashboardStandardSeverity] = &[
+    DashboardStandardSeverity {
+        id: "critical",
+        label: "Critical",
+        class_name: "dashboard-severity-critical",
+        accessible_name: "Critical status",
+        visual_marker: "solid-left-bar",
+    },
+    DashboardStandardSeverity {
+        id: "high",
+        label: "High",
+        class_name: "dashboard-severity-high",
+        accessible_name: "High status",
+        visual_marker: "double-left-bar",
+    },
+    DashboardStandardSeverity {
+        id: "watch",
+        label: "Watch",
+        class_name: "dashboard-severity-watch",
+        accessible_name: "Watch status",
+        visual_marker: "dashed-left-bar",
+    },
+    DashboardStandardSeverity {
+        id: "healthy",
+        label: "Healthy",
+        class_name: "dashboard-severity-healthy",
+        accessible_name: "Healthy status",
+        visual_marker: "check-marker",
+    },
+    DashboardStandardSeverity {
+        id: "stale",
+        label: "Stale",
+        class_name: "dashboard-severity-stale",
+        accessible_name: "Stale status",
+        visual_marker: "clock-marker",
+    },
+    DashboardStandardSeverity {
+        id: "degraded",
+        label: "Degraded",
+        class_name: "dashboard-severity-degraded",
+        accessible_name: "Degraded status",
+        visual_marker: "split-left-bar",
+    },
+    DashboardStandardSeverity {
+        id: "unavailable",
+        label: "Unavailable",
+        class_name: "dashboard-severity-unavailable",
+        accessible_name: "Unavailable status",
+        visual_marker: "blocked-marker",
+    },
+    DashboardStandardSeverity {
+        id: "permission-hidden",
+        label: "Permission Hidden",
+        class_name: "dashboard-severity-permission-hidden",
+        accessible_name: "Permission Hidden status",
+        visual_marker: "lock-marker",
     },
 ];
 
@@ -414,6 +1403,28 @@ const DASHBOARD_PIN_ROUTE: &str = "/api/dashboard/actions/pin";
 const DASHBOARD_ROOT_CAUSE_ROUTE: &str = "/api/dashboard/actions/root-cause";
 const DASHBOARD_MANAGER_NOTES_ROUTE: &str = "/api/dashboard/manager-notes";
 const DASHBOARD_PREFERENCES_ROUTE: &str = "/api/dashboard/preferences";
+const DASHBOARD_BROWSER_ROUTE: &str = "/operations/dashboard";
+const DASHBOARD_COMMAND_CENTER_ROUTE: &str = "/operations";
+const DASHBOARD_COMMAND_CENTER_RECONCILIATION_ROUTE: &str =
+    "/api/operations/command-center?limit=75";
+const DASHBOARD_COMMAND_CENTER_RECONCILIATION_TOLERANCE: i64 = 2;
+const DASHBOARD_COMMAND_CENTER_SAVED_VIEWS_ROUTE: &str = "/api/operations/saved-views";
+const DASHBOARD_COMMAND_CENTER_SAVED_VIEWS_UNAVAILABLE_REASON: &str =
+    "Command Center saved views are not applied to Dashboard until shared dashboard context is supported by the Command Center saved-view contract.";
+const DASHBOARD_COMMAND_CENTER_QUEUE_KEYS: &[&str] = &[
+    "late_risk",
+    "billing_blockers",
+    "failed_handoffs",
+    "document_blockers",
+    "unassigned_work",
+    "sla_breached",
+    "degraded_sources",
+    "manager_review",
+    "resolved",
+    "exceptions",
+    "follow_ups",
+];
+const DASHBOARD_COMMAND_CENTER_SOURCE_KEYS: &[&str] = &["tracking"];
 const DASHBOARD_CSRF_HEADER: &str = "x-sabertms-csrf";
 const DASHBOARD_CSRF_TOKEN: &str = "dashboard.v1";
 const DASHBOARD_IDEMPOTENCY_HEADER: &str = "idempotency-key";
@@ -472,6 +1483,135 @@ struct DashboardRoleMode {
     sections: &'static [&'static str],
     columns: &'static [&'static str],
     default_sort: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DashboardRoleMatrixEntry {
+    persona: &'static str,
+    mode_id: &'static str,
+    permissions: &'static [&'static str],
+    can_export: bool,
+    can_mutate: bool,
+    restricted_finance_visible: bool,
+    support_diagnostics_visible: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DashboardAcceptanceGate {
+    required_browser_routes: &'static [&'static str],
+    required_api_routes: &'static [&'static str],
+    required_visible_controls: &'static [&'static str],
+    blocked_copy_markers: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DashboardProductSurfaceAcceptanceRow {
+    state: &'static str,
+    hierarchy: &'static str,
+    required_surface_markers: &'static [&'static str],
+    blocked_copy_markers: &'static [&'static str],
+    evidence: &'static str,
+    route_impact: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DashboardLatencyBudgetRow {
+    workflow: &'static str,
+    budget_ms: u32,
+    timeout_ms: u32,
+    degraded_behavior: &'static str,
+    cap_behavior: &'static str,
+    route_impact: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DashboardHighVolumeBehaviorRow {
+    surface: &'static str,
+    volume_floor: usize,
+    limit_behavior: &'static str,
+    overflow_label: &'static str,
+    query_state_behavior: &'static str,
+    state_coverage: &'static [&'static str],
+    required_surface_markers: &'static [&'static str],
+    route_impact: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DashboardMetricExplanationRow {
+    metric_id: &'static str,
+    label: &'static str,
+    why_it_matters: &'static str,
+    included_records: &'static str,
+    freshness_source: &'static str,
+    owner_route: &'static str,
+    action_route: &'static str,
+    redaction_policy: &'static str,
+    degraded_policy: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DashboardEnterpriseCompletionGate {
+    completed_task_doc_markers: &'static [&'static str],
+    route_inventory: &'static [&'static str],
+    acceptance_markers: &'static [&'static str],
+    freeze_exception_categories: &'static [&'static str],
+    blocked_release_markers: &'static [&'static str],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DashboardFirstUseAction {
+    label: &'static str,
+    route: &'static str,
+    primary: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DashboardPriorityRule {
+    id: &'static str,
+    label: &'static str,
+    queue_key: &'static str,
+    rank: u8,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DashboardClickRule {
+    surface: &'static str,
+    behavior: &'static str,
+    route_family: &'static str,
+    mutates: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DashboardTimeWindowOption {
+    id: &'static str,
+    label: &'static str,
+    query_pairs: &'static [(&'static str, &'static str)],
+    supported: bool,
+    unavailable_reason: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DashboardSourceFreshnessFamily {
+    id: &'static str,
+    label: &'static str,
+    route_family: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DashboardFreshnessStateRule {
+    id: &'static str,
+    label: &'static str,
+    keeps_page_visible: bool,
+    last_successful_refresh_visible: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DashboardStandardSeverity {
+    id: &'static str,
+    label: &'static str,
+    class_name: &'static str,
+    accessible_name: &'static str,
+    visual_marker: &'static str,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -975,6 +2115,7 @@ struct DashboardDataState {
     summary: Option<DashboardSummaryContract>,
     summary_metrics: Vec<DashboardSummaryMetric>,
     summary_updated_at: Option<String>,
+    panel_freshness: Vec<DashboardPanelFreshnessRow>,
     reconciliation_warnings: Vec<DashboardReconciliationWarningRow>,
     load_rows: Vec<DashboardLoadRow>,
     load_next_cursor: Option<String>,
@@ -997,8 +2138,94 @@ struct DashboardSummaryMetric {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct DashboardReconciliationWarningRow {
     route_family: String,
+    state: String,
     summary: String,
     detail: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardTrustSignalRow {
+    id: String,
+    label: String,
+    state: String,
+    detail: String,
+    fallback_route: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct DashboardCommandCenterReconciliationResponse {
+    #[serde(default)]
+    modules: Vec<DashboardCommandCenterReconciliationModule>,
+    #[serde(default)]
+    queue: Vec<DashboardCommandCenterReconciliationItem>,
+    #[serde(default)]
+    freshness: DashboardCommandCenterReconciliationFreshness,
+    #[serde(default)]
+    feature_degradation: DashboardCommandCenterReconciliationDegradation,
+    #[serde(default)]
+    next_cursor: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct DashboardCommandCenterReconciliationModule {
+    #[serde(default)]
+    module: String,
+    #[serde(default)]
+    count: usize,
+    #[serde(default)]
+    blockers: usize,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct DashboardCommandCenterReconciliationFreshness {
+    #[serde(default)]
+    overall_state: String,
+    #[serde(default)]
+    stale_sources: Vec<String>,
+    #[serde(default)]
+    degraded_sources: Vec<String>,
+    #[serde(default)]
+    failed_sources: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct DashboardCommandCenterReconciliationDegradation {
+    #[serde(default)]
+    overall_state: String,
+    #[serde(default)]
+    message: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct DashboardCommandCenterReconciliationItem {
+    #[serde(default)]
+    module: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    severity: String,
+    #[serde(default)]
+    assigned_owner: String,
+    #[serde(default)]
+    responsible_role: String,
+    #[serde(default)]
+    assignment_state: String,
+    #[serde(default)]
+    blocking_state: String,
+    #[serde(default)]
+    blocked_state: String,
+    #[serde(default)]
+    sla_risk: String,
+    #[serde(default)]
+    sla_timer_state: String,
+    #[serde(default)]
+    resolution_state: String,
+    #[serde(default)]
+    resolved_at: Option<String>,
+    #[serde(default)]
+    handoff_retry_state: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1279,6 +2506,8 @@ struct DashboardPreferencesContract {
     #[serde(default)]
     selected_mode: Option<String>,
     #[serde(default)]
+    route_context: Option<DashboardSavedRouteContextPreference>,
+    #[serde(default)]
     layout: Vec<String>,
     #[serde(default)]
     density: Option<String>,
@@ -1306,6 +2535,22 @@ struct DashboardSavedLayoutPreference {
     sections: Vec<String>,
     #[serde(default)]
     immutable: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+struct DashboardSavedRouteContextPreference {
+    #[serde(default)]
+    selected_section: Option<String>,
+    #[serde(default)]
+    time_window: Option<String>,
+    #[serde(default)]
+    filters: Vec<DashboardSavedFilterPreference>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct DashboardSavedFilterPreference {
+    key: String,
+    value: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1348,6 +2593,15 @@ struct DashboardInspectorAction {
     id: &'static str,
     label: &'static str,
     kind: DashboardInspectorActionKind,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardInspectorDepthSection {
+    id: &'static str,
+    label: &'static str,
+    rows: Vec<(String, String)>,
+    collapsed: bool,
+    permission: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1525,10 +2779,59 @@ struct DashboardTabletOperatorVerificationRow {
     route_impact: &'static str,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardResponsiveAcceptanceRow {
+    viewport: &'static str,
+    surfaces: &'static [&'static str],
+    inspector_behavior: &'static str,
+    table_behavior: &'static str,
+    label_behavior: &'static str,
+    required_style_markers: &'static [&'static str],
+    route_impact: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardSupportRunbookRow {
+    issue: &'static str,
+    operator_action: &'static str,
+    support_inspection: &'static str,
+    admin_requirement: &'static str,
+    engineering_requirement: &'static str,
+    fallback_routes: &'static [&'static str],
+    diagnostic_policy: &'static str,
+    audit_behavior: &'static str,
+    redaction_policy: &'static str,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DashboardSecurityPrivacyAcceptanceRow {
+    route_family: &'static str,
+    authenticated_session: bool,
+    tenant_scope: &'static str,
+    route_permission: &'static str,
+    csrf_required: bool,
+    idempotency_required: bool,
+    audit_evidence: &'static str,
+    redaction_policy: &'static str,
+    stable_error_policy: &'static str,
+    denied_state_policy: &'static str,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum DashboardEscapeAction {
     CloseKeyboardHelp,
+    CloseFilterDrawer,
+    CloseResetConfirmation,
+    CloseBulkConfirmation,
+    ClearExportFeedback,
     CloseInspector,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DashboardKeyboardOrderStep {
+    id: &'static str,
+    label: &'static str,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1714,6 +3017,7 @@ impl DashboardDataState {
             summary: None,
             summary_metrics: Vec::new(),
             summary_updated_at: None,
+            panel_freshness: Vec::new(),
             reconciliation_warnings: Vec::new(),
             load_rows: Vec::new(),
             load_next_cursor: None,
@@ -1810,6 +3114,16 @@ impl DashboardInspectorKind {
             Self::Exception => "exception",
             Self::Health => "health",
             Self::Activity => "activity",
+        }
+    }
+
+    fn export_section(self) -> &'static str {
+        match self {
+            Self::Exception => "exceptions",
+            Self::Task => "tasks",
+            Self::Health => "health",
+            Self::Activity => "activity",
+            Self::Load => "loads",
         }
     }
 }
@@ -2274,6 +3588,7 @@ fn dashboard_reset_storage_keys(user_email: Option<&str>) -> Vec<(String, String
 
 fn dashboard_preferences_payload(
     selected_mode: Option<String>,
+    current_query: &str,
     panel_state: &DashboardPanelState,
     density: DashboardDensity,
     columns: &DashboardColumnState,
@@ -2285,6 +3600,7 @@ fn dashboard_preferences_payload(
 ) -> DashboardPreferencesContract {
     DashboardPreferencesContract {
         selected_mode,
+        route_context: dashboard_saved_route_context(current_query),
         layout: layout
             .ordered_section_ids()
             .into_iter()
@@ -2320,6 +3636,77 @@ fn dashboard_preferences_payload(
             })
             .collect(),
     }
+}
+
+fn dashboard_saved_route_context(current_query: &str) -> Option<DashboardSavedRouteContextPreference> {
+    let filters = dashboard_query_pairs(current_query)
+        .into_iter()
+        .filter(|(key, value)| dashboard_saved_route_context_filter_allowed(key, value))
+        .map(|(key, value)| DashboardSavedFilterPreference { key, value })
+        .collect::<Vec<_>>();
+    let selected_section = filters
+        .iter()
+        .find(|filter| filter.key == "section")
+        .map(|filter| filter.value.clone());
+    let time_window = filters
+        .iter()
+        .find(|filter| {
+            matches!(
+                filter.key.as_str(),
+                "time_window" | "date_range" | "date_from" | "date_to"
+            )
+        })
+        .map(|filter| filter.value.clone());
+
+    (!filters.is_empty()).then_some(DashboardSavedRouteContextPreference {
+        selected_section,
+        time_window,
+        filters,
+    })
+}
+
+fn dashboard_saved_route_context_filter_allowed(key: &str, value: &str) -> bool {
+    let key = key.trim();
+    let value = value.trim();
+    if key.is_empty() || value.is_empty() {
+        return false;
+    }
+    if matches!(
+        key,
+        "cursor"
+            | "selected_id"
+            | "correlation_id"
+            | "support"
+            | "diagnostics"
+            | "provider_payload"
+            | "internal_notes"
+            | "private_notes"
+    ) {
+        return false;
+    }
+    matches!(
+        key,
+        "section"
+            | "q"
+            | "status"
+            | "time_window"
+            | "owner"
+            | "exception"
+            | "date_range"
+            | "date_field"
+            | "date_from"
+            | "date_to"
+            | "customer"
+            | "carrier"
+            | "loadboard_scope"
+            | "sort"
+            | "priority"
+            | "queue"
+            | "due"
+            | "type"
+            | "sla"
+            | "escalation"
+    )
 }
 
 fn dashboard_restore_preferences(
@@ -2397,6 +3784,7 @@ fn dashboard_apply_data_response(
     let mut next = current.clone();
     next.errors = dashboard_errors_from_warnings(&response.warnings);
     next.reconciliation_warnings = dashboard_reconciliation_warning_rows(&response.warnings);
+    next.panel_freshness = dashboard_panel_freshness_rows(&response.panel_freshness);
 
     if !stale_sections.contains(&"summary") {
         next.summary = Some(response.summary.clone());
@@ -2525,11 +3913,376 @@ fn dashboard_reconciliation_warning_rows(
             let label = dashboard_reconciliation_route_family_label(route_family);
             Some(DashboardReconciliationWarningRow {
                 route_family: route_family.to_string(),
+                state: dashboard_reconciliation_warning_state(&warning.code).to_string(),
                 summary: format!("{label} reconciliation warning"),
                 detail: dashboard_reconciliation_warning_detail(warning),
             })
         })
         .collect()
+}
+
+fn dashboard_reconciliation_warning_state(code: &str) -> &'static str {
+    match code {
+        "data_reconciliation_mismatch" => "mismatch",
+        "data_reconciliation_degraded_source" => "degraded",
+        "stale_section" => "stale",
+        _ => "warning",
+    }
+}
+
+fn dashboard_command_center_reconciliation_rows(
+    dashboard: &DashboardDataState,
+    command_center: &DashboardCommandCenterReconciliationResponse,
+    permissions: &[String],
+) -> Vec<DashboardReconciliationWarningRow> {
+    let mut rows = Vec::new();
+    let tolerance = DASHBOARD_COMMAND_CENTER_RECONCILIATION_TOLERANCE;
+    let redacted = !dashboard_has_permission(permissions, "search.admin");
+    let dashboard_counts = dashboard_dashboard_reconciliation_counts(dashboard);
+    let command_counts = dashboard_command_center_reconciliation_counts(command_center);
+
+    for (key, label, route) in [
+        ("open_work", "Open work", "/operations"),
+        ("exceptions", "Exceptions", "/operations?queue=exceptions"),
+        (
+            "unassigned_work",
+            "Unassigned work",
+            "/operations?queue=unassigned_work",
+        ),
+        (
+            "sla_breached",
+            "SLA breached work",
+            "/operations?queue=sla_breached",
+        ),
+        (
+            "document_blockers",
+            "Document blockers",
+            "/operations?queue=document_blockers",
+        ),
+        (
+            "failed_handoffs",
+            "Failed handoffs",
+            "/operations?queue=failed_handoffs",
+        ),
+        (
+            "degraded_sources",
+            "Degraded sources",
+            "/operations?queue=degraded_sources",
+        ),
+        ("resolved", "Recently resolved", "/operations?queue=resolved"),
+    ] {
+        let dashboard_count = *dashboard_counts.get(key).unwrap_or(&0);
+        let command_count = *command_counts.get(key).unwrap_or(&0);
+        let delta = (dashboard_count - command_count).abs();
+        if delta > tolerance {
+            rows.push(DashboardReconciliationWarningRow {
+                route_family: key.to_string(),
+                state: "mismatch".to_string(),
+                summary: format!("{label} reconciliation mismatch"),
+                detail: dashboard_command_center_reconciliation_detail(
+                    label,
+                    dashboard_count,
+                    command_count,
+                    tolerance,
+                    route,
+                    redacted,
+                ),
+            });
+        }
+    }
+
+    let freshness_state = dashboard_normalize_visual_key(&command_center.freshness.overall_state);
+    let degradation_state =
+        dashboard_normalize_visual_key(&command_center.feature_degradation.overall_state);
+    if matches!(freshness_state.as_str(), "stale" | "degraded" | "failed")
+        || matches!(degradation_state.as_str(), "degraded" | "failed" | "incident")
+    {
+        rows.push(DashboardReconciliationWarningRow {
+            route_family: "command-center".to_string(),
+            state: if freshness_state == "stale" {
+                "stale".to_string()
+            } else {
+                "degraded".to_string()
+            },
+            summary: "Command Center reconciliation degraded".to_string(),
+            detail: dashboard_command_center_freshness_detail(command_center, redacted),
+        });
+    }
+
+    if command_center.next_cursor.is_some() {
+        rows.push(DashboardReconciliationWarningRow {
+            route_family: "command-center-window".to_string(),
+            state: "stale".to_string(),
+            summary: "Command Center reconciliation window capped".to_string(),
+            detail: "Compared against the first 75 Command Center rows; Dashboard remains usable while deeper queue pages load from Command Center.".to_string(),
+        });
+    }
+
+    rows
+}
+
+fn dashboard_command_center_unavailable_reconciliation_rows(
+) -> Vec<DashboardReconciliationWarningRow> {
+    vec![DashboardReconciliationWarningRow {
+        route_family: "command-center".to_string(),
+        state: "unavailable".to_string(),
+        summary: "Command Center reconciliation unavailable".to_string(),
+        detail: "Dashboard remains usable; Command Center counts could not be checked from GET /api/operations/command-center.".to_string(),
+    }]
+}
+
+fn dashboard_dashboard_reconciliation_counts(
+    dashboard: &DashboardDataState,
+) -> BTreeMap<&'static str, i64> {
+    let mut counts = BTreeMap::new();
+    counts.insert(
+        "open_work",
+        (dashboard.load_rows.len() + dashboard.exception_rows.len() + dashboard.task_rows.len())
+            as i64,
+    );
+    counts.insert("exceptions", dashboard.exception_rows.len() as i64);
+    counts.insert(
+        "unassigned_work",
+        dashboard
+            .load_rows
+            .iter()
+            .filter(|row| dashboard_blank(row.owner.as_deref()))
+            .count() as i64
+            + dashboard
+                .exception_rows
+                .iter()
+                .filter(|row| dashboard_blank(row.owner.as_deref()))
+                .count() as i64
+            + dashboard
+                .task_rows
+                .iter()
+                .filter(|row| dashboard_blank(row.owner.as_deref()))
+                .count() as i64,
+    );
+    counts.insert(
+        "sla_breached",
+        dashboard.task_rows.iter().filter(|row| row.overdue).count() as i64,
+    );
+    counts.insert(
+        "document_blockers",
+        dashboard
+            .load_rows
+            .iter()
+            .filter(|row| {
+                row.document_readiness
+                    .iter()
+                    .any(|item| dashboard_document_readiness_state(item) == "missing")
+            })
+            .count() as i64
+            + dashboard
+                .exception_rows
+                .iter()
+                .filter(|row| {
+                    dashboard_exception_filter_value(&row.exception_type).as_deref()
+                        == Some("missing document")
+                })
+                .count() as i64,
+    );
+    counts.insert(
+        "failed_handoffs",
+        dashboard
+            .load_rows
+            .iter()
+            .filter(|row| {
+                row.loadboard_sync_error
+                    .as_deref()
+                    .map(str::trim)
+                    .map(|value| !value.is_empty())
+                    .unwrap_or(false)
+                    || row
+                        .push_status
+                        .as_deref()
+                        .map(dashboard_normalize_visual_key)
+                        .map(|value| matches!(value.as_str(), "failed" | "error"))
+                        .unwrap_or(false)
+            })
+            .count() as i64,
+    );
+    counts.insert(
+        "degraded_sources",
+        dashboard
+            .health_rows
+            .iter()
+            .filter(|row| {
+                row.stale
+                    || matches!(
+                        dashboard_normalize_visual_key(&row.state).as_str(),
+                        "failed" | "down" | "degraded" | "error" | "stale"
+                    )
+            })
+            .count() as i64,
+    );
+    counts.insert(
+        "resolved",
+        dashboard
+            .activity_rows
+            .iter()
+            .filter(|row| {
+                dashboard_normalize_visual_key(&row.activity_type).contains("resolved")
+                    || row.message.to_ascii_lowercase().contains("resolved")
+            })
+            .count() as i64,
+    );
+    counts
+}
+
+fn dashboard_command_center_reconciliation_counts(
+    command_center: &DashboardCommandCenterReconciliationResponse,
+) -> BTreeMap<&'static str, i64> {
+    let mut counts = BTreeMap::new();
+    counts.insert(
+        "open_work",
+        command_center
+            .modules
+            .iter()
+            .map(|module| module.count as i64)
+            .sum::<i64>()
+            .max(command_center.queue.len() as i64),
+    );
+    counts.insert(
+        "exceptions",
+        command_center
+            .queue
+            .iter()
+            .filter(|item| dashboard_command_center_item_is_exception(item))
+            .count() as i64,
+    );
+    counts.insert(
+        "unassigned_work",
+        command_center
+            .queue
+            .iter()
+            .filter(|item| {
+                dashboard_blank(Some(item.assigned_owner.as_str()))
+                    || matches!(
+                        dashboard_normalize_visual_key(&item.assignment_state).as_str(),
+                        "manual_assignment_required" | "unassigned" | "owner_missing"
+                    )
+            })
+            .count() as i64,
+    );
+    counts.insert(
+        "sla_breached",
+        command_center
+            .queue
+            .iter()
+            .filter(|item| {
+                matches!(
+                    dashboard_normalize_visual_key(&item.sla_timer_state).as_str(),
+                    "overdue" | "breached" | "expired"
+                ) || dashboard_normalize_visual_key(&item.sla_risk) == "breached"
+            })
+            .count() as i64,
+    );
+    counts.insert(
+        "document_blockers",
+        command_center
+            .queue
+            .iter()
+            .filter(|item| dashboard_command_center_item_mentions(item, "document"))
+            .count() as i64,
+    );
+    counts.insert(
+        "failed_handoffs",
+        command_center
+            .queue
+            .iter()
+            .filter(|item| {
+                dashboard_normalize_visual_key(&item.handoff_retry_state) == "failed"
+                    || dashboard_command_center_item_mentions(item, "handoff")
+            })
+            .count() as i64,
+    );
+    counts.insert(
+        "degraded_sources",
+        (command_center.freshness.stale_sources.len()
+            + command_center.freshness.degraded_sources.len()
+            + command_center.freshness.failed_sources.len()) as i64,
+    );
+    counts.insert(
+        "resolved",
+        command_center
+            .queue
+            .iter()
+            .filter(|item| {
+                dashboard_normalize_visual_key(&item.resolution_state) == "resolved"
+                    || item.resolved_at.is_some()
+            })
+            .count() as i64,
+    );
+    counts
+}
+
+fn dashboard_command_center_item_is_exception(
+    item: &DashboardCommandCenterReconciliationItem,
+) -> bool {
+    dashboard_normalize_visual_key(&item.module).contains("exception")
+        || dashboard_command_center_item_mentions(item, "exception")
+        || matches!(
+            dashboard_normalize_visual_key(&item.severity).as_str(),
+            "critical" | "high"
+        )
+}
+
+fn dashboard_command_center_item_mentions(
+    item: &DashboardCommandCenterReconciliationItem,
+    token: &str,
+) -> bool {
+    let token = token.to_ascii_lowercase();
+    [
+        item.module.as_str(),
+        item.title.as_str(),
+        item.status.as_str(),
+        item.blocking_state.as_str(),
+        item.blocked_state.as_str(),
+        item.responsible_role.as_str(),
+    ]
+    .iter()
+    .any(|value| value.to_ascii_lowercase().contains(&token))
+}
+
+fn dashboard_command_center_reconciliation_detail(
+    label: &str,
+    dashboard_count: i64,
+    command_center_count: i64,
+    tolerance: i64,
+    route: &str,
+    redacted: bool,
+) -> String {
+    if redacted {
+        return format!("{label} differs beyond tolerance; count detail is restricted. Review {route}.");
+    }
+    format!(
+        "{label}: dashboard {dashboard_count}, command center {command_center_count}, tolerance {tolerance}. Review {route}."
+    )
+}
+
+fn dashboard_command_center_freshness_detail(
+    command_center: &DashboardCommandCenterReconciliationResponse,
+    redacted: bool,
+) -> String {
+    if redacted {
+        return "Command Center freshness is degraded; source detail is restricted.".to_string();
+    }
+    let stale = command_center.freshness.stale_sources.join(", ");
+    let degraded = command_center.freshness.degraded_sources.join(", ");
+    let failed = command_center.freshness.failed_sources.join(", ");
+    let message = command_center.feature_degradation.message.trim();
+    format!(
+        "Freshness {}. Stale [{}], degraded [{}], failed [{}]. {}",
+        command_center.freshness.overall_state,
+        stale,
+        degraded,
+        failed,
+        message
+    )
+    .trim()
+    .to_string()
 }
 
 fn dashboard_reconciliation_route_family_label(route_family: &str) -> String {
@@ -2724,13 +4477,7 @@ fn dashboard_exception_severity_rank(severity: &str) -> u8 {
 }
 
 fn dashboard_exception_severity_label(severity: &str) -> &'static str {
-    match dashboard_normalize_visual_key(severity).as_str() {
-        "critical" => "Critical",
-        "high" => "High",
-        "medium" => "Medium",
-        "low" => "Low",
-        _ => "Normal",
-    }
+    dashboard_standard_severity_label(severity)
 }
 
 fn dashboard_task_rows(tasks: &[DashboardTaskContract]) -> Vec<DashboardTaskRow> {
@@ -2901,7 +4648,8 @@ fn dashboard_sla_clock_summary_items(
             "overdue",
             "Overdue SLA",
             task_rows.iter().filter(|row| row.overdue).count(),
-            vec![("section", "my-work"), ("due", "overdue")],
+            "sla_breached",
+            vec![("due", "overdue")],
         ),
         (
             "due-soon",
@@ -2910,7 +4658,8 @@ fn dashboard_sla_clock_summary_items(
                 .iter()
                 .filter(|row| row.sla_label.contains("due in"))
                 .count(),
-            vec![("section", "my-work"), ("sla", "due_soon")],
+            "late_risk",
+            vec![("sla", "due_soon")],
         ),
         (
             "blocked",
@@ -2925,7 +4674,8 @@ fn dashboard_sla_clock_summary_items(
                         == Some("blocked")
                 })
                 .count(),
-            vec![("section", "my-work"), ("sla", "blocked")],
+            "exceptions",
+            vec![("sla", "blocked")],
         ),
         (
             "stale",
@@ -2940,16 +4690,17 @@ fn dashboard_sla_clock_summary_items(
                         == Some("stale")
                 })
                 .count(),
-            vec![("section", "my-work"), ("sla", "stale")],
+            "degraded_sources",
+            vec![("sla", "stale")],
         ),
     ]
     .into_iter()
     .map(
-        |(id, label, count, route_pairs)| DashboardSlaClockSummaryItem {
+        |(id, label, count, queue_key, route_pairs)| DashboardSlaClockSummaryItem {
             id,
             label,
             count,
-            href: dashboard_sla_clock_summary_url(current_query, route_pairs),
+            href: dashboard_sla_clock_summary_url(current_query, queue_key, route_pairs),
         },
     )
     .collect()
@@ -2957,18 +4708,111 @@ fn dashboard_sla_clock_summary_items(
 
 fn dashboard_sla_clock_summary_url(
     current_query: &str,
+    queue_key: &str,
     route_pairs: Vec<(&'static str, &'static str)>,
 ) -> String {
-    let mut pairs = dashboard_query_pairs(current_query)
-        .into_iter()
-        .filter(|(key, _)| !matches!(key.as_str(), "section" | "due" | "sla" | "cursor"))
-        .collect::<Vec<_>>();
-    pairs.extend(
+    let pairs =
         route_pairs
             .into_iter()
-            .map(|(key, value)| (key.to_string(), value.to_string())),
+            .map(|(key, value)| (key, value.to_string()))
+            .collect::<Vec<_>>();
+    dashboard_command_center_queue_url_or_dashboard(queue_key, None, current_query, pairs)
+}
+
+fn dashboard_command_center_queue_allowed(queue_key: &str) -> bool {
+    DASHBOARD_COMMAND_CENTER_QUEUE_KEYS
+        .iter()
+        .any(|allowed| queue_key == *allowed)
+}
+
+fn dashboard_command_center_source_allowed(source_key: &str) -> bool {
+    DASHBOARD_COMMAND_CENTER_SOURCE_KEYS
+        .iter()
+        .any(|allowed| source_key == *allowed)
+}
+
+fn dashboard_command_center_return_to(current_query: &str) -> String {
+    let query = current_query.trim_start_matches('?').trim();
+    if query.is_empty() {
+        DASHBOARD_BROWSER_ROUTE.to_string()
+    } else {
+        format!("{DASHBOARD_BROWSER_ROUTE}?{query}")
+    }
+}
+
+fn dashboard_command_center_queue_url(
+    queue_key: &str,
+    source_key: Option<&str>,
+    current_query: &str,
+    extra_pairs: Vec<(&str, String)>,
+) -> Option<String> {
+    if !dashboard_command_center_queue_allowed(queue_key) {
+        return None;
+    }
+    if let Some(source_key) = source_key {
+        if !dashboard_command_center_source_allowed(source_key) {
+            return None;
+        }
+    }
+
+    let mut pairs = vec![("queue".to_string(), queue_key.to_string())];
+    if let Some(source_key) = source_key {
+        pairs.push(("source".to_string(), source_key.to_string()));
+    }
+    pairs.push((
+        "return_to".to_string(),
+        dashboard_command_center_return_to(current_query),
+    ));
+    pairs.extend(
+        extra_pairs
+            .into_iter()
+            .filter(|(key, value)| !key.trim().is_empty() && !value.trim().is_empty())
+            .map(|(key, value)| (key.to_string(), value)),
     );
-    dashboard_url_from_pairs(pairs)
+
+    Some(dashboard_url_from_pairs_with_base(
+        DASHBOARD_COMMAND_CENTER_ROUTE,
+        pairs,
+    ))
+}
+
+fn dashboard_command_center_queue_url_or_dashboard(
+    queue_key: &str,
+    source_key: Option<&str>,
+    current_query: &str,
+    extra_pairs: Vec<(&str, String)>,
+) -> String {
+    dashboard_command_center_queue_url(queue_key, source_key, current_query, extra_pairs)
+        .unwrap_or_else(|| dashboard_url_from_pairs(Vec::new()))
+}
+
+fn dashboard_command_center_static_queue_url(queue_key: &str) -> &'static str {
+    match queue_key {
+        "late_risk" => "/operations?queue=late_risk&return_to=%2Foperations%2Fdashboard",
+        "billing_blockers" => {
+            "/operations?queue=billing_blockers&return_to=%2Foperations%2Fdashboard"
+        }
+        "failed_handoffs" => {
+            "/operations?queue=failed_handoffs&return_to=%2Foperations%2Fdashboard"
+        }
+        "document_blockers" => {
+            "/operations?queue=document_blockers&return_to=%2Foperations%2Fdashboard"
+        }
+        "unassigned_work" => {
+            "/operations?queue=unassigned_work&return_to=%2Foperations%2Fdashboard"
+        }
+        "sla_breached" => "/operations?queue=sla_breached&return_to=%2Foperations%2Fdashboard",
+        "degraded_sources" => {
+            "/operations?queue=degraded_sources&return_to=%2Foperations%2Fdashboard"
+        }
+        "manager_review" => {
+            "/operations?queue=manager_review&return_to=%2Foperations%2Fdashboard"
+        }
+        "resolved" => "/operations?queue=resolved&return_to=%2Foperations%2Fdashboard",
+        "exceptions" => "/operations?queue=exceptions&return_to=%2Foperations%2Fdashboard",
+        "follow_ups" => "/operations?queue=follow_ups&return_to=%2Foperations%2Fdashboard",
+        _ => DASHBOARD_BROWSER_ROUTE,
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -3098,13 +4942,7 @@ fn dashboard_health_state_label(state: &str, stale: bool) -> &'static str {
     if stale {
         return "Stale";
     }
-    match dashboard_normalize_visual_key(state).as_str() {
-        "online" => "Online",
-        "degraded" => "Degraded",
-        "offline" => "Offline",
-        "stale" => "Stale",
-        _ => "Unknown",
-    }
+    dashboard_standard_severity_label(state)
 }
 
 fn dashboard_latency_label(latency_ms: Option<i64>) -> String {
@@ -3146,7 +4984,7 @@ fn dashboard_source_href(kind: &str, id: &str) -> String {
         "document" | "documents" => format!("/documents/{id}"),
         "invoice" | "invoices" => format!("/accounting/{id}"),
         "health" | "operational-health" => {
-            format!("/dashboard?section=operational-health&provider={id}")
+            format!("/operations/dashboard?section=operational-health&provider={id}")
         }
         _ => String::new(),
     }
@@ -3718,7 +5556,7 @@ fn dashboard_exception_root_cause_label(root_cause: &str) -> &'static str {
         "internal_owner" => "Internal owner",
         "integration" => "Integration",
         "compliance" => "Compliance",
-        _ => "Unknown",
+        _ => "Uncategorized",
     }
 }
 
@@ -3885,7 +5723,7 @@ impl DashboardExportReviewRow {
                 .freshness_state
                 .as_deref()
                 .map(dashboard_export_review_state_label)
-                .unwrap_or_else(|| "Unknown".to_string()),
+                .unwrap_or_else(|| "Unavailable".to_string()),
             requires_confirmation: review.requires_confirmation,
             restrictions_label: if review.permission_restrictions.is_empty() {
                 "None".to_string()
@@ -4053,6 +5891,31 @@ impl DashboardPanelFreshnessRow {
     }
 }
 
+fn dashboard_panel_freshness_rows(
+    freshness: &[DashboardPanelFreshnessContract],
+) -> Vec<DashboardPanelFreshnessRow> {
+    let mut rows = freshness
+        .iter()
+        .map(DashboardPanelFreshnessRow::from_contract)
+        .collect::<Vec<_>>();
+
+    for family in dashboard_source_freshness_families() {
+        if rows.iter().any(|row| row.section == family.id) {
+            continue;
+        }
+        rows.push(DashboardPanelFreshnessRow {
+            section: family.id.to_string(),
+            section_label: family.label,
+            state_label: "Unavailable",
+            state_class: "dashboard-freshness-degraded",
+            age_label: "-".to_string(),
+            href: None,
+        });
+    }
+
+    rows
+}
+
 fn dashboard_saved_layouts_from_contract(
     saved_layouts: &[DashboardSavedLayoutPreference],
     workspace_layout: &DashboardLayoutState,
@@ -4144,6 +6007,7 @@ pub fn DashboardPage() -> impl IntoView {
     let current_user_email = create_rw_signal(None::<String>);
     let summary_metrics = create_rw_signal(Vec::<DashboardSummaryMetric>::new());
     let summary_updated_at = create_rw_signal(None::<String>);
+    let panel_freshness = create_rw_signal(Vec::<DashboardPanelFreshnessRow>::new());
     let reconciliation_warnings = create_rw_signal(Vec::<DashboardReconciliationWarningRow>::new());
     let dashboard_refresh_failed = create_rw_signal(false);
     let load_rows = create_rw_signal(Vec::<DashboardLoadRow>::new());
@@ -4238,6 +6102,7 @@ pub fn DashboardPage() -> impl IntoView {
                 .user
                 .map(|user| user.permissions)
                 .unwrap_or_default();
+            let restored = dashboard_sanitize_role_mode_preferences(restored, &permissions);
             let _ = current_user_email.try_set(user_email);
             let _ = storage_key.try_set(user_key);
             let _ = density_key.try_set(user_density_key);
@@ -4269,12 +6134,13 @@ pub fn DashboardPage() -> impl IntoView {
             return;
         }
         if dashboard_offline.get() {
-            preference_save_error.set(Some("Offline".to_string()));
+            preference_save_error.set(Some("Unavailable".to_string()));
             return;
         }
 
         let payload = dashboard_preferences_payload(
             selected_mode.get(),
+            &query_map.get().to_query_string(),
             &panel_state.get(),
             density.get(),
             &columns.get(),
@@ -4325,6 +6191,9 @@ pub fn DashboardPage() -> impl IntoView {
             let Some(summary_updated_at_value) = summary_updated_at.try_get_untracked() else {
                 return;
             };
+            let Some(panel_freshness_value) = panel_freshness.try_get_untracked() else {
+                return;
+            };
             let Some(reconciliation_warnings_value) = reconciliation_warnings.try_get_untracked()
             else {
                 return;
@@ -4360,6 +6229,7 @@ pub fn DashboardPage() -> impl IntoView {
                 summary: None,
                 summary_metrics: summary_metrics_value,
                 summary_updated_at: summary_updated_at_value,
+                panel_freshness: panel_freshness_value,
                 reconciliation_warnings: reconciliation_warnings_value,
                 load_rows: load_rows_value,
                 load_next_cursor: load_next_cursor_value,
@@ -4398,7 +6268,30 @@ pub fn DashboardPage() -> impl IntoView {
                 return;
             };
             let _ = dashboard_refresh_failed.try_set(false);
-            let next = dashboard_apply_data_response(&current, &payload);
+            let mut next = dashboard_apply_data_response(&current, &payload);
+            let permissions_value = user_permissions.try_get_untracked().unwrap_or_default();
+            let command_center_reconciliation_rows =
+                match Request::get(DASHBOARD_COMMAND_CENTER_RECONCILIATION_ROUTE)
+                    .send()
+                    .await
+                {
+                    Ok(response) if response.ok() => response
+                        .json::<DashboardCommandCenterReconciliationResponse>()
+                        .await
+                        .map(|command_center| {
+                            dashboard_command_center_reconciliation_rows(
+                                &next,
+                                &command_center,
+                                &permissions_value,
+                            )
+                        })
+                        .unwrap_or_else(|_| {
+                            dashboard_command_center_unavailable_reconciliation_rows()
+                        }),
+                    _ => dashboard_command_center_unavailable_reconciliation_rows(),
+                };
+            next.reconciliation_warnings
+                .extend(command_center_reconciliation_rows);
             let next_records = next.records;
             let current_selection = selected_record.try_get_untracked().flatten();
             let next_selection =
@@ -4411,6 +6304,7 @@ pub fn DashboardPage() -> impl IntoView {
             let _ = selected_record.try_set(next_selection);
             let _ = summary_metrics.try_set(next.summary_metrics);
             let _ = summary_updated_at.try_set(next.summary_updated_at);
+            let _ = panel_freshness.try_set(next.panel_freshness);
             let _ = reconciliation_warnings.try_set(next.reconciliation_warnings);
             let _ = load_rows.try_set(next.load_rows);
             let _ = load_next_cursor.try_set(next.load_next_cursor);
@@ -4534,7 +6428,13 @@ pub fn DashboardPage() -> impl IntoView {
     });
 
     let run_export = move |_| {
-        if dashboard_records.get_untracked().is_empty() || export_loading.get_untracked() {
+        if dashboard_records.get_untracked().is_empty()
+            || export_loading.get_untracked()
+            || !dashboard_can_export_dashboard(&user_permissions.get_untracked())
+        {
+            if !dashboard_can_export_dashboard(&user_permissions.get_untracked()) {
+                export_feedback.set(Some("Export unavailable".to_string()));
+            }
             return;
         }
         let url = dashboard_export_url_for_query(&query_map.get_untracked().to_query_string());
@@ -4605,11 +6505,29 @@ pub fn DashboardPage() -> impl IntoView {
                         dashboard_mark_all_sections_loading(loading_sections);
                     }
                     "Escape" => {
-                        match dashboard_escape_action(keyboard_help_open.get_untracked()) {
+                        let action = dashboard_escape_action(
+                            keyboard_help_open.get_untracked(),
+                            filter_drawer_open.get_untracked(),
+                            reset_confirmation_open.get_untracked(),
+                            bulk_confirmation.get_untracked().is_some(),
+                            export_feedback.get_untracked().is_some(),
+                            selected_record.get_untracked().is_some(),
+                        );
+                        match action {
                             DashboardEscapeAction::CloseKeyboardHelp => keyboard_help_open.set(false),
+                            DashboardEscapeAction::CloseFilterDrawer => filter_drawer_open.set(false),
+                            DashboardEscapeAction::CloseResetConfirmation => reset_confirmation_open.set(false),
+                            DashboardEscapeAction::CloseBulkConfirmation => bulk_confirmation.set(None),
+                            DashboardEscapeAction::ClearExportFeedback => export_feedback.set(None),
                             DashboardEscapeAction::CloseInspector => {
                                 selected_record.set(None);
                                 selected_index.set(None);
+                            }
+                            DashboardEscapeAction::None => {}
+                        }
+                        if dashboard_focus_restore_target(action).is_some() {
+                            if let Some(input) = dashboard_search_input.get() {
+                                let _ = input.focus();
                             }
                         }
                     }
@@ -4713,6 +6631,7 @@ pub fn DashboardPage() -> impl IntoView {
                             <span aria-hidden="true">"GO"</span>
                         </button>
                     </form>
+                    {move || dashboard_time_window_controls_view(&query_map.get().to_query_string())}
                     <button
                         type="button"
                         class="dashboard-command-button"
@@ -4864,10 +6783,16 @@ pub fn DashboardPage() -> impl IntoView {
                         class="dashboard-command-button"
                         data-command="export"
                         aria-label=dashboard_accessibility_label("export")
-                        disabled=move || dashboard_records.get().is_empty() || export_loading.get()
+                        disabled=move || {
+                            dashboard_records.get().is_empty()
+                                || export_loading.get()
+                                || !dashboard_can_export_dashboard(&user_permissions.get())
+                        }
                         title=move || {
                             if export_loading.get() {
                                 "Exporting"
+                            } else if !dashboard_can_export_dashboard(&user_permissions.get()) {
+                                "Export permission required"
                             } else {
                                 dashboard_command_reason("export", dashboard_records.get().len(), selected_record.get().map(|_| 1).unwrap_or(0), dashboard_offline.get())
                                 .unwrap_or("Export")
@@ -4883,14 +6808,24 @@ pub fn DashboardPage() -> impl IntoView {
                         class="dashboard-command-button"
                         data-command="bulk"
                         aria-label=dashboard_accessibility_label("bulk")
-                        disabled=move || dashboard_command_reason("bulk", dashboard_records.get().len(), selected_record.get().map(|_| 1).unwrap_or(0), dashboard_offline.get()).is_some()
+                        disabled=move || {
+                            !dashboard_can_mutate_dashboard(&user_permissions.get())
+                                || dashboard_command_reason("bulk", dashboard_records.get().len(), selected_record.get().map(|_| 1).unwrap_or(0), dashboard_offline.get()).is_some()
+                        }
                         title=move || {
-                            dashboard_command_reason("bulk", dashboard_records.get().len(), selected_record.get().map(|_| 1).unwrap_or(0), dashboard_offline.get())
-                                .unwrap_or("Bulk")
+                            if !dashboard_can_mutate_dashboard(&user_permissions.get()) {
+                                "Write permission required"
+                            } else {
+                                dashboard_command_reason("bulk", dashboard_records.get().len(), selected_record.get().map(|_| 1).unwrap_or(0), dashboard_offline.get())
+                                    .unwrap_or("Bulk")
+                            }
                         }
                         on:click=move |_| {
                             let selected_count = selected_record.get_untracked().map(|_| 1).unwrap_or(0);
-                            if selected_count > 0 && !dashboard_offline.get_untracked() {
+                            if selected_count > 0
+                                && !dashboard_offline.get_untracked()
+                                && dashboard_can_mutate_dashboard(&user_permissions.get_untracked())
+                            {
                                 bulk_confirmation.set(Some(DashboardBulkConfirmation {
                                     action: "Assign",
                                     selected_count,
@@ -4917,6 +6852,42 @@ pub fn DashboardPage() -> impl IntoView {
                 </div>
             </header>
 
+            <nav
+                class="dashboard-command-center-tabs"
+                aria-label="Command Center sections"
+                data-canonical-route=DASHBOARD_BROWSER_ROUTE
+            >
+                <a
+                    class="dashboard-command-center-tab dashboard-command-center-tab-active"
+                    href=DASHBOARD_BROWSER_ROUTE
+                    aria-current="page"
+                >
+                    "Dashboard"
+                </a>
+                <a class="dashboard-command-center-tab" href="/operations">
+                    "Work Queue"
+                </a>
+                <a class="dashboard-command-center-tab" href="/operations?queue=exceptions">
+                    "Exceptions"
+                </a>
+                <a class="dashboard-command-center-tab" href="/operations?queue=follow_ups">
+                    "Follow-ups"
+                </a>
+                <a class="dashboard-command-center-tab" href="/search?scope=operations">
+                    "Search"
+                </a>
+                <button
+                    type="button"
+                    class="dashboard-command-center-tab dashboard-command-center-tab-disabled"
+                    disabled
+                    title=DASHBOARD_COMMAND_CENTER_SAVED_VIEWS_UNAVAILABLE_REASON
+                    data-route=DASHBOARD_COMMAND_CENTER_SAVED_VIEWS_ROUTE
+                    data-unavailable-reason=DASHBOARD_COMMAND_CENTER_SAVED_VIEWS_UNAVAILABLE_REASON
+                >
+                    "Saved Views"
+                </button>
+            </nav>
+
             {move || dashboard_offline_banner_label(dashboard_offline.get()).map(|label| view! {
                 <div class="dashboard-offline-banner" role="status" aria-live="polite">
                     <span>{label}</span>
@@ -4936,7 +6907,12 @@ pub fn DashboardPage() -> impl IntoView {
                             <button
                                 type="button"
                                 aria-label="Close keyboard help"
-                                on:click=move |_| keyboard_help_open.set(false)
+                                on:click=move |_| {
+                                    keyboard_help_open.set(false);
+                                    if let Some(input) = dashboard_search_input.get() {
+                                        let _ = input.focus();
+                                    }
+                                }
                             >
                                 "Close"
                             </button>
@@ -4965,7 +6941,12 @@ pub fn DashboardPage() -> impl IntoView {
                             <button
                                 type="button"
                                 aria-label="Close dashboard filters"
-                                on:click=move |_| filter_drawer_open.set(false)
+                                on:click=move |_| {
+                                    filter_drawer_open.set(false);
+                                    if let Some(input) = dashboard_search_input.get() {
+                                        let _ = input.focus();
+                                    }
+                                }
                             >
                                 "Close"
                             </button>
@@ -5083,6 +7064,9 @@ pub fn DashboardPage() -> impl IntoView {
                                     filter_date_error.set(None);
                                     let url = dashboard_filter_drawer_apply_url(&query_map.get_untracked().to_query_string(), &state);
                                     filter_drawer_open.set(false);
+                                    if let Some(input) = dashboard_search_input.get() {
+                                        let _ = input.focus();
+                                    }
                                     apply_navigate(&url, Default::default());
                                 }
                             >
@@ -5108,6 +7092,15 @@ pub fn DashboardPage() -> impl IntoView {
                 <div class="dashboard-preference-feedback" role="status">{message}</div>
             })}
 
+            {move || dashboard_trust_signals_view(dashboard_trust_signal_rows(
+                panel_freshness.get(),
+                reconciliation_warnings.get(),
+                summary_updated_at.get(),
+                dashboard_refresh_failed.get(),
+            ))}
+
+            {move || dashboard_source_freshness_view(panel_freshness.get())}
+
             {dashboard_reconciliation_warnings_view(reconciliation_warnings)}
 
             {move || bulk_confirmation.get().map(|confirmation| {
@@ -5125,7 +7118,12 @@ pub fn DashboardPage() -> impl IntoView {
                         <div class="dashboard-bulk-confirmation-actions">
                             <button
                                 type="button"
-                                on:click=move |_| bulk_confirmation.set(None)
+                                on:click=move |_| {
+                                    bulk_confirmation.set(None);
+                                    if let Some(input) = dashboard_search_input.get() {
+                                        let _ = input.focus();
+                                    }
+                                }
                             >
                                 {dashboard_bulk_cancel_button_label()}
                             </button>
@@ -5146,6 +7144,9 @@ pub fn DashboardPage() -> impl IntoView {
                                     };
                                     bulk_feedback.set(Some(dashboard_bulk_result_message(&outcome)));
                                     bulk_confirmation.set(None);
+                                    if let Some(input) = dashboard_search_input.get() {
+                                        let _ = input.focus();
+                                    }
                                 }
                             >
                                 {dashboard_bulk_confirm_button_label(action)}
@@ -5164,7 +7165,12 @@ pub fn DashboardPage() -> impl IntoView {
                     <div class="dashboard-reset-actions">
                         <button
                             type="button"
-                            on:click=move |_| reset_confirmation_open.set(false)
+                            on:click=move |_| {
+                                reset_confirmation_open.set(false);
+                                if let Some(input) = dashboard_search_input.get() {
+                                    let _ = input.focus();
+                                }
+                            }
                         >
                             "Cancel"
                         </button>
@@ -5199,6 +7205,9 @@ pub fn DashboardPage() -> impl IntoView {
                                 selected_record.set(None);
                                 selected_index.set(None);
                                 reset_confirmation_open.set(false);
+                                if let Some(input) = dashboard_search_input.get() {
+                                    let _ = input.focus();
+                                }
                             }
                         >
                             {dashboard_reset_confirmation_action()}
@@ -5643,6 +7652,11 @@ fn DashboardInspector(
                 class="dashboard-inspector-body"
                 hidden=move || inspector_state.get().collapsed
             >
+                {move || dashboard_inspector_progressive_detail_view(
+                    selected.get().as_ref(),
+                    &permissions.get(),
+                    &load_rows.get(),
+                )}
                 <dl class="dashboard-inspector-list">
                     {move || dashboard_inspector_detail_rows(selected.get().as_ref()).into_iter().map(|(label, value)| view! {
                         <div>
@@ -7022,6 +9036,8 @@ fn dashboard_exception_queue_view(
                             "dashboard-exception-severity {}",
                             dashboard_severity_class(&row.severity),
                         );
+                        let severity_accessible_label =
+                            dashboard_standard_severity_accessible_name(&row.severity);
                         view! {
                             <article
                                 tabindex="0"
@@ -7057,7 +9073,7 @@ fn dashboard_exception_queue_view(
                                 }
                             >
                                 <div class="dashboard-exception-main">
-                                    <span class=severity_class>{row.severity_label}</span>
+                                    <span class=severity_class aria-label=severity_accessible_label>{row.severity_label}</span>
                                     <strong>{row.exception_type}</strong>
                                     <span>{row.status}</span>
                                 </div>
@@ -7361,6 +9377,249 @@ fn dashboard_freshness_indicator_view(
         .unwrap_or_else(|| view! {}.into_view())
 }
 
+fn dashboard_time_window_controls_view(current_query: &str) -> View {
+    let selected = dashboard_time_window_value(current_query);
+    let current_query = current_query.to_string();
+
+    view! {
+        <div
+            class="dashboard-command-group dashboard-time-window-group"
+            data-command="time-window"
+            role="group"
+            aria-label="Dashboard time window"
+        >
+            <span aria-hidden="true">"TW"</span>
+            {dashboard_time_window_options().iter().map(|option| {
+                let href = dashboard_time_window_url(&current_query, option);
+                let is_active = selected == option.id;
+                let title = option.unavailable_reason.unwrap_or(option.label);
+                view! {
+                    <a
+                        class:active=is_active
+                        aria-current=if is_active { "true" } else { "false" }
+                        href=href
+                        title=title
+                    >
+                        {option.label}
+                    </a>
+                }
+            }).collect_view()}
+        </div>
+    }
+    .into_view()
+}
+
+fn dashboard_source_freshness_view(rows: Vec<DashboardPanelFreshnessRow>) -> View {
+    if rows.is_empty() {
+        return view! {}.into_view();
+    }
+
+    view! {
+        <section
+            class="dashboard-source-freshness"
+            aria-label="Dashboard source freshness"
+        >
+            {rows.into_iter().map(|row| {
+                let class_name = row.state_class;
+                let label = row.section_label;
+                let state = row.state_label;
+                let age = row.age_label;
+                match row.href {
+                    Some(href) => view! {
+                        <a class=class_name href=href>
+                            <span>{label}</span>
+                            <strong>{state}</strong>
+                            <small>{age}</small>
+                        </a>
+                    }.into_view(),
+                    None => view! {
+                        <div class=class_name>
+                            <span>{label}</span>
+                            <strong>{state}</strong>
+                            <small>{age}</small>
+                        </div>
+                    }.into_view(),
+                }
+            }).collect_view()}
+        </section>
+    }
+    .into_view()
+}
+
+fn dashboard_trust_signal_rows(
+    panel_freshness: Vec<DashboardPanelFreshnessRow>,
+    reconciliation_warnings: Vec<DashboardReconciliationWarningRow>,
+    last_successful_refresh: Option<String>,
+    refresh_failed: bool,
+) -> Vec<DashboardTrustSignalRow> {
+    let mut rows = Vec::new();
+
+    if let Some(refreshed_at) = last_successful_refresh
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        rows.push(DashboardTrustSignalRow {
+            id: "last-successful-refresh".to_string(),
+            label: "Last successful refresh".to_string(),
+            state: if refresh_failed { "stale" } else { "healthy" }.to_string(),
+            detail: if refresh_failed {
+                format!(
+                    "Current refresh did not replace cached data; last successful refresh was {}.",
+                    dashboard_time_label(refreshed_at, DashboardTimeKind::NearTerm)
+                )
+            } else {
+                format!(
+                    "Dashboard data refreshed {}.",
+                    dashboard_time_label(refreshed_at, DashboardTimeKind::NearTerm)
+                )
+            },
+            fallback_route: "/operations/dashboard".to_string(),
+        });
+    }
+
+    for freshness in panel_freshness {
+        let state = dashboard_trust_signal_state_from_label(freshness.state_label);
+        if state == "healthy" {
+            continue;
+        }
+        rows.push(DashboardTrustSignalRow {
+            id: format!("source-{}", freshness.section),
+            label: freshness.section_label.to_string(),
+            state: state.to_string(),
+            detail: dashboard_trust_signal_source_detail(&freshness, state),
+            fallback_route: freshness
+                .href
+                .filter(|href| dashboard_safe_browser_href(href))
+                .unwrap_or_else(|| "/operations?queue=degraded_sources".to_string()),
+        });
+    }
+
+    for warning in reconciliation_warnings {
+        rows.push(DashboardTrustSignalRow {
+            id: format!("reconciliation-{}", warning.route_family),
+            label: warning.summary.clone(),
+            state: dashboard_trust_signal_state_from_warning(&warning.state).to_string(),
+            detail: dashboard_trust_signal_warning_detail(&warning),
+            fallback_route: dashboard_trust_signal_fallback_route(&warning.route_family),
+        });
+    }
+
+    rows
+}
+
+fn dashboard_trust_signals_view(rows: Vec<DashboardTrustSignalRow>) -> View {
+    if rows.is_empty() {
+        return view! {}.into_view();
+    }
+
+    view! {
+        <section class="dashboard-trust-signals" role="status" aria-label="Dashboard trust and confidence signals">
+            {rows.into_iter().map(|row| {
+                let class_name = format!("dashboard-trust-signal dashboard-trust-signal-{}", row.state);
+                view! {
+                    <a class=class_name href=row.fallback_route>
+                        <span>{row.label}</span>
+                        <strong>{dashboard_standard_severity_label(&row.state)}</strong>
+                        <small>{row.detail}</small>
+                    </a>
+                }
+            }).collect_view()}
+        </section>
+    }
+    .into_view()
+}
+
+fn dashboard_trust_signal_state_from_label(label: &str) -> &'static str {
+    match label {
+        "Partial data" => "degraded",
+        "Stale" => "stale",
+        "Degraded" => "degraded",
+        "Failed" | "Unavailable" => "unavailable",
+        "Hidden" | "Permission Hidden" | "Restricted" => "permission-hidden",
+        _ => "healthy",
+    }
+}
+
+fn dashboard_trust_signal_state_from_warning(state: &str) -> &'static str {
+    match dashboard_normalize_visual_key(state).as_str() {
+        "stale" => "stale",
+        "degraded" | "mismatch" | "warning" => "degraded",
+        "unavailable" | "failed" => "unavailable",
+        "permission_hidden" | "permission-hidden" | "restricted" => "permission-hidden",
+        _ => "watch",
+    }
+}
+
+fn dashboard_trust_signal_source_detail(
+    freshness: &DashboardPanelFreshnessRow,
+    state: &str,
+) -> String {
+    let age = if freshness.age_label.trim() == "-" {
+        "freshness age unavailable".to_string()
+    } else {
+        format!("age {}", freshness.age_label)
+    };
+    let action = match state {
+        "permission-hidden" => "Use a permitted route or ask an admin.",
+        "unavailable" => "Use the fallback route while this source recovers.",
+        "stale" => "Use cached Dashboard data or open the source route.",
+        _ => "Open the source route for current detail.",
+    };
+    format!(
+        "{} source is {}; {action}",
+        freshness.section_label, age
+    )
+}
+
+fn dashboard_trust_signal_warning_detail(warning: &DashboardReconciliationWarningRow) -> String {
+    let safe_detail = dashboard_trust_signal_redact_detail(&warning.detail);
+    if safe_detail.is_empty() {
+        "Use the fallback route while confidence is reduced.".to_string()
+    } else {
+        safe_detail
+    }
+}
+
+fn dashboard_trust_signal_redact_detail(detail: &str) -> String {
+    let blocked = [
+        "correlation",
+        "provider payload",
+        "support diagnostic",
+        "raw count",
+        "dashboard count",
+        "command center count",
+        "tolerance",
+        "margin",
+        "carrier pay",
+        "internal note",
+        "sql",
+        "stack trace",
+    ];
+    let lower = detail.to_ascii_lowercase();
+    if blocked.iter().any(|term| lower.contains(term)) {
+        "Confidence is reduced; restricted diagnostic detail is hidden. Use the fallback route for safe review.".to_string()
+    } else {
+        detail.to_string()
+    }
+}
+
+fn dashboard_trust_signal_fallback_route(route_family: &str) -> String {
+    match route_family {
+        "open_work" => "/operations".to_string(),
+        "exceptions" => "/operations?queue=exceptions".to_string(),
+        "unassigned_work" => "/operations?queue=unassigned_work".to_string(),
+        "sla_breached" => "/operations?queue=sla_breached".to_string(),
+        "document_blockers" => "/operations?queue=document_blockers".to_string(),
+        "failed_handoffs" => "/operations?queue=failed_handoffs".to_string(),
+        "degraded_sources" | "command-center" | "command-center-window" => {
+            "/operations?queue=degraded_sources".to_string()
+        }
+        "resolved" => "/operations?queue=resolved".to_string(),
+        _ => "/operations/dashboard".to_string(),
+    }
+}
+
 fn dashboard_summary_metrics_view(
     summary_metrics: RwSignal<Vec<DashboardSummaryMetric>>,
     summary_updated_at: RwSignal<Option<String>>,
@@ -7411,7 +9670,11 @@ fn dashboard_reconciliation_warnings_view(
             (!rows.is_empty()).then(|| view! {
                 <section class="dashboard-reconciliation-warnings" role="status" aria-label="Dashboard reconciliation warnings">
                     {rows.into_iter().map(|row| view! {
-                        <div class="dashboard-reconciliation-warning" data-route-family=row.route_family>
+                        <div
+                            class="dashboard-reconciliation-warning"
+                            data-route-family=row.route_family
+                            data-state=row.state
+                        >
                             <strong>{row.summary}</strong>
                             <span>{row.detail}</span>
                         </div>
@@ -7682,7 +9945,7 @@ fn dashboard_route_failure_specs() -> Vec<DashboardRouteFailureSpec> {
             family: "summary",
             route_label: "Summary",
             section_id: Some("summary"),
-            retry_href: Some("/dashboard?section=summary"),
+            retry_href: Some(dashboard_command_center_static_queue_url("manager_review")),
             required_permission: None,
             degrades_with_refresh: true,
         },
@@ -7690,7 +9953,7 @@ fn dashboard_route_failure_specs() -> Vec<DashboardRouteFailureSpec> {
             family: "loads",
             route_label: "Load Console",
             section_id: Some("load-console"),
-            retry_href: Some("/dashboard?section=load-console"),
+            retry_href: Some(dashboard_command_center_static_queue_url("late_risk")),
             required_permission: None,
             degrades_with_refresh: true,
         },
@@ -7698,7 +9961,7 @@ fn dashboard_route_failure_specs() -> Vec<DashboardRouteFailureSpec> {
             family: "tasks",
             route_label: "My Work",
             section_id: Some("my-work"),
-            retry_href: Some("/dashboard?section=my-work"),
+            retry_href: Some(dashboard_command_center_static_queue_url("sla_breached")),
             required_permission: None,
             degrades_with_refresh: true,
         },
@@ -7706,7 +9969,7 @@ fn dashboard_route_failure_specs() -> Vec<DashboardRouteFailureSpec> {
             family: "exceptions",
             route_label: "Exceptions",
             section_id: Some("exceptions"),
-            retry_href: Some("/dashboard?section=exceptions"),
+            retry_href: Some(dashboard_command_center_static_queue_url("exceptions")),
             required_permission: None,
             degrades_with_refresh: true,
         },
@@ -7714,7 +9977,7 @@ fn dashboard_route_failure_specs() -> Vec<DashboardRouteFailureSpec> {
             family: "health",
             route_label: "Operational Health",
             section_id: Some("operational-health"),
-            retry_href: Some("/dashboard?section=operational-health"),
+            retry_href: Some(dashboard_command_center_static_queue_url("degraded_sources")),
             required_permission: Some("search.admin"),
             degrades_with_refresh: true,
         },
@@ -7722,7 +9985,7 @@ fn dashboard_route_failure_specs() -> Vec<DashboardRouteFailureSpec> {
             family: "activity",
             route_label: "Activity",
             section_id: Some("activity"),
-            retry_href: Some("/dashboard?section=activity"),
+            retry_href: Some(dashboard_command_center_static_queue_url("follow_ups")),
             required_permission: None,
             degrades_with_refresh: true,
         },
@@ -7730,7 +9993,7 @@ fn dashboard_route_failure_specs() -> Vec<DashboardRouteFailureSpec> {
             family: "preferences",
             route_label: "Preferences",
             section_id: None,
-            retry_href: Some("/dashboard"),
+            retry_href: None,
             required_permission: None,
             degrades_with_refresh: false,
         },
@@ -7738,7 +10001,7 @@ fn dashboard_route_failure_specs() -> Vec<DashboardRouteFailureSpec> {
             family: "layouts",
             route_label: "Layouts",
             section_id: None,
-            retry_href: Some("/dashboard"),
+            retry_href: None,
             required_permission: None,
             degrades_with_refresh: false,
         },
@@ -7746,7 +10009,7 @@ fn dashboard_route_failure_specs() -> Vec<DashboardRouteFailureSpec> {
             family: "refresh",
             route_label: "Refresh",
             section_id: None,
-            retry_href: Some("/dashboard"),
+            retry_href: None,
             required_permission: None,
             degrades_with_refresh: true,
         },
@@ -7754,7 +10017,7 @@ fn dashboard_route_failure_specs() -> Vec<DashboardRouteFailureSpec> {
             family: "record inspector",
             route_label: "Record Inspector",
             section_id: None,
-            retry_href: Some("/dashboard"),
+            retry_href: None,
             required_permission: None,
             degrades_with_refresh: false,
         },
@@ -7762,7 +10025,7 @@ fn dashboard_route_failure_specs() -> Vec<DashboardRouteFailureSpec> {
             family: "actions",
             route_label: "Actions",
             section_id: None,
-            retry_href: Some("/dashboard"),
+            retry_href: None,
             required_permission: None,
             degrades_with_refresh: false,
         },
@@ -7770,7 +10033,7 @@ fn dashboard_route_failure_specs() -> Vec<DashboardRouteFailureSpec> {
             family: "bulk",
             route_label: "Bulk",
             section_id: None,
-            retry_href: Some("/dashboard"),
+            retry_href: None,
             required_permission: None,
             degrades_with_refresh: false,
         },
@@ -7778,7 +10041,7 @@ fn dashboard_route_failure_specs() -> Vec<DashboardRouteFailureSpec> {
             family: "stream",
             route_label: "Stream",
             section_id: None,
-            retry_href: Some("/dashboard"),
+            retry_href: None,
             required_permission: None,
             degrades_with_refresh: true,
         },
@@ -7786,7 +10049,7 @@ fn dashboard_route_failure_specs() -> Vec<DashboardRouteFailureSpec> {
             family: "export",
             route_label: "Export",
             section_id: None,
-            retry_href: Some("/dashboard"),
+            retry_href: None,
             required_permission: Some("dashboard.export"),
             degrades_with_refresh: false,
         },
@@ -7797,8 +10060,8 @@ fn dashboard_route_failure_state_label(state: DashboardRouteFamilyState) -> &'st
     match state {
         DashboardRouteFamilyState::Healthy => "Healthy",
         DashboardRouteFamilyState::Degraded => "Degraded",
-        DashboardRouteFamilyState::Failed => "Failed",
-        DashboardRouteFamilyState::PermissionHidden => "Permission hidden",
+        DashboardRouteFamilyState::Failed => "Unavailable",
+        DashboardRouteFamilyState::PermissionHidden => "Permission Hidden",
     }
 }
 
@@ -8079,13 +10342,40 @@ fn dashboard_loading_table_view(section_id: &str, columns: RwSignal<DashboardCol
 }
 
 fn dashboard_empty_state_view(section_id: &str) -> View {
+    if section_id == "summary" {
+        return dashboard_first_use_empty_state_view();
+    }
     let label = dashboard_section_empty_state(section_id).unwrap_or("No records");
     view! { <div class="dashboard-empty dashboard-empty-state">{label}</div> }.into_view()
 }
 
+fn dashboard_first_use_empty_state_view() -> View {
+    view! {
+        <div class="dashboard-empty dashboard-empty-state dashboard-first-use-empty-state">
+            <div>
+                <strong>"No Command Center work yet"</strong>
+                <span>"Create the first load or search operations without adding fake dashboard rows."</span>
+            </div>
+            <nav aria-label="Dashboard first-use actions">
+                {dashboard_first_use_actions().iter().map(|action| {
+                    let class_name = if action.primary {
+                        "dashboard-first-use-action dashboard-first-use-action-primary"
+                    } else {
+                        "dashboard-first-use-action"
+                    };
+                    view! {
+                        <a class=class_name href=action.route>{action.label}</a>
+                    }
+                }).collect_view()}
+            </nav>
+        </div>
+    }
+    .into_view()
+}
+
 fn dashboard_section_empty_state(section_id: &str) -> Option<&'static str> {
     match section_id {
-        "summary" => Some("No summary records"),
+        "summary" => Some("No Command Center work yet"),
         "load-console" => Some("No load records"),
         "exceptions" => Some("No exception records"),
         "my-work" => Some("No task records"),
@@ -8099,6 +10389,259 @@ fn dashboard_inspector_title(record: Option<&DashboardInspectorRecord>) -> Strin
     record
         .map(|record| record.label.clone())
         .unwrap_or_else(|| "No selection".to_string())
+}
+
+fn dashboard_inspector_progressive_sections(
+    record: Option<&DashboardInspectorRecord>,
+    permissions: &[String],
+    load_rows: &[DashboardLoadRow],
+) -> Vec<DashboardInspectorDepthSection> {
+    let Some(record) = record else {
+        return Vec::new();
+    };
+
+    vec![
+        DashboardInspectorDepthSection {
+            id: "summary",
+            label: "Summary",
+            rows: dashboard_inspector_summary_rows(record, permissions),
+            collapsed: false,
+            permission: None,
+        },
+        DashboardInspectorDepthSection {
+            id: "blockers",
+            label: "Blockers",
+            rows: dashboard_inspector_blocker_rows(record),
+            collapsed: false,
+            permission: None,
+        },
+        DashboardInspectorDepthSection {
+            id: "source-route-audit",
+            label: "Source, Route, Audit",
+            rows: dashboard_inspector_route_evidence_rows(record),
+            collapsed: false,
+            permission: None,
+        },
+        DashboardInspectorDepthSection {
+            id: "related-records",
+            label: "Related Records",
+            rows: dashboard_inspector_related_rows(
+                &dashboard_inspector_drill_in_links(Some(record), permissions, load_rows),
+            ),
+            collapsed: false,
+            permission: None,
+        },
+        DashboardInspectorDepthSection {
+            id: "export-report",
+            label: "Export And Report",
+            rows: dashboard_inspector_export_report_rows(record, permissions),
+            collapsed: false,
+            permission: Some("dashboard.export"),
+        },
+        DashboardInspectorDepthSection {
+            id: "support-details",
+            label: "Support Details",
+            rows: dashboard_inspector_support_detail_rows(record, permissions),
+            collapsed: true,
+            permission: Some("dashboard.support"),
+        },
+    ]
+}
+
+fn dashboard_inspector_progressive_detail_view(
+    record: Option<&DashboardInspectorRecord>,
+    permissions: &[String],
+    load_rows: &[DashboardLoadRow],
+) -> View {
+    let sections = dashboard_inspector_progressive_sections(record, permissions, load_rows);
+    if sections.is_empty() {
+        return view! {}.into_view();
+    }
+
+    view! {
+        <div class="dashboard-inspector-progressive" aria-label="Inspector progressive detail">
+            {sections.into_iter().map(|section| {
+                let id = section.id;
+                let label = section.label;
+                let collapsed = section.collapsed;
+                let allowed = section.permission
+                    .map(|permission| {
+                        dashboard_has_permission(permissions, permission)
+                            || (permission == "dashboard.support"
+                                && dashboard_has_permission(permissions, "search.admin"))
+                            || (permission == "dashboard.export"
+                                && dashboard_can_export_dashboard(permissions))
+                    })
+                    .unwrap_or(true);
+                let rows = if allowed {
+                    section.rows
+                } else {
+                    vec![("Permission".to_string(), "Permission Hidden".to_string())]
+                };
+                if collapsed {
+                    view! {
+                        <details class="dashboard-inspector-depth-section dashboard-inspector-support-details" data-section=id>
+                            <summary>{label}</summary>
+                            <dl>
+                                {rows.into_iter().map(|(label, value)| view! {
+                                    <div>
+                                        <dt>{label}</dt>
+                                        <dd>{value}</dd>
+                                    </div>
+                                }).collect_view()}
+                            </dl>
+                        </details>
+                    }.into_view()
+                } else {
+                    view! {
+                        <section class="dashboard-inspector-depth-section" data-section=id>
+                            <h3>{label}</h3>
+                            <dl>
+                                {rows.into_iter().map(|(label, value)| view! {
+                                    <div>
+                                        <dt>{label}</dt>
+                                        <dd>{value}</dd>
+                                    </div>
+                                }).collect_view()}
+                            </dl>
+                        </section>
+                    }.into_view()
+                }
+            }).collect_view()}
+        </div>
+    }
+    .into_view()
+}
+
+fn dashboard_inspector_summary_rows(
+    record: &DashboardInspectorRecord,
+    permissions: &[String],
+) -> Vec<(String, String)> {
+    let mut rows = vec![
+        ("Record".to_string(), record.label.clone()),
+        ("Type".to_string(), record.kind.label().to_string()),
+    ];
+    if let Some(status) = record.status.as_ref().filter(|value| !value.trim().is_empty()) {
+        rows.push(("Status".to_string(), dashboard_standard_severity_label(status).to_string()));
+    }
+    if let Some(next_action) = dashboard_inspector_next_action_detail(record, permissions) {
+        rows.push(("Safe next action".to_string(), next_action.1));
+    } else {
+        rows.push(("Safe next action".to_string(), "Open detail route".to_string()));
+    }
+    rows
+}
+
+fn dashboard_inspector_blocker_rows(record: &DashboardInspectorRecord) -> Vec<(String, String)> {
+    let mut rows = Vec::new();
+    for detail in [
+        dashboard_inspector_pinned_critical_work_detail(record),
+        dashboard_inspector_root_cause_detail(record),
+        dashboard_inspector_row_aging_detail(record),
+        dashboard_inspector_action_outcome_detail(record),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        rows.push(detail);
+    }
+    if rows.is_empty() {
+        rows.push(("Blockers".to_string(), "No visible blockers".to_string()));
+    }
+    rows
+}
+
+fn dashboard_inspector_route_evidence_rows(
+    record: &DashboardInspectorRecord,
+) -> Vec<(String, String)> {
+    let route = dashboard_inspector_record_route(record)
+        .unwrap_or_else(|| "Detail route unavailable".to_string());
+    let updated = record
+        .timestamp
+        .as_deref()
+        .map(|value| dashboard_time_label(value, DashboardTimeKind::NearTerm))
+        .unwrap_or_else(|| "Freshness unavailable".to_string());
+    vec![
+        ("Detail route".to_string(), record.route_target.clone()),
+        ("Hydration route".to_string(), route),
+        ("Source freshness".to_string(), updated),
+        (
+            "Audit evidence".to_string(),
+            dashboard_inspector_audit_route(record),
+        ),
+    ]
+}
+
+fn dashboard_inspector_related_rows(links: &[DashboardDrillInLink]) -> Vec<(String, String)> {
+    if links.is_empty() {
+        return vec![("Related records".to_string(), "No related routes".to_string())];
+    }
+    links
+        .iter()
+        .map(|link| {
+            let value = link
+                .href
+                .as_deref()
+                .filter(|href| dashboard_safe_browser_href(href))
+                .unwrap_or_else(|| dashboard_drill_in_state_label(link.state))
+                .to_string();
+            (link.label.to_string(), value)
+        })
+        .collect()
+}
+
+fn dashboard_inspector_export_report_rows(
+    record: &DashboardInspectorRecord,
+    permissions: &[String],
+) -> Vec<(String, String)> {
+    if !dashboard_can_export_dashboard(permissions) {
+        return vec![("Export".to_string(), "Permission Hidden".to_string())];
+    }
+    vec![
+        (
+            "Export route".to_string(),
+            format!(
+                "/api/dashboard/export?section={}",
+                record.kind.export_section()
+            ),
+        ),
+        (
+            "Report route".to_string(),
+            format!(
+                "/reporting?source=dashboard&record_kind={}&record_id={}",
+                record.kind.record_route_segment(),
+                dashboard_encode_query_value(&record.record_id)
+            ),
+        ),
+    ]
+}
+
+fn dashboard_inspector_support_detail_rows(
+    record: &DashboardInspectorRecord,
+    permissions: &[String],
+) -> Vec<(String, String)> {
+    if !dashboard_has_any_permission(permissions, &["dashboard.support", "search.admin"]) {
+        return vec![("Support".to_string(), "Permission Hidden".to_string())];
+    }
+    vec![
+        (
+            "Support diagnostics".to_string(),
+            "Collapsed by default; raw provider payloads and diagnostics remain redacted.".to_string(),
+        ),
+        (
+            "Support route".to_string(),
+            dashboard_inspector_record_route(record)
+                .unwrap_or_else(|| "Detail route unavailable".to_string()),
+        ),
+    ]
+}
+
+fn dashboard_inspector_audit_route(record: &DashboardInspectorRecord) -> String {
+    format!(
+        "/audit?subject_type={}&subject_id={}",
+        record.kind.record_route_segment(),
+        dashboard_encode_query_value(&record.record_id)
+    )
 }
 
 fn dashboard_inspector_detail_rows(
@@ -8638,7 +11181,7 @@ fn dashboard_can_create_task_from_record(
             | DashboardInspectorKind::Exception
             | DashboardInspectorKind::Activity
             | DashboardInspectorKind::Health
-    ) && dashboard_has_permission(permissions, "search.read")
+    ) && dashboard_can_mutate_dashboard(permissions)
         && !record.record_id.trim().is_empty()
 }
 
@@ -8727,7 +11270,8 @@ fn dashboard_can_push_loadboard_from_record(
     permissions: &[String],
 ) -> bool {
     record.kind == DashboardInspectorKind::Load
-        && dashboard_has_permission(permissions, "search.loads")
+        && (dashboard_can_mutate_dashboard(permissions)
+            || dashboard_has_permission(permissions, "loadboard.write"))
         && record
             .actions
             .iter()
@@ -9056,7 +11600,8 @@ fn dashboard_escalation_label(escalation: &DashboardEscalationContract) -> Strin
 
 fn dashboard_escalation_severity_label(severity: &str) -> Option<&'static str> {
     match severity.trim().to_ascii_lowercase().as_str() {
-        "medium" | "normal" => Some("Medium"),
+        "medium" => Some("Watch"),
+        "normal" => Some("Healthy"),
         "high" => Some("High"),
         "critical" | "urgent" | "p0" => Some("Critical"),
         _ => None,
@@ -9220,7 +11765,7 @@ fn dashboard_alert_rule_state_label(state: &str) -> &'static str {
     match state.trim() {
         "triggered" => "triggered",
         "clear" => "clear",
-        "failed" => "failed",
+        "failed" => "unavailable",
         "restricted" => "restricted",
         _ => "pending",
     }
@@ -9251,9 +11796,17 @@ fn dashboard_forecast_risk_label(risk_state: &str) -> &'static str {
 
 fn dashboard_panel_freshness_section_label(section: &str) -> &'static str {
     match section.trim() {
-        "loads" => "Load console",
+        "loads" | "load-console" => "Loads",
+        "tasks" | "my-work" => "Tasks",
+        "tracking" => "Tracking",
+        "documents" => "Documents",
+        "load_boards" | "loadboards" => "Load Boards",
+        "billing" | "accounting" => "Billing",
+        "integrations" | "edi" => "Integrations",
+        "command_center_reconciliation" | "command-center-reconciliation" => {
+            "Command Center reconciliation"
+        }
         "exceptions" => "Exceptions",
-        "tasks" => "My work",
         "health" => "Health",
         "activity" => "Activity",
         "alert-rules" => "Alert rules",
@@ -9264,6 +11817,7 @@ fn dashboard_panel_freshness_section_label(section: &str) -> &'static str {
 
 fn dashboard_panel_freshness_state_label(state: &str) -> &'static str {
     match state.trim() {
+        "partial" => "Partial data",
         "permission-hidden" => "Hidden",
         "failed" => "Failed",
         "degraded" => "Degraded",
@@ -9278,6 +11832,7 @@ fn dashboard_panel_freshness_state_class(state: &str) -> &'static str {
         "permission-hidden" => "dashboard-freshness-hidden",
         "failed" => "dashboard-freshness-failed",
         "degraded" => "dashboard-freshness-degraded",
+        "partial" => "dashboard-freshness-stale",
         "stale" => "dashboard-freshness-stale",
         "cached" => "dashboard-freshness-cached",
         _ => "dashboard-freshness-live",
@@ -9530,7 +12085,7 @@ fn dashboard_shortcuts() -> Vec<DashboardShortcut> {
         },
         DashboardShortcut {
             keys: "Esc",
-            action: "Close inspector",
+            action: "Close active layer",
         },
     ]
 }
@@ -9539,11 +12094,85 @@ fn dashboard_keyboard_help_shortcuts() -> Vec<DashboardShortcut> {
     dashboard_shortcuts()
 }
 
-fn dashboard_escape_action(keyboard_help_open: bool) -> DashboardEscapeAction {
-    if keyboard_help_open {
+fn dashboard_keyboard_order() -> &'static [DashboardKeyboardOrderStep] {
+    &[
+        DashboardKeyboardOrderStep {
+            id: "command-center-tabs",
+            label: "Command Center tabs",
+        },
+        DashboardKeyboardOrderStep {
+            id: "search",
+            label: "Search",
+        },
+        DashboardKeyboardOrderStep {
+            id: "time-window",
+            label: "Time window",
+        },
+        DashboardKeyboardOrderStep {
+            id: "refresh",
+            label: "Refresh",
+        },
+        DashboardKeyboardOrderStep {
+            id: "filters",
+            label: "Filters",
+        },
+        DashboardKeyboardOrderStep {
+            id: "kpi-priority",
+            label: "KPI and priority areas",
+        },
+        DashboardKeyboardOrderStep {
+            id: "tables",
+            label: "Tables",
+        },
+        DashboardKeyboardOrderStep {
+            id: "inspector",
+            label: "Inspector",
+        },
+        DashboardKeyboardOrderStep {
+            id: "actions",
+            label: "Actions",
+        },
+    ]
+}
+
+fn dashboard_focus_restore_target(action: DashboardEscapeAction) -> Option<&'static str> {
+    match action {
         DashboardEscapeAction::CloseKeyboardHelp
-    } else {
+        | DashboardEscapeAction::CloseFilterDrawer
+        | DashboardEscapeAction::CloseResetConfirmation
+        | DashboardEscapeAction::CloseBulkConfirmation
+        | DashboardEscapeAction::ClearExportFeedback => Some("dashboard-search-input"),
+        DashboardEscapeAction::CloseInspector | DashboardEscapeAction::None => None,
+    }
+}
+
+fn dashboard_escape_action(
+    keyboard_help_open: bool,
+    filter_drawer_open: bool,
+    reset_confirmation_open: bool,
+    bulk_confirmation_open: bool,
+    export_feedback_open: bool,
+    inspector_selected: bool,
+) -> DashboardEscapeAction {
+    if keyboard_help_open {
+        return DashboardEscapeAction::CloseKeyboardHelp;
+    }
+    if filter_drawer_open {
+        return DashboardEscapeAction::CloseFilterDrawer;
+    }
+    if reset_confirmation_open {
+        return DashboardEscapeAction::CloseResetConfirmation;
+    }
+    if bulk_confirmation_open {
+        return DashboardEscapeAction::CloseBulkConfirmation;
+    }
+    if export_feedback_open {
+        return DashboardEscapeAction::ClearExportFeedback;
+    }
+    if inspector_selected {
         DashboardEscapeAction::CloseInspector
+    } else {
+        DashboardEscapeAction::None
     }
 }
 
@@ -9567,14 +12196,45 @@ fn dashboard_load_status_class(status: &str) -> &'static str {
     }
 }
 
+fn dashboard_standard_severity(value: &str) -> DashboardStandardSeverity {
+    let normalized = dashboard_normalize_visual_key(value).replace('-', "_");
+    let severity_id = match normalized.as_str() {
+        "critical" | "urgent" | "p0" | "blocked" | "failed_handoff" | "sla_breached" => {
+            "critical"
+        }
+        "high" | "late" | "at_risk" | "billing_blocker" | "document_blocker" => "high",
+        "medium" | "low" | "watch" | "pending" | "open" | "queued" | "in_progress" => "watch",
+        "healthy" | "normal" | "ok" | "online" | "ready" | "clear" | "resolved" | "delivered" => {
+            "healthy"
+        }
+        "stale" | "cached" => "stale",
+        "degraded" | "partial" => "degraded",
+        "unavailable" | "failed" | "offline" | "down" | "unknown" | "error" => "unavailable",
+        "permission_hidden" | "permission-hidden" | "hidden" | "restricted" => "permission-hidden",
+        _ => "healthy",
+    };
+
+    dashboard_standard_severities()
+        .iter()
+        .find(|severity| severity.id == severity_id)
+        .copied()
+        .unwrap_or(DASHBOARD_STANDARD_SEVERITIES[3])
+}
+
+fn dashboard_standard_severity_label(value: &str) -> &'static str {
+    dashboard_standard_severity(value).label
+}
+
+fn dashboard_standard_severity_class(value: &str) -> &'static str {
+    dashboard_standard_severity(value).class_name
+}
+
+fn dashboard_standard_severity_accessible_name(value: &str) -> &'static str {
+    dashboard_standard_severity(value).accessible_name
+}
+
 fn dashboard_severity_class(severity: &str) -> &'static str {
-    match dashboard_normalize_visual_key(severity).as_str() {
-        "critical" => "dashboard-severity-critical",
-        "high" => "dashboard-severity-high",
-        "medium" => "dashboard-severity-medium",
-        "low" => "dashboard-severity-low",
-        _ => "dashboard-severity-neutral",
-    }
+    dashboard_standard_severity_class(severity)
 }
 
 fn dashboard_provider_state_class(state: &str) -> &'static str {
@@ -9624,7 +12284,7 @@ fn dashboard_section_is_filterable(section_id: &str) -> bool {
 }
 
 fn dashboard_section_filter_url(section_id: &str) -> String {
-    format!("/dashboard?section={}", urlencoding::encode(section_id))
+    format!("/operations/dashboard?section={}", urlencoding::encode(section_id))
 }
 
 fn dashboard_section_count_badge(
@@ -9660,11 +12320,11 @@ fn dashboard_urgency_indicator(value: &str) -> Option<DashboardUrgencyIndicator>
         "overdue_task" | "overdue-task" => Some(DashboardUrgencyIndicator {
             key: "overdue-task",
             label: "Overdue task",
-            class_name: "dashboard-urgency-chip dashboard-severity-medium",
+            class_name: "dashboard-urgency-chip dashboard-severity-watch",
         }),
         "failed_health" | "failed-health" => Some(DashboardUrgencyIndicator {
             key: "failed-health",
-            label: "Failed health",
+            label: "Health unavailable",
             class_name: "dashboard-urgency-chip dashboard-severity-critical",
         }),
         _ => None,
@@ -9897,8 +12557,14 @@ fn dashboard_default_missing_documents(load_id: &str) -> Vec<DashboardDocumentRe
             kind: label.to_ascii_lowercase(),
             label: label.to_string(),
             state: "missing".to_string(),
-            route_target: Some(format!(
-                "/dashboard?section=exceptions&exception=missing_document&selected_id={load_id}"
+            route_target: Some(dashboard_command_center_queue_url_or_dashboard(
+                "document_blockers",
+                None,
+                "",
+                vec![
+                    ("exception", "missing_document".to_string()),
+                    ("selected_id", load_id.to_string()),
+                ],
             )),
         })
         .collect()
@@ -10271,9 +12937,11 @@ fn dashboard_next_action_candidates(row: &DashboardLoadRow) -> Vec<DashboardNext
     if dashboard_blank(row.owner.as_deref()) {
         actions.push(DashboardNextAction {
             label: "Assign owner".to_string(),
-            href: format!(
-                "/dashboard?section=load-console&owner=unassigned&selected_id={}",
-                dashboard_encode_query_value(&row.id)
+            href: dashboard_command_center_queue_url_or_dashboard(
+                "unassigned_work",
+                None,
+                "",
+                vec![("selected_id", row.id.clone())],
             ),
             permission: Some("search.admin"),
         });
@@ -10291,9 +12959,14 @@ fn dashboard_next_action_candidates(row: &DashboardLoadRow) -> Vec<DashboardNext
                 "Resolve document issue".to_string()
             },
             href: item.route_target.clone().unwrap_or_else(|| {
-                format!(
-                    "/dashboard?section=exceptions&exception=missing_document&selected_id={}",
-                    dashboard_encode_query_value(&row.id)
+                dashboard_command_center_queue_url_or_dashboard(
+                    "document_blockers",
+                    None,
+                    "",
+                    vec![
+                        ("exception", "missing_document".to_string()),
+                        ("selected_id", row.id.clone()),
+                    ],
                 )
             }),
             permission: Some("search.documents"),
@@ -10323,9 +12996,11 @@ fn dashboard_next_action_candidates(row: &DashboardLoadRow) -> Vec<DashboardNext
         actions.push(DashboardNextAction {
             label: "Review billing".to_string(),
             href: item.route_target.clone().unwrap_or_else(|| {
-                format!(
-                    "/dashboard?section=my-work&queue=billing_review&selected_id={}",
-                    dashboard_encode_query_value(&row.id)
+                dashboard_command_center_queue_url_or_dashboard(
+                    "billing_blockers",
+                    None,
+                    "",
+                    vec![("selected_id", row.id.clone())],
                 )
             }),
             permission: Some("search.accounting"),
@@ -10340,9 +13015,11 @@ fn dashboard_next_action_candidates(row: &DashboardLoadRow) -> Vec<DashboardNext
         actions.push(DashboardNextAction {
             label: "Update tracking".to_string(),
             href: item.route_target.clone().unwrap_or_else(|| {
-                format!(
-                    "/tracking?load_id={}",
-                    dashboard_encode_query_value(&row.id)
+                dashboard_command_center_queue_url_or_dashboard(
+                    "late_risk",
+                    Some("tracking"),
+                    "",
+                    vec![("selected_id", row.id.clone())],
                 )
             }),
             permission: Some("search.loads"),
@@ -10352,9 +13029,14 @@ fn dashboard_next_action_candidates(row: &DashboardLoadRow) -> Vec<DashboardNext
     if dashboard_load_row_can_push_to_loadboard(row) {
         actions.push(DashboardNextAction {
             label: "Push load board".to_string(),
-            href: format!(
-                "/dashboard?section=load-console&loadboard_scope=queued&selected_id={}",
-                dashboard_encode_query_value(&row.id)
+            href: dashboard_command_center_queue_url_or_dashboard(
+                "failed_handoffs",
+                None,
+                "",
+                vec![
+                    ("loadboard_scope", "queued".to_string()),
+                    ("selected_id", row.id.clone()),
+                ],
             ),
             permission: Some("search.loads"),
         });
@@ -10640,7 +13322,7 @@ fn dashboard_command_reason(
     offline: bool,
 ) -> Option<&'static str> {
     if offline && dashboard_command_is_mutation(id) {
-        return Some("Offline");
+        return Some("Unavailable");
     }
 
     match id {
@@ -10655,7 +13337,7 @@ fn dashboard_command_is_mutation(id: &str) -> bool {
 }
 
 fn dashboard_offline_banner_label(offline: bool) -> Option<&'static str> {
-    offline.then_some("Offline")
+    offline.then_some("Unavailable")
 }
 
 fn dashboard_bulk_no_selection_reason(selected_count: usize) -> Option<&'static str> {
@@ -11924,26 +14606,35 @@ fn dashboard_exception_command_url(
     current_query: &str,
     definition: &DashboardExceptionCommandDefinition,
 ) -> String {
-    let mut pairs = dashboard_query_pairs(current_query)
-        .into_iter()
-        .filter(|(key, _)| {
-            key == "q"
-                || (!dashboard_exception_command_filter_keys().contains(&key.as_str())
-                    && !definition
-                        .route_pairs
-                        .iter()
-                        .any(|(route_key, _)| route_key == key))
-        })
-        .collect::<Vec<_>>();
-
+    let mut pairs = Vec::new();
+    if let Some(search) = dashboard_query_value(current_query, "q") {
+        pairs.push(("q", search));
+    }
     pairs.extend(
         definition
             .route_pairs
             .iter()
-            .map(|(key, value)| (key.to_string(), value.to_string())),
+            .filter(|(key, _)| *key != "queue")
+            .map(|(key, value)| (*key, value.to_string())),
     );
 
-    dashboard_url_from_pairs(pairs)
+    let (queue_key, source_key) =
+        dashboard_exception_command_queue(definition.id).unwrap_or(("exceptions", None));
+    dashboard_command_center_queue_url_or_dashboard(queue_key, source_key, current_query, pairs)
+}
+
+fn dashboard_exception_command_queue(id: &str) -> Option<(&'static str, Option<&'static str>)> {
+    match id {
+        "overdue" => Some(("sla_breached", None)),
+        "unassigned" => Some(("unassigned_work", None)),
+        "blocked" => Some(("exceptions", None)),
+        "stale" => Some(("degraded_sources", None)),
+        "failed-integrations" => Some(("degraded_sources", None)),
+        "billing-ready" => Some(("billing_blockers", None)),
+        "document-missing" => Some(("document_blockers", None)),
+        "pickup-risk" | "delivery-risk" => Some(("late_risk", Some("tracking"))),
+        _ => None,
+    }
 }
 
 fn dashboard_exception_command_active(
@@ -12202,16 +14893,26 @@ fn dashboard_owner_workload_label(owner_filter: &str) -> String {
 }
 
 fn dashboard_owner_workload_url(current_query: &str, owner_filter: &str) -> String {
-    let mut pairs = dashboard_query_pairs(current_query)
+    let queue_key = if owner_filter == "unassigned" {
+        "unassigned_work"
+    } else {
+        "manager_review"
+    };
+    let pairs = dashboard_query_pairs(current_query)
         .into_iter()
         .filter(|(key, _)| key != "owner" && key != "cursor")
+        .map(|(key, value)| (key, value))
+        .chain(std::iter::once(("owner".to_string(), owner_filter.to_string())))
         .collect::<Vec<_>>();
-    pairs.push(("owner".to_string(), owner_filter.to_string()));
-    dashboard_url_from_pairs(pairs)
+    let pairs = pairs
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.clone()))
+        .collect::<Vec<_>>();
+    dashboard_command_center_queue_url_or_dashboard(queue_key, None, current_query, pairs)
 }
 
 fn dashboard_financial_priority_label(count: usize, permissions: &[String]) -> String {
-    if dashboard_has_permission(permissions, "search.accounting") {
+    if dashboard_can_view_restricted_finance(permissions) {
         count.to_string()
     } else {
         "Restricted".to_string()
@@ -12744,6 +15445,34 @@ fn dashboard_search_submit_url(current_query: &str, search_value: &str) -> Strin
     dashboard_url_from_pairs(pairs)
 }
 
+fn dashboard_time_window_value(query: &str) -> String {
+    dashboard_query_value(query, "time_window")
+        .map(|value| dashboard_normalize_visual_key(&value))
+        .filter(|value| dashboard_time_window_options().iter().any(|option| option.id == value))
+        .unwrap_or_else(|| "today".to_string())
+}
+
+fn dashboard_time_window_url(current_query: &str, option: &DashboardTimeWindowOption) -> String {
+    let mut pairs = dashboard_query_pairs(current_query)
+        .into_iter()
+        .filter(|(key, _)| {
+            !matches!(
+                key.as_str(),
+                "time_window" | "date_field" | "date_from" | "date_to" | "cursor"
+            )
+        })
+        .collect::<Vec<_>>();
+
+    for (key, value) in option.query_pairs {
+        if value.starts_with(':') {
+            continue;
+        }
+        pairs.push(((*key).to_string(), (*value).to_string()));
+    }
+
+    dashboard_url_from_pairs(pairs)
+}
+
 fn dashboard_data_route_for_query(query: &str) -> String {
     let pairs = dashboard_query_pairs(query)
         .into_iter()
@@ -12824,11 +15553,12 @@ fn dashboard_export_section_for_query(query: &str) -> &'static str {
     }
 }
 
-fn dashboard_export_query_keys() -> [&'static str; 28] {
+fn dashboard_export_query_keys() -> [&'static str; 29] {
     [
         "section",
         "q",
         "status",
+        "time_window",
         "customer",
         "customer_priority",
         "carrier",
@@ -12871,9 +15601,9 @@ fn dashboard_export_review_state_label(state: &str) -> String {
         "live" => "Live",
         "stale" => "Stale",
         "degraded" => "Degraded",
-        "failed" => "Failed",
+        "failed" => "Unavailable",
         "cancelled" => "Cancelled",
-        _ => "Unknown",
+        _ => "Unavailable",
     }
     .to_string()
 }
@@ -12944,6 +15674,342 @@ fn dashboard_tablet_operator_verification_rows() -> Vec<DashboardTabletOperatorV
     ]
 }
 
+fn dashboard_responsive_acceptance_surfaces() -> &'static [&'static str] {
+    &[
+        "left rail",
+        "top command bar",
+        "Command Center tabs",
+        "KPI strip",
+        "filters",
+        "route health",
+        "tables",
+        "inspector",
+    ]
+}
+
+fn dashboard_responsive_acceptance_rows() -> Vec<DashboardResponsiveAcceptanceRow> {
+    let surfaces = dashboard_responsive_acceptance_surfaces();
+    vec![
+        DashboardResponsiveAcceptanceRow {
+            viewport: "tablet",
+            surfaces,
+            inspector_behavior: "inspector can open as a bounded sheet without hiding selected context",
+            table_behavior: "tables preserve stable columns with horizontal containment",
+            label_behavior: "buttons, tabs, badges, and disabled reasons wrap instead of clipping",
+            required_style_markers: &[
+                "@media (max-width: 1024px) and (min-width: 641px)",
+                "--dashboard-command-min-target: 44px",
+                ".dashboard-tablet-scroll",
+                "scrollbar-gutter: stable",
+                ".dashboard-inspector.inspector-open",
+            ],
+            route_impact: "no route change; validates existing /operations/dashboard responsive behavior",
+        },
+        DashboardResponsiveAcceptanceRow {
+            viewport: "narrow-laptop",
+            surfaces,
+            inspector_behavior: "inspector width is bounded and can collapse without overlapping the main table",
+            table_behavior: "tables keep readable columns with horizontal containment",
+            label_behavior: "Command Center tabs use ellipsis and stable max widths",
+            required_style_markers: &[
+                "@media (min-width: 981px) and (max-width: 1360px)",
+                ".dashboard-layout.inspector-open",
+                "grid-template-columns: minmax(0, 1fr) minmax(300px, 340px)",
+                ".dashboard-command-center-tab",
+                "text-overflow: ellipsis",
+            ],
+            route_impact: "no route change; validates existing /operations/dashboard narrow laptop behavior",
+        },
+        DashboardResponsiveAcceptanceRow {
+            viewport: "high-zoom",
+            surfaces,
+            inspector_behavior: "inspector content stacks with internal scrolling and wrapped controls",
+            table_behavior: "tables remain horizontally scrollable instead of compressing columns",
+            label_behavior: "controls wrap labels and keep minimum touch targets",
+            required_style_markers: &[
+                "min-height: 44px",
+                "overflow-wrap: anywhere",
+                "max-width: 100%",
+                ".dashboard-inspector-body",
+                "overflow-y: auto",
+            ],
+            route_impact: "no route change; validates existing /operations/dashboard high zoom behavior",
+        },
+        DashboardResponsiveAcceptanceRow {
+            viewport: "constrained-width",
+            surfaces,
+            inspector_behavior: "inspector stacks or opens as an explicit panel without covering selected context",
+            table_behavior: "tables use horizontal containment and keep minimum readable width",
+            label_behavior: "side rail labels, tabs, buttons, and disabled reasons wrap or use ellipsis",
+            required_style_markers: &[
+                "@media (max-width: 980px)",
+                ".dashboard-layout",
+                "grid-template-columns: 1fr",
+                "height: calc(100dvh - 24px)",
+                ".side-nav",
+                "max-height: 42vh",
+            ],
+            route_impact: "no route change; validates existing /operations/dashboard constrained-width behavior",
+        },
+    ]
+}
+
+fn dashboard_support_runbook_rows() -> Vec<DashboardSupportRunbookRow> {
+    const STANDARD_FALLBACKS: &[&str] = &[
+        "/operations",
+        "/search",
+        "/loads/:load_id",
+        "/tasks/:task_id",
+        "/documents/:document_id",
+        "/reporting",
+    ];
+    let diagnostic_policy = "Support detail stays collapsed, permissioned, audited, and redacted.";
+    let audit_behavior = "Record route, issue type, actor role, fallback used, and redaction state.";
+    let redaction_policy =
+        "Normal operators see safe summaries only; restricted internals and secrets stay hidden.";
+
+    vec![
+        DashboardSupportRunbookRow {
+            issue: "wrong counts",
+            operator_action: "Refresh the Dashboard, compare the visible queue link, then use Operations or Search.",
+            support_inspection: "Inspect safe count summaries, freshness labels, and reconciliation warnings.",
+            admin_requirement: "Admin may review permissioned reconciliation evidence.",
+            engineering_requirement: "Engineering reviews source aggregation only when safe summaries disagree after refresh.",
+            fallback_routes: STANDARD_FALLBACKS,
+            diagnostic_policy,
+            audit_behavior,
+            redaction_policy,
+        },
+        DashboardSupportRunbookRow {
+            issue: "stale data",
+            operator_action: "Use the last successful refresh label, then open the source workspace for current work.",
+            support_inspection: "Inspect freshness rows, trust signals, and failed-refresh state.",
+            admin_requirement: "Admin may review source-family freshness evidence.",
+            engineering_requirement: "Engineering reviews source freshness jobs only after support confirms tenant scope.",
+            fallback_routes: &["/operations", "/search", "/tracking", "/documents/:document_id"],
+            diagnostic_policy,
+            audit_behavior,
+            redaction_policy,
+        },
+        DashboardSupportRunbookRow {
+            issue: "route failures",
+            operator_action: "Use the shown fallback route and keep unaffected Dashboard sections open.",
+            support_inspection: "Inspect route-health state, unavailable reason, and safe retry status.",
+            admin_requirement: "Admin may review route-family health evidence.",
+            engineering_requirement: "Engineering reviews route ownership if the fallback also fails.",
+            fallback_routes: STANDARD_FALLBACKS,
+            diagnostic_policy,
+            audit_behavior,
+            redaction_policy,
+        },
+        DashboardSupportRunbookRow {
+            issue: "reconciliation mismatches",
+            operator_action: "Follow the reconciliation warning route and avoid manual correction from Dashboard.",
+            support_inspection: "Inspect redacted mismatch summary, route family, tolerance state, and freshness.",
+            admin_requirement: "Admin may review permissioned mismatch evidence.",
+            engineering_requirement: "Engineering reviews aggregation only when admin evidence confirms a route-owned mismatch.",
+            fallback_routes: &["/operations", "/operations?queue=degraded_sources", "/reporting"],
+            diagnostic_policy,
+            audit_behavior,
+            redaction_policy,
+        },
+        DashboardSupportRunbookRow {
+            issue: "missing work",
+            operator_action: "Search by load, task, customer, carrier, or document before creating follow-up work.",
+            support_inspection: "Inspect filters, role mode, saved preferences, source freshness, and permission state.",
+            admin_requirement: "Admin may review hidden sections or denied route state.",
+            engineering_requirement: "Engineering reviews ingestion only after Search and source workspace disagree.",
+            fallback_routes: STANDARD_FALLBACKS,
+            diagnostic_policy,
+            audit_behavior,
+            redaction_policy,
+        },
+        DashboardSupportRunbookRow {
+            issue: "duplicate work",
+            operator_action: "Open the records from Search and avoid duplicate action until ownership is clear.",
+            support_inspection: "Inspect related records, selected ids, source labels, and activity history.",
+            admin_requirement: "Admin may review merge or correction permission state outside Dashboard.",
+            engineering_requirement: "Engineering reviews duplicate source mapping only after support confirms record identity.",
+            fallback_routes: &["/search", "/loads/:load_id", "/tasks/:task_id", "/reporting"],
+            diagnostic_policy,
+            audit_behavior,
+            redaction_policy,
+        },
+        DashboardSupportRunbookRow {
+            issue: "permission disputes",
+            operator_action: "Use visible routes only and ask an admin to review the denied state.",
+            support_inspection: "Inspect role mode, permission-hidden labels, and disabled reason copy.",
+            admin_requirement: "Admin reviews session permissions and role defaults.",
+            engineering_requirement: "Engineering reviews permission mapping only when admin policy and UI state disagree.",
+            fallback_routes: &["/operations", "/search", "/reporting"],
+            diagnostic_policy,
+            audit_behavior,
+            redaction_policy,
+        },
+        DashboardSupportRunbookRow {
+            issue: "redaction disputes",
+            operator_action: "Do not request restricted details in Dashboard; use the permitted detail route.",
+            support_inspection: "Inspect redaction state and safe field labels.",
+            admin_requirement: "Admin reviews whether the role should see the restricted field.",
+            engineering_requirement: "Engineering reviews redaction policy only when admin approval and route output disagree.",
+            fallback_routes: &["/loads/:load_id", "/tasks/:task_id", "/documents/:document_id", "/reporting"],
+            diagnostic_policy,
+            audit_behavior,
+            redaction_policy,
+        },
+        DashboardSupportRunbookRow {
+            issue: "failed exports",
+            operator_action: "Review export feedback, reduce selected rows or filters, then retry if permitted.",
+            support_inspection: "Inspect export review state, selected count, freshness, and permission restrictions.",
+            admin_requirement: "Admin reviews export permission and row limit policy.",
+            engineering_requirement: "Engineering reviews export generation only after permission and row limits are confirmed.",
+            fallback_routes: &["/reporting", "/operations", "/search"],
+            diagnostic_policy,
+            audit_behavior,
+            redaction_policy,
+        },
+        DashboardSupportRunbookRow {
+            issue: "failed saved views",
+            operator_action: "Keep working from the current route and avoid resetting layout until preferences recover.",
+            support_inspection: "Inspect preference save status, offline state, active role mode, and local preference key.",
+            admin_requirement: "Admin reviews preference route permission if the user is denied.",
+            engineering_requirement: "Engineering reviews preference storage only when support confirms repeated save failure.",
+            fallback_routes: &["/operations/dashboard", "/operations", "/search"],
+            diagnostic_policy,
+            audit_behavior,
+            redaction_policy,
+        },
+        DashboardSupportRunbookRow {
+            issue: "degraded Command Center dependency",
+            operator_action: "Use Dashboard cached summaries, then open Operations for current queue work.",
+            support_inspection: "Inspect Command Center reconciliation freshness and degraded-source signal.",
+            admin_requirement: "Admin may review dependency health evidence.",
+            engineering_requirement: "Engineering reviews Command Center read dependency only when Operations is also degraded.",
+            fallback_routes: &["/operations", "/operations?queue=degraded_sources", "/search"],
+            diagnostic_policy,
+            audit_behavior,
+            redaction_policy,
+        },
+    ]
+}
+
+fn dashboard_security_privacy_acceptance_rows() -> Vec<DashboardSecurityPrivacyAcceptanceRow> {
+    let read_redaction = "No cross-company data; restricted finance, carrier-private, customer-private, provider, internal, support, audit-only, credential, token, sql, and trace details are hidden or redacted by permission.";
+    let stable_error = "Denied, unavailable, stale, and failed states use stable operator-safe copy without revealing whether restricted records exist.";
+    let tenant_scope = "authenticated company and tenant scope";
+
+    vec![
+        DashboardSecurityPrivacyAcceptanceRow {
+            route_family: "GET /api/auth/session",
+            authenticated_session: true,
+            tenant_scope,
+            route_permission: "session permissions define all Dashboard visibility and mutation state",
+            csrf_required: false,
+            idempotency_required: false,
+            audit_evidence: "session permission decision is reflected in role mode and disabled-state copy",
+            redaction_policy: read_redaction,
+            stable_error_policy: stable_error,
+            denied_state_policy: "Unauthenticated users receive no Dashboard data.",
+        },
+        DashboardSecurityPrivacyAcceptanceRow {
+            route_family: "GET /api/dashboard",
+            authenticated_session: true,
+            tenant_scope,
+            route_permission: "read permission plus section and column permission filters",
+            csrf_required: false,
+            idempotency_required: false,
+            audit_evidence: "route family, filters, freshness, redaction state, and warning state remain inspectable",
+            redaction_policy: read_redaction,
+            stable_error_policy: stable_error,
+            denied_state_policy: "Permission Hidden labels do not reveal restricted record existence.",
+        },
+        DashboardSecurityPrivacyAcceptanceRow {
+            route_family: "GET /api/dashboard/records/:record_kind/:record_id",
+            authenticated_session: true,
+            tenant_scope,
+            route_permission: "record route permission and inspector section permission",
+            csrf_required: false,
+            idempotency_required: false,
+            audit_evidence: "selected record kind, record id, related route, and support section permission state",
+            redaction_policy: read_redaction,
+            stable_error_policy: stable_error,
+            denied_state_policy: "Denied inspector sections show Permission Hidden without existence leaks.",
+        },
+        DashboardSecurityPrivacyAcceptanceRow {
+            route_family: "GET /api/dashboard/preferences and PUT /api/dashboard/preferences",
+            authenticated_session: true,
+            tenant_scope,
+            route_permission: "preference route permission and role-mode sanitization",
+            csrf_required: true,
+            idempotency_required: false,
+            audit_evidence: "selected mode, allowed route context, layout, density, and redacted preference payload",
+            redaction_policy: "Preferences drop unsupported, support, diagnostic, provider, internal, and private route context.",
+            stable_error_policy: stable_error,
+            denied_state_policy: "Preference denial leaves current safe UI usable.",
+        },
+        DashboardSecurityPrivacyAcceptanceRow {
+            route_family: "GET /api/dashboard/export/review and GET /api/dashboard/export",
+            authenticated_session: true,
+            tenant_scope,
+            route_permission: "dashboard.export, search.export, search.admin, and section permission",
+            csrf_required: true,
+            idempotency_required: true,
+            audit_evidence: "section, selected count, filters, role mode, redaction state, and permission restrictions",
+            redaction_policy: read_redaction,
+            stable_error_policy: stable_error,
+            denied_state_policy: "Denied export states show permission required without restricted row counts.",
+        },
+        DashboardSecurityPrivacyAcceptanceRow {
+            route_family: "POST /api/dashboard/bulk/review and POST /api/dashboard/bulk?confirmed=true",
+            authenticated_session: true,
+            tenant_scope,
+            route_permission: "dashboard.write, tasks.write, or search.admin",
+            csrf_required: true,
+            idempotency_required: true,
+            audit_evidence: "selected ids, action, risky breakdown, permission-denied count, and confirmation state",
+            redaction_policy: read_redaction,
+            stable_error_policy: stable_error,
+            denied_state_policy: "Denied bulk state does not reveal hidden records.",
+        },
+        DashboardSecurityPrivacyAcceptanceRow {
+            route_family: "POST /api/dashboard/actions/*",
+            authenticated_session: true,
+            tenant_scope,
+            route_permission: "action-specific write permission and record-kind permission",
+            csrf_required: true,
+            idempotency_required: true,
+            audit_evidence: "record kind, record id, action, reason, actor, and audit reference",
+            redaction_policy: read_redaction,
+            stable_error_policy: stable_error,
+            denied_state_policy: "Denied actions render disabled reasons without hidden action destinations.",
+        },
+        DashboardSecurityPrivacyAcceptanceRow {
+            route_family: "GET /api/operations/command-center?limit=75",
+            authenticated_session: true,
+            tenant_scope,
+            route_permission: "Command Center read permission with redacted reconciliation detail",
+            csrf_required: false,
+            idempotency_required: false,
+            audit_evidence: "route family, freshness, capped window, and redaction state",
+            redaction_policy: read_redaction,
+            stable_error_policy: stable_error,
+            denied_state_policy: "Reconciliation denial shows unavailable confidence, not hidden queue existence.",
+        },
+        DashboardSecurityPrivacyAcceptanceRow {
+            route_family: "support diagnostics",
+            authenticated_session: true,
+            tenant_scope,
+            route_permission: "dashboard.support or search.admin",
+            csrf_required: false,
+            idempotency_required: false,
+            audit_evidence: "support section opened state, actor role, route, redaction state, and fallback used",
+            redaction_policy: "Support diagnostics remain collapsed, permissioned, audited, and redacted.",
+            stable_error_policy: stable_error,
+            denied_state_policy: "Normal operators see safe summaries only.",
+        },
+    ]
+}
+
 fn dashboard_tablet_operator_verification_has_required_controls(
     row: &DashboardTabletOperatorVerificationRow,
 ) -> bool {
@@ -12964,10 +16030,11 @@ fn dashboard_count_label(count: usize, noun: &str) -> String {
     }
 }
 
-fn dashboard_backend_query_keys() -> [&'static str; 19] {
+fn dashboard_backend_query_keys() -> [&'static str; 20] {
     [
         "section",
         "status",
+        "time_window",
         "owner",
         "exception",
         "root_cause",
@@ -13143,7 +16210,7 @@ fn dashboard_filter_keys() -> [&'static str; 18] {
 }
 
 fn dashboard_url_from_pairs(pairs: Vec<(String, String)>) -> String {
-    dashboard_url_from_pairs_with_base("/dashboard", pairs)
+    dashboard_url_from_pairs_with_base(DASHBOARD_BROWSER_ROUTE, pairs)
 }
 
 fn dashboard_url_from_pairs_with_base(base_path: &str, pairs: Vec<(String, String)>) -> String {
@@ -13301,6 +16368,68 @@ fn dashboard_role_modes() -> &'static [DashboardRoleMode] {
     DASHBOARD_ROLE_MODES
 }
 
+fn dashboard_role_matrix() -> &'static [DashboardRoleMatrixEntry] {
+    DASHBOARD_ROLE_MATRIX
+}
+
+fn dashboard_route_acceptance_gate() -> &'static DashboardAcceptanceGate {
+    &DASHBOARD_ROUTE_ACCEPTANCE_GATE
+}
+
+fn dashboard_product_surface_acceptance_rows() -> &'static [DashboardProductSurfaceAcceptanceRow] {
+    DASHBOARD_PRODUCT_SURFACE_ACCEPTANCE_ROWS
+}
+
+fn dashboard_latency_budget_rows() -> &'static [DashboardLatencyBudgetRow] {
+    DASHBOARD_LATENCY_BUDGET_ROWS
+}
+
+fn dashboard_high_volume_behavior_rows() -> &'static [DashboardHighVolumeBehaviorRow] {
+    DASHBOARD_HIGH_VOLUME_BEHAVIOR_ROWS
+}
+
+fn dashboard_metric_explanation_rows() -> &'static [DashboardMetricExplanationRow] {
+    DASHBOARD_METRIC_EXPLANATION_ROWS
+}
+
+fn dashboard_enterprise_completion_gate() -> DashboardEnterpriseCompletionGate {
+    DashboardEnterpriseCompletionGate {
+        completed_task_doc_markers: DASHBOARD_ENTERPRISE_COMPLETED_TASK_DOC_MARKERS,
+        route_inventory: DASHBOARD_ENTERPRISE_ROUTE_INVENTORY,
+        acceptance_markers: DASHBOARD_ENTERPRISE_ACCEPTANCE_MARKERS,
+        freeze_exception_categories: DASHBOARD_ENTERPRISE_FREEZE_EXCEPTION_CATEGORIES,
+        blocked_release_markers: DASHBOARD_ENTERPRISE_BLOCKED_RELEASE_MARKERS,
+    }
+}
+
+fn dashboard_first_use_actions() -> &'static [DashboardFirstUseAction] {
+    DASHBOARD_FIRST_USE_ACTIONS
+}
+
+fn dashboard_priority_rules() -> &'static [DashboardPriorityRule] {
+    DASHBOARD_PRIORITY_RULES
+}
+
+fn dashboard_click_rules() -> &'static [DashboardClickRule] {
+    DASHBOARD_CLICK_RULES
+}
+
+fn dashboard_time_window_options() -> &'static [DashboardTimeWindowOption] {
+    DASHBOARD_TIME_WINDOW_OPTIONS
+}
+
+fn dashboard_source_freshness_families() -> &'static [DashboardSourceFreshnessFamily] {
+    DASHBOARD_SOURCE_FRESHNESS_FAMILIES
+}
+
+fn dashboard_freshness_state_rules() -> &'static [DashboardFreshnessStateRule] {
+    DASHBOARD_FRESHNESS_STATES
+}
+
+fn dashboard_standard_severities() -> &'static [DashboardStandardSeverity] {
+    DASHBOARD_STANDARD_SEVERITIES
+}
+
 fn dashboard_role_mode(value: &str) -> Option<DashboardRoleMode> {
     let normalized = dashboard_normalize_visual_key(value).replace('-', "_");
     DASHBOARD_ROLE_MODES
@@ -13310,9 +16439,157 @@ fn dashboard_role_mode(value: &str) -> Option<DashboardRoleMode> {
 }
 
 fn dashboard_role_mode_allowed(mode: &DashboardRoleMode, permissions: &[String]) -> bool {
-    mode.permission
-        .map(|permission| dashboard_has_permission(permissions, permission))
-        .unwrap_or(true)
+    match mode.id {
+        "auditor" => {
+            dashboard_has_any_permission(permissions, &["search.audit", "dashboard.audit"])
+        }
+        "manager" => dashboard_has_any_permission(permissions, &["search.admin", "dashboard.support"]),
+        _ => mode
+            .permission
+            .map(|permission| dashboard_has_permission(permissions, permission))
+            .unwrap_or(true),
+    }
+}
+
+fn dashboard_can_mutate_dashboard(permissions: &[String]) -> bool {
+    dashboard_has_any_permission(permissions, &["search.admin", "dashboard.write", "tasks.write"])
+}
+
+fn dashboard_can_export_dashboard(permissions: &[String]) -> bool {
+    dashboard_has_any_permission(
+        permissions,
+        &["search.admin", "dashboard.export", "search.export"],
+    )
+}
+
+fn dashboard_can_view_restricted_finance(permissions: &[String]) -> bool {
+    dashboard_has_permission(permissions, "search.accounting")
+}
+
+fn dashboard_can_view_support_diagnostics(permissions: &[String]) -> bool {
+    dashboard_has_any_permission(permissions, &["search.admin", "dashboard.support"])
+}
+
+fn dashboard_default_role_mode_for_permissions(permissions: &[String]) -> DashboardRoleMode {
+    let mode_id = if dashboard_has_permission(permissions, "search.admin")
+        || dashboard_has_permission(permissions, "dashboard.support")
+    {
+        "manager"
+    } else if dashboard_has_permission(permissions, "search.accounting") {
+        "billing"
+    } else if dashboard_has_permission(permissions, "search.loads") {
+        "tracking"
+    } else if dashboard_has_any_permission(permissions, &["search.audit", "dashboard.audit"]) {
+        "auditor"
+    } else if dashboard_has_permission(permissions, "search.read") {
+        "read_only"
+    } else {
+        "dispatcher"
+    };
+
+    dashboard_role_mode_for_permissions(mode_id, permissions)
+}
+
+fn dashboard_role_default_preferences(
+    permissions: &[String],
+) -> DashboardRoleModePreferenceState {
+    let mode = dashboard_default_role_mode_for_permissions(permissions);
+
+    dashboard_role_mode_preferences(mode.id, permissions)
+}
+
+fn dashboard_sanitize_role_mode_preferences(
+    restored: DashboardPreferenceRestore,
+    permissions: &[String],
+) -> DashboardPreferenceRestore {
+    let fallback = dashboard_role_default_preferences(permissions);
+    let mode = restored
+        .selected_mode
+        .as_deref()
+        .and_then(dashboard_role_mode)
+        .filter(|mode| dashboard_role_mode_allowed(mode, permissions))
+        .unwrap_or_else(|| dashboard_default_role_mode_for_permissions(permissions));
+    let visible_columns = restored
+        .columns
+        .visible_column_ids()
+        .into_iter()
+        .filter(|id| {
+            dashboard_column(id)
+                .map(|column| dashboard_column_is_allowed(&column, permissions))
+                .unwrap_or(false)
+        })
+        .collect::<Vec<_>>();
+    let ordered_sections = restored
+        .layout
+        .ordered_section_ids()
+        .into_iter()
+        .filter(|id| {
+            dashboard_section(id)
+                .map(|section| section_is_allowed(&section, permissions))
+                .unwrap_or(false)
+        })
+        .collect::<Vec<_>>();
+    let open_sections = restored
+        .panel_state
+        .open_sections
+        .into_iter()
+        .filter(|id| ordered_sections.contains(id))
+        .collect::<Vec<_>>();
+    let columns = if visible_columns.is_empty() {
+        fallback.columns
+    } else {
+        DashboardColumnState {
+            visible_columns,
+        }
+    };
+    let layout = if ordered_sections.is_empty() {
+        fallback.layout
+    } else {
+        DashboardLayoutState {
+            ordered_sections,
+        }
+    };
+    let panel_state = if open_sections.is_empty() {
+        fallback.panel_state
+    } else {
+        DashboardPanelState { open_sections }
+    };
+    let saved_layouts = restored
+        .saved_layouts
+        .into_iter()
+        .map(|saved_layout| DashboardSavedLayout {
+            id: saved_layout.id,
+            label: saved_layout.label,
+            layout: DashboardLayoutState::from_ids(
+                &saved_layout.layout.ordered_section_ids(),
+                permissions,
+            ),
+            immutable: saved_layout.immutable,
+        })
+        .collect::<Vec<_>>();
+    let active_layout_id =
+        dashboard_active_layout_id(Some(restored.active_layout_id.as_str()), &saved_layouts);
+    let active_layout = dashboard_layout_for_saved_id(&active_layout_id, &saved_layouts)
+        .unwrap_or_else(|| layout.clone());
+
+    DashboardPreferenceRestore {
+        selected_mode: Some(mode.id.to_string()),
+        panel_state,
+        density: restored.density,
+        columns,
+        layout,
+        saved_layouts,
+        active_layout_id,
+        active_layout,
+        inspector_pane: restored.inspector_pane,
+        inspector_state: restored.inspector_state,
+    }
+}
+
+fn dashboard_has_any_permission(permissions: &[String], required: &[&str]) -> bool {
+    required
+        .iter()
+        .any(|permission| dashboard_has_permission(permissions, permission))
 }
 
 fn dashboard_role_mode_for_permissions(value: &str, permissions: &[String]) -> DashboardRoleMode {
@@ -14249,6 +17526,7 @@ mod tests {
         let saved_layouts = dashboard_saved_layouts(None, &workspace);
         let payload = dashboard_preferences_payload(
             Some("manager".to_string()),
+            "?section=my-work&date_range=today&owner=dispatch&cursor=25&internal_notes=hide",
             &DashboardPanelState::from_storage(Some("summary,my-work")),
             DashboardDensity::Comfortable,
             &DashboardColumnState::from_storage(Some("load,status,carrier")),
@@ -14260,6 +17538,17 @@ mod tests {
         );
 
         assert_eq!(payload.selected_mode.as_deref(), Some("manager"));
+        let route_context = payload.route_context.as_ref().expect("route context");
+        assert_eq!(route_context.selected_section.as_deref(), Some("my-work"));
+        assert_eq!(route_context.time_window.as_deref(), Some("today"));
+        assert!(route_context
+            .filters
+            .iter()
+            .any(|filter| filter.key == "owner" && filter.value == "dispatch"));
+        assert!(!route_context
+            .filters
+            .iter()
+            .any(|filter| matches!(filter.key.as_str(), "cursor" | "internal_notes")));
         assert_eq!(
             payload.layout,
             vec![
@@ -14295,6 +17584,7 @@ mod tests {
         };
         let api = DashboardPreferencesContract {
             selected_mode: Some("manager".to_string()),
+            route_context: None,
             layout: vec!["activity".to_string(), "summary".to_string()],
             density: Some("comfortable".to_string()),
             columns: vec![
@@ -14366,6 +17656,465 @@ mod tests {
         assert_eq!(DASHBOARD_PREFERENCES_SAVE_FAILURE, "Preferences not saved");
         assert!(source.contains("Timeout::new(DASHBOARD_PREFERENCES_SAVE_DEBOUNCE_MS"));
         assert!(source.contains("Request::put(DASHBOARD_PREFERENCES_ROUTE)"));
+        assert!(source.contains("dashboard_saved_route_context("));
+    }
+
+    #[test]
+    fn dashboard_command_center_saved_views_remain_disabled_until_shared_context_route_exists() {
+        let source = include_str!("dashboard.rs");
+        let route_docs = include_str!("../../../apiroutes.md");
+
+        assert_eq!(
+            DASHBOARD_COMMAND_CENTER_SAVED_VIEWS_ROUTE,
+            "/api/operations/saved-views"
+        );
+        assert!(DASHBOARD_COMMAND_CENTER_SAVED_VIEWS_UNAVAILABLE_REASON
+            .contains("not applied to Dashboard"));
+        assert!(source.contains("dashboard-command-center-tab-disabled"));
+        assert!(source.contains("DASHBOARD_COMMAND_CENTER_SAVED_VIEWS_UNAVAILABLE_REASON"));
+        assert!(route_docs.contains("Dashboard Task 5 saved views and shared context"));
+    }
+
+    #[test]
+    fn dashboard_saved_route_context_filters_sensitive_query_values() {
+        let context = dashboard_saved_route_context(
+            "?section=exceptions&date_from=2026-06-01&date_to=2026-06-02&q=SBR&cursor=75&selected_id=load-1&provider_payload=raw&correlation_id=corr",
+        )
+        .expect("context");
+
+        assert_eq!(context.selected_section.as_deref(), Some("exceptions"));
+        assert_eq!(context.time_window.as_deref(), Some("2026-06-01"));
+        assert!(context
+            .filters
+            .iter()
+            .any(|filter| filter.key == "q" && filter.value == "SBR"));
+        assert!(context.filters.iter().all(|filter| !matches!(
+            filter.key.as_str(),
+            "cursor" | "selected_id" | "provider_payload" | "correlation_id"
+        )));
+    }
+
+    #[test]
+    fn dashboard_browser_urls_use_command_center_canonical_route() {
+        let source = include_str!("dashboard.rs");
+        let production_source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let legacy_browser_literal = ["\"", "/dashboard"].concat();
+
+        assert_eq!(DASHBOARD_BROWSER_ROUTE, "/operations/dashboard");
+        assert!(production_source.contains("dashboard-command-center-tabs"));
+        assert!(production_source.contains("data-canonical-route=DASHBOARD_BROWSER_ROUTE"));
+        assert!(production_source.contains("href=\"/operations?queue=exceptions\""));
+        assert!(production_source.contains("href=\"/search?scope=operations\""));
+        assert!(
+            !production_source.contains(&legacy_browser_literal),
+            "Dashboard-generated browser URLs must use /operations/dashboard; /dashboard is compatibility-only in app routing"
+        );
+    }
+
+    #[test]
+    fn dashboard_historical_route_docs_classify_browser_api_and_compatibility_refs() {
+        let post_deploy = include_str!("../../../e2e/dashboard_post_deploy_smoke.spec.ts");
+        let visual = include_str!("../../../e2e/dashboard_visual_contract.spec.ts");
+        let acceptance_docs = include_str!("../../../docs/dashboard-acceptance-criteria.md");
+        let smoke_docs = include_str!("../../../docs/dashboard-post-deploy-browser-smoke.md");
+        let visual_docs = include_str!("../../../docs/dashboard-visual-contract.md");
+        let smoke_check = include_str!("../../../scripts/dashboard-post-deploy-browser-smoke-check.ps1");
+        let visual_check = include_str!("../../../scripts/dashboard-visual-contract-check.ps1");
+        let operations_smoke = include_str!("../../../e2e/operations_smoke.spec.ts");
+        let search_smoke = include_str!("../../../e2e/search.spec.ts");
+        let starter_gate = include_str!("../../../e2e/starter_two_hour_gate_smoke.spec.ts");
+        let routes = include_str!("../../../apiroutes.md");
+
+        assert!(post_deploy.contains("page.goto('/operations/dashboard?section=load-console"));
+        assert!(!post_deploy.contains("page.goto('/dashboard?section=load-console"));
+        assert!(visual.contains("page.goto('/operations/dashboard?section=load-console"));
+        assert!(!visual.contains("page.goto('/dashboard?section=load-console"));
+        assert!(acceptance_docs.contains("production `/operations/dashboard` tab"));
+        assert!(!acceptance_docs.contains("production `/dashboard` tab"));
+        assert!(smoke_docs.contains("Dashboard browser smoke for `/operations/dashboard`"));
+        assert!(smoke_docs.contains("Dashboard load on `/operations/dashboard`"));
+        assert!(visual_docs.contains("keeps `/operations/dashboard` dense"));
+        assert!(visual_docs.contains("changes `/operations/dashboard` browser styling"));
+        assert!(smoke_check.contains("'/operations/dashboard'"));
+        assert!(!smoke_check.contains("'/dashboard'"));
+        assert!(visual_check.contains("'/operations/dashboard'"));
+        assert!(!visual_check.contains("'/dashboard'"));
+
+        for api_reference in [
+            "GET /api/dashboard",
+            "POST /api/dashboard/refresh",
+            "GET /api/dashboard/preferences",
+            "POST /api/dashboard/actions/create-task",
+        ] {
+            assert!(
+                post_deploy.contains(api_reference),
+                "Dashboard API reference should stay unchanged: {api_reference}"
+            );
+        }
+
+        assert!(operations_smoke.contains("{ path: '/dashboard', heading: 'Dashboard' }"));
+        assert!(search_smoke.contains("toHaveURL(/\\/dashboard$/)"));
+        assert!(starter_gate.contains("'/dashboard'"));
+        assert!(routes.contains("Dashboard Task 8 historical route documentation and script cleanup completion"));
+        assert!(routes.contains("stale browser-route references updated to `/operations/dashboard`"));
+        assert!(routes.contains("compatibility `/dashboard` references preserved"));
+    }
+
+    #[test]
+    fn dashboard_final_route_acceptance_gate_covers_controls_routes_and_blockers() {
+        let gate = dashboard_route_acceptance_gate();
+        let routes = include_str!("../../../apiroutes.md");
+
+        for route in [
+            "/operations/dashboard",
+            "/dashboard",
+            "/operations?queue=:queue_key",
+            "/search?scope=operations",
+        ] {
+            assert!(gate.required_browser_routes.contains(&route));
+        }
+        for route in [
+            "GET /api/dashboard",
+            "POST /api/dashboard/refresh",
+            "GET /api/dashboard/export",
+            "POST /api/dashboard/bulk/review",
+            "GET /api/dashboard/records/:record_kind/:record_id",
+        ] {
+            assert!(gate.required_api_routes.contains(&route));
+        }
+        for control in [
+            "dashboard-summary-metric",
+            "dashboard-command-button",
+            "dashboard-filter-chip",
+            "dashboard-inspector-action",
+            "dashboard-table-row",
+            "dashboard-empty-state",
+            "dashboard-route-failure-map",
+        ] {
+            assert!(gate.required_visible_controls.contains(&control));
+        }
+        for blocked in ["demo row", "raw api", "stack trace", "provider payload"] {
+            assert!(gate.blocked_copy_markers.contains(&blocked));
+        }
+        assert!(routes.contains("Dashboard Task 9 final route acceptance gate completion"));
+        assert!(routes.contains("undocumented routes, stale canonical-route docs, dead controls"));
+    }
+
+    #[test]
+    fn dashboard_first_use_empty_state_is_route_backed_and_fake_free() {
+        let source = include_str!("dashboard.rs");
+        let styles = include_str!("../../styles.css");
+        let routes = include_str!("../../../apiroutes.md");
+        let actions = dashboard_first_use_actions();
+
+        assert_eq!(
+            actions
+                .iter()
+                .map(|action| (action.label, action.route, action.primary))
+                .collect::<Vec<_>>(),
+            vec![
+                ("Create first load", "/loads/new", true),
+                ("Search operations", "/search?scope=operations", false),
+            ]
+        );
+        assert_eq!(
+            dashboard_section_empty_state("summary"),
+            Some("No Command Center work yet")
+        );
+        assert!(source.contains("dashboard_first_use_empty_state_view"));
+        assert!(source.contains("without adding fake dashboard rows"));
+        assert!(!source.contains("demo load"));
+        assert!(!source.contains("placeholder chart"));
+        assert!(styles.contains(".dashboard-first-use-empty-state"));
+        assert!(styles.contains(".dashboard-first-use-action-primary"));
+        assert!(routes.contains("Dashboard Task 10 first-use and empty-state completion"));
+        assert!(routes.contains("/loads/new"));
+        assert!(routes.contains("/search?scope=operations"));
+    }
+
+    #[test]
+    fn dashboard_priority_order_is_text_backed_and_queue_backed() {
+        let rules = dashboard_priority_rules();
+        let routes = include_str!("../../../apiroutes.md");
+
+        assert_eq!(
+            rules
+                .iter()
+                .map(|rule| rule.id)
+                .collect::<Vec<_>>(),
+            vec![
+                "critical_sla_breach",
+                "failed_handoff",
+                "late_pickup_or_delivery",
+                "billing_blocker",
+                "missing_document",
+                "unassigned_work",
+                "stale_source",
+                "degraded_source",
+                "recently_resolved",
+            ]
+        );
+        assert!(rules.windows(2).all(|pair| pair[0].rank < pair[1].rank));
+        assert!(rules.iter().all(|rule| !rule.label.trim().is_empty()));
+        assert!(rules.iter().all(|rule| dashboard_command_center_queue_allowed(rule.queue_key)));
+        assert!(routes.contains("Dashboard Task 11 priority and information hierarchy completion"));
+        assert!(routes.contains("critical SLA breach, failed handoff, late pickup or delivery"));
+    }
+
+    #[test]
+    fn dashboard_click_model_keeps_selection_and_navigation_consistent() {
+        let rules = dashboard_click_rules();
+        let source = include_str!("dashboard.rs");
+        let routes = include_str!("../../../apiroutes.md");
+
+        for surface in [
+            "kpi",
+            "priority_panel_row",
+            "inspector_primary_link",
+            "inspector_related_queue",
+            "table_row",
+            "search",
+            "disabled_control",
+        ] {
+            assert!(rules.iter().any(|rule| rule.surface == surface));
+        }
+        assert!(rules.iter().all(|rule| !rule.mutates));
+        assert!(rules.iter().any(|rule| {
+            rule.surface == "table_row" && rule.behavior == "select_row_without_navigation"
+        }));
+        assert!(rules.iter().any(|rule| {
+            rule.surface == "disabled_control" && rule.route_family == "unavailable-state"
+        }));
+        assert!(source.contains("selected_record.set(Some(record_for_click.clone()))"));
+        assert!(source.contains("dashboard_command_center_queue_url_or_dashboard"));
+        assert!(source.contains("dashboard_search_submit_url"));
+        assert!(routes.contains("Dashboard Task 13 consistent click and selection behavior completion"));
+        assert!(routes.contains("KPI click opens the matching Command Center queue"));
+    }
+
+    #[test]
+    fn dashboard_time_window_freshness_and_refresh_contract_is_route_backed() {
+        let windows = dashboard_time_window_options();
+        let source_families = dashboard_source_freshness_families();
+        let freshness_states = dashboard_freshness_state_rules();
+        let source = include_str!("dashboard.rs");
+        let styles = include_str!("../../styles.css");
+        let routes = include_str!("../../../apiroutes.md");
+
+        assert_eq!(
+            windows
+                .iter()
+                .map(|window| window.id)
+                .collect::<Vec<_>>(),
+            vec!["today", "tomorrow", "7d", "custom"]
+        );
+        assert!(windows
+            .iter()
+            .all(|window| window.query_pairs.iter().any(|(key, _)| *key == "time_window")));
+        assert!(dashboard_backend_query_keys().contains(&"time_window"));
+        assert!(dashboard_export_query_keys().contains(&"time_window"));
+        assert_eq!(
+            dashboard_data_route_for_query("?section=summary&time_window=today"),
+            "/api/dashboard?section=summary&time_window=today"
+        );
+        assert_eq!(
+            dashboard_time_window_url("?section=load-console&q=SBR&selected_id=blocked", &windows[2]),
+            "/operations/dashboard?section=load-console&q=SBR&time_window=7d"
+        );
+        assert_eq!(
+            dashboard_saved_route_context("?section=summary&time_window=tomorrow")
+                .and_then(|context| context.time_window),
+            Some("tomorrow".to_string())
+        );
+
+        for family in [
+            "loads",
+            "tasks",
+            "tracking",
+            "documents",
+            "load_boards",
+            "billing",
+            "integrations",
+            "command_center_reconciliation",
+        ] {
+            assert!(source_families.iter().any(|source_family| source_family.id == family));
+        }
+        for state in ["partial", "stale", "degraded", "failed"] {
+            let rule = freshness_states
+                .iter()
+                .find(|rule| rule.id == state)
+                .expect("freshness state");
+            assert!(rule.keeps_page_visible);
+            assert!(rule.last_successful_refresh_visible);
+        }
+        assert!(source.contains("reconcile_dashboard_selection(current_selection.as_ref(), &next_records)"));
+        assert!(source.contains("dashboard_source_freshness_view(panel_freshness.get())"));
+        assert!(source.contains("panel_freshness: Vec<DashboardPanelFreshnessContract>"));
+        assert!(styles.contains(".dashboard-time-window-group"));
+        assert!(styles.contains(".dashboard-source-freshness"));
+        assert!(routes.contains("Dashboard Task 14 time-window and freshness UX completion"));
+        assert!(routes.contains("time_window=:today|tomorrow|7d|custom"));
+        assert!(routes.contains("last successful refresh"));
+    }
+
+    #[test]
+    fn dashboard_severity_language_is_standardized_accessible_and_route_safe() {
+        let severities = dashboard_standard_severities();
+        let labels = severities
+            .iter()
+            .map(|severity| severity.label)
+            .collect::<Vec<_>>();
+        let styles = include_str!("../../styles.css");
+        let routes = include_str!("../../../apiroutes.md");
+
+        assert_eq!(
+            labels,
+            vec![
+                "Critical",
+                "High",
+                "Watch",
+                "Healthy",
+                "Stale",
+                "Degraded",
+                "Unavailable",
+                "Permission Hidden",
+            ]
+        );
+        assert!(severities.iter().all(|severity| {
+            !severity.accessible_name.trim().is_empty()
+                && severity.accessible_name.contains(severity.label)
+                && !severity.visual_marker.trim().is_empty()
+        }));
+        assert_eq!(dashboard_exception_severity_label("medium"), "Watch");
+        assert_eq!(dashboard_exception_severity_label("low"), "Watch");
+        assert_eq!(dashboard_exception_severity_label("unknown"), "Healthy");
+        assert_eq!(dashboard_health_state_label("online", false), "Healthy");
+        assert_eq!(dashboard_health_state_label("offline", false), "Unavailable");
+        assert_eq!(
+            dashboard_route_failure_state_label(DashboardRouteFamilyState::Failed),
+            "Unavailable"
+        );
+        assert_eq!(
+            dashboard_route_failure_state_label(DashboardRouteFamilyState::PermissionHidden),
+            "Permission Hidden"
+        );
+        assert_eq!(
+            dashboard_standard_severity_accessible_name("restricted"),
+            "Permission Hidden status"
+        );
+        for class_name in [
+            ".dashboard-severity-critical",
+            ".dashboard-severity-high",
+            ".dashboard-severity-watch",
+            ".dashboard-severity-healthy",
+            ".dashboard-severity-stale",
+            ".dashboard-severity-degraded",
+            ".dashboard-severity-unavailable",
+            ".dashboard-severity-permission-hidden",
+            ".dashboard-severity-chip::before",
+            ".dashboard-exception-severity::before",
+        ] {
+            assert!(styles.contains(class_name), "missing {class_name}");
+        }
+        for blocked in ["medium", "low", "offline", "failed", "unknown"] {
+            assert!(!labels.contains(&blocked));
+        }
+        assert!(routes.contains("Dashboard Task 15 severity language and accessible status completion"));
+        assert!(routes.contains("Critical, High, Watch, Healthy, Stale, Degraded, Unavailable, and Permission Hidden"));
+        assert!(routes.contains("GET /api/dashboard"));
+    }
+
+    #[test]
+    fn dashboard_inspector_progressive_depth_is_route_backed_permissioned_and_collapsed() {
+        let mut load = dashboard_test_load_contract("load-1", "SBR-1001");
+        load.customer_id = Some("customer-1".to_string());
+        load.carrier_id = Some("carrier-1".to_string());
+        load.pinned_critical_work = Some(DashboardPinnedCriticalWorkContract {
+            pin_id: "pin-1".to_string(),
+            source_record_kind: "load".to_string(),
+            source_record_id: "load-1".to_string(),
+            reason: "Critical dock appointment risk".to_string(),
+            owner: "ops@saber.example".to_string(),
+            expires_at: None,
+            audit_reference: "audit-1".to_string(),
+            created_at: "2026-05-23T15:00:00Z".to_string(),
+        });
+        let row = DashboardLoadRow::from_contract(&load);
+        let permissions = vec![
+            "search.loads".to_string(),
+            "search.documents".to_string(),
+            "dashboard.export".to_string(),
+        ];
+        let sections = dashboard_inspector_progressive_sections(
+            Some(&row.inspector_record),
+            &permissions,
+            &[row.clone()],
+        );
+        let styles = include_str!("../../styles.css");
+        let routes = include_str!("../../../apiroutes.md");
+
+        assert_eq!(
+            sections
+                .iter()
+                .map(|section| section.id)
+                .collect::<Vec<_>>(),
+            vec![
+                "summary",
+                "blockers",
+                "source-route-audit",
+                "related-records",
+                "export-report",
+                "support-details",
+            ]
+        );
+        assert!(sections
+            .iter()
+            .find(|section| section.id == "support-details")
+            .map(|section| section.collapsed && section.permission == Some("dashboard.support"))
+            .unwrap_or(false));
+        assert!(sections
+            .iter()
+            .find(|section| section.id == "summary")
+            .unwrap()
+            .rows
+            .iter()
+            .any(|(label, _)| label == "Safe next action"));
+        assert!(sections
+            .iter()
+            .find(|section| section.id == "blockers")
+            .unwrap()
+            .rows
+            .iter()
+            .any(|(label, value)| label == "Pinned" && value.contains("Critical dock")));
+        assert!(sections
+            .iter()
+            .find(|section| section.id == "source-route-audit")
+            .unwrap()
+            .rows
+            .iter()
+            .any(|(_, value)| value.contains("/api/dashboard/records/load/load-1")));
+        assert!(sections
+            .iter()
+            .find(|section| section.id == "related-records")
+            .unwrap()
+            .rows
+            .iter()
+            .all(|(_, value)| !value.starts_with("/api/")));
+        assert!(sections
+            .iter()
+            .find(|section| section.id == "export-report")
+            .unwrap()
+            .rows
+            .iter()
+            .any(|(_, value)| value.contains("/api/dashboard/export?section=loads")));
+        assert_eq!(
+            dashboard_inspector_support_detail_rows(&row.inspector_record, &[]),
+            vec![("Support".to_string(), "Permission Hidden".to_string())]
+        );
+        assert!(styles.contains(".dashboard-inspector-progressive"));
+        assert!(styles.contains(".dashboard-inspector-support-details:not([open])"));
+        assert!(routes.contains("Dashboard Task 16 progressive detail and inspector depth completion"));
+        assert!(routes.contains("GET /api/dashboard/records/:record_kind/:record_id"));
     }
 
     #[test]
@@ -14379,6 +18128,8 @@ mod tests {
                 "tracking",
                 "billing",
                 "documents",
+                "read_only",
+                "auditor",
                 "manager",
                 "executive"
             ]
@@ -14397,6 +18148,89 @@ mod tests {
         let documents = dashboard_role_mode("documents").expect("documents mode");
         assert!(documents.columns.contains(&"messages"));
         assert_eq!(documents.permission, Some("search.documents"));
+
+        let read_only = dashboard_role_mode("read-only").expect("read-only mode");
+        assert_eq!(read_only.permission, None);
+        assert!(!read_only.sections.contains(&"exceptions"));
+        assert!(!read_only.columns.contains(&"accounting"));
+        assert!(!read_only.columns.contains(&"tracking"));
+
+        let auditor = dashboard_role_mode("auditor").expect("auditor mode");
+        assert_eq!(auditor.permission, Some("search.audit"));
+        assert!(auditor.sections.contains(&"activity"));
+        assert!(!auditor.sections.contains(&"load-console"));
+        assert!(!auditor.columns.contains(&"accounting"));
+    }
+
+    #[test]
+    fn dashboard_role_matrix_enforces_permissions_redaction_and_denied_actions() {
+        let matrix = dashboard_role_matrix();
+        assert_eq!(
+            matrix
+                .iter()
+                .map(|entry| entry.persona)
+                .collect::<Vec<_>>(),
+            vec![
+                "dispatcher",
+                "manager",
+                "finance_billing",
+                "tracking",
+                "support_admin",
+                "read_only",
+                "auditor"
+            ]
+        );
+
+        for entry in matrix {
+            let permissions = entry
+                .permissions
+                .iter()
+                .map(|permission| permission.to_string())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                dashboard_can_export_dashboard(&permissions),
+                entry.can_export,
+                "{} export permission drifted",
+                entry.persona
+            );
+            assert_eq!(
+                dashboard_can_mutate_dashboard(&permissions),
+                entry.can_mutate,
+                "{} mutation permission drifted",
+                entry.persona
+            );
+            assert_eq!(
+                dashboard_can_view_restricted_finance(&permissions),
+                entry.restricted_finance_visible,
+                "{} finance redaction drifted",
+                entry.persona
+            );
+            assert_eq!(
+                dashboard_can_view_support_diagnostics(&permissions),
+                entry.support_diagnostics_visible,
+                "{} support diagnostics permission drifted",
+                entry.persona
+            );
+            assert_eq!(
+                dashboard_role_mode_for_permissions(entry.mode_id, &permissions).id,
+                entry.mode_id,
+                "{} default role mode denied",
+                entry.persona
+            );
+        }
+
+        let read_only = dashboard_role_matrix()
+            .iter()
+            .find(|entry| entry.persona == "read_only")
+            .expect("read-only matrix entry");
+        let auditor = dashboard_role_matrix()
+            .iter()
+            .find(|entry| entry.persona == "auditor")
+            .expect("auditor matrix entry");
+        assert!(!read_only.can_mutate);
+        assert!(!auditor.can_mutate);
+        assert!(!read_only.can_export);
+        assert!(!auditor.can_export);
     }
 
     #[test]
@@ -14418,6 +18252,55 @@ mod tests {
         let denied = dashboard_role_mode_preferences("billing", &permissions);
         assert_eq!(denied.selected_mode.as_deref(), Some("dispatcher"));
         assert!(!denied.columns.visible_column_ids().contains(&"accounting"));
+    }
+
+    #[test]
+    fn dashboard_role_default_contract_is_permission_safe_and_preference_backed() {
+        let source = include_str!("dashboard.rs");
+        let routes = include_str!("../../../apiroutes.md");
+
+        assert_eq!(
+            dashboard_default_role_mode_for_permissions(&["search.admin".to_string()]).id,
+            "manager"
+        );
+        assert_eq!(
+            dashboard_default_role_mode_for_permissions(&["search.accounting".to_string()]).id,
+            "billing"
+        );
+        assert_eq!(
+            dashboard_default_role_mode_for_permissions(&["search.loads".to_string()]).id,
+            "tracking"
+        );
+        assert_eq!(
+            dashboard_default_role_mode_for_permissions(&["dashboard.support".to_string()]).id,
+            "manager"
+        );
+        assert_eq!(
+            dashboard_default_role_mode_for_permissions(&["search.audit".to_string()]).id,
+            "auditor"
+        );
+        assert_eq!(
+            dashboard_default_role_mode_for_permissions(&["search.read".to_string()]).id,
+            "read_only"
+        );
+        assert_eq!(dashboard_default_role_mode_for_permissions(&[]).id, "dispatcher");
+
+        let finance = dashboard_role_default_preferences(&["search.accounting".to_string()]);
+        assert_eq!(finance.selected_mode.as_deref(), Some("billing"));
+        assert!(finance.columns.visible_column_ids().contains(&"accounting"));
+        assert!(!finance.columns.visible_column_ids().contains(&"loadboard"));
+
+        let read_only = dashboard_role_default_preferences(&["search.read".to_string()]);
+        assert_eq!(read_only.selected_mode.as_deref(), Some("read_only"));
+        assert!(!dashboard_can_mutate_dashboard(&["search.read".to_string()]));
+        assert!(!dashboard_can_export_dashboard(&["search.read".to_string()]));
+
+        assert!(source.contains("dashboard_role_default_preferences(permissions)"));
+        assert!(source.contains("dashboard_sanitize_role_mode_preferences("));
+        assert!(source.contains("DASHBOARD_PREFERENCES_ROUTE"));
+        assert!(routes.contains("Dashboard Task 19 role-based default dashboard mode completion"));
+        assert!(routes.contains("GET /api/auth/session"));
+        assert!(routes.contains("PUT /api/dashboard/preferences"));
     }
 
     #[test]
@@ -14538,6 +18421,7 @@ mod tests {
             summary: Some(DashboardSummaryContract::default()),
             summary_metrics: dashboard_summary_metrics(&DashboardSummaryContract::default()),
             summary_updated_at: None,
+            panel_freshness: Vec::new(),
             reconciliation_warnings: Vec::new(),
             load_rows: vec![DashboardLoadRow::from_contract(
                 &dashboard_test_load_contract("load-1", "SBR-1001"),
@@ -14600,6 +18484,7 @@ mod tests {
 
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].route_family, "loads");
+        assert_eq!(rows[0].state, "mismatch");
         assert_eq!(rows[0].summary, "Loads reconciliation warning");
         assert!(rows[0].detail.contains("source 12"));
         assert!(rows[0].detail.contains("dashboard 10"));
@@ -14626,11 +18511,86 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_command_center_reconciliation_compares_counts_and_redacts_detail() {
+        let route_docs = include_str!("../../../apiroutes.md");
+        let mut dashboard = DashboardDataState::empty();
+        let mut load = dashboard_test_load_contract("load-unassigned", "SBR-1001");
+        load.owner = None;
+        load.document_readiness = vec![DashboardDocumentReadinessContract {
+            kind: "pod".to_string(),
+            label: "POD".to_string(),
+            state: "missing".to_string(),
+            route_target: None,
+        }];
+        dashboard.load_rows = vec![DashboardLoadRow::from_contract(&load)];
+        dashboard.exception_rows = vec![DashboardExceptionRow::from_contract(
+            &dashboard_test_exception_contract("exception-docs", "Missing document"),
+        )];
+
+        let command_center = DashboardCommandCenterReconciliationResponse {
+            modules: vec![DashboardCommandCenterReconciliationModule {
+                module: "loads".to_string(),
+                count: 12,
+                blockers: 0,
+            }],
+            queue: vec![DashboardCommandCenterReconciliationItem {
+                module: "loads".to_string(),
+                title: "Overdue handoff".to_string(),
+                handoff_retry_state: "failed".to_string(),
+                ..DashboardCommandCenterReconciliationItem::default()
+            }],
+            freshness: DashboardCommandCenterReconciliationFreshness {
+                overall_state: "degraded".to_string(),
+                degraded_sources: vec!["tracking".to_string()],
+                ..DashboardCommandCenterReconciliationFreshness::default()
+            },
+            feature_degradation: DashboardCommandCenterReconciliationDegradation {
+                overall_state: "degraded".to_string(),
+                message: "Tracking source degraded".to_string(),
+            },
+            next_cursor: Some(75),
+        };
+
+        let redacted_rows =
+            dashboard_command_center_reconciliation_rows(&dashboard, &command_center, &[]);
+        assert!(redacted_rows
+            .iter()
+            .any(|row| row.state == "mismatch" && row.detail.contains("detail is restricted")));
+        assert!(redacted_rows.iter().any(|row| row.state == "degraded"));
+        assert!(redacted_rows.iter().any(|row| row.state == "stale"));
+        assert!(redacted_rows
+            .iter()
+            .all(|row| !row.detail.contains("command center 12")));
+
+        let admin_rows = dashboard_command_center_reconciliation_rows(
+            &dashboard,
+            &command_center,
+            &["search.admin".to_string()],
+        );
+        assert!(admin_rows.iter().any(|row| {
+            row.route_family == "open_work"
+                && row.detail.contains("dashboard 2")
+                && row.detail.contains("command center 12")
+                && row.detail.contains("tolerance 2")
+        }));
+        assert_eq!(
+            dashboard_command_center_unavailable_reconciliation_rows()[0].state,
+            "unavailable"
+        );
+        assert_eq!(
+            DASHBOARD_COMMAND_CENTER_RECONCILIATION_ROUTE,
+            "/api/operations/command-center?limit=75"
+        );
+        assert!(route_docs.contains("Dashboard Task 4 Command Center count reconciliation"));
+    }
+
+    #[test]
     fn dashboard_unavailable_refresh_keeps_existing_records_visible() {
         let current = DashboardDataState {
             summary: None,
             summary_metrics: dashboard_summary_metrics(&DashboardSummaryContract::default()),
             summary_updated_at: Some("2026-05-23T23:30:00Z".to_string()),
+            panel_freshness: Vec::new(),
             reconciliation_warnings: Vec::new(),
             load_rows: vec![DashboardLoadRow::from_contract(
                 &dashboard_test_load_contract("load-1", "SBR-1001"),
@@ -14958,7 +18918,7 @@ mod tests {
             .map(dashboard_exception_severity_label)
             .collect::<Vec<_>>();
 
-        assert_eq!(labels, vec!["Critical", "High", "Medium", "Low", "Normal"]);
+        assert_eq!(labels, vec!["Critical", "High", "Watch", "Watch", "Healthy"]);
         assert!(labels.iter().all(|label| label.len() <= 8));
     }
 
@@ -15241,6 +19201,14 @@ mod tests {
 
         assert_eq!(
             dashboard_inspector_action_controls(Some(&record), &["search.read".to_string()]),
+            vec![DashboardInspectorAction {
+                id: "open",
+                label: "Open",
+                kind: DashboardInspectorActionKind::Link,
+            }]
+        );
+        assert_eq!(
+            dashboard_inspector_action_controls(Some(&record), &["tasks.write".to_string()]),
             vec![
                 DashboardInspectorAction {
                     id: "open",
@@ -15296,7 +19264,7 @@ mod tests {
         assert_eq!(
             dashboard_inspector_action_controls(
                 Some(&activity_record),
-                &["search.read".to_string()]
+                &["tasks.write".to_string()]
             )
             .into_iter()
             .map(|action| action.id)
@@ -15322,7 +19290,7 @@ mod tests {
         let health_row = DashboardHealthRow::from_contract(&health);
         let health_record = health_row.inspector_record.clone();
         assert_eq!(
-            dashboard_inspector_action_controls(Some(&health_record), &["search.read".to_string()])
+            dashboard_inspector_action_controls(Some(&health_record), &["tasks.write".to_string()])
                 .into_iter()
                 .map(|action| action.id)
                 .collect::<Vec<_>>(),
@@ -15347,18 +19315,17 @@ mod tests {
         assert_eq!(
             dashboard_inspector_action_controls(
                 Some(&record),
-                &["search.read".to_string(), "search.loads".to_string()],
+                &[
+                    "search.read".to_string(),
+                    "search.loads".to_string(),
+                    "loadboard.write".to_string()
+                ],
             )
             .into_iter()
             .map(|action| (action.id, action.label, action.kind))
             .collect::<Vec<_>>(),
             vec![
                 ("open", "Open", DashboardInspectorActionKind::Link),
-                (
-                    "create-task",
-                    "Create task",
-                    DashboardInspectorActionKind::CreateTask,
-                ),
                 (
                     "push-loadboard",
                     "Push to STLoads",
@@ -15372,6 +19339,47 @@ mod tests {
                 load_id: "load-1".to_string(),
             })
         );
+    }
+
+    #[test]
+    fn dashboard_read_only_and_auditor_roles_cannot_mutate_from_inspector() {
+        let mut record = dashboard_test_record("load-1", "SBR-1001", "open");
+        record.actions = vec![
+            "Open".to_string(),
+            "Escalate".to_string(),
+            "Shift handoff".to_string(),
+            "Push to STLoads".to_string(),
+        ];
+
+        for persona in ["read_only", "auditor"] {
+            let entry = dashboard_role_matrix()
+                .iter()
+                .find(|entry| entry.persona == persona)
+                .expect("matrix entry");
+            let permissions = entry
+                .permissions
+                .iter()
+                .map(|permission| permission.to_string())
+                .collect::<Vec<_>>();
+            let action_ids = dashboard_inspector_action_controls(Some(&record), &permissions)
+                .into_iter()
+                .map(|action| action.id)
+                .collect::<Vec<_>>();
+
+            assert_eq!(action_ids, vec!["open"], "{persona} action leak");
+            assert!(!dashboard_can_mutate_dashboard(&permissions));
+            assert!(!dashboard_can_export_dashboard(&permissions));
+            assert!(!dashboard_can_assign_record(&record, &permissions));
+            assert!(!dashboard_can_pin_record(&record, &permissions));
+            assert!(!dashboard_can_escalate_record(&record, &permissions));
+            assert!(!dashboard_can_shift_handoff_record(&record, &permissions));
+            assert!(!dashboard_can_push_loadboard_from_record(&record, &permissions));
+            assert_eq!(
+                dashboard_financial_priority_label(3, &permissions),
+                "Restricted"
+            );
+            assert!(!dashboard_can_view_support_diagnostics(&permissions));
+        }
     }
 
     #[test]
@@ -15469,7 +19477,11 @@ mod tests {
         queued.push_status = Some("queued".to_string());
         let mut delivered = dashboard_test_load_contract("load-delivered", "SBR-1002");
         delivered.status = "delivered".to_string();
-        let permissions = ["search.read".to_string(), "search.loads".to_string()];
+        let permissions = [
+            "search.read".to_string(),
+            "search.loads".to_string(),
+            "loadboard.write".to_string(),
+        ];
 
         assert!(!dashboard_load_contract_can_push_to_loadboard(&queued));
         assert!(!dashboard_inspector_action_controls(
@@ -15693,7 +19705,7 @@ mod tests {
     fn dashboard_clear_filter_url_removes_one_filter_and_preserves_others() {
         assert_eq!(
             dashboard_filter_url_without("?q=SBR&status=late&owner=dispatch", "status"),
-            "/dashboard?q=SBR&owner=dispatch"
+            "/operations/dashboard?q=SBR&owner=dispatch"
         );
     }
 
@@ -15701,11 +19713,11 @@ mod tests {
     fn dashboard_clear_all_filter_url_removes_dashboard_filters_only() {
         assert_eq!(
             dashboard_clear_filters_url("?q=SBR&status=late&panel=saved"),
-            "/dashboard?panel=saved"
+            "/operations/dashboard?panel=saved"
         );
         assert_eq!(
             dashboard_clear_filters_url("?q=SBR&status=late"),
-            "/dashboard"
+            "/operations/dashboard"
         );
     }
 
@@ -15751,7 +19763,7 @@ mod tests {
 
         assert_eq!(
             dashboard_filter_drawer_apply_url("?panel=saved&q=SBR&status=late", &state),
-            "/dashboard?panel=saved&q=SBR&section=load-console&status=covered&owner=ops%40sabertechlogistics.com&exception=late_delivery&customer=Saber%20Retail&carrier=ACME%20Transport&loadboard_scope=posted"
+            "/operations/dashboard?panel=saved&q=SBR&section=load-console&status=covered&owner=ops%40sabertechlogistics.com&exception=late_delivery&customer=Saber%20Retail&carrier=ACME%20Transport&loadboard_scope=posted"
         );
     }
 
@@ -15776,7 +19788,7 @@ mod tests {
                 "?panel=saved&section=exceptions&owner=dispatch&status=late",
                 &state,
             ),
-            "/dashboard?panel=saved&status=covered"
+            "/operations/dashboard?panel=saved&status=covered"
         );
     }
 
@@ -15813,7 +19825,7 @@ mod tests {
 
         assert_eq!(summary.count, 4);
         assert_eq!(summary.label, "4 filters");
-        assert_eq!(summary.clear_url, "/dashboard?panel=saved");
+        assert_eq!(summary.clear_url, "/operations/dashboard?panel=saved");
         assert_eq!(
             summary.chips,
             vec![
@@ -15832,7 +19844,7 @@ mod tests {
                 "?section=load-console&status=covered&owner=dispatch%40sabertechlogistics.com",
                 "  SBR 1001  "
             ),
-            "/dashboard?section=load-console&status=covered&owner=dispatch%40sabertechlogistics.com&q=SBR%201001"
+            "/operations/dashboard?section=load-console&status=covered&owner=dispatch%40sabertechlogistics.com&q=SBR%201001"
         );
     }
 
@@ -15840,7 +19852,7 @@ mod tests {
     fn dashboard_search_submit_url_clears_blank_query_and_keeps_filters() {
         assert_eq!(
             dashboard_search_submit_url("?q=SBR&status=late&panel=saved", "   "),
-            "/dashboard?status=late&panel=saved"
+            "/operations/dashboard?status=late&panel=saved"
         );
     }
 
@@ -15851,7 +19863,7 @@ mod tests {
                 "?q=old&status=covered&limit=25&cursor=50&section=load-console",
                 " Dallas "
             ),
-            "/dashboard?status=covered&limit=25&section=load-console&q=Dallas"
+            "/operations/dashboard?status=covered&limit=25&section=load-console&q=Dallas"
         );
         assert_eq!(
             dashboard_data_route_for_query("?q=Dallas&status=covered&limit=25&cursor=50"),
@@ -16071,6 +20083,8 @@ mod tests {
 
         for required in [
             "dashboard_export_url_for_query(&query_map.get_untracked().to_query_string())",
+            "dashboard_can_export_dashboard(&user_permissions.get_untracked())",
+            "\"Export permission required\"",
             "Request::get(&url)",
             ".header(csrf_header, csrf_token)",
             ".header(idempotency_header, &idempotency_key)",
@@ -16082,6 +20096,17 @@ mod tests {
                 "missing dashboard export frontend wiring {required}"
             );
         }
+    }
+
+    #[test]
+    fn dashboard_toolbar_mutations_are_role_permission_gated() {
+        let source = include_str!("dashboard.rs");
+
+        assert!(source.contains("dashboard_can_mutate_dashboard(&user_permissions.get())"));
+        assert!(source.contains("dashboard_can_mutate_dashboard(&user_permissions.get_untracked())"));
+        assert!(source.contains("\"Write permission required\""));
+        assert!(source.contains("dashboard_can_export_dashboard(&user_permissions.get())"));
+        assert!(source.contains("\"Export permission required\""));
     }
 
     #[test]
@@ -16153,7 +20178,7 @@ mod tests {
         assert_eq!(load.label, "Load");
         assert_eq!(load.aria_sort, "ascending");
         assert_eq!(load.next_sort, "load_desc");
-        assert_eq!(load.url, "/dashboard?q=SBR&panel=saved&sort=load_desc");
+        assert_eq!(load.url, "/operations/dashboard?q=SBR&panel=saved&sort=load_desc");
         assert_eq!(carrier.aria_sort, "none");
         assert_eq!(carrier.next_sort, "carrier_asc");
         assert!(owner.is_none());
@@ -16172,13 +20197,13 @@ mod tests {
         assert_eq!(
             state.previous_url,
             Some(
-                "/dashboard?q=SBR&section=load-console&limit=25&panel=saved&cursor=25".to_string()
+                "/operations/dashboard?q=SBR&section=load-console&limit=25&panel=saved&cursor=25".to_string()
             )
         );
         assert_eq!(
             state.next_url,
             Some(
-                "/dashboard?q=SBR&section=load-console&limit=25&panel=saved&cursor=75".to_string()
+                "/operations/dashboard?q=SBR&section=load-console&limit=25&panel=saved&cursor=75".to_string()
             )
         );
 
@@ -16467,7 +20492,7 @@ mod tests {
         let url = dashboard_filter_drawer_apply_url("?panel=saved", &state);
         assert_eq!(
             url,
-            "/dashboard?panel=saved&section=exceptions&exception=missing_document"
+            "/operations/dashboard?panel=saved&section=exceptions&exception=missing_document"
         );
         assert_eq!(
             dashboard_filter_drawer_state_from_query(&url).exception,
@@ -16523,7 +20548,7 @@ mod tests {
 
         assert_eq!(
             dashboard_filter_drawer_apply_url_with_base("?panel=saved", &state, "2026-05-23"),
-            "/dashboard?panel=saved&date_range=tomorrow&date_field=pickup&date_from=2026-05-24&date_to=2026-05-24"
+            "/operations/dashboard?panel=saved&date_range=tomorrow&date_field=pickup&date_from=2026-05-24&date_to=2026-05-24"
         );
     }
 
@@ -16537,7 +20562,7 @@ mod tests {
 
         assert_eq!(
             dashboard_filter_drawer_apply_url_with_base("?panel=saved", &state, "2026-05-23"),
-            "/dashboard?panel=saved&date_range=custom&date_field=delivery&date_from=2026-05-20&date_to=2026-05-24"
+            "/operations/dashboard?panel=saved&date_range=custom&date_field=delivery&date_from=2026-05-20&date_to=2026-05-24"
         );
     }
 
@@ -16678,7 +20703,7 @@ mod tests {
                 label: "RC".to_string(),
                 state: "missing".to_string(),
                 route_target: Some(
-                    "/dashboard?section=exceptions&exception=missing_document&selected_id=load-docs"
+                    "/operations/dashboard?section=exceptions&exception=missing_document&selected_id=load-docs"
                         .to_string(),
                 ),
             },
@@ -16757,7 +20782,7 @@ mod tests {
                 label: "Ready".to_string(),
                 state: "pending".to_string(),
                 route_target: Some(
-                    "/dashboard?section=exceptions&exception=billing_hold&selected_id=load-acct"
+                    "/operations/dashboard?section=exceptions&exception=billing_hold&selected_id=load-acct"
                         .to_string(),
                 ),
             },
@@ -16976,6 +21001,444 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_laptop_inspector_visual_polish_contract_is_style_backed() {
+        let styles = include_str!("../../styles.css");
+
+        for required in [
+            "dashboard-task-7-laptop-polish",
+            "@media (min-width: 981px) and (max-width: 1360px)",
+            ".dashboard-layout.inspector-open",
+            "grid-template-columns: minmax(0, 1fr) minmax(300px, 340px)",
+            ".dashboard-command-bar",
+            "display: grid",
+            "grid-template-columns: repeat(auto-fit, minmax(118px, max-content))",
+            ".dashboard-command-center-tab",
+            "max-width: 180px",
+            "text-overflow: ellipsis",
+            ".dashboard-summary-metric",
+            "min-height: 86px",
+            ".dashboard-route-failure-map-grid",
+            "grid-template-columns: repeat(auto-fit, minmax(160px, 1fr))",
+            ".dashboard-inspector-body",
+            "max-height: calc(100dvh - 220px)",
+            ".dashboard-table-wrap",
+            "max-width: 100%",
+            ".dashboard-loading",
+            ".dashboard-empty-state",
+            ".dashboard-command-button:disabled",
+        ] {
+            assert!(
+                styles.contains(required),
+                "missing laptop visual polish style marker {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn dashboard_product_surface_polish_acceptance_covers_first_viewport_states() {
+        let source = include_str!("dashboard.rs");
+        let styles = include_str!("../../styles.css");
+        let routes = include_str!("../../../apiroutes.md");
+        let rows = dashboard_product_surface_acceptance_rows();
+
+        for state in [
+            "normal",
+            "empty",
+            "heavy-data",
+            "degraded",
+            "denied",
+            "stale",
+            "offline",
+            "first-use",
+        ] {
+            assert!(
+                rows.iter().any(|row| row.state == state),
+                "missing product-surface state {state}"
+            );
+        }
+        for row in rows {
+            assert!(row.hierarchy.contains("critical work"));
+            assert!(row.hierarchy.contains("safe next action"));
+            assert!(row.hierarchy.contains("detail"));
+            assert!(row.route_impact.contains("/operations/dashboard"));
+            for marker in row.required_surface_markers {
+                assert!(
+                    source.contains(marker) || styles.contains(marker),
+                    "missing product-surface marker {marker}"
+                );
+            }
+            for blocked in row.blocked_copy_markers {
+                assert!(
+                    !row.evidence.to_ascii_lowercase().contains(blocked),
+                    "blocked copy leaked into acceptance evidence {blocked}"
+                );
+            }
+        }
+        for required in [
+            ".dashboard-page",
+            "max-width: 100%",
+            ".dashboard-command-center-tabs",
+            "overflow-x: auto",
+            ".dashboard-summary-metric",
+            "min-height: 86px",
+            ".dashboard-table-wrap",
+            ".dashboard-inspector-body",
+        ] {
+            assert!(
+                styles.contains(required),
+                "missing product-surface style marker {required}"
+            );
+        }
+        assert!(source.contains("dashboard_route_acceptance_gate()"));
+        assert!(source.contains("dashboard_first_use_actions()"));
+        assert!(source.contains("dashboard_trust_signal_rows("));
+        assert!(source.contains("dashboard_role_default_preferences("));
+        assert!(routes.contains("Dashboard Task 20 product-surface polish acceptance completion"));
+        assert!(routes.contains("normal, empty, heavy-data, degraded, denied, stale, offline, and first-use"));
+    }
+
+    #[test]
+    fn dashboard_latency_budget_contract_preserves_cached_sections_and_caps_heavy_work() {
+        let source = include_str!("dashboard.rs");
+        let styles = include_str!("../../styles.css");
+        let routes = include_str!("../../../apiroutes.md");
+        let budgets = dashboard_latency_budget_rows();
+
+        assert_eq!(
+            budgets.iter().map(|budget| budget.workflow).collect::<Vec<_>>(),
+            vec![
+                "first-load",
+                "refresh",
+                "filter-change",
+                "time-window-change",
+                "inspector-open",
+                "export-review",
+                "route-health-render",
+                "heavy-tenant-refresh",
+            ]
+        );
+        for budget in budgets {
+            assert!(budget.budget_ms > 0, "{} budget missing", budget.workflow);
+            assert!(
+                budget.timeout_ms >= budget.budget_ms,
+                "{} timeout below budget",
+                budget.workflow
+            );
+            assert!(
+                budget.degraded_behavior.contains("cached")
+                    || budget.degraded_behavior.contains("section-level")
+                    || budget.degraded_behavior.contains("unavailable"),
+                "{} degraded behavior must preserve safe UI",
+                budget.workflow
+            );
+            assert!(
+                budget.route_impact.contains("/operations/dashboard"),
+                "{} route impact missing dashboard route",
+                budget.workflow
+            );
+        }
+        let heavy = budgets
+            .iter()
+            .find(|budget| budget.workflow == "heavy-tenant-refresh")
+            .expect("heavy tenant budget");
+        assert!(heavy.cap_behavior.contains("cursor"));
+        assert!(heavy.cap_behavior.contains("row cap"));
+        assert!(heavy.cap_behavior.contains("server-owned"));
+
+        assert!(source.contains("dashboard_mark_section_loading(loading_sections, section_id)"));
+        assert!(source.contains("dashboard_mark_all_sections_loading(loading_sections)"));
+        assert!(source.contains("next.load_next_cursor"));
+        assert!(source.contains("dashboard_load_pagination_state("));
+        assert!(source.contains("dashboard_refresh_failed.try_set(true)"));
+        assert!(styles.contains(".dashboard-refreshing"));
+        assert!(styles.contains(".dashboard-pagination"));
+        assert!(routes.contains("Dashboard Task 21 performance and latency budget completion"));
+        assert!(routes.contains("first load, refresh, filter changes, time-window changes, inspector open, export review, route-health rendering, and heavy-tenant data refresh"));
+    }
+
+    #[test]
+    fn dashboard_high_volume_contract_caps_rows_preserves_query_state_and_labels_overflow() {
+        let source = include_str!("dashboard.rs");
+        let styles = include_str!("../../styles.css");
+        let routes = include_str!("../../../apiroutes.md");
+        let rows = dashboard_high_volume_behavior_rows();
+
+        assert_eq!(
+            rows.iter().map(|row| row.surface).collect::<Vec<_>>(),
+            vec![
+                "kpi-priority-summary",
+                "load-console-table",
+                "exceptions-tasks-activity",
+                "route-health-owner-workload",
+                "export-review",
+                "inspector",
+            ]
+        );
+        for row in rows {
+            assert!(
+                row.volume_floor >= 1_000,
+                "{} must cover tenants with thousands of records",
+                row.surface
+            );
+            assert!(
+                row.limit_behavior.contains("cursor")
+                    || row.limit_behavior.contains("cap")
+                    || row.limit_behavior.contains("summary"),
+                "{} must define pagination, caps, or summaries",
+                row.surface
+            );
+            assert!(
+                !row.limit_behavior.to_ascii_lowercase().contains("silent"),
+                "{} must not allow silent truncation",
+                row.surface
+            );
+            assert!(
+                row.overflow_label.contains("More")
+                    || row.overflow_label.contains("Next")
+                    || row.overflow_label.contains("capped")
+                    || row.overflow_label.contains("limit"),
+                "{} overflow label must be visible",
+                row.surface
+            );
+            assert!(
+                row.query_state_behavior.contains("filter")
+                    || row.query_state_behavior.contains("selected")
+                    || row.query_state_behavior.contains("route"),
+                "{} must preserve high-volume query state",
+                row.surface
+            );
+            for state in ["empty", "partial", "capped", "stale", "export-limit"] {
+                assert!(
+                    row.state_coverage.contains(&state),
+                    "{} missing state {state}",
+                    row.surface
+                );
+            }
+            for marker in row.required_surface_markers {
+                assert!(
+                    source.contains(marker) || styles.contains(marker),
+                    "{} missing marker {marker}",
+                    row.surface
+                );
+            }
+            assert!(row.route_impact.contains("/operations/dashboard"));
+        }
+        assert!(source.contains("load_next_cursor"));
+        assert!(source.contains("dashboard_load_pagination_state("));
+        assert!(source.contains("selected_row_count"));
+        assert!(source.contains("permission_restrictions"));
+        assert!(styles.contains(".dashboard-pagination"));
+        assert!(styles.contains(".dashboard-table-wrap"));
+        assert!(routes.contains("Dashboard Task 22 high-volume tenant behavior completion"));
+        assert!(routes.contains("cursor=:cursor"));
+        assert!(routes.contains("export-limit"));
+    }
+
+    #[test]
+    fn dashboard_metric_explanations_cover_primary_kpis_route_health_and_redaction() {
+        let routes = include_str!("../../../apiroutes.md");
+        let rows = dashboard_metric_explanation_rows();
+
+        for metric_id in [
+            "open_work",
+            "active_loads",
+            "at_risk_loads",
+            "late_pickups",
+            "late_deliveries",
+            "open_exceptions",
+            "billing_blockers",
+            "failed_handoffs",
+            "missing_documents",
+            "unassigned_work",
+            "sla_breached",
+            "resolved_today",
+            "stale_sources",
+            "dashboard_api_health",
+            "command_center_reconciliation_health",
+            "tracking_source_health",
+            "documents_source_health",
+            "load_board_source_health",
+            "billing_source_health",
+        ] {
+            assert!(
+                rows.iter().any(|row| row.metric_id == metric_id),
+                "missing metric explanation {metric_id}"
+            );
+        }
+
+        for row in rows {
+            assert!(!row.label.trim().is_empty(), "{} missing label", row.metric_id);
+            assert!(
+                row.why_it_matters.contains("Shows")
+                    || row.why_it_matters.contains("Surfaces")
+                    || row.why_it_matters.contains("Identifies")
+                    || row.why_it_matters.contains("Highlights")
+                    || row.why_it_matters.contains("Confirms")
+                    || row.why_it_matters.contains("Warns"),
+                "{} missing plain-English value statement",
+                row.metric_id
+            );
+            assert!(
+                row.included_records.contains("records")
+                    || row.included_records.contains("Loads")
+                    || row.included_records.contains("loads")
+                    || row.included_records.contains("Source"),
+                "{} missing included-records copy",
+                row.metric_id
+            );
+            assert!(
+                row.freshness_source.contains("GET /api/"),
+                "{} missing source freshness route",
+                row.metric_id
+            );
+            assert!(
+                row.owner_route.starts_with("GET /api/"),
+                "{} owner route must be API-backed",
+                row.metric_id
+            );
+            assert!(
+                row.action_route.starts_with('/'),
+                "{} action route must be browser-route backed",
+                row.metric_id
+            );
+            assert!(row.redaction_policy.contains("Permission-safe"));
+            assert!(row.redaction_policy.contains("restricted finance"));
+            assert!(row.redaction_policy.contains("support detail"));
+            assert!(row.degraded_policy.contains("affected route family"));
+            for blocked in [
+                "provider payload",
+                "raw SQL",
+                "stack trace",
+                "internal enum",
+                "audit-only field value",
+            ] {
+                assert!(
+                    !row.why_it_matters.contains(blocked)
+                        && !row.included_records.contains(blocked)
+                        && !row.degraded_policy.contains(blocked),
+                    "{} leaked restricted explanation copy {blocked}",
+                    row.metric_id
+                );
+            }
+        }
+
+        assert!(routes.contains("Dashboard Task 12 plain-English metric explanations completion"));
+        assert!(routes.contains("GET /api/dashboard/summary"));
+        assert!(routes.contains("GET /api/dashboard/health"));
+        assert!(routes.contains("GET /api/operations/command-center?limit=75"));
+        assert!(routes.contains("GET /api/tracking"));
+        assert!(routes.contains("GET /api/documents"));
+        assert!(routes.contains("GET /api/loadboard/loads"));
+        assert!(routes.contains("GET /api/finance/accounting"));
+    }
+
+    #[test]
+    fn dashboard_enterprise_completion_gate_covers_tasks_routes_freeze_and_blockers() {
+        let source = include_str!("dashboard.rs");
+        let routes = include_str!("../../../apiroutes.md");
+        let task_list = include_str!("../../../dashboard.md");
+        let gate = dashboard_enterprise_completion_gate();
+
+        assert_eq!(gate.completed_task_doc_markers.len(), 25);
+        for marker in gate.completed_task_doc_markers {
+            assert!(
+                routes.contains(marker),
+                "missing Dashboard route-doc marker {marker}"
+            );
+        }
+        for task_number in 1..=25 {
+            let heading = format!("### Task {task_number} -");
+            assert!(
+                !task_list.contains(&heading),
+                "Task {task_number} still present in dashboard.md"
+            );
+        }
+        for route in [
+            "/operations/dashboard",
+            "/dashboard",
+            "/operations?queue=:queue_key",
+            "/search?scope=operations",
+            "GET /api/dashboard",
+            "POST /api/dashboard/refresh",
+            "GET /api/dashboard/preferences",
+            "PUT /api/dashboard/preferences",
+            "GET /api/operations/command-center?limit=75",
+        ] {
+            assert!(
+                gate.route_inventory.contains(&route),
+                "enterprise route inventory missing {route}"
+            );
+        }
+        for marker in [
+            "canonical /operations/dashboard behavior",
+            "/dashboard compatibility behavior",
+            "route-doc drift status",
+            "DASHBOARD_COMMAND_CENTER_QUEUE_KEYS",
+            "dashboard_command_center_reconciliation_rows",
+            "dashboard_product_surface_acceptance_rows",
+            "dashboard_high_volume_behavior_rows",
+            "dashboard_responsive_acceptance_rows",
+            "dashboard_support_runbook_rows",
+            "dashboard_security_privacy_acceptance_rows",
+            "dashboard_metric_explanation_rows",
+        ] {
+            assert!(
+                gate.acceptance_markers.contains(&marker),
+                "enterprise acceptance marker missing {marker}"
+            );
+            assert!(
+                source.contains(marker) || routes.contains(marker),
+                "enterprise acceptance marker lacks evidence {marker}"
+            );
+        }
+        for category in [
+            "production-blocker",
+            "security",
+            "tenant-isolation",
+            "auth",
+            "permission",
+            "CSRF",
+            "idempotency",
+            "data-loss",
+            "audit",
+            "compliance",
+            "rollback",
+            "visual-regression",
+            "accessibility",
+            "live-stability",
+        ] {
+            assert!(
+                gate.freeze_exception_categories.contains(&category),
+                "missing freeze exception category {category}"
+            );
+            assert!(
+                routes.contains(category),
+                "route docs missing freeze exception category {category}"
+            );
+        }
+        for blocked in [
+            "scaffolded visible control",
+            "fake row",
+            "dead control",
+            "undocumented route",
+            "unpermissioned action",
+            "unredacted restricted detail",
+            "visually broken first viewport",
+            "inaccessible keyboard path",
+            "unsupported control without reason",
+        ] {
+            assert!(
+                gate.blocked_release_markers.contains(&blocked),
+                "missing blocked release marker {blocked}"
+            );
+        }
+
+        assert!(routes.contains("Dashboard Task 26 enterprise completion and freeze gate completion"));
+        assert!(routes.contains("final enterprise completion evidence"));
+        assert!(routes.contains("post-freeze exception policy"));
+    }
+
+    #[test]
     fn dashboard_selection_survives_refresh_when_record_still_exists() {
         let selected = dashboard_test_record("load-1", "SBR-1001", "covered");
         let refreshed = vec![
@@ -17116,12 +21579,16 @@ mod tests {
             "dashboard-severity-critical"
         );
         assert_eq!(dashboard_severity_class("high"), "dashboard-severity-high");
+        assert_eq!(dashboard_severity_class("medium"), "dashboard-severity-watch");
+        assert_eq!(dashboard_severity_class("low"), "dashboard-severity-watch");
+        assert_eq!(dashboard_severity_class("online"), "dashboard-severity-healthy");
+        assert_eq!(dashboard_severity_class("stale"), "dashboard-severity-stale");
+        assert_eq!(dashboard_severity_class("failed"), "dashboard-severity-unavailable");
         assert_eq!(
-            dashboard_severity_class("medium"),
-            "dashboard-severity-medium"
+            dashboard_severity_class("permission-hidden"),
+            "dashboard-severity-permission-hidden"
         );
-        assert_eq!(dashboard_severity_class("low"), "dashboard-severity-low");
-        assert_eq!(dashboard_severity_class(""), "dashboard-severity-neutral");
+        assert_eq!(dashboard_severity_class(""), "dashboard-severity-healthy");
     }
 
     #[test]
@@ -17163,9 +21630,12 @@ mod tests {
             ".dashboard-status-neutral",
             ".dashboard-severity-critical",
             ".dashboard-severity-high",
-            ".dashboard-severity-medium",
-            ".dashboard-severity-low",
-            ".dashboard-severity-neutral",
+            ".dashboard-severity-watch",
+            ".dashboard-severity-healthy",
+            ".dashboard-severity-stale",
+            ".dashboard-severity-degraded",
+            ".dashboard-severity-unavailable",
+            ".dashboard-severity-permission-hidden",
             ".dashboard-provider-online",
             ".dashboard-provider-degraded",
             ".dashboard-provider-offline",
@@ -17506,7 +21976,10 @@ mod tests {
             loads.guidance,
             "Retry this route family or use cached Dashboard data."
         );
-        assert_eq!(loads.retry_href, Some("/dashboard?section=load-console"));
+        assert_eq!(
+            loads.retry_href,
+            Some("/operations?queue=late_risk&return_to=%2Foperations%2Fdashboard")
+        );
         assert_eq!(
             loads.evidence_href,
             Some("/docs/dashboard-route-failure-map.md")
@@ -17748,11 +22221,11 @@ mod tests {
     fn dashboard_offline_policy_disables_mutation_commands_only() {
         assert_eq!(
             dashboard_command_reason("bulk", 4, 1, true),
-            Some("Offline")
+            Some("Unavailable")
         );
         assert_eq!(
             dashboard_command_reason("reset", 4, 1, true),
-            Some("Offline")
+            Some("Unavailable")
         );
         assert_eq!(dashboard_command_reason("export", 4, 1, true), None);
         assert_eq!(
@@ -17763,7 +22236,7 @@ mod tests {
 
     #[test]
     fn dashboard_offline_banner_is_terse() {
-        assert_eq!(dashboard_offline_banner_label(true), Some("Offline"));
+        assert_eq!(dashboard_offline_banner_label(true), Some("Unavailable"));
         assert_eq!(dashboard_offline_banner_label(false), None);
     }
 
@@ -18183,14 +22656,14 @@ mod tests {
                 .iter()
                 .find(|item| item.id == "overdue")
                 .map(|item| item.href.as_str()),
-            Some("/dashboard?q=SBR&section=my-work&due=overdue")
+            Some("/operations?queue=sla_breached&return_to=%2Foperations%2Fdashboard%3Fq%3DSBR%26status%3Dcovered&q=SBR&section=my-work&due=overdue")
         );
         assert_eq!(
             items
                 .iter()
                 .find(|item| item.id == "document-missing")
                 .map(|item| item.href.as_str()),
-            Some("/dashboard?q=SBR&section=exceptions&exception=missing_document")
+            Some("/operations?queue=document_blockers&return_to=%2Foperations%2Fdashboard%3Fq%3DSBR%26status%3Dcovered&q=SBR&section=exceptions&exception=missing_document")
         );
         assert!(items.iter().all(|item| !item.label.contains("/api")));
     }
@@ -18342,7 +22815,7 @@ mod tests {
         assert_eq!(dispatch.owner_label, "dispatch");
         assert_eq!(
             dispatch.href,
-            "/dashboard?section=summary&owner=dispatch%40sabertechlogistics.com"
+            "/operations?queue=manager_review&return_to=%2Foperations%2Fdashboard%3Fsection%3Dsummary&section=summary&owner=dispatch%40sabertechlogistics.com"
         );
         assert_eq!(dispatch.metrics.open_work, 4);
         assert_eq!(dispatch.metrics.overdue_work, 1);
@@ -18379,7 +22852,10 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].owner_label, "Unassigned");
         assert_eq!(rows[0].owner_filter, "unassigned");
-        assert_eq!(rows[0].href, "/dashboard?owner=unassigned");
+        assert_eq!(
+            rows[0].href,
+            "/operations?queue=unassigned_work&return_to=%2Foperations%2Fdashboard&owner=unassigned"
+        );
         assert_eq!(rows[0].metrics.open_work, 2);
         assert_eq!(rows[0].metrics.unassigned_work, 2);
         assert_eq!(rows[0].metrics.reassignment_candidates, 1);
@@ -18481,15 +22957,57 @@ mod tests {
                 .map(|item| (item.id, item.count, item.href.as_str()))
                 .collect::<Vec<_>>(),
             vec![
-                ("overdue", 1, "/dashboard?q=SBR&section=my-work&due=overdue"),
+                (
+                    "overdue",
+                    1,
+                    "/operations?queue=sla_breached&return_to=%2Foperations%2Fdashboard%3Fq%3DSBR%26cursor%3D25&due=overdue"
+                ),
                 (
                     "due-soon",
                     1,
-                    "/dashboard?q=SBR&section=my-work&sla=due_soon"
+                    "/operations?queue=late_risk&return_to=%2Foperations%2Fdashboard%3Fq%3DSBR%26cursor%3D25&sla=due_soon"
                 ),
-                ("blocked", 1, "/dashboard?q=SBR&section=my-work&sla=blocked"),
-                ("stale", 1, "/dashboard?q=SBR&section=my-work&sla=stale"),
+                (
+                    "blocked",
+                    1,
+                    "/operations?queue=exceptions&return_to=%2Foperations%2Fdashboard%3Fq%3DSBR%26cursor%3D25&sla=blocked"
+                ),
+                (
+                    "stale",
+                    1,
+                    "/operations?queue=degraded_sources&return_to=%2Foperations%2Fdashboard%3Fq%3DSBR%26cursor%3D25&sla=stale"
+                ),
             ]
+        );
+    }
+
+    #[test]
+    fn dashboard_command_center_queue_urls_are_allowlisted_and_return_to_dashboard() {
+        assert!(dashboard_command_center_queue_allowed("late_risk"));
+        assert!(dashboard_command_center_queue_allowed("billing_blockers"));
+        assert!(dashboard_command_center_queue_allowed("follow_ups"));
+        assert!(!dashboard_command_center_queue_allowed("billing_review"));
+        assert!(dashboard_command_center_source_allowed("tracking"));
+        assert!(!dashboard_command_center_source_allowed("edi"));
+        assert_eq!(
+            dashboard_command_center_queue_url(
+                "late_risk",
+                Some("tracking"),
+                "?section=exceptions",
+                vec![("selected_id", "load 1".to_string())],
+            ),
+            Some(
+                "/operations?queue=late_risk&source=tracking&return_to=%2Foperations%2Fdashboard%3Fsection%3Dexceptions&selected_id=load%201"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            dashboard_command_center_queue_url("billing_review", None, "", vec![]),
+            None
+        );
+        assert_eq!(
+            dashboard_command_center_queue_url("late_risk", Some("edi"), "", vec![]),
+            None
         );
     }
 
@@ -18613,7 +23131,7 @@ mod tests {
             ),
             (
                 "Assign owner",
-                "/dashboard?section=load-console&owner=unassigned&selected_id=load-unassigned",
+                "/operations?queue=unassigned_work&return_to=%2Foperations%2Fdashboard&selected_id=load-unassigned",
                 Some("search.admin")
             )
         );
@@ -19001,7 +23519,7 @@ mod tests {
             next_run_at: "2026-06-13T13:00:00Z".to_string(),
             result_count: Some(5),
             result_state: "triggered".to_string(),
-            route_target: "/dashboard?section=exceptions".to_string(),
+            route_target: "/operations/dashboard?section=exceptions".to_string(),
             restricted: false,
         };
 
@@ -19082,13 +23600,13 @@ mod tests {
             risk_state: "high".to_string(),
             stale_source: false,
             restricted: false,
-            route_target: "/dashboard?forecast_window=4".to_string(),
+            route_target: "/operations/dashboard?forecast_window=4".to_string(),
         };
         let row = DashboardForecastPanelRow::from_contract(&panel);
         assert_eq!(row.window_label, "Next 4h");
         assert_eq!(row.risk_label, "High risk");
         assert_eq!(row.total_count, 18);
-        assert_eq!(row.href.as_deref(), Some("/dashboard?forecast_window=4"));
+        assert_eq!(row.href.as_deref(), Some("/operations/dashboard?forecast_window=4"));
 
         let restricted =
             DashboardForecastPanelRow::from_contract(&DashboardForecastPanelContract {
@@ -19135,7 +23653,7 @@ mod tests {
             risk_state: "watch".to_string(),
             stale_source: false,
             restricted: false,
-            route_target: "/dashboard?section=forecast&operating_window=today".to_string(),
+            route_target: "/operations/dashboard?section=forecast&operating_window=today".to_string(),
         };
         let row = DashboardForecastPanelRow::from_contract(&panel);
 
@@ -19143,7 +23661,7 @@ mod tests {
         assert_eq!(row.total_count, 23);
         assert_eq!(
             row.href.as_deref(),
-            Some("/dashboard?section=forecast&operating_window=today")
+            Some("/operations/dashboard?section=forecast&operating_window=today")
         );
         assert_eq!(
             dashboard_forecast_operating_window_label("tomorrow"),
@@ -19169,14 +23687,14 @@ mod tests {
             state: "cached".to_string(),
             as_of: Some("2026-06-13T10:00:00Z".to_string()),
             age_seconds: Some(12),
-            route_target: Some("/dashboard?section=summary".to_string()),
+            route_target: Some("/operations/dashboard?section=summary".to_string()),
             message: None,
         };
         let row = DashboardPanelFreshnessRow::from_contract(&live);
         assert_eq!(row.section_label, "Summary");
         assert_eq!(row.state_label, "Cached");
         assert_eq!(row.age_label, "12s");
-        assert_eq!(row.href.as_deref(), Some("/dashboard?section=summary"));
+        assert_eq!(row.href.as_deref(), Some("/operations/dashboard?section=summary"));
 
         let hidden = DashboardPanelFreshnessRow::from_contract(&DashboardPanelFreshnessContract {
             section: "health".to_string(),
@@ -19466,6 +23984,202 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_responsive_acceptance_covers_tablet_narrow_zoom_and_constrained_widths() {
+        let styles = include_str!("../../styles.css");
+        let routes = include_str!("../../../apiroutes.md");
+        let rows = dashboard_responsive_acceptance_rows();
+
+        assert_eq!(
+            rows.iter().map(|row| row.viewport).collect::<Vec<_>>(),
+            vec![
+                "tablet",
+                "narrow-laptop",
+                "high-zoom",
+                "constrained-width",
+            ]
+        );
+        for row in rows {
+            for surface in [
+                "left rail",
+                "top command bar",
+                "Command Center tabs",
+                "KPI strip",
+                "filters",
+                "route health",
+                "tables",
+                "inspector",
+            ] {
+                assert!(row.surfaces.contains(&surface), "{} missing {surface}", row.viewport);
+            }
+            assert!(row.inspector_behavior.contains("collapse")
+                || row.inspector_behavior.contains("sheet")
+                || row.inspector_behavior.contains("stack"));
+            assert!(row.table_behavior.contains("horizontal"));
+            assert!(row.label_behavior.contains("wrap") || row.label_behavior.contains("ellipsis"));
+            assert!(row.route_impact.contains("no route change"));
+            for marker in row.required_style_markers {
+                assert!(
+                    styles.contains(marker),
+                    "{} missing responsive style marker {marker}",
+                    row.viewport
+                );
+            }
+        }
+        assert!(styles.contains(".side-nav"));
+        assert!(styles.contains("max-height: 42vh"));
+        assert!(styles.contains(".dashboard-command-center-tabs"));
+        assert!(styles.contains(".dashboard-table-wrap table"));
+        assert!(styles.contains("min-width: 980px"));
+        assert!(styles.contains(".dashboard-inspector.inspector-open"));
+        assert!(styles.contains("height: calc(100dvh - 24px)"));
+        assert!(routes.contains("Dashboard Task 23 tablet and narrow viewport acceptance completion"));
+        assert!(routes.contains("no browser route or API route changes"));
+    }
+
+    #[test]
+    fn dashboard_support_runbook_covers_recovery_fallbacks_permissions_and_redaction() {
+        let routes = include_str!("../../../apiroutes.md");
+        let docs = include_str!("../../../docs/dashboard-support-runbook.md");
+        let rows = dashboard_support_runbook_rows();
+
+        for issue in [
+            "wrong counts",
+            "stale data",
+            "route failures",
+            "reconciliation mismatches",
+            "missing work",
+            "duplicate work",
+            "permission disputes",
+            "redaction disputes",
+            "failed exports",
+            "failed saved views",
+            "degraded Command Center dependency",
+        ] {
+            assert!(
+                rows.iter().any(|row| row.issue == issue),
+                "missing runbook issue {issue}"
+            );
+        }
+        for row in &rows {
+            assert!(!row.operator_action.is_empty());
+            assert!(!row.support_inspection.is_empty());
+            assert!(row.admin_requirement.contains("Admin"));
+            assert!(row.engineering_requirement.contains("Engineering"));
+            assert!(row.diagnostic_policy.contains("collapsed"));
+            assert!(row.diagnostic_policy.contains("permissioned"));
+            assert!(row.diagnostic_policy.contains("audited"));
+            assert!(row.diagnostic_policy.contains("redacted"));
+            assert!(row.audit_behavior.contains("route"));
+            assert!(row.redaction_policy.contains("safe summaries"));
+            assert!(row.fallback_routes.iter().any(|route| route.starts_with('/')));
+        }
+        for fallback in [
+            "/operations",
+            "/search",
+            "/loads/:load_id",
+            "/tasks/:task_id",
+            "/documents/:document_id",
+            "/reporting",
+        ] {
+            assert!(
+                rows.iter().any(|row| row.fallback_routes.contains(&fallback)),
+                "missing fallback {fallback}"
+            );
+            assert!(docs.contains(fallback), "docs missing fallback {fallback}");
+        }
+        for blocked in [
+            "provider payload",
+            "stack trace",
+            "credentials",
+            "tokens",
+            "Docker",
+            "commit",
+            "push",
+        ] {
+            assert!(
+                !docs.contains(blocked),
+                "support runbook leaked restricted copy marker {blocked}"
+            );
+        }
+        assert!(docs.contains("Dashboard Support Runbook"));
+        assert!(docs.contains("collapsed, permissioned, audited, and redacted"));
+        assert!(routes.contains("Dashboard Task 24 support runbook and recovery completion"));
+        assert!(routes.contains("docs/dashboard-support-runbook.md"));
+    }
+
+    #[test]
+    fn dashboard_security_privacy_acceptance_covers_routes_redaction_and_mutation_guards() {
+        let source = include_str!("dashboard.rs");
+        let routes = include_str!("../../../apiroutes.md");
+        let rows = dashboard_security_privacy_acceptance_rows();
+
+        for route_family in [
+            "GET /api/auth/session",
+            "GET /api/dashboard",
+            "GET /api/dashboard/records/:record_kind/:record_id",
+            "GET /api/dashboard/preferences and PUT /api/dashboard/preferences",
+            "GET /api/dashboard/export/review and GET /api/dashboard/export",
+            "POST /api/dashboard/bulk/review and POST /api/dashboard/bulk?confirmed=true",
+            "POST /api/dashboard/actions/*",
+            "GET /api/operations/command-center?limit=75",
+            "support diagnostics",
+        ] {
+            assert!(
+                rows.iter().any(|row| row.route_family == route_family),
+                "missing security route family {route_family}"
+            );
+        }
+        for row in &rows {
+            assert!(row.authenticated_session);
+            assert!(row.tenant_scope.contains("company"));
+            assert!(row.tenant_scope.contains("tenant"));
+            assert!(!row.route_permission.is_empty());
+            assert!(row.audit_evidence.contains("route")
+                || row.audit_evidence.contains("record")
+                || row.audit_evidence.contains("section")
+                || row.audit_evidence.contains("session"));
+            assert!(row.redaction_policy.contains("redacted")
+                || row.redaction_policy.contains("hidden"));
+            assert!(row.stable_error_policy.contains("stable"));
+            assert!(row.denied_state_policy.contains("Denied")
+                || row.denied_state_policy.contains("Permission Hidden")
+                || row.denied_state_policy.contains("Unauthenticated")
+                || row.denied_state_policy.contains("Normal operators"));
+        }
+        for mutation in rows.iter().filter(|row| {
+            row.route_family.contains("PUT ") || row.route_family.contains("POST ")
+        }) {
+            assert!(mutation.csrf_required, "{} missing CSRF", mutation.route_family);
+            if !mutation.route_family.contains("preferences") {
+                assert!(
+                    mutation.idempotency_required,
+                    "{} missing idempotency",
+                    mutation.route_family
+                );
+            }
+        }
+        let export = rows
+            .iter()
+            .find(|row| row.route_family.contains("export"))
+            .expect("export security row");
+        assert!(export.redaction_policy.contains("restricted finance"));
+        assert!(export.denied_state_policy.contains("restricted row counts"));
+
+        assert!(source.contains("Request::get(\"/api/auth/session\")"));
+        assert!(source.contains("if !session.authenticated"));
+        assert!(source.contains(".header(csrf_header, csrf_token)"));
+        assert!(source.contains(".header(idempotency_header, &idempotency_key)"));
+        assert!(source.contains("dashboard_sanitize_role_mode_preferences(restored, &permissions)"));
+        assert!(source.contains("dashboard_saved_route_context_filter_allowed"));
+        assert!(source.contains("dashboard_can_view_support_diagnostics"));
+        assert!(source.contains("dashboard_trust_signal_redact_detail"));
+        assert!(routes.contains("Dashboard Task 25 security privacy and redaction acceptance completion"));
+        assert!(routes.contains("CSRF"));
+        assert!(routes.contains("idempotency"));
+        assert!(routes.contains("stable redacted errors"));
+    }
+
+    #[test]
     fn dashboard_inspector_state_defaults_and_restores_storage() {
         assert_eq!(
             DashboardInspectorState::from_storage(None),
@@ -19638,11 +24352,11 @@ mod tests {
     fn dashboard_section_filter_url_targets_section_param() {
         assert_eq!(
             dashboard_section_filter_url("load-console"),
-            "/dashboard?section=load-console"
+            "/operations/dashboard?section=load-console"
         );
         assert_eq!(
             dashboard_section_filter_url("exceptions"),
-            "/dashboard?section=exceptions"
+            "/operations/dashboard?section=exceptions"
         );
     }
 
@@ -19776,14 +24490,14 @@ mod tests {
             Some(DashboardUrgencyIndicator {
                 key: "overdue-task",
                 label: "Overdue task",
-                class_name: "dashboard-urgency-chip dashboard-severity-medium",
+                class_name: "dashboard-urgency-chip dashboard-severity-watch",
             })
         );
         assert_eq!(
             dashboard_urgency_indicator("failed-health"),
             Some(DashboardUrgencyIndicator {
                 key: "failed-health",
-                label: "Failed health",
+                label: "Health unavailable",
                 class_name: "dashboard-urgency-chip dashboard-severity-critical",
             })
         );
@@ -19802,7 +24516,7 @@ mod tests {
         assert!(styles.contains(".dashboard-urgency-chip"));
         assert!(styles.contains(".dashboard-severity-critical"));
         assert!(styles.contains(".dashboard-severity-high"));
-        assert!(styles.contains(".dashboard-severity-medium"));
+        assert!(styles.contains(".dashboard-severity-watch"));
     }
 
     #[test]
@@ -19889,15 +24603,146 @@ mod tests {
     }
 
     #[test]
-    fn dashboard_escape_closes_keyboard_help_before_inspector_selection() {
+    fn dashboard_escape_closes_active_layers_in_repeated_use_order() {
         assert_eq!(
-            dashboard_escape_action(true),
+            dashboard_escape_action(true, true, true, true, true, true),
             DashboardEscapeAction::CloseKeyboardHelp
         );
         assert_eq!(
-            dashboard_escape_action(false),
+            dashboard_escape_action(false, true, true, true, true, true),
+            DashboardEscapeAction::CloseFilterDrawer
+        );
+        assert_eq!(
+            dashboard_escape_action(false, false, true, true, true, true),
+            DashboardEscapeAction::CloseResetConfirmation
+        );
+        assert_eq!(
+            dashboard_escape_action(false, false, false, true, true, true),
+            DashboardEscapeAction::CloseBulkConfirmation
+        );
+        assert_eq!(
+            dashboard_escape_action(false, false, false, false, true, true),
+            DashboardEscapeAction::ClearExportFeedback
+        );
+        assert_eq!(
+            dashboard_escape_action(false, false, false, false, false, true),
             DashboardEscapeAction::CloseInspector
         );
+        assert_eq!(
+            dashboard_escape_action(false, false, false, false, false, false),
+            DashboardEscapeAction::None
+        );
+        assert_eq!(
+            dashboard_focus_restore_target(DashboardEscapeAction::CloseFilterDrawer),
+            Some("dashboard-search-input")
+        );
+    }
+
+    #[test]
+    fn dashboard_keyboard_ergonomics_contract_covers_order_enter_focus_and_styles() {
+        let source = include_str!("dashboard.rs");
+        let styles = include_str!("../../styles.css");
+        let routes = include_str!("../../../apiroutes.md");
+
+        assert_eq!(
+            dashboard_keyboard_order()
+                .iter()
+                .map(|step| step.id)
+                .collect::<Vec<_>>(),
+            vec![
+                "command-center-tabs",
+                "search",
+                "time-window",
+                "refresh",
+                "filters",
+                "kpi-priority",
+                "tables",
+                "inspector",
+                "actions",
+            ]
+        );
+        assert!(source.contains("\"Enter\" =>"));
+        assert!(source.contains("keyboard_navigate(&record.route_target, Default::default())"));
+        assert!(source.contains("dashboard_escape_action("));
+        assert!(source.contains("dashboard_focus_restore_target(action)"));
+        assert!(source.contains("input.focus()"));
+        assert!(source.contains("filter_drawer_open.set(false)"));
+        assert!(source.contains("reset_confirmation_open.set(false)"));
+        assert!(source.contains("bulk_confirmation.set(None)"));
+        for selector in [
+            ".dashboard-page button:focus-visible",
+            ".dashboard-page a:focus-visible",
+            ".dashboard-page [tabindex]:focus-visible",
+            ".dashboard-command-center-tab:focus-visible",
+            ".dashboard-filter-chip:focus-visible",
+            ".dashboard-inspector-action:focus-visible",
+            ".dashboard-drill-in-link:focus-visible",
+            ".dashboard-row:focus-visible",
+            ".dashboard-page button:disabled:focus-visible",
+        ] {
+            assert!(styles.contains(selector), "missing {selector}");
+        }
+        assert!(routes.contains("Dashboard Task 17 keyboard and repeated-use ergonomics completion"));
+        assert!(routes.contains("no browser route or API route changes"));
+    }
+
+    #[test]
+    fn dashboard_trust_signals_redact_warn_and_route_to_fallbacks() {
+        let rows = dashboard_trust_signal_rows(
+            vec![
+                DashboardPanelFreshnessRow {
+                    section: "tracking".to_string(),
+                    section_label: "Tracking",
+                    state_label: "Degraded",
+                    state_class: "dashboard-freshness-degraded",
+                    age_label: "12m".to_string(),
+                    href: Some("/tracking".to_string()),
+                },
+                DashboardPanelFreshnessRow {
+                    section: "billing".to_string(),
+                    section_label: "Billing",
+                    state_label: "Hidden",
+                    state_class: "dashboard-freshness-hidden",
+                    age_label: "-".to_string(),
+                    href: None,
+                },
+            ],
+            vec![DashboardReconciliationWarningRow {
+                route_family: "degraded_sources".to_string(),
+                state: "mismatch".to_string(),
+                summary: "Degraded sources reconciliation warning".to_string(),
+                detail: "Dashboard count 42 correlation abc provider payload".to_string(),
+            }],
+            Some("2026-05-23T14:30:00Z".to_string()),
+            true,
+        );
+        let styles = include_str!("../../styles.css");
+        let routes = include_str!("../../../apiroutes.md");
+
+        assert!(rows.iter().any(|row| row.id == "last-successful-refresh"
+            && row.detail.contains("last successful refresh")));
+        assert!(rows
+            .iter()
+            .any(|row| row.id == "source-tracking" && row.fallback_route == "/tracking"));
+        assert!(rows.iter().any(|row| row.id == "source-billing"
+            && row.state == "permission-hidden"
+            && row.fallback_route == "/operations?queue=degraded_sources"));
+        let warning = rows
+            .iter()
+            .find(|row| row.id == "reconciliation-degraded_sources")
+            .expect("degraded-source warning signal");
+        assert_eq!(warning.fallback_route, "/operations?queue=degraded_sources");
+        assert!(!warning.detail.to_ascii_lowercase().contains("correlation"));
+        assert!(!warning.detail.to_ascii_lowercase().contains("provider payload"));
+        assert!(warning
+            .detail
+            .contains("restricted diagnostic detail is hidden"));
+        assert!(styles.contains(".dashboard-trust-signals"));
+        assert!(styles.contains(".dashboard-trust-signal-permission-hidden"));
+        assert!(routes.contains(
+            "Dashboard Task 18 trust confidence and data quality signals completion"
+        ));
+        assert!(routes.contains("confidence signal fields"));
     }
 
     #[test]

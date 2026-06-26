@@ -11,7 +11,7 @@ type DashboardSmokeState = {
 };
 
 test.describe('Dashboard deployed post-release smoke proof', () => {
-  test('runs /dashboard smoke against deployed base URL with no local web server', async ({ page }) => {
+  test('runs /operations/dashboard smoke against deployed base URL with no local web server', async ({ page }) => {
     // Coverage markers: role modes, command strip, bulk preview, no blank screen.
     test.setTimeout(120_000);
     expect(noLocalServer, 'PLAYWRIGHT_SKIP_WEB_SERVER=1 is required').toBe(true);
@@ -35,7 +35,7 @@ test.describe('Dashboard deployed post-release smoke proof', () => {
       }
     });
 
-    await page.goto('/dashboard?section=load-console&q=SBR&status=entered', {
+    await page.goto('/operations/dashboard?section=load-console&q=SBR&status=entered', {
       waitUntil: 'domcontentloaded',
       timeout: 45_000,
     });
@@ -342,7 +342,7 @@ async function fulfillDashboardRoute(route: Route, request: Request, url: URL, s
       result_count: 1,
       result_state: 'matched',
       restricted: false,
-      route_target: '/dashboard?section=exceptions',
+      route_target: '/operations/dashboard?section=exceptions',
       created_at: now,
       updated_at: now,
       next_run_at: now,
@@ -411,7 +411,7 @@ function dashboardEnvelope(
       source_record_kind: 'load',
       owner: 'dispatcher@saber.test',
       updated_at: now,
-      route_target: '/dashboard?section=exceptions&selected_id=exception-1',
+      route_target: '/operations/dashboard?section=exceptions&selected_id=exception-1',
     }],
     tasks: [{
       id: 'task-1',
@@ -460,12 +460,12 @@ function dashboardEnvelope(
       risk_state: 'elevated',
       stale_source: false,
       restricted: false,
-      route_target: '/dashboard?section=forecast',
+      route_target: '/operations/dashboard?section=forecast',
     }],
     panel_freshness: [
-      { section: 'summary', state: 'live', as_of: now, age_seconds: 15, route_target: '/dashboard', message: 'Current' },
-      { section: 'load-console', state: 'live', as_of: now, age_seconds: 15, route_target: '/dashboard?section=load-console', message: 'Current' },
-      { section: 'my-work', state: 'live', as_of: now, age_seconds: 15, route_target: '/dashboard?section=my-work', message: 'Current' },
+      { section: 'summary', state: 'live', as_of: now, age_seconds: 15, route_target: '/operations/dashboard', message: 'Current' },
+      { section: 'load-console', state: 'live', as_of: now, age_seconds: 15, route_target: '/operations/dashboard?section=load-console', message: 'Current' },
+      { section: 'my-work', state: 'live', as_of: now, age_seconds: 15, route_target: '/operations/dashboard?section=my-work', message: 'Current' },
     ],
     preferences: {
       selected_mode: 'dispatcher',

@@ -1,6 +1,6 @@
 # Dashboard Visual Contract
 
-This contract keeps `/dashboard` dense, readable, and enterprise-operation ready without changing backend API behavior.
+This contract keeps `/operations/dashboard` dense, readable, and enterprise-operation ready without changing backend API behavior.
 
 ## Required Surfaces
 
@@ -37,4 +37,4 @@ The Playwright proof covers visual regression, no overlap, no layout shift, focu
 
 ## Route Impact
 
-This task changes `/dashboard` browser styling and release evidence only. It adds no backend API route, mutation route, migration, STLoads mutation, build step, deploy step, IBM route, commit, or push. The visual proof uses `GET /api/auth/session` and `GET /api/dashboard` mocks to verify the deployed Dashboard shell can render safely.
+This task changes `/operations/dashboard` browser styling and release evidence only. It adds no backend API route, mutation route, migration, STLoads mutation, build step, deploy step, IBM route, commit, or push. The visual proof uses `GET /api/auth/session` and `GET /api/dashboard` mocks to verify the deployed Dashboard shell can render safely.

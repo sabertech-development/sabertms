@@ -2,7 +2,7 @@
 
 ## Scope
 
-These criteria apply to the production `/dashboard` tab and its dashboard.v1 API routes. A dashboard section is not complete until its empty, loading, loaded, error, permission-denied, and stale states are covered by automated test evidence or documented manual QA evidence.
+These criteria apply to the production `/operations/dashboard` tab and its dashboard.v1 API routes. A dashboard section is not complete until its empty, loading, loaded, error, permission-denied, and stale states are covered by automated test evidence or documented manual QA evidence.
 
 ## Required Evidence
 

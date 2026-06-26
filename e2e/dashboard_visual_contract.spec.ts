@@ -22,7 +22,7 @@ test.describe('Dashboard visual contract', () => {
 
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
       await installDashboardVisualMocks(page);
-      await page.goto('/dashboard?section=load-console', { waitUntil: 'domcontentloaded', timeout: 45_000 });
+      await page.goto('/operations/dashboard?section=load-console', { waitUntil: 'domcontentloaded', timeout: 45_000 });
       await waitForDashboard(page);
 
       await expect(page.locator('.dashboard-command-bar')).toBeVisible();
@@ -194,8 +194,8 @@ function dashboardEnvelope() {
     alert_rules: [],
     forecast: [],
     panel_freshness: [
-      { section: 'summary', state: 'live', as_of: now, age_seconds: 5, route_target: '/dashboard', message: 'Current' },
-      { section: 'load-console', state: 'live', as_of: now, age_seconds: 5, route_target: '/dashboard?section=load-console', message: 'Current' },
+      { section: 'summary', state: 'live', as_of: now, age_seconds: 5, route_target: '/operations/dashboard', message: 'Current' },
+      { section: 'load-console', state: 'live', as_of: now, age_seconds: 5, route_target: '/operations/dashboard?section=load-console', message: 'Current' },
     ],
     preferences: {
       selected_mode: 'dispatcher',

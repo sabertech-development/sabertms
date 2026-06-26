@@ -423,6 +423,7 @@ mod tests {
         assert!(top_command.contains("let refresh_current_route"));
 
         for route in [
+            "/operations/dashboard",
             "/dashboard",
             "/operations",
             "/search",
@@ -538,6 +539,10 @@ mod tests {
             TmsRouteDecision::ProductFeature
         );
         assert_eq!(
+            tms_route_decision("/operations/dashboard", &[]),
+            TmsRouteDecision::ProductFeature
+        );
+        assert_eq!(
             tms_route_decision("/loads/LD-1001", &[]),
             TmsRouteDecision::ProductFeature
         );
@@ -599,6 +604,7 @@ mod tests {
         for route in [
             "/search",
             "/search-quality",
+            "/operations/dashboard",
             "/dashboard",
             "/loads",
             "/loads/LD-1001",
@@ -672,6 +678,7 @@ mod tests {
         );
 
         for route in [
+            "/operations/dashboard",
             "/dashboard",
             "/loads",
             "/loads/LD-1001",
@@ -1242,6 +1249,7 @@ fn TmsProductShell() -> impl IntoView {
                 <Routes>
                     <Route path="/tms" view=tms_shell::TmsShellPage/>
                     <Route path="/home" view=tms_shell::TmsShellPage/>
+                    <Route path="/operations/dashboard" view=dashboard::DashboardPage/>
                     <Route path="/dashboard" view=dashboard::DashboardPage/>
                     <Route path="/operations" view=operations::OperationsPage/>
                     <Route path="/network" view=operations::OperationsPage/>

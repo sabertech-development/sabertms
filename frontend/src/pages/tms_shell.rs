@@ -2543,7 +2543,7 @@ fn unified_tms_shell_modules() -> Vec<UnifiedTmsShellModule> {
             readiness: "Open review panel with company-scoped operating summary.",
             gating_keys: &["dashboard"],
             open_for_review: true,
-            routes: &["/dashboard"],
+            routes: &["/operations/dashboard"],
             child_actions: &["Summary", "Load console", "Activity"],
             area: Some(StarterTmsWorkspaceArea::Home),
         },
@@ -2984,7 +2984,7 @@ fn unified_tms_module_button_class(active: bool) -> &'static str {
 
 fn unified_tms_module_browser_destination(id: UnifiedTmsModuleId) -> Option<&'static str> {
     match id {
-        UnifiedTmsModuleId::Dashboard => Some("/dashboard"),
+        UnifiedTmsModuleId::Dashboard => Some("/operations/dashboard"),
         UnifiedTmsModuleId::Operations => Some("/operations"),
         UnifiedTmsModuleId::Search => Some("/search"),
         UnifiedTmsModuleId::SearchQuality => Some("/search-quality"),
@@ -16882,7 +16882,7 @@ mod tests {
         let app_source = include_str!("../app.rs");
         let route_docs = include_str!("../../../apiroutes.md");
         let expected = vec![
-            "/dashboard",
+            "/operations/dashboard",
             "/operations",
             "/search",
             "/search-quality",
@@ -17316,7 +17316,7 @@ mod tests {
         for (module, browser_route, api_route) in [
             (
                 UnifiedTmsModuleId::Dashboard,
-                "/dashboard",
+                "/operations/dashboard",
                 "GET /api/dashboard",
             ),
             (
