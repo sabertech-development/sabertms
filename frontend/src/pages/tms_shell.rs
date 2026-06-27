@@ -9152,6 +9152,30 @@ fn fetch_unified_tms_network(
     });
 }
 
+fn starter_fetch_unified_tms_network_for_module(
+    module: UnifiedTmsModuleId,
+    shippers: UnifiedTmsNetworkSignals,
+    carriers: UnifiedTmsNetworkSignals,
+    assets: UnifiedTmsNetworkSignals,
+) {
+    match module {
+        UnifiedTmsModuleId::Shippers => fetch_unified_tms_network(
+            UnifiedTmsNetworkKind::Shippers,
+            shippers.records,
+            shippers.state,
+        ),
+        UnifiedTmsModuleId::Carriers => fetch_unified_tms_network(
+            UnifiedTmsNetworkKind::Carriers,
+            carriers.records,
+            carriers.state,
+        ),
+        UnifiedTmsModuleId::Assets => {
+            fetch_unified_tms_network(UnifiedTmsNetworkKind::Assets, assets.records, assets.state)
+        }
+        _ => {}
+    }
+}
+
 fn save_unified_tms_network_record(
     kind: UnifiedTmsNetworkKind,
     records: RwSignal<Vec<UnifiedTmsNetworkRecord>>,
@@ -16743,23 +16767,17 @@ pub fn TmsShellPage() -> impl IntoView {
                 starter_document_retention_state,
             );
             fetch_starter_stloads(starter_stloads, starter_stloads_state);
-            fetch_unified_tms_network(
-                UnifiedTmsNetworkKind::Shippers,
-                unified_tms_shippers.records,
-                unified_tms_shippers.state,
-            );
-            fetch_unified_tms_network(
-                UnifiedTmsNetworkKind::Carriers,
-                unified_tms_carriers.records,
-                unified_tms_carriers.state,
-            );
-            fetch_unified_tms_network(
-                UnifiedTmsNetworkKind::Assets,
-                unified_tms_assets.records,
-                unified_tms_assets.state,
-            );
             loading.set(false);
         });
+    });
+
+    create_effect(move |_| {
+        starter_fetch_unified_tms_network_for_module(
+            active_module.get(),
+            unified_tms_shippers,
+            unified_tms_carriers,
+            unified_tms_assets,
+        );
     });
 
     create_effect(move |_| {
@@ -17839,6 +17857,30 @@ mod tests {
                 "Starter empty-state CTA must be a working button, not {fake_cta}"
             );
         }
+    }
+
+    #[test]
+    fn starter_dashboard_does_not_prefetch_network_lists() {
+        let source = include_str!("tms_shell.rs");
+        let page_body = source
+            .split("pub fn TmsShellPage")
+            .nth(1)
+            .expect("TmsShellPage source should exist");
+        let session_hydration = page_body
+            .split("fetch_starter_home_summary(starter_home_summary, starter_home_summary_state);")
+            .nth(1)
+            .expect("authenticated hydration fetches should exist")
+            .split("loading.set(false);")
+            .next()
+            .expect("session hydration block should exist");
+
+        assert!(
+            !session_hydration.contains("fetch_unified_tms_network("),
+            "dashboard session hydration must not fetch Network list endpoints"
+        );
+        assert!(source.contains("fn starter_fetch_unified_tms_network_for_module"));
+        assert!(source.contains("UnifiedTmsModuleId::Carriers => fetch_unified_tms_network("));
+        assert!(source.contains("starter_fetch_unified_tms_network_for_module(active_module.get()"));
     }
 
     #[test]
